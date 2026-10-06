@@ -23,12 +23,12 @@ import { startFakeJira } from "./fakeJira/server";
 import { FAKE_MODEL, startFakeLlm } from "./fakeLlm/server";
 import { OUTPUT_DIR, REPO_ROOT } from "./paths";
 
-const STATE_DIR = join(OUTPUT_DIR, ".state");
+export const STATE_DIR = join(OUTPUT_DIR, ".state");
 /**
  * The app shows a workspace's full path, so workspaces live somewhere that
  * doesn't reveal the developer's username or folder layout.
  */
-export const DEMO_TMP = "/tmp/yarvis-demo";
+const DEMO_TMP = "/tmp/yarvis-demo";
 export const WORKSPACES_ROOT = join(DEMO_TMP, "workspaces");
 
 /**

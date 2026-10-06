@@ -4,15 +4,18 @@
  * is missing, so one is put where it looks (`primaryClonePath` in
  * `sidecar/src/workspaces/service.ts`), with `origin` pointing at a bare repo
  * on disk. Every later fetch and worktree add then runs locally.
+ *
+ * Only the clone has to be in the workspaces root under /tmp. The repos it's
+ * made from stay in the state directory, which the app never shows.
  */
 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { OWNER, REPO } from "./fakeGithub/data";
-import { DEMO_TMP, WORKSPACES_ROOT } from "./stack";
+import { STATE_DIR, WORKSPACES_ROOT } from "./stack";
 
-const REMOTES = join(DEMO_TMP, "remotes");
+const REMOTES = join(STATE_DIR, "remotes");
 
 /**
  * Git with no user or system config, so the developer's signing setup, hooks
