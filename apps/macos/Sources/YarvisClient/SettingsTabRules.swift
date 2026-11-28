@@ -1,0 +1,659 @@
+import Foundation
+
+// Wording, validation and draft handling for the Credentials, LLM Providers,
+// Tools & MCP and Repositories tabs, copied from the web components of the
+// same names so the two clients say and refuse the same things.
+
+// MARK: Credentials
+
+/// A built-in secret the Secrets list manages; mirrors `SECRETS` in `lib/keychain.ts`.
+public struct SecretMeta: Sendable, Equatable, Identifiable {
+    public var key: String
+    public var label: String
+    public var placeholder: String
+    public var help: String
+    public var id: String { key }
+}
+
+/// A plain integration setting; mirrors `SETTINGS` in `IntegrationSettingsSection.tsx`.
+public struct IntegrationSettingMeta: Sendable, Equatable, Identifiable {
+    /// The `CoreSettings` field it shows.
+    public var key: WritableKeyPath<CoreSettings, String?> & Sendable
+    /// The core command that saves it.
+    public var command: String
+    public var label: String
+    public var placeholder: String
+    public var help: String
+    public var id: String { command }
+
+    public static func == (a: Self, b: Self) -> Bool { a.command == b.command }
+}
+
+public enum CredentialsRules {
+    public static let secrets: [SecretMeta] = [
+        SecretMeta(key: "anthropic_api_key", label: "Anthropic API key", placeholder: "sk-ant-...",
+                   help: "Anthropic Console key for Claude chat and Agent SDK delegation."),
+        SecretMeta(key: "gemini_api_key", label: "Gemini API key", placeholder: "AIza...",
+                   help: "Google Gemini API key for chat and embeddings."),
+        SecretMeta(key: "cerebras_api_key", label: "Cerebras API key", placeholder: "csk-...",
+                   help: "Cerebras Cloud key for chat. The endpoint is fixed; no base URL to set."),
+        SecretMeta(key: "huggingface_api_key", label: "Hugging Face token", placeholder: "hf_...",
+                   help: "Hugging Face Inference token for the Voice tab's speech-to-text and text-to-speech."),
+        SecretMeta(key: "github_token", label: "GitHub token", placeholder: "ghp_...",
+                   help: "Sign in with GitHub, or paste a token: classic with repo and read:org, or fine-grained with access to your repos. Used for PRs, issues and stacks."),
+        SecretMeta(key: "azure_devops_token", label: "Azure DevOps token", placeholder: "Azure DevOps PAT",
+                   help: "Personal access token with Code (read) and Pull Request Threads (read & write) scopes."),
+        SecretMeta(key: "jira_api_token", label: "JIRA API token", placeholder: "Atlassian API token",
+                   help: "Create at id.atlassian.com under Security → API tokens."),
+        SecretMeta(key: "google_client_secret", label: "Google client secret", placeholder: "GOCSPX-...",
+                   help: "OAuth client secret paired with the Google client id, set below under Settings."),
+        SecretMeta(key: "verify_agent_signing_key", label: "Merge reviewer signing key", placeholder: "One line of base64",
+                   help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo."),
+    ]
+
+    public static let integrationSettings: [IntegrationSettingMeta] = [
+        IntegrationSettingMeta(key: \.azureDevopsOrgUrl, command: "set_azure_devops_org_url",
+                               label: "Azure DevOps org URL", placeholder: "https://dev.azure.com/your-org",
+                               help: "Organization base URL for the PR dashboard. Project is chosen per search."),
+        IntegrationSettingMeta(key: \.jiraBaseUrl, command: "set_jira_base_url", label: "JIRA base URL",
+                               placeholder: "https://your-org.atlassian.net",
+                               help: "Atlassian Cloud site base URL for the Issues dashboard."),
+        IntegrationSettingMeta(key: \.jiraEmail, command: "set_jira_email", label: "JIRA email",
+                               placeholder: "you@example.com",
+                               help: "Atlassian account email paired with the API token above."),
+        IntegrationSettingMeta(key: \.googleClientId, command: "set_google_client_id", label: "Google client id",
+                               placeholder: "...apps.googleusercontent.com",
+                               help: "Google Cloud OAuth client (Desktop app) id for the calendar integration."),
+    ]
+
+    /// The stores a user can pick; the server's own vault is set only in server.toml.
+    public static let backendChoices: [(value: String, label: String)] = [
+        ("keychain", "macOS Keychain"),
+        ("onepassword", "1Password"),
+    ]
+
+    public static func storeName(_ backend: String) -> String {
+        switch backend {
+        case "onepassword": return "1Password"
+        case "vault": return "Server vault"
+        default: return "macOS Keychain"
+        }
+    }
+
+    /// The store the server really uses: server.toml's choice, else the saved one.
+    public static func activeBackend(_ s: CoreSettings) -> String {
+        s.configuredSecretBackend ?? s.secretBackend ?? "keychain"
+    }
+
+    /// The radio selection to show. A pinned 1Password store still shows its
+    /// vault and item fields, which follow the selection.
+    public static func selectedBackend(_ s: CoreSettings) -> String {
+        s.configuredSecretBackend == "onepassword" ? "onepassword" : (s.secretBackend ?? "keychain")
+    }
+
+    /// A pinned Keychain or vault has nothing to edit; a pinned 1Password still has its vault and item.
+    public static func canSaveBackend(_ s: CoreSettings) -> Bool {
+        s.configuredSecretBackend == nil || s.configuredSecretBackend == "onepassword"
+    }
+
+    /// What became of the secrets in a switch. `targetAlreadyHadSecrets` matters
+    /// most: the app now runs on other credentials, which nothing else shows.
+    public static func copyNotice(_ copied: String, backend: String) -> String {
+        let name = storeName(backend)
+        switch copied {
+        case "unchanged": return "Already using \(name). Nothing changed."
+        case "secrets": return "Secrets copied into \(name). The previous store still holds its own copy."
+        case "nothingToCopy": return "Now using \(name). There were no stored secrets to copy."
+        default:
+            return "\(name) already held secrets, so nothing was copied and they were left untouched. The app is now using those, not the ones it had before."
+        }
+    }
+
+    /// A real switch restarts the sidecar; re-saving the same store moved nothing.
+    public static func switchNeedsRestart(_ copied: String) -> Bool { copied != "unchanged" }
+
+    public static func databaseSourceText(_ source: String) -> String {
+        switch source {
+        case "env": return "from the YARVIS_DATABASE_URL environment variable"
+        case "configFile": return "from [database] url in server.toml"
+        case "secretStore":
+            return "from database_url in the secret store, which the server only falls back to. Move it to YARVIS_DATABASE_URL or [database] url in server.toml"
+        default: return "by default, since neither YARVIS_DATABASE_URL nor [database] url in server.toml names one"
+        }
+    }
+
+    /// What a finished GitHub sign-in says, or nil while it is still pending.
+    public static func githubOutcome(_ status: GithubDeviceFlowStatus) -> String? {
+        switch status.state {
+        case "pending": return nil
+        case "authorized": return "Signed in to GitHub\(githubWho(status))."
+        case "denied": return "Sign-in was cancelled on GitHub."
+        case "expired": return "The code expired before it was entered. Try again."
+        default: return status.error ?? "GitHub sign-in failed."
+        }
+    }
+
+    public static func githubWho(_ status: GithubDeviceFlowStatus) -> String {
+        status.login.map { " as \($0)" } ?? ""
+    }
+}
+
+// MARK: LLM providers
+
+public enum ProvidersRules {
+    /// What each capability tag means, shown as the checkbox's help.
+    public static let capabilityHints: [String: String] = [
+        "chat": "Can answer a chat turn — the model that thinks.",
+        "stt": "Can turn recorded speech into text.",
+        "tts": "Can speak text aloud.",
+        "vision": "Can read images in a prompt.",
+        "embed": "Can produce embedding vectors.",
+        "decision": "Can answer a yes/no judgement, such as whether a tool call is safe to run unasked.",
+    ]
+
+    /// Every provider worth showing: the ones the sidecar knows, plus any that
+    /// only exist in the catalogue. Hiding a provider whose key was removed
+    /// would leave its rows uneditable.
+    public static func providerIds(providers: [ProviderInfo], catalog: ModelCatalog) -> [String] {
+        var ids = providers.map(\.id)
+        for id in catalog.defaults.keys.sorted() where !ids.contains(id) { ids.append(id) }
+        for row in catalog.models where !ids.contains(row.providerId) { ids.append(row.providerId) }
+        return ids
+    }
+
+    /// The rows to write before the first edit to a provider that has none.
+    /// Saving one model alone would replace the whole default list with it.
+    public static func materializedDefaults(providerId: String, defaults: [ModelInfo]) -> [ProviderModelInput] {
+        defaults.enumerated().map { i, m in
+            ProviderModelInput(providerId: providerId, modelId: m.id, capabilities: m.capabilities, sortOrder: i,
+                               compactAtTokens: m.compactAtTokens.map { .some($0) })
+        }
+    }
+
+    /// A row's capabilities with one toggled, or nil when that would leave it
+    /// with none: a model that can do nothing shows in no picker.
+    public static func toggled(_ capabilities: [String], _ capability: String) -> [String]? {
+        let next = capabilities.contains(capability)
+            ? capabilities.filter { $0 != capability }
+            : capabilities + [capability]
+        return next.isEmpty ? nil : next
+    }
+
+    /// The compaction threshold typed into a row. `.some(nil)` clears it back
+    /// to the global setting; nil means there's nothing to save.
+    public static func threshold(_ raw: String, saved: Double?) -> Double?? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        let value: Double?
+        if trimmed.isEmpty {
+            value = nil
+        } else {
+            guard let n = Double(trimmed), n.isFinite else { return nil }
+            value = n
+        }
+        return value == saved ? nil : .some(value)
+    }
+
+    public static let apiKinds: [(value: String, label: String)] = [
+        ("openai", "OpenAI Responses"),
+        ("openai-chat", "OpenAI /chat/completions"),
+        ("anthropic", "Anthropic Messages"),
+        ("ollama", "Ollama (server URL, e.g. http://localhost:11434)"),
+        ("systemone", "System One (decision models only)"),
+    ]
+
+    /// The custom provider form's input, or the web's refusal.
+    public static func customProviderInput(name: String, baseUrl: String, apiKind: String, models: [String],
+                                           headerNames: [String]) -> Result<CustomProviderInput, SettingsFormError> {
+        let input = CustomProviderInput(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseUrl: baseUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+            apiKind: apiKind,
+            models: trimmedList(models),
+            headerNames: trimmedList(headerNames))
+        if input.name.isEmpty || input.baseUrl.isEmpty { return .failure(SettingsFormError("Name and base URL are required.")) }
+        return .success(input)
+    }
+
+    public static func apiKeyHelp(apiKind: String) -> String {
+        apiKind == "anthropic" ? "Sent as the x-api-key header." : "Sent as Authorization: Bearer."
+    }
+
+    /// True when the saved decision model lost its `decision` tag or its key.
+    /// The sidecar ignores it then, which a picker showing "None" would hide.
+    public static func decisionModelIsStale(_ selection: ModelSelection?, providers: [ProviderInfo]) -> Bool {
+        guard let selection else { return false }
+        guard let provider = providers.first(where: { $0.id == selection.provider }), provider.available else { return true }
+        return !provider.models.contains { $0.id == selection.model }
+    }
+
+    /// Reads one option per line, as `value` or `value: what it means`.
+    public static func parseOptions(_ text: String) -> [DecisionOption] {
+        text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { line in
+                guard let colon = line.firstIndex(of: ":") else { return DecisionOption(value: line) }
+                let description = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                return DecisionOption(value: line[..<colon].trimmingCharacters(in: .whitespaces),
+                                      description: description.isEmpty ? nil : description)
+            }
+    }
+
+    /// Whether the playground can ask: an input, something to judge by, and
+    /// at least two options unless the specialist has its own.
+    public static func playgroundReady(input: String, specialist: Specialist?, instructions: String,
+                                       options: [DecisionOption]) -> Bool {
+        let hasOwnChoices = !(specialist?.choices ?? []).isEmpty
+        return !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (specialist != nil || !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && (hasOwnChoices || options.count >= 2)
+    }
+}
+
+/// A form refusal, worded as the web shows it.
+public struct SettingsFormError: Error, Equatable, LocalizedError {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+func trimmedList(_ items: [String]) -> [String] {
+    items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+}
+
+// MARK: Tools & MCP
+
+public enum ToolsRules {
+    public static let policyHints: [String: String] = [
+        "always": "Always loaded into the agent's context on every turn.",
+        "search": "Not loaded by default; the agent finds it with search_tools and mounts it when needed.",
+        "disabled": "Hidden from the agent entirely.",
+    ]
+
+    public static let approvalHints: [String: String] = [
+        "ask": "Asks you before every call to this tool.",
+        "auto": "Runs without asking, on turns you typed rather than spoke.",
+    ]
+
+    public struct ToolGroup: Sendable, Equatable, Identifiable {
+        public var title: String
+        public var tools: [RegistryTool]
+        /// MCP groups can set every tool's approval at once; built-ins can't.
+        public var isMcp: Bool
+        public var id: String { title }
+
+        public var allAuto: Bool { tools.allSatisfy { $0.approval == "auto" } }
+        /// Shown in the header so a collapsed group still says which tools skip the prompt.
+        public var autoCount: Int { tools.filter { $0.source == "mcp" && $0.approval == "auto" }.count }
+    }
+
+    /// Built-ins first, then one group per MCP server in the order its first
+    /// tool appears. Empty groups are dropped.
+    public static func groups(_ tools: [RegistryTool], servers: [McpServer]) -> [ToolGroup] {
+        let names = Dictionary(servers.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        var groups = [ToolGroup(title: "Built-in", tools: tools.filter { $0.source == "builtin" }, isMcp: false)]
+        var order: [String] = []
+        var byServer: [String: [RegistryTool]] = [:]
+        for t in tools where t.source == "mcp" {
+            guard let sid = t.serverId else { continue }
+            if byServer[sid] == nil { order.append(sid) }
+            byServer[sid, default: []].append(t)
+        }
+        groups += order.map { ToolGroup(title: names[$0] ?? "Unknown server", tools: byServer[$0] ?? [], isMcp: true) }
+        return groups.filter { !$0.tools.isEmpty }
+    }
+
+    /// The `claude mcp add` line that registers Yarvis's own endpoint by hand.
+    public static func claudeAddCommand(_ e: McpEndpoint) -> String {
+        "claude mcp add --transport http yarvis \(e.url) --header \"Authorization: Bearer \(e.token)\""
+    }
+
+    /// Width of the mask standing in for the token; unrelated to its real length.
+    public static let tokenMask = String(repeating: "•", count: 32)
+
+    /// The MCP server form's input, or the web's refusal.
+    public static func mcpServerInput(name: String, transport: String, url: String, command: String, args: [String],
+                                      headerNames: [String], oauth: Bool, oauthScope: String)
+        -> Result<McpServerInput, SettingsFormError> {
+        let http = transport == "http"
+        let useOAuth = http && oauth
+        let scope = oauthScope.trimmingCharacters(in: .whitespacesAndNewlines)
+        let input = McpServerInput(
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            transport: transport,
+            url: http ? url.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
+            command: http ? nil : command.trimmingCharacters(in: .whitespacesAndNewlines),
+            args: http ? [] : trimmedList(args),
+            headerNames: http ? trimmedList(headerNames) : [],
+            oauth: useOAuth,
+            oauthScope: useOAuth && !scope.isEmpty ? scope : nil)
+        if input.name.isEmpty { return .failure(SettingsFormError("Name is required.")) }
+        if http, input.url?.isEmpty ?? true { return .failure(SettingsFormError("HTTP servers need a URL.")) }
+        if !http, input.command?.isEmpty ?? true { return .failure(SettingsFormError("Stdio servers need a command.")) }
+        return .success(input)
+    }
+
+    /// The line under a server's name: its URL, or its command and arguments.
+    public static func serverTarget(_ s: McpServer) -> String {
+        s.transport == "http" ? (s.url ?? "") : "\(s.command ?? "") \((s.args ?? []).joined(separator: " "))"
+    }
+
+    /// The status line after Connect.
+    public static func connectionLine(_ r: McpRefreshResult) -> String {
+        if r.needsAuthorization == true { return "Authorization required." }
+        if let error = r.error { return "Connection failed: \(error)" }
+        return "\(r.connected ? "Connected" : "Disconnected") · \(r.toolCount ?? 0) tools"
+    }
+
+    public static func oauthHelp(_ status: McpServerStatus.OAuth?, authorizing: Bool) -> String {
+        if status?.authorized == true {
+            return status?.scope.map { "Granted: \($0)" }
+                ?? "Tokens are stored in the macOS Keychain and refresh on their own."
+        }
+        return authorizing
+            ? "Waiting for you to finish signing in in the browser…"
+            : "Opens your browser to sign in. Yarvis registers itself with the server the first time."
+    }
+
+    /// How long to watch for an authorization to land before giving up on it.
+    public static let authorizePollInterval: Duration = .seconds(2)
+    public static let authorizePollAttempts = 60
+}
+
+// MARK: Repositories
+
+public struct PlaybookField: Sendable, Equatable, Identifiable {
+    public var key: String
+    public var label: String
+    public var hint: String
+    public var id: String { key }
+}
+
+public enum ReposRules {
+    /// Mirrors the sidecar's `MAX_PLAYBOOK_CHARS`.
+    public static let playbookMaxChars = 4000
+
+    public static let playbookFields: [PlaybookField] = [
+        PlaybookField(key: "ci", label: "CI", hint: "How to handle failing or flaky checks."),
+        PlaybookField(key: "pickReviewer", label: "Pick a reviewer", hint: "Who should review a PR here, and how to choose."),
+        PlaybookField(key: "feedback", label: "Review feedback", hint: "How to handle review comments and change requests."),
+        PlaybookField(key: "reviewBeforeMerge", label: "Review before merge",
+                      hint: "What must be true of the review before merging: approvals, checks, sign-offs."),
+        PlaybookField(key: "testStaging", label: "Test in staging", hint: "How to check a change once it is on staging."),
+        PlaybookField(key: "merge", label: "Merge", hint: "How to merge, e.g. squash or a merge queue. The merge rules still apply."),
+        PlaybookField(key: "deploy", label: "Deploy", hint: "The manual steps to deploy, if it isn't automatic."),
+        PlaybookField(key: "monitorDeploy", label: "Monitor the deploy", hint: "What to watch while a deploy rolls out."),
+        PlaybookField(key: "monitorProduction", label: "Monitor production", hint: "What to watch in production after a deploy."),
+        PlaybookField(key: "testProduction", label: "Test in production", hint: "How to check a change is working in production."),
+        PlaybookField(key: "revert", label: "Revert", hint: "How to back a change out when it goes wrong."),
+        PlaybookField(key: "verify", label: "Verify a PR",
+                      hint: "What to check on a PR here. Runs as the Playbook verification check."),
+    ]
+
+    /// The report sections a repo can pick, in report order, with their
+    /// Settings labels; mirrors the web's `REPORT_SECTIONS` and `SECTION_LABEL`.
+    public static let reportSections: [(key: String, label: String)] = [
+        ("summary", "Summary and must-read files"),
+        ("changeMap", "Change map"),
+        ("claims", "Claims"),
+        ("risk", "Risk"),
+        ("malice", "Malicious intent"),
+        ("bugs", "Bugs"),
+        ("tests", "Test quality"),
+        ("complexity", "Complexity"),
+        ("performance", "Performance"),
+        ("comments", "Comment quality"),
+        ("observability", "Observability"),
+        ("quality", "Code quality"),
+        ("repoVerify", "Repo verification"),
+        ("playbookVerify", "Playbook verification"),
+        ("improvements", "Improvements"),
+        ("approach", "Simpler approach"),
+        ("flow", "Flow diagram"),
+    ]
+
+    /// The checks that follow instructions written for the repo, which run only once ticked.
+    public static let repoSections = ["repoVerify", "playbookVerify"]
+
+    /// What runs when nothing is picked: everything but the diagram and the repo's own checks.
+    public static let defaultSections = reportSections.map(\.key).filter { $0 != "flow" && !repoSections.contains($0) }
+
+    /// `picked` with `section` flipped, in report order. Toggling from the
+    /// defaults starts from them, so the first tick doesn't drop the rest.
+    public static func toggled(_ picked: [String]?, _ section: String) -> [String] {
+        let shown = picked ?? defaultSections
+        return reportSections.map(\.key).filter { $0 == section ? !shown.contains($0) : shown.contains($0) }
+    }
+
+    public static let trackerChoices: [(value: String, label: String)] = [
+        ("", "Not set"),
+        ("github", "GitHub issues"),
+        ("azure-boards", "Azure Boards"),
+        ("jira", "JIRA"),
+    ]
+
+    public static func trackerLabel(_ t: RepoTracker) -> String {
+        switch t.provider {
+        case "github": return "GitHub issues"
+        case "azure-boards": return "Azure Boards · \(t.project ?? "")\(t.areaPath.map { " · \($0)" } ?? "")"
+        case "jira": return "JIRA · \(t.projectKey ?? "")"
+        default: return t.provider
+        }
+    }
+
+    /// The repo form's draft. Each tracker's fields are kept apart so
+    /// switching the provider back and forth doesn't lose what was typed.
+    public struct Draft: Sendable, Equatable {
+        public var id: String?
+        public var name = ""
+        public var cloneUrl = ""
+        public var setupScript = ""
+        public var runScript = ""
+        public var pullIssues = false
+        /// "" for no tracker.
+        public var trackerProvider = ""
+        public var azureProject = ""
+        public var azureAreaPath = ""
+        public var jiraProjectKey = ""
+        public var playbooks: [String: String] = [:]
+        /// Nil keeps Yarvis's default checks, which change with the app.
+        public var verificationChecks: [String]?
+
+        public init() {}
+
+        public init(_ r: Repo) {
+            id = r.id
+            name = r.name
+            cloneUrl = r.cloneUrl
+            setupScript = r.setupScript ?? ""
+            runScript = r.runScript ?? ""
+            pullIssues = r.pullIssues ?? false
+            trackerProvider = r.tracker?.provider ?? ""
+            azureProject = r.tracker?.provider == "azure-boards" ? r.tracker?.project ?? "" : ""
+            azureAreaPath = r.tracker?.provider == "azure-boards" ? r.tracker?.areaPath ?? "" : ""
+            jiraProjectKey = r.tracker?.provider == "jira" ? r.tracker?.projectKey ?? "" : ""
+            playbooks = r.playbooks ?? [:]
+            verificationChecks = r.verificationChecks
+        }
+    }
+
+    /// What Save sends, or the web's refusal.
+    public static func input(_ d: Draft) -> Result<RepoInput, SettingsFormError> {
+        let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if trim(d.cloneUrl).isEmpty { return .failure(SettingsFormError("A clone URL is required.")) }
+        let tracker: RepoTracker?
+        switch d.trackerProvider {
+        case "github":
+            tracker = RepoTracker(provider: "github")
+        case "azure-boards":
+            let project = trim(d.azureProject)
+            if project.isEmpty { return .failure(SettingsFormError("An Azure Boards project is required.")) }
+            let area = trim(d.azureAreaPath)
+            tracker = RepoTracker(provider: "azure-boards", project: project, areaPath: area.isEmpty ? nil : area)
+        case "jira":
+            let key = trim(d.jiraProjectKey)
+            if key.isEmpty { return .failure(SettingsFormError("A JIRA project key is required.")) }
+            tracker = RepoTracker(provider: "jira", projectKey: key)
+        default:
+            tracker = nil
+        }
+        if d.verificationChecks?.isEmpty == true {
+            return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
+        }
+        // Every field is sent, blank included, as the web does: the sidecar
+        // stores only playbooks with text.
+        let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
+        return .success(RepoInput(
+            cloneUrl: trim(d.cloneUrl),
+            name: trim(d.name).isEmpty ? nil : trim(d.name),
+            setupScript: trim(d.setupScript).isEmpty ? nil : trim(d.setupScript),
+            runScript: trim(d.runScript).isEmpty ? nil : trim(d.runScript),
+            pullIssues: d.pullIssues,
+            tracker: tracker,
+            playbooks: playbooks,
+            verificationChecks: d.verificationChecks))
+    }
+
+    // MARK: Terminals
+
+    /// The session cap typed into Terminals: nil for the default, or the web's refusal.
+    public static func ptyCap(_ raw: String, maxConfigurable: Int?) -> Result<Int?, SettingsFormError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return .success(nil) }
+        guard let n = Int(trimmed), n >= 1 else {
+            return .failure(SettingsFormError("Enter a whole number of 1 or more, or leave it blank for the default."))
+        }
+        if let max = maxConfigurable, n > max {
+            return .failure(SettingsFormError("The highest supported limit is \(max)."))
+        }
+        return .success(n)
+    }
+
+    // MARK: Agent
+
+    /// Slash commands as the field shows them: `/a /b`.
+    public static func formatCommands(_ names: [String]?) -> String {
+        (names ?? []).map { "/\($0)" }.joined(separator: " ")
+    }
+
+    /// The field split on spaces and commas. A leading `/` is kept, as the web
+    /// sends it, and the core strips it.
+    public static func parseCommands(_ text: String) -> [String] {
+        text.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+    }
+
+    public static let builtinHarnessId = "claude"
+
+    /// What a new harness of each kind starts with, in the order the Add buttons show them.
+    public static let harnessPresets: [(kind: String, label: String, command: String)] = [
+        ("claude-code", "Claude Code", "claude --permission-mode auto"),
+        ("pi", "Pi", "pi"),
+        ("opencode", "OpenCode", "opencode"),
+        ("custom", "Custom command", ""),
+    ]
+
+    public static func harnessKindLabel(_ kind: String) -> String {
+        harnessPresets.first { $0.kind == kind }?.label ?? kind
+    }
+
+    /// Parses `KEY=value` lines. A line without `=` is kept as a key with an
+    /// empty value, so the core reports the bad name instead of it vanishing.
+    public static func parseEnv(_ text: String) -> [String: String] {
+        var env: [String: String] = [:]
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
+            if let eq = trimmed.firstIndex(of: "=") {
+                env[trimmed[..<eq].trimmingCharacters(in: .whitespaces)] = String(trimmed[trimmed.index(after: eq)...])
+            } else {
+                env[trimmed] = ""
+            }
+        }
+        return env
+    }
+
+    public static func formatEnv(_ env: [String: String]?) -> String {
+        (env ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
+    }
+
+    /// An id derived from a name, made unique against the ids already taken.
+    public static func harnessId(for name: String, taken: [String]) -> String {
+        var base = ""
+        var lastDash = false
+        for ch in name.lowercased() {
+            if ch.isASCII && (ch.isLetter || ch.isNumber) {
+                base.append(ch)
+                lastDash = false
+            } else if !lastDash {
+                base.append("-")
+                lastDash = true
+            }
+        }
+        base = String(base.trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(32))
+        if base.isEmpty { base = "harness" }
+        var id = base
+        var n = 2
+        while taken.contains(id) || id == builtinHarnessId {
+            id = "\(base)-\(n)"
+            n += 1
+        }
+        return id
+    }
+
+    /// A harness as edited: env and secret names as text, so a half-typed
+    /// line isn't dropped before the user finishes it.
+    public struct HarnessDraft: Sendable, Equatable, Identifiable {
+        /// Stable row identity. Rows can't be keyed by id, which is editable.
+        public var rowId = UUID()
+        /// The id this row was saved under, or nil before its first save. A
+        /// saved id can't change: its secret values are stored under it.
+        public var savedId: String?
+        public var id: String
+        public var name: String
+        public var kind: String
+        public var command: String
+        public var promptArgs = ""
+        public var envText = ""
+        public var secretEnvText = ""
+        public var assistantMayUse = false
+
+        public init(id: String, name: String, kind: String, command: String) {
+            self.id = id
+            self.name = name
+            self.kind = kind
+            self.command = command
+        }
+
+        public init(_ h: HarnessConfig, rowId: UUID = UUID()) {
+            self.rowId = rowId
+            savedId = h.id
+            id = h.id
+            name = h.name
+            kind = h.kind
+            command = h.command
+            promptArgs = h.promptArgs ?? ""
+            envText = ReposRules.formatEnv(h.env)
+            secretEnvText = (h.secretEnv ?? []).joined(separator: " ")
+            assistantMayUse = h.assistantMayUse == true
+        }
+
+        public var config: HarnessConfig {
+            let trim = { (s: String) in s.trimmingCharacters(in: .whitespacesAndNewlines) }
+            return HarnessConfig(
+                id: trim(id), name: trim(name), kind: kind, command: trim(command),
+                promptArgs: trim(promptArgs).isEmpty ? nil : trim(promptArgs),
+                env: ReposRules.parseEnv(envText),
+                secretEnv: secretEnvText.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init),
+                assistantMayUse: assistantMayUse)
+        }
+    }
+
+    /// A new harness row of `kind`. Saved ids count as taken even once their
+    /// row is removed: until the next save, a new harness under one would
+    /// keep the old one's secrets.
+    public static func newHarness(kind: String, drafts: [HarnessDraft], stored: [HarnessConfig]) -> HarnessDraft {
+        let preset = harnessPresets.first { $0.kind == kind } ?? harnessPresets[3]
+        return HarnessDraft(id: harnessId(for: preset.label, taken: drafts.map(\.id) + stored.map(\.id)),
+                            name: preset.label, kind: kind, command: preset.command)
+    }
+}

@@ -1,0 +1,453 @@
+import SwiftUI
+import YarvisClient
+
+/// Settings → Tools & MCP, as the web's `DecisionModelSection`,
+/// `McpServerSection`, `McpEndpointSection` and `ToolManagerSection`.
+struct SettingsToolsTab: View {
+    @State private var model: ToolsTabModel
+
+    init(settings: SettingsModel) {
+        _model = State(initialValue: ToolsTabModel(settings: settings))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Tools & MCP").font(.title2.bold())
+            DecisionModelCard(model: model)
+            McpServersCard(model: model)
+            McpEndpointCard(model: model)
+            ToolManagerCard(model: model)
+        }
+        .task { await model.load() }
+        .onDisappear { model.stop() }
+    }
+}
+
+// MARK: Decision model
+
+private struct DecisionModelCard: View {
+    @Bindable var model: ToolsTabModel
+
+    var body: some View {
+        SettingsCard(title: "Decision model",
+                     help: "A model that makes quick judgements for the rest of the app. Whenever it fails or is unsure, the app does what it would without it. Tag a model with `decision` in the model catalogue to offer it here.") {
+            let selection = model.decision.model
+            HStack {
+                Picker("", selection: Binding(get: { selection?.provider ?? "" },
+                                              set: { p in Task { await model.pickDecisionProvider(p) } })) {
+                    Text("None").tag("")
+                    if model.decisionStale, let selection, !model.decisionProviders.contains(where: { $0.id == selection.provider }) {
+                        Text("\(selection.provider) (unavailable)").tag(selection.provider)
+                    }
+                    ForEach(model.decisionProviders) { p in
+                        Text(p.label + (p.available ? "" : " (no key)")).tag(p.id).disabled(!p.available)
+                    }
+                }
+                .labelsHidden()
+                .accessibilityLabel("Decision model provider")
+                Picker("", selection: Binding(get: { selection?.model ?? "" },
+                                              set: { m in Task { await model.pickDecisionModel(m) } })) {
+                    if model.decisionStale, let selection { Text(selection.model).tag(selection.model) }
+                    ForEach(model.decisionModels(selection?.provider ?? ""), id: \.id) { Text($0.id).tag($0.id) }
+                }
+                .labelsHidden()
+                .disabled(selection == nil)
+                .accessibilityLabel("Decision model")
+            }
+            if model.decisionStale {
+                Text("This model is no longer tagged decision or its provider has no key, so the features below are off until you pick another.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            feature("Auto mode for tool approvals",
+                    "Before asking you to approve an MCP tool call, the decision model checks whether it matches what you asked for and is neither risky nor destructive. If it is sure, the call runs. Otherwise you are asked as usual. Spoken turns always ask. Each review sends your message, recent conversation and tool results to the decision model, so pick one you trust with them; a local model keeps them on this machine.",
+                    model.decision.autoApproveTools) { .autoApproveTools($0) }
+            feature("Auto mode for heads-down mode",
+                    "When heads-down mode wants to call an MCP tool you haven't allowed, it can go ahead without asking if you approved this exact call before, or your last three answers for that tool on the Heads down page were approvals, and the decision model says the call fits what you asked for and isn't risky or destructive. Built-in actions always ask. Calls approved this way are listed on the Heads down page and never count as your approval next time.",
+                    model.decision.autoApproveHeadsDown) { .autoApproveHeadsDown($0) }
+            feature("Pick a model tier for specialists",
+                    "When a specialist names no model or complexity tier of its own, the decision model reads the task it was given and picks the low, medium or max tier. Otherwise it runs on the default chat model, and so does a specialist that acts unattended. The task text is sent to the decision model.",
+                    model.decision.routeComplexity) { .routeComplexity($0) }
+            feature("Pick specialists for delegated work",
+                    "The assistant can ask which specialist fits a task, and the decision model picks one from their descriptions. The assistant then names it to run it, so an approval prompt always shows which one. If none clearly fits, the assistant picks for itself. A specialist that acts unattended is never picked; it runs only when named. The task text is sent to the decision model.",
+                    model.decision.pickSpecialists) { .pickSpecialists($0) }
+            if selection != nil {
+                Button(model.playgroundOpen ? "Hide the playground" : "Try a decision") { model.playgroundOpen.toggle() }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                if model.playgroundOpen { DecisionPlayground(model: model) }
+            }
+            ErrorLine(text: model.decisionError)
+        }
+    }
+
+    private func feature(_ title: String, _ help: String, _ on: Bool,
+                         _ patch: @escaping (Bool) -> DecisionModelPatch) -> some View {
+        Toggle(isOn: Binding(get: { on }, set: { v in Task { await model.saveDecision(patch(v)) } })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(help).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .disabled(model.decision.model == nil)
+    }
+}
+
+private struct DecisionPlayground: View {
+    @Bindable var model: ToolsTabModel
+
+    private var optionsPlaceholder: String {
+        if let choices = model.trialSpecialistInfo?.choices, !choices.isEmpty {
+            return "Leave empty to use \(choices.joined(separator: ", "))"
+        }
+        return "One per line: value, or value: what it means"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Picker("", selection: $model.trialSpecialist) {
+                Text("Instructions written here").tag("")
+                ForEach(model.specialists) { Text($0.name).tag($0.name) }
+            }
+            .labelsHidden()
+            .accessibilityLabel("Decision to try")
+            if let specialist = model.trialSpecialistInfo {
+                Text(specialist.description).font(.caption).foregroundStyle(.secondary)
+            } else {
+                BorderedEditor(text: $model.trialInstructions, placeholder: "What is being decided, and how to judge it")
+                    .accessibilityLabel("Instructions")
+            }
+            BorderedEditor(text: $model.trialInput, placeholder: "What to decide about").accessibilityLabel("Input")
+            BorderedEditor(text: $model.trialOptions, placeholder: optionsPlaceholder, monospaced: true)
+                .accessibilityLabel("Options")
+            Button(model.trialRunning ? "Asking…" : "Ask") { Task { await model.runTrial() } }
+                .disabled(!model.trialReady || model.trialRunning)
+            if let result = model.trialResult {
+                Text("\(Text(result.choice).font(.system(.body, design: .monospaced)).bold()) \(Text("\(result.reason) (\(result.model.model), \(Int(result.elapsedMs)) ms)").foregroundStyle(.secondary))")
+                    .textSelection(.enabled)
+            }
+            ErrorLine(text: model.specialistsError)
+            ErrorLine(text: model.trialError)
+        }
+        .task { await model.loadSpecialists() }
+    }
+}
+
+// MARK: MCP servers
+
+private struct McpServersCard: View {
+    @Bindable var model: ToolsTabModel
+
+    var body: some View {
+        SettingsCard(title: "MCP servers",
+                     help: "Connect MCP servers (remote HTTP or local stdio) to give the agent more tools. Structure is stored in the database; auth header values, env values, and OAuth tokens are stored in the macOS Keychain. After setting credentials — or signing in, for an OAuth server — use Connect to load the server's tools.",
+                     accessory: {
+                         if model.draft == nil { Button("Add server") { model.beginNew() }.controlSize(.small) }
+                     }) {
+            ErrorLine(text: model.serversError)
+            if model.draft != nil { McpServerEditor(model: model) }
+            if model.servers.isEmpty && model.draft == nil {
+                Text("No MCP servers configured.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(model.servers) { s in
+                if model.draft?.id != s.id { McpServerCard(model: model, server: s) }
+            }
+        }
+        .confirmationDialog("Delete this server? Stored credentials and its tools will be cleared.",
+                            isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
+                            presenting: model.deleting) { s in
+            Button("Delete", role: .destructive) { Task { await model.delete(s) } }
+        }
+        .confirmationDialog("Sign out of this server? You'll need to authorize again to use its tools.",
+                            isPresented: Binding(get: { model.signingOut != nil }, set: { if !$0 { model.signingOut = nil } }),
+                            presenting: model.signingOut) { s in
+            Button("Sign out", role: .destructive) { Task { await model.signOut(s) } }
+        }
+    }
+}
+
+private struct McpServerEditor: View {
+    @Bindable var model: ToolsTabModel
+
+    private func field<T>(_ key: WritableKeyPath<ToolsTabModel.ServerDraft, T>, _ fallback: T) -> Binding<T> {
+        Binding(get: { model.draft?[keyPath: key] ?? fallback }, set: { model.draft?[keyPath: key] = $0 })
+    }
+
+    var body: some View {
+        let http = model.draft?.transport == "http"
+        let oauth = model.draft?.oauth == true
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                LabeledField(label: "Name") {
+                    TextField("", text: field(\.name, ""), prompt: Text("filesystem")).textFieldStyle(.roundedBorder)
+                }
+                LabeledField(label: "Transport") {
+                    Picker("", selection: field(\.transport, "http")) {
+                        Text("Remote (HTTP / SSE)").tag("http")
+                        Text("Local (stdio subprocess)").tag("stdio")
+                    }
+                    .labelsHidden()
+                }
+            }
+            if http {
+                LabeledField(label: "URL") {
+                    TextField("", text: field(\.url, ""), prompt: Text("https://mcp.example.com/sse")).textFieldStyle(.roundedBorder)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: field(\.oauth, false)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Sign in with OAuth")
+                            Text(.init("Yarvis registers itself with the server and you authorize in a browser, instead of pasting a token. Use this when the server answers with a `WWW-Authenticate` challenge."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    if oauth {
+                        LabeledField(label: "Scopes (optional)") {
+                            TextField("", text: field(\.oauthScope, ""), prompt: Text("api:read api:write offline_access"))
+                                .textFieldStyle(.roundedBorder)
+                                .help("Space-separated OAuth scopes to request; leave blank to accept the server's defaults.")
+                        }
+                        Text(.init("Space-separated. Leave blank to accept whatever the server grants by default; include `offline_access` if you want the session to refresh itself."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                ChipListEditor(title: "Auth header names", placeholder: "Authorization",
+                               helper: oauth ? "Extra headers sent alongside the OAuth token. Values are entered after saving."
+                                   : "Values are entered after saving.",
+                               allowDuplicates: true, items: field(\.headerNames, []))
+            } else {
+                LabeledField(label: "Command") {
+                    TextField("", text: field(\.command, ""), prompt: Text("npx")).textFieldStyle(.roundedBorder)
+                }
+                ChipListEditor(title: "Command arguments", placeholder: "-y",
+                               helper: "Secret env vars are added per-server after saving.",
+                               allowDuplicates: true, items: field(\.args, []))
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { model.cancelEdit() }
+                Button("Save") { Task { await model.saveDraft() } }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+}
+
+private struct McpServerCard: View {
+    @Bindable var model: ToolsTabModel
+    let server: McpServer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text(server.name).bold()
+                        if !server.enabled { Text("(disabled)").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Text(ToolsRules.serverTarget(server)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Group {
+                    Button("Connect") { Task { await model.connect(server) } }
+                    Button(server.enabled ? "Disable" : "Enable") { Task { await model.toggleEnabled(server) } }
+                    Button("Edit") { model.beginEdit(server) }
+                    Button("Delete", role: .destructive) { model.deleting = server }
+                }
+                .controlSize(.small)
+            }
+            if let connection = model.connections[server.id] {
+                HStack(spacing: 5) {
+                    StatusDot(state: connection.connected)
+                    Text(ToolsRules.connectionLine(connection)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if server.oauth { oauthRow }
+            ForEach(server.headerNames ?? [], id: \.self) { name in
+                secretRow(label: name, help: "Auth header value.", slot: "header:\(name)",
+                          present: model.headerPresent(server.id, name))
+            }
+            if server.transport == "stdio" {
+                ForEach(model.envNames(server.id), id: \.self) { name in
+                    secretRow(label: name, help: "Environment variable value.", slot: "env:\(name)",
+                              present: model.envPresent(server.id, name))
+                }
+                Divider()
+                Text("Add a secret env var by name, then set its value in the row that appears.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    TextField("", text: Binding(get: { model.envNameInputs[server.id] ?? "" },
+                                                set: { model.envNameInputs[server.id] = $0 }),
+                              prompt: Text("API_TOKEN"))
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { model.addEnvName(server.id) }
+                    Button("Add") { model.addEnvName(server.id) }
+                }
+            }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    private var oauthRow: some View {
+        let status = model.oauthStatuses[server.id]?.oauth
+        let authorized = status?.authorized == true
+        let authorizing = model.authorizing.contains(server.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("OAuth").bold()
+                Spacer()
+                StatusDot(state: authorized)
+                Text(authorized ? "signed in" : "not signed in").font(.caption).foregroundStyle(.secondary)
+            }
+            Text(ToolsRules.oauthHelp(status, authorizing: authorizing)).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button(authorized ? "Re-authorize" : "Authorize") { model.authorize(server) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(authorizing)
+                Button("Sign out") { model.signingOut = server }
+                    .disabled(status?.registered != true && !authorized)
+            }
+        }
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+    }
+
+    private func secretRow(label: String, help: String, slot: String, present: Bool) -> some View {
+        let key = ToolsTabModel.inputKey(server.id, slot)
+        return SecretRow(label: label, help: help, present: present,
+                         value: Binding(get: { model.secretInputs[key] ?? "" }, set: { model.secretInputs[key] = $0 }),
+                         onSave: { Task { await model.saveSecret(server.id, slot: slot) } },
+                         onClear: { Task { await model.clearSecret(server.id, slot: slot) } })
+    }
+}
+
+// MARK: Endpoint
+
+/// The MCP server Yarvis serves, for a client it didn't start. The token is
+/// masked until asked for: it grants the user's memory, and this screen is
+/// the kind of thing that ends up in a screenshot.
+private struct McpEndpointCard: View {
+    @Bindable var model: ToolsTabModel
+
+    var body: some View {
+        SettingsCard(title: "Yarvis MCP endpoint",
+                     help: "Yarvis serves its memory and question tools over MCP, so Claude Code can recall and store memories, and ask you questions you answer from the attention bell. Sessions Yarvis launches are configured automatically. Point another client here to give it the same access — the token is scoped to this endpoint, and both it and the port are reallocated each time you relaunch Yarvis (restarting the sidecar keeps them).") {
+            if let error = model.endpointError {
+                HStack {
+                    Text(error).foregroundStyle(.red)
+                    Button("Retry") { Task { await model.loadEndpoint() } }.buttonStyle(.link)
+                }
+            }
+            if let endpoint = model.endpoint {
+                LabeledField(label: "URL") {
+                    Text(endpoint.url).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                }
+                LabeledField(label: "Token") {
+                    HStack {
+                        Text(model.tokenRevealed ? endpoint.token : ToolsRules.tokenMask)
+                            .font(.system(.body, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Button(model.tokenRevealed ? "Hide" : "Show") { model.tokenRevealed.toggle() }
+                            .controlSize(.small)
+                    }
+                }
+                Button(model.copyLabel) { model.copyAddCommand() }.controlSize(.small)
+            }
+        }
+    }
+}
+
+// MARK: Tool manager
+
+private struct ToolManagerCard: View {
+    let model: ToolsTabModel
+
+    var body: some View {
+        SettingsCard(title: "Tool manager",
+                     help: "Control how each tool is exposed to the agent. **Always** keeps it in context; **Search** makes it discoverable on demand; **Disabled** hides it. An MCP tool asks before every call unless you mark it **Auto**.") {
+            ErrorLine(text: model.toolsError)
+            if model.tools.isEmpty {
+                Text("No tools registered yet.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(model.toolGroups) { group in ToolGroupView(model: model, group: group) }
+            }
+        }
+    }
+}
+
+/// Starts collapsed, so a server with dozens of tools doesn't turn the tab into a long scroll.
+private struct ToolGroupView: View {
+    let model: ToolsTabModel
+    let group: ToolsRules.ToolGroup
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 6) {
+                if group.isMcp {
+                    Button(group.allAuto ? "Ask for every tool" : "Auto-approve every tool") {
+                        Task { await model.setGroupApproval(group, group.allAuto ? "ask" : "auto") }
+                    }
+                    .controlSize(.small)
+                    .help(group.allAuto ? "Make every tool on this server ask before each call."
+                        : "Let every tool on this server run without asking, on turns you typed rather than spoke.")
+                }
+                ForEach(group.tools) { tool in ToolRow(model: model, tool: tool) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(group.title.uppercased()).font(.caption.weight(.medium))
+                Text("· \(group.tools.count) \(group.tools.count == 1 ? "tool" : "tools")").font(.caption).foregroundStyle(.secondary)
+                if group.autoCount > 0 {
+                    Text("· \(group.autoCount) auto-approved").font(.caption).foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+}
+
+private struct ToolRow: View {
+    let model: ToolsTabModel
+    let tool: RegistryTool
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tool.name).lineLimit(1)
+                if !tool.description.isEmpty {
+                    Text(tool.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer()
+            if tool.source == "mcp" {
+                Picker("", selection: Binding(get: { tool.approval },
+                                              set: { v in Task { await model.update(tool, approval: v) } })) {
+                    Text("Ask").tag("ask")
+                    Text("Auto").tag("auto")
+                }
+                .labelsHidden()
+                .fixedSize()
+                .help(ToolsRules.approvalHints[tool.approval] ?? "")
+                .accessibilityLabel("Approval for \(tool.name)")
+            }
+            Picker("", selection: Binding(get: { tool.policy }, set: { v in Task { await model.update(tool, policy: v) } })) {
+                Text("Always").tag("always")
+                Text("Search").tag("search")
+                Text("Disabled").tag("disabled")
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help(ToolsRules.policyHints[tool.policy] ?? "")
+            .accessibilityLabel("Policy for \(tool.name)")
+        }
+        .padding(.vertical, 3)
+    }
+}

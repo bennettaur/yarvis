@@ -6,17 +6,28 @@ public struct McpServer: Codable, Sendable, Identifiable, Equatable {
     public var name: String
     public var transport: String
     public var url: String?
+    /// The program a `stdio` server runs, and its arguments.
+    public var command: String?
+    public var args: [String]?
+    /// Headers whose values are kept in the secret store.
+    public var headerNames: [String]?
     /// True when the server signs in with OAuth.
     public var oauth: Bool
+    public var oauthScope: String?
     public var enabled: Bool
 
-    public init(id: String, name: String, transport: String = "http", url: String? = nil, oauth: Bool = false,
+    public init(id: String, name: String, transport: String = "http", url: String? = nil, command: String? = nil,
+                args: [String]? = nil, headerNames: [String]? = nil, oauth: Bool = false, oauthScope: String? = nil,
                 enabled: Bool = true) {
         self.id = id
         self.name = name
         self.transport = transport
         self.url = url
+        self.command = command
+        self.args = args
+        self.headerNames = headerNames
         self.oauth = oauth
+        self.oauthScope = oauthScope
         self.enabled = enabled
     }
 }
@@ -25,10 +36,12 @@ public struct McpServerStatus: Codable, Sendable, Equatable {
     public struct OAuth: Codable, Sendable, Equatable {
         public var registered: Bool?
         public var authorized: Bool
+        public var scope: String?
 
-        public init(registered: Bool? = nil, authorized: Bool) {
+        public init(registered: Bool? = nil, authorized: Bool, scope: String? = nil) {
             self.registered = registered
             self.authorized = authorized
+            self.scope = scope
         }
     }
 
@@ -46,9 +59,19 @@ public struct McpServerStatus: Codable, Sendable, Equatable {
 /// What a Reconnect reports.
 public struct McpRefreshResult: Codable, Sendable, Equatable {
     public var connected: Bool
+    public var toolCount: Int?
     public var error: String?
     public var needsAuthorization: Bool?
     public var authorizationUrl: String?
+
+    public init(connected: Bool, toolCount: Int? = nil, error: String? = nil, needsAuthorization: Bool? = nil,
+                authorizationUrl: String? = nil) {
+        self.connected = connected
+        self.toolCount = toolCount
+        self.error = error
+        self.needsAuthorization = needsAuthorization
+        self.authorizationUrl = authorizationUrl
+    }
 }
 
 /// An enabled MCP server the chat can't use right now, and what fixes it.

@@ -3,13 +3,18 @@ import Observation
 import YarvisClient
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case connection, approvals, account, devices
+    // The web's tabs in its order, after the native-only Connection.
+    case connection, credentials, providers, tools, repos, approvals, account, devices
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .connection: return "Connection"
+        case .credentials: return "Credentials"
+        case .providers: return "LLM Providers"
+        case .tools: return "Tools & MCP"
+        case .repos: return "Repositories"
         case .approvals: return "Approvals"
         case .account: return "Account"
         case .devices: return "Devices"
@@ -19,6 +24,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .connection: return "network"
+        case .credentials: return "key"
+        case .providers: return "cpu"
+        case .tools: return "wrench.and.screwdriver"
+        case .repos: return "externaldrive.connected.to.line.below"
         case .approvals: return "checkmark.seal"
         case .account: return "person.crop.circle"
         case .devices: return "laptopcomputer.and.iphone"
@@ -29,8 +38,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 /// The Settings page: devices, the account, and the vault.
 @MainActor @Observable
 final class SettingsModel {
-    private unowned let app: AppModel
-    private let client: YarvisClient
+    unowned let app: AppModel
+    let client: YarvisClient
 
     var tab: SettingsTab = .connection {
         didSet { if tab != oldValue { clearSecrets() } }
@@ -126,6 +135,14 @@ final class SettingsModel {
         app.openInBrowser()
     }
 
+    /// After a tab restarted the sidecar, so a new key or provider shows
+    /// on pages that read the old sidecar's answers.
+    func sidecarRestarted() {
+        app.chat?.resync()
+        app.workspaces?.resync()
+        app.attention?.reload()
+    }
+
     // MARK: Events
 
     func handle(_ event: ServerEvent) {
@@ -146,8 +163,7 @@ final class SettingsModel {
         reloadDevices()
     }
 
-    /// Shows a tab by key. The web's Settings has only `devices` in common
-    /// with this page; any other key shows Connection.
+    /// Shows a tab by the web's key. A web tab this page doesn't have shows Connection.
     func open(tab key: String) {
         let wanted = SettingsTab(rawValue: key) ?? .connection
         tab = wanted == .account && !isAdmin ? .connection : wanted

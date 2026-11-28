@@ -16,6 +16,11 @@ public struct Repo: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var setupScript: String?
     public var runScript: String?
     public var pullIssues: Bool?
+    public var tracker: RepoTracker?
+    /// Playbook key to text; only playbooks with text are present.
+    public var playbooks: [String: String]?
+    /// The verification sections its PRs run when none are picked; nil for Yarvis's defaults.
+    public var verificationChecks: [String]?
 
     /// `owner/repo`, as the repo checklist shows it.
     public var fullName: String { "\(owner)/\(repo)" }

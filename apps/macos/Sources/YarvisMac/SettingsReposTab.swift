@@ -1,0 +1,435 @@
+import SwiftUI
+import YarvisClient
+
+/// Settings → Repositories, as the web's `ReposSection`, `AgentSection`
+/// (with `AgentHarnessesField`) and `TerminalSection`.
+struct SettingsReposTab: View {
+    @State private var model: ReposTabModel
+
+    init(settings: SettingsModel) {
+        _model = State(initialValue: ReposTabModel(settings: settings))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Repositories").font(.title2.bold())
+            ReposCard(model: model)
+            AgentCard(model: model)
+            TerminalsCard(model: model)
+        }
+        .task { await model.load() }
+        .onDisappear { model.stop() }
+    }
+}
+
+// MARK: Repos
+
+private struct ReposCard: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        SettingsCard(title: "Repositories",
+                     help: "Repos that Workspaces can cut worktrees from. The setup script runs in each new worktree; the run script is the command that starts the service for testing.",
+                     accessory: {
+                         if model.draft == nil { Button("Add repo") { model.beginNew() }.controlSize(.small) }
+                     }) {
+            ErrorLine(text: model.reposError)
+            if model.draft != nil { RepoEditor(model: model) }
+            if model.repos.isEmpty && model.draft == nil {
+                Text("No repositories registered.").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(model.repos) { r in
+                if model.draft?.id != r.id { RepoCard(model: model, repo: r) }
+            }
+        }
+        .confirmationDialog("Remove this repo from the registry? Existing clones on disk are left alone.",
+                            isPresented: Binding(get: { model.deleting != nil }, set: { if !$0 { model.deleting = nil } }),
+                            presenting: model.deleting) { r in
+            Button("Remove", role: .destructive) { Task { await model.delete(r) } }
+        }
+    }
+}
+
+private struct RepoEditor: View {
+    @Bindable var model: ReposTabModel
+
+    private func field<T>(_ key: WritableKeyPath<ReposRules.Draft, T>, _ fallback: T) -> Binding<T> {
+        Binding(get: { model.draft?[keyPath: key] ?? fallback }, set: { model.draft?[keyPath: key] = $0 })
+    }
+
+    var body: some View {
+        let tracker = model.draft?.trackerProvider ?? ""
+        VStack(alignment: .leading, spacing: 10) {
+            LabeledField(label: "Clone URL") {
+                TextField("", text: field(\.cloneUrl, ""), prompt: Text("git@github.com:owner/repo.git")).textFieldStyle(.roundedBorder)
+            }
+            LabeledField(label: "Display name (optional)") {
+                TextField("", text: field(\.name, ""), prompt: Text("defaults to the repo name")).textFieldStyle(.roundedBorder)
+            }
+            script("Setup script", "Runs in each new worktree (e.g. install deps).", "bun install", field(\.setupScript, ""))
+            script("Run script", "Command to start the service for testing.", "bun run dev", field(\.runScript, ""))
+            Toggle(isOn: field(\.pullIssues, false)) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pull issues")
+                    Text("Show this repo's issues in the Issues dashboard.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.checkbox)
+            LabeledField(label: "Tickets go to") {
+                Picker("", selection: field(\.trackerProvider, "")) {
+                    ForEach(ReposRules.trackerChoices, id: \.value) { Text($0.label).tag($0.value) }
+                }
+                .labelsHidden()
+                Text("Where the assistant files and updates this repo's tickets.").font(.caption).foregroundStyle(.secondary)
+            }
+            if tracker == "azure-boards" {
+                HStack(alignment: .top) {
+                    LabeledField(label: "Azure project") {
+                        TextField("", text: field(\.azureProject, ""), prompt: Text("Web")).textFieldStyle(.roundedBorder)
+                    }
+                    LabeledField(label: "Area path (optional)") {
+                        TextField("", text: field(\.azureAreaPath, ""), prompt: Text("Web\\Payments")).textFieldStyle(.roundedBorder)
+                    }
+                }
+            } else if tracker == "jira" {
+                LabeledField(label: "JIRA project key") {
+                    TextField("", text: field(\.jiraProjectKey, ""), prompt: Text("PROJ")).textFieldStyle(.roundedBorder)
+                }
+            }
+            playbooks
+            verificationChecks
+            HStack {
+                Spacer()
+                Button("Cancel") { model.cancelEdit() }
+                Button("Save") { Task { await model.saveDraft() } }.buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+
+    private func script(_ label: String, _ helper: String, _ placeholder: String, _ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label.uppercased()).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(helper).font(.caption).foregroundStyle(.secondary)
+            BorderedEditor(text: text, placeholder: placeholder, monospaced: true)
+        }
+    }
+
+    private var playbooks: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("PLAYBOOKS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text("Your own instructions for shipping a PR in this repo. Agents read them as written here and never from the repo itself.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(ReposRules.playbookFields) { f in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(f.label.uppercased()).font(.caption)
+                    Text(f.hint).font(.caption).foregroundStyle(.secondary)
+                    BorderedEditor(text: Binding(
+                        get: { model.draft?.playbooks[f.key] ?? "" },
+                        set: { model.draft?.playbooks[f.key] = String($0.prefix(ReposRules.playbookMaxChars)) }))
+                }
+            }
+        }
+    }
+
+    /// The checks a PR here runs when a run names none. Repo verification
+    /// follows the repo's own instructions, so it runs only once ticked.
+    private var verificationChecks: some View {
+        let picked = model.draft?.verificationChecks
+        let shown = picked ?? ReposRules.defaultSections
+        return VStack(alignment: .leading, spacing: 4) {
+            Text("VERIFICATION CHECKS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Text("The checks a PR here runs by default.")
+                if picked == nil {
+                    Text("Using Yarvis's defaults.")
+                } else {
+                    Button("Use Yarvis's defaults") { model.draft?.verificationChecks = nil }.buttonStyle(.link)
+                }
+            }
+            .font(.caption)
+            Text("Repo verification follows this repo's own AGENTS.md and skills from its default branch, and runs only when ticked. Playbook verification needs a Verify a PR playbook above.")
+                .font(.caption).foregroundStyle(.secondary)
+            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)]) {
+                ForEach(ReposRules.reportSections, id: \.key) { section in
+                    Toggle(section.label, isOn: Binding(
+                        get: { shown.contains(section.key) },
+                        set: { _ in model.draft?.verificationChecks = ReposRules.toggled(picked, section.key) }))
+                        .toggleStyle(.checkbox)
+                }
+            }
+        }
+    }
+}
+
+private struct RepoCard: View {
+    let model: ReposTabModel
+    let repo: Repo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(repo.name).bold()
+                    Text(repo.fullName + (repo.defaultBranch.map { " · \($0)" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Edit") { model.beginEdit(repo) }.controlSize(.small)
+                Button("Delete", role: .destructive) { model.deleting = repo }.controlSize(.small)
+            }
+            HStack(spacing: 12) {
+                Text(repo.setupScript == nil ? "no setup" : "setup ✓")
+                Text(repo.runScript == nil ? "no run" : "run ✓")
+                if repo.pullIssues == true { Text("issues ✓").foregroundStyle(.indigo) }
+                if let tracker = repo.tracker { Text("tickets: \(ReposRules.trackerLabel(tracker))") }
+                if let count = repo.playbooks?.count, count > 0 { Text("playbooks: \(count)") }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+}
+
+// MARK: Agent
+
+private struct AgentCard: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        SettingsCard(title: "Agent",
+                     help: "Every provisioned workspace opens with an agent tab. The command is run in a shell at the workspace root, so flags you want on by default (permission mode, model) belong here. Sessions started from Telegram also get `--remote-control` appended so you can drive them while away; ones started here don't, since they open in a tab in front of you.") {
+            ErrorLine(text: model.agentError)
+            NoticeLine(text: model.agentNotice)
+            if model.core?.agentCommandOverriddenByEnv == true {
+                Text(.init("`YARVIS_CLAUDE_COMMAND` is set in the environment and takes precedence, so the command below is stored but not in force."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Tab title") {
+                    TextField("", text: $model.agentName.onEdit(model.agentEdited), prompt: Text(model.core?.defaultAgentName ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 140)
+                }
+                LabeledField(label: "Command") {
+                    TextField("", text: $model.agentCommand.onEdit(model.agentEdited), prompt: Text(model.core?.defaultAgentCommand ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                }
+                Button(model.agentBusy ? "Saving…" : "Save") { Task { await model.saveAgent() } }
+                    .disabled(model.core == nil || model.agentBusy)
+            }
+            if let core = model.core {
+                Text("Blank uses the defaults: \(core.defaultAgentName ?? "") / \(Text(core.defaultAgentCommand ?? "").font(.system(.caption, design: .monospaced))).")
+                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                HarnessesField(model: model)
+                Divider()
+                SlashCommandsField(model: model)
+                Divider()
+                ChannelMessagingField(model: model)
+            }
+        }
+    }
+}
+
+private struct HarnessesField: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("AGENT HARNESSES").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(.init("Other agents a workspace session can run, such as Pi, OpenCode, a sandbox command, or a second Claude Code pointed at another provider through its environment. Pick one when starting a session, or ask the assistant to use it. Only Claude Code harnesses can resume after a restart or take Remote Control. In prompt arguments, `{prompt}` marks where an instruction goes; it is quoted for you, so don't add quotes around it."))
+                .font(.caption).foregroundStyle(.secondary)
+            ErrorLine(text: model.harnessError)
+            NoticeLine(text: model.harnessNotice)
+            LabeledField(label: "Default") {
+                Picker("", selection: $model.defaultHarness.onEdit(model.harnessEdited)) {
+                    Text("\(model.builtinName) (built-in)").tag(ReposRules.builtinHarnessId)
+                    ForEach(model.harnesses) { d in Text(d.name.isEmpty ? d.id : d.name).tag(d.id) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            ForEach($model.harnesses) { $draft in
+                HarnessRow(model: model, draft: $draft.onEdit(model.harnessEdited))
+            }
+            HStack {
+                Text("Add:").font(.caption).foregroundStyle(.secondary)
+                ForEach(ReposRules.harnessPresets, id: \.kind) { preset in
+                    Button(preset.label) { model.addHarness(kind: preset.kind) }.controlSize(.small)
+                }
+                Spacer()
+                Button(model.harnessBusy ? "Saving…" : "Save harnesses") { Task { await model.saveHarnesses() } }
+                    .disabled(model.harnessBusy)
+            }
+        }
+    }
+}
+
+private struct HarnessRow: View {
+    let model: ReposTabModel
+    @Binding var draft: ReposRules.HarnessDraft
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Name") {
+                    TextField("", text: $draft.name).textFieldStyle(.roundedBorder).frame(width: 140)
+                }
+                LabeledField(label: "Id") {
+                    TextField("", text: Binding(get: { draft.id }, set: { model.setHarnessId(draft.rowId, $0) }))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 130)
+                        .disabled(draft.savedId != nil)
+                        .help(draft.savedId != nil ? "A saved harness's id can't change" : "")
+                }
+                LabeledField(label: "Kind") {
+                    Picker("", selection: $draft.kind) {
+                        ForEach(ReposRules.harnessPresets, id: \.kind) { Text($0.label).tag($0.kind) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                Spacer()
+                Button("Remove") { model.removeHarness(draft.rowId) }.controlSize(.small)
+            }
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Command") {
+                    TextField("", text: $draft.command).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))
+                }
+                LabeledField(label: "Prompt arguments") {
+                    TextField("", text: $draft.promptArgs,
+                              prompt: Text(draft.kind == "opencode" ? "--prompt {prompt}" : "{prompt}"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 200)
+                }
+            }
+            HStack(alignment: .top) {
+                LabeledField(label: "Environment (KEY=value per line, not shell-expanded)") {
+                    BorderedEditor(text: $draft.envText, placeholder: "CLAUDE_CODE_USE_BEDROCK=1", monospaced: true, minHeight: 40)
+                }
+                LabeledField(label: "Secret variables") {
+                    TextField("", text: $draft.secretEnvText, prompt: Text("ANTHROPIC_API_KEY"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(width: 200)
+                }
+            }
+            Toggle("The assistant may start this harness when asked (always true for the default)", isOn: $draft.assistantMayUse)
+                .toggleStyle(.checkbox)
+                .font(.caption)
+            let secretNames = model.savedSecretEnv(draft)
+            if let savedId = draft.savedId, !secretNames.isEmpty {
+                Text("Secret values are set in the session's shell, so every command the agent runs can read them.")
+                    .font(.caption).foregroundStyle(.orange)
+                ForEach(secretNames, id: \.self) { name in
+                    HarnessSecretRow(model: model, harnessId: savedId, name: name)
+                }
+            }
+        }
+        .padding(10)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+}
+
+/// One secret variable's value: write-only, like every other secret field.
+private struct HarnessSecretRow: View {
+    @Bindable var model: ReposTabModel
+    let harnessId: String
+    let name: String
+
+    var body: some View {
+        let key = ReposTabModel.secretKey(harnessId, name)
+        let present = model.harnessSecretPresent(harnessId, name)
+        let busy = model.harnessSecretBusy == key
+        let value = model.harnessSecretInputs[key] ?? ""
+        HStack {
+            Text(name).font(.system(.caption, design: .monospaced)).frame(width: 180, alignment: .leading).lineLimit(1)
+            SecureField("", text: Binding(get: { value }, set: { model.harnessSecretInputs[key] = $0 }),
+                        prompt: Text(present ? "stored" : "not set"))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 200)
+            Button("Set") { Task { await model.writeHarnessSecret(harnessId, name, clear: false) } }
+                .controlSize(.small)
+                .disabled(busy || value.isEmpty)
+            if present {
+                Button("Clear") { Task { await model.writeHarnessSecret(harnessId, name, clear: true) } }
+                    .controlSize(.small)
+                    .disabled(busy)
+            }
+            ErrorLine(text: model.harnessSecretError(harnessId, name))
+        }
+        .font(.caption)
+    }
+}
+
+private struct SlashCommandsField: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ErrorLine(text: model.slashError)
+            NoticeLine(text: model.slashNotice)
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Allowed slash commands") {
+                    TextField("", text: $model.slashCommands.onEdit(model.slashEdited), prompt: Text("/do-code-review"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.body, design: .monospaced))
+                }
+                Button(model.slashBusy ? "Saving…" : "Save commands") { Task { await model.saveSlashCommands() } }
+                    .disabled(model.slashBusy)
+            }
+            Text(.init("Commands and skills the assistant may run in a workspace's agent session, separated by spaces or commas. Always allowed: `\(ReposRules.formatCommands(model.core?.defaultAllowedSlashCommands))`. Only add ones that are safe to run unasked: the assistant also chooses the text after the command. Commands that change what the session may do, like `/permissions`, `/hooks`, `/mcp` or `/login`, are refused."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ChannelMessagingField: View {
+    let model: ReposTabModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ErrorLine(text: model.channelError)
+            Toggle("Message sessions over a channel (experimental)",
+                   isOn: Binding(get: { model.channelMessaging }, set: { _ in Task { await model.toggleChannelMessaging() } }))
+                .toggleStyle(.checkbox)
+                .disabled(model.channelBusy)
+            Text(.init("Lets the assistant send a workspace session a message it can answer, instead of typing at its prompt, and read the answer. It also needs `--dangerously-load-development-channels server:yarvis-channel` in the command above (channels are a Claude Code research preview). A workspace gets the channel's MCP server when it is provisioned, or a repo is added, while this is on, and loses it when that happens while this is off. Turning it off stops channel messages from the next one."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: Terminals
+
+private struct TerminalsCard: View {
+    @Bindable var model: ReposTabModel
+
+    var body: some View {
+        SettingsCard(title: "Terminals",
+                     help: "The most terminal sessions that can be live at once. Opening more fails until one is closed. Each session is a real shell, so this trades memory and process count for how many workspaces you can keep open.") {
+            ErrorLine(text: model.ptyError)
+            NoticeLine(text: model.ptyNotice)
+            HStack(alignment: .bottom) {
+                LabeledField(label: "Session limit") {
+                    TextField("", text: $model.ptyCap.onEdit(model.ptyEdited), prompt: Text(model.core?.defaultMaxPtySessions.map(String.init) ?? ""))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                        .onSubmit { Task { await model.savePtyCap() } }
+                }
+                Button(model.ptyBusy ? "Saving…" : "Save") { Task { await model.savePtyCap() } }
+                    .disabled(model.core == nil || model.ptyBusy)
+                if let cap = model.core?.defaultMaxPtySessions {
+                    Text("Blank uses the default of \(cap).").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}

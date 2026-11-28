@@ -16,6 +16,10 @@ struct SettingsView: View {
                 Group {
                     switch model.tab {
                     case .connection: ConnectionSection(model: model)
+                    case .credentials: SettingsCredentialsTab(settings: model)
+                    case .providers: SettingsProvidersTab(settings: model)
+                    case .tools: SettingsToolsTab(settings: model)
+                    case .repos: SettingsReposTab(settings: model)
                     case .approvals: ApprovalsSection(model: model)
                     case .account: AccountSection(model: model)
                     case .devices: DevicesSection(model: model)
