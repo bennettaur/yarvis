@@ -2,9 +2,15 @@ import Foundation
 import Observation
 import YarvisClient
 
+/// In the web's order. Connection, approvals and account are this app's own;
+/// the web shows approvals and the account on its Devices tab.
 enum SettingsTab: String, CaseIterable, Identifiable {
-    // The web's tabs in its order, after the native-only Connection.
-    case connection, credentials, providers, tools, repos, approvals, account, devices
+    // The web's tabs in its order, after the native-only Connection, with
+    // approvals and the account before Devices.
+    case connection, credentials, providers, tools, repos
+    case prs, voice, embeddings, telegram, wip, assistant
+    case approvals, account, devices
+    case appearance, diagnostics
 
     var id: String { rawValue }
 
@@ -15,6 +21,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .providers: return "LLM Providers"
         case .tools: return "Tools & MCP"
         case .repos: return "Repositories"
+        case .prs: return "PR review"
+        case .voice: return "Voice"
+        case .embeddings: return "Embeddings"
+        case .telegram: return "Telegram"
+        case .wip: return "Work in progress"
+        case .assistant: return "Assistant"
+        case .appearance: return "Appearance"
+        case .diagnostics: return "Diagnostics"
         case .approvals: return "Approvals"
         case .account: return "Account"
         case .devices: return "Devices"
@@ -28,6 +42,14 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .providers: return "cpu"
         case .tools: return "wrench.and.screwdriver"
         case .repos: return "externaldrive.connected.to.line.below"
+        case .prs: return "arrow.triangle.pull"
+        case .voice: return "waveform"
+        case .embeddings: return "point.3.connected.trianglepath.dotted"
+        case .telegram: return "paperplane"
+        case .wip: return "tray.full"
+        case .assistant: return "sparkles"
+        case .appearance: return "paintpalette"
+        case .diagnostics: return "stethoscope"
         case .approvals: return "checkmark.seal"
         case .account: return "person.crop.circle"
         case .devices: return "laptopcomputer.and.iphone"
@@ -164,7 +186,7 @@ final class SettingsModel {
         reloadDevices()
     }
 
-    /// Shows a tab by the web's key. A web tab this page doesn't have shows Connection.
+    /// Shows a tab by the web's key. A key this page doesn't have shows Connection.
     func open(tab key: String) {
         let wanted = SettingsTab(rawValue: key) ?? .connection
         tab = wanted == .account && !isAdmin ? .connection : wanted

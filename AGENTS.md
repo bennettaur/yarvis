@@ -216,10 +216,10 @@ report there and leaves the fixes to the author.
 
 ## Native apps stay in step with the web UI
 
-`apps/macos` builds some pages natively (Chat, Terminal, Workspaces, Heads
-down, Settings for devices and the account, and the attention bell; its
-README has the current list) and opens the rest in a web view. A change to one
-of those pages, or to the API one of them reads, updates the Mac app in the
+`apps/macos` builds nearly every page natively, Settings and the attention
+bell included (its README has the list and what's still missing), and opens
+the rest, such as first-run setup, in a web view. A change to one of those
+pages, or to the API one of them reads, updates the Mac app in the
 same PR, so the two never drift: the same features, the same labels and the
 same rules. If the Mac side can't be done in that PR, say so in the PR's
 description and file an issue for it. `apps/android` is deliberately

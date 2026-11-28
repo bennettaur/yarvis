@@ -7,6 +7,11 @@ private func client(_ status: Int = 200, _ body: String) -> (YarvisClient, Strin
     return (YarvisClient(baseURL: base, token: "tok", session: session), id)
 }
 
+private func client(_ handler: @escaping StubProtocol.Handler) -> (YarvisClient, String) {
+    let (session, id) = StubProtocol.session(handler)
+    return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+}
+
 /// A client whose answers come from `answer`, given each request's path.
 private func scripted(_ answer: @escaping @Sendable (String) -> (Int, String)) -> (YarvisClient, String) {
     let (session, id) = StubProtocol.session { req, _ in
@@ -527,5 +532,274 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(d.config == saved)
         d.promptArgs = "  "
         #expect(d.config.promptArgs == nil)
+    }
+}
+
+@Suite struct PrSettingsTests {
+    @Test func savesTheSearchWithPut() async throws {
+        let (c, id) = client(200, #"{"reviewQuery":"is:pr","reviewingLookbackDays":30}"#)
+        let saved = try await c.saveGhPrConfig(GhPrConfig(reviewQuery: "is:pr", reviewingLookbackDays: 30))
+        #expect(saved.reviewingLookbackDays == 30)
+        let r = try sent(id)
+        #expect(r.method == "PUT" && r.path == "/api/sidecar/api/github/config")
+        #expect(r.body == .object(["reviewQuery": .string("is:pr"), "reviewingLookbackDays": .number(30)]))
+    }
+
+    @Test func clearingAFeatureSendsNull() async throws {
+        let (c, id) = client(200, #"{"guide":null,"ask":{"provider":"anthropic","model":"claude"}}"#)
+        let saved = try await c.savePrModel(feature: "guide", nil)
+        #expect(saved["guide"] == .some(nil))
+        #expect(saved["ask"] == .some(ModelSelection(provider: "anthropic", model: "claude")))
+        let r = try sent(id)
+        #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/pr-models")
+        #expect(r.body == .object(["guide": .null]))
+    }
+
+    @Test func verificationPatchSendsOnlyWhatChanged() async throws {
+        let config = #"{"maxBudgetUsd":2,"harnesses":[{"id":"claude","name":"Claude Code","kind":"claude-code"}],"sections":{"risk":{"model":"opus"}},"harnessModels":{"oc":{"opus":"anthropic/claude"}}}"#
+        let (c, id) = client(200, config)
+        let saved = try await c.saveVerificationRunConfig(harness: .some(nil), harnessModels: ["oc": nil])
+        #expect(saved.sections?["risk"] == RunChoice(model: "opus"))
+        #expect(saved.harnessModels?["oc"]?["opus"] == "anthropic/claude")
+        #expect(saved.harnesses.first?.kind == "claude-code")
+        #expect(try sent(id).body == .object(["harness": .null, "harnessModels": .object(["oc": .null])]))
+
+        let (c2, id2) = client(200, config)
+        _ = try await c2.saveVerificationRunConfig(sections: ["risk": RunChoice(effort: "high")])
+        #expect(try sent(id2).body == .object(["sections": .object(["risk": .object(["effort": .string("high")])])]))
+    }
+
+    @Test func mutationNumbersFollowTheSidecarsLimits() {
+        let saved = MutationTestingConfig.defaults
+        #expect(PrSettingsRules.commit("12", .maxMutants, saved: saved) == nil)
+        #expect(PrSettingsRules.commit("20", .maxMutants, saved: saved) == .success(20))
+        #expect(PrSettingsRules.commit("31", .maxMutants, saved: saved)
+            == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
+        #expect(PrSettingsRules.commit("2.5", .maxMutants, saved: saved)
+            == .failure(.init(message: "Most mutants per run must be from 1 to 30.")))
+        #expect(PrSettingsRules.commit("", .planningBudgetUsd, saved: saved)
+            == .failure(.init(message: "Planning budget (USD) must be at least 0.1.")))
+        #expect(PrSettingsRules.commit("0.75", .planningBudgetUsd, saved: saved) == .success(0.75))
+    }
+
+    @Test func budgetsBelowTheMinimumAreRefused() {
+        #expect(PrSettingsRules.commitBudget("0.1", saved: 1)
+            == .failure(.init(message: "The budget must be at least $0.25.")))
+        #expect(PrSettingsRules.commitBudget("1", saved: 1) == nil)
+        #expect(PrSettingsRules.commitBudget("3", saved: 1) == .success(3))
+    }
+
+    @Test func harnessModelsMustBeProviderSlashModel() {
+        #expect(PrSettingsRules.modelFitsHarness(kind: "opencode", "anthropic/claude-sonnet#high"))
+        #expect(!PrSettingsRules.modelFitsHarness(kind: "pi", "anthropic/claude-sonnet#high"))
+        #expect(PrSettingsRules.modelFitsHarness(kind: "pi", "anthropic/claude-sonnet:high"))
+        #expect(!PrSettingsRules.modelFitsHarness(kind: "opencode", "claude-sonnet"))
+        #expect(!PrSettingsRules.modelFitsHarness(kind: "opencode", "a/b c"))
+    }
+
+    @Test func aSavedCustomMutationModelStaysOnTheList() {
+        #expect(PrSettingsRules.mutationModels(current: "sonnet") == ["haiku", "sonnet", "opus"])
+        #expect(PrSettingsRules.mutationModels(current: "claude-x") == ["haiku", "sonnet", "opus", "claude-x"])
+    }
+}
+
+@Suite struct VoiceSettingsTests {
+    @Test func patchesVoiceConfig() async throws {
+        let body = #"{"sttProvider":"","sttModel":"","sttLanguage":"","ttsProvider":"gemini","ttsModel":"m","ttsVoice":"","ttsRefAudio":"","ttsExtras":{"speed":1.1},"speakReplies":true,"continuous":false,"activeVoiceId":"","translationProvider":"","translationModel":""}"#
+        let (c, id) = client(200, body)
+        let saved = try await c.saveVoiceConfig(["ttsProvider": .string("gemini"), "ttsModel": .string("")])
+        #expect(saved.ttsExtras == ["speed": .number(1.1)])
+        let r = try sent(id)
+        #expect(r.method == "PATCH" && r.path == "/api/sidecar/api/voice/config")
+    }
+
+    @Test func speakLeavesOutBlankFieldsAndReturnsTheAudio() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, Data([1, 2, 3])) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        let audio = try await c.speak(provider: "p", model: "m", text: "hi", voice: "", refAudio: "", extras: [:])
+        #expect(audio == Data([1, 2, 3]))
+        #expect(try sent(id).body == .object(["provider": .string("p"), "model": .string("m"), "text": .string("hi")]))
+    }
+
+    @Test func extrasMustBeAJSONObject() {
+        #expect(VoiceSettingsRules.parseExtras("  ") == .success([:]))
+        #expect(VoiceSettingsRules.parseExtras(#"{"speed": 1.1}"#) == .success(["speed": .number(1.1)]))
+        #expect(VoiceSettingsRules.parseExtras("[1]") == .failure(.init(message: "Extra fields must be a JSON object")))
+        #expect(VoiceSettingsRules.parseExtras("{nope") == .failure(.init(message: #"Extra fields must be valid JSON, e.g. {"speed": 1.1}"#)))
+    }
+
+    @Test func referenceClipsHaveACap() {
+        #expect(VoiceSettingsRules.referenceClip(Data([0xff]), mimeType: "audio/wav") == .success("data:audio/wav;base64,/w=="))
+        let big = Data(count: VoiceSettingsRules.maxRefAudioBytes + 1)
+        #expect(VoiceSettingsRules.referenceClip(big, mimeType: "audio/wav")
+            == .failure(.init(message: "Reference clip is too large (3072 KB). A few seconds of speech is enough.")))
+    }
+
+    @Test func onlyProvidersServingTheHalfAreOffered() {
+        let hf = VoiceProviderInfo(id: "hf", label: "HF", available: true, capabilities: ["stt"],
+                                   sttModels: ["w"], ttsModels: [], custom: nil)
+        let g = VoiceProviderInfo(id: "gemini", label: "Gemini", available: false, capabilities: ["stt", "tts"],
+                                  sttModels: [], ttsModels: ["t"], custom: nil)
+        #expect(VoiceSettingsRules.providers([hf, g], serving: "tts").map(\.id) == ["gemini"])
+        #expect(VoiceSettingsRules.suggestions([hf, g], provider: "hf", capability: "stt") == ["w"])
+        #expect(VoiceSettingsRules.suggestions([hf, g], provider: "none", capability: "stt") == [])
+    }
+}
+
+@Suite struct EmbeddingsSettingsTests {
+    @Test func readsTheConfigAndHealth() async throws {
+        let (c, _) = client(200, #"{"config":null,"health":{"active":{"kind":"hash","model":"hash","dim":1536},"stored":[],"mismatchedCount":3,"ok":false}}"#)
+        let result = try await c.embeddingsConfig()
+        #expect(result.config == nil && result.health.mismatchedCount == 3)
+        #expect(EmbeddingsRules.activeLine(result.health.active) == "Active embedder: hash · 1536 dims")
+        #expect(EmbeddingsRules.activeLine(.init(kind: "openai", model: "m", dim: 8)) == "Active embedder: openai · m · 8 dims")
+    }
+
+    @Test func secretsGoThroughCoreCommands() async throws {
+        let (c, id) = client(200, "null")
+        try await c.setEmbeddingsSecret(slot: "header:X-Tenant", value: "v")
+        let r = try sent(id)
+        #expect(r.path == "/api/core/set_embeddings_secret")
+        #expect(r.body == .object(["slot": .string("header:X-Tenant"), "value": .string("v")]))
+    }
+
+    @Test func draftsAreValidatedAsOnTheWeb() {
+        var draft = EmbeddingsRules.Draft(nil)
+        #expect(draft.dimensions == "1536")
+        #expect(EmbeddingsRules.validate(draft) == .failure(.init(message: "Base URL and model are required.")))
+        draft.baseUrl = " http://x/v1 "
+        draft.model = "m"
+        draft.dimensions = "0"
+        #expect(EmbeddingsRules.validate(draft) == .failure(.init(message: "Dimension must be a positive integer.")))
+        draft.dimensions = "768"
+        draft.headerNames = [" X-A ", ""]
+        #expect(EmbeddingsRules.validate(draft) == .success(EmbeddingsConfig(
+            baseUrl: "http://x/v1", model: "m", apiKind: "openai", dimensions: 768, headerNames: ["X-A"])))
+    }
+
+    @Test func wordingFollowsTheCount() {
+        #expect(EmbeddingsRules.reembedded(1) == "Re-embedded 1 memory.")
+        #expect(EmbeddingsRules.reembedded(2) == "Re-embedded 2 memories.")
+        #expect(EmbeddingsRules.mismatchWarning(1).hasPrefix("1 stored memory was produced"))
+        #expect(EmbeddingsRules.headerStatus(pending: "v", present: false) == "value pending save")
+        #expect(EmbeddingsRules.headerStatus(pending: nil, present: true) == "value set")
+        #expect(EmbeddingsRules.headerStatus(pending: "", present: false) == "no value")
+    }
+}
+
+@Suite struct TelegramSettingsTests {
+    @Test func otpSecretsAreBase32() {
+        let secret = TelegramSettings.generateOtpSecret()
+        #expect(secret.count == 32)
+        #expect(secret.allSatisfy { "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".contains($0) })
+        #expect(TelegramSettings.generateOtpSecret() != secret)
+    }
+
+    @Test func otpauthUriMatchesTheWeb() {
+        #expect(TelegramSettings.otpauthUri(secret: "ABCD", account: "Telegram")
+            == "otpauth://totp/Yarvis%3ATelegram?secret=ABCD&issuer=Yarvis&algorithm=SHA1&digits=6&period=30")
+        #expect(TelegramSettings.formatSecretForDisplay("ABCDEFGHIJ") == "ABCD EFGH IJ")
+    }
+
+    @Test func windowMustBeAWholeNumberOfMinutes() {
+        #expect(TelegramSettings.otpWindow(" ") == .success(nil))
+        #expect(TelegramSettings.otpWindow("15") == .success(15))
+        #expect(TelegramSettings.otpWindow("0") == .failure(.init()))
+        #expect(TelegramSettings.otpWindow("1.5") == .failure(.init()))
+    }
+
+    @Test func readsTheWindowFromSettings() async throws {
+        let (c, _) = client(200, #"{"telegramOtpWindowMinutes":null,"defaultTelegramOtpWindowMinutes":30}"#)
+        #expect(try await c.telegramOtpWindow() == TelegramOtpWindow(minutes: nil, defaultMinutes: 30))
+    }
+
+    @Test func restartWaitsForAFreshSidecar() async throws {
+        let healthCalls = Counter()
+        let (c, id) = client { req, _ in
+            if req.url?.path == "/api/sidecar/health" {
+                // Before the restart, then the old process once more, then the new one.
+                let uptime = [5000, 6000, 10][min(healthCalls.value, 2)]
+                healthCalls.bump()
+                return (200, json(#"{"uptimeMs":\#(uptime),"ready":true}"#))
+            }
+            return (200, json("null"))
+        }
+        try await c.restartSidecarAndWait(interval: .milliseconds(1))
+        let paths = StubProtocol.recorded(id).compactMap { $0.0.url?.path }
+        #expect(paths == ["/api/sidecar/health", "/api/core/restart_sidecar", "/api/sidecar/health", "/api/sidecar/health"])
+    }
+
+    @Test func restartGivesUpWhenNoFreshSidecarAnswers() async throws {
+        let (c, _) = client(200, #"{"uptimeMs":5000,"ready":true}"#)
+        await #expect(throws: SidecarNotReady.self) {
+            try await c.restartSidecarAndWait(timeout: .milliseconds(30), interval: .milliseconds(5))
+        }
+    }
+}
+
+@Suite struct WipAndAssistantSettingsTests {
+    @Test func labelsAreTrimmedAndDeduplicated() {
+        let config = WipConfig(sources: .init(myPrs: true, starredPrs: true, reviews: true, issues: true,
+                                              tasks: true, workspaces: true), issueLabels: ["a"])
+        #expect(config.adding(label: " b ").issueLabels == ["a", "b"])
+        #expect(config.adding(label: "a") == config)
+        #expect(config.adding(label: "  ") == config)
+        #expect(config.removing(label: "a").issueLabels.isEmpty)
+    }
+
+    @Test func chatConfigSendsANullCap() async throws {
+        let (c, id) = client(200, #"{"config":{"maxSteps":40,"maxOutputTokens":null,"toolResultChars":2000,"compactAtTokens":200000}}"#)
+        let saved = try await c.saveChatConfig(ChatConfig(maxSteps: 40, maxOutputTokens: nil, toolResultChars: 2000,
+                                                          compactAtTokens: 200_000))
+        #expect(saved.maxOutputTokens == nil)
+        let r = try sent(id)
+        #expect(r.method == "PUT" && r.path == "/api/sidecar/api/chat/config")
+        #expect(r.body?["maxOutputTokens"] == .null)
+    }
+
+    @Test func aBusyJobIsAnOutcomeNotAnError() async throws {
+        let (c, _) = client(409, #"{"ran":false,"status":"busy","detail":"already running"}"#)
+        let result = try await c.runJob("digest")
+        #expect(result.outcome(job: "digest") == "digest: busy — already running")
+        let (failing, _) = client(500, #"{"error":"boom"}"#)
+        await #expect(throws: YarvisError.self) { try await failing.runJob("digest") }
+    }
+
+    @Test func jobSchedulesReadAsOnTheWeb() throws {
+        let interval = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"a","description":"","schedule":{"kind":"interval","everyMs":7200000},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":false}"#))
+        #expect(interval.scheduleLine == "every 2h")
+        let daily = try JSONDecoder().decode(JobStatus.self, from: json(#"{"name":"b","description":"","schedule":{"kind":"daily","hour":3},"lastFinishedAt":null,"lastStatus":null,"lastError":null,"running":false,"due":true}"#))
+        #expect(daily.scheduleLine == "daily around 03:00")
+        #expect(JobRunResult(ran: true, status: "ok", detail: nil).outcome(job: "b") == "b: ok")
+    }
+
+    @Test func specialistLabels() throws {
+        let s = try JSONDecoder().decode(Specialist.self, from: json(#"{"name":"pm","description":"d","kind":"task","prompt":"p","choices":[],"tools":["a"],"unattended":[],"provider":null,"model":null,"complexityTier":"low","maxSteps":8,"enabled":true,"source":"user","path":"/x","extends":null,"addedTools":[]}"#))
+        #expect(s.badge == "yours" && s.modelLine == "low complexity")
+    }
+}
+
+@Suite struct DiagnosticsAndAppearanceTests {
+    @Test func logsLeaveOutBlankFilters() async throws {
+        let (c, id) = client(200, #"{"entries":[{"seq":1,"at":"2026-11-27T10:11:12.345Z","level":"warn","scope":"chat","message":"hi"}],"scopes":["chat"]}"#)
+        let page = try await c.logs(minLevel: "info", contains: "a b")
+        #expect(page.entries.first?.formatted == "2026-11-27T10:11:12.345Z WARN [chat] hi")
+        #expect(page.entries.first?.clock == "10:11:12.345")
+        let r = try sent(id)
+        #expect(r.path == "/api/sidecar/api/logs" && r.query == "minLevel=info&contains=a%20b")
+    }
+
+    @Test func appearanceReadsAndSavesTheSharedSettings() async throws {
+        let (c, _) = client(200, #"{"colorTheme":"palenight","attentionAnimation":null}"#)
+        #expect(try await c.appearanceSettings() == AppearanceSettings(colorTheme: "palenight", attentionAnimation: true))
+        let (off, _) = client(200, #"{"colorTheme":"neon","attentionAnimation":false}"#)
+        #expect(try await off.appearanceSettings() == AppearanceSettings(colorTheme: "default", attentionAnimation: false))
+
+        let (save, id) = client(200, "{}")
+        try await save.setColorTheme("default")
+        try await save.setAttentionAnimation(false)
+        #expect(try sent(id, 0).body == .object(["value": .null]))
+        #expect(try sent(id, 1).path == "/api/core/set_attention_animation")
+        #expect(try sent(id, 1).body == .object(["value": .bool(false)]))
     }
 }

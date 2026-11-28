@@ -315,7 +315,7 @@ extension YarvisClient {
     /// The specialists a job can run: enabled task specialists. A decision
     /// specialist picks an option, so it can't run a job's prompt.
     public func jobSpecialists() async throws -> [Specialist] {
-        try await specialists()
+        try await specialists().specialists
             .filter { $0.enabled && $0.kind != "decision" }
     }
 }

@@ -324,6 +324,8 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
     public struct Harness: Codable, Sendable, Equatable, Hashable {
         public var id: String
         public var name: String
+        /// `claude-code`, `opencode` or `pi`.
+        public var kind: String?
     }
 
     public struct SectionDefault: Codable, Sendable, Equatable, Hashable {
@@ -337,6 +339,11 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
     public var harness: String?
     public var harnesses: [Harness]
     public var sectionDefaults: [SectionDefault]?
+    /// The user's overrides, by section name.
+    public var sections: [String: RunChoice]?
+    /// By harness id: the `provider/model` an OpenCode or Pi harness runs each
+    /// tier on, since a section's model is a Claude Code alias.
+    public var harnessModels: [String: [String: String]]?
 }
 
 // MARK: CI evidence and the stack above

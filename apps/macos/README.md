@@ -2,11 +2,10 @@
 
 A native SwiftUI client for your own `yarvis-server`. It signs in with the
 server's passphrase and an authenticator code, and is laid out like the web
-UI: Chat, Terminal and Workspaces pages, Settings (credentials,
-providers, tools and MCP, repositories, devices and the account), and the
-attention bell. Those pages are native, though chat, workspaces and
-attention are so far tested only against stubs (see Test). Everything else
-opens in a web view of the full web UI. The API it uses is in
+UI: the same pages in the same order, Settings, and the attention bell.
+Nearly every page is native (see What's native and what's web; chat,
+workspaces and attention are so far tested only against stubs, see Test).
+The rest opens in a web view of the full web UI. The API it uses is in
 [docs/client-server.md](../../docs/client-server.md), and
 [docs/native-macos.md](../../docs/native-macos.md) maps it to Swift.
 
@@ -326,7 +325,8 @@ Native:
 - **Dashboard.** The sidecar's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows.
 - **Settings.** Connection (this device, Sign Out), then the web's tabs
-  in its order:
+  in its order and with its labels, with approvals and the account
+  before Devices:
   - Credentials: the secret store (Keychain or 1Password, or the one
     server.toml pins), the built-in secrets with Sign in with GitHub, the
     database URL (read-only), and the Azure DevOps, JIRA and Google
@@ -342,9 +342,29 @@ Native:
     verification checks), the workspace agent with its harnesses and
     their secrets, allowed slash commands, channel messaging, and the
     terminal session limit.
-  - Approvals, devices (revoke, pair a device with a token) and the
-    account (passphrase, a new authenticator, backup codes, sign out
-    other devices).
+  - PR review: the "Needs review" search and its presets, the
+    "Reviewing" lookback, the review models (guided review, line
+    questions, the verification report's budget, harness, per-tier
+    OpenCode or Pi models and per-check model and effort, and the
+    "What's changed" summary), and mutation testing.
+  - Voice: the speech-to-text and text-to-speech backends, models,
+    language and voice, the reference clip, extra request fields, the
+    defaults, and Test voice.
+  - Embeddings: the endpoint, model, dimension and extra headers, the
+    API key and header values, Disable, and Re-embed all.
+  - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
+  - Work in progress: the sources and the GitHub issue labels.
+  - Assistant: the turn budget, complexity tiers, delegation
+    specialists and background jobs (with the session digest's consent).
+  - Approvals, Account (passphrase, a new authenticator, backup codes,
+    sign out other devices) and Devices (revoke, pair a device with a
+    token).
+  - Appearance: the colour theme and the attention animation, shared
+    with the web UI. Here the theme colours the terminals only, since the
+    rest of the app follows macOS's appearance, and the animation bounces
+    the toolbar bell every few seconds rather than drawing the web's
+    amber band.
+  - Diagnostics: the sidecar's log tail with its filters, Follow, and Copy.
 
   Secret fields are write-only, as on the web: the server reports only
   whether a value is set. A secret change restarts the sidecar and waits
@@ -368,7 +388,7 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: the Settings tabs not listed above, first-run setup.
+- Everything else: first-run setup.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your

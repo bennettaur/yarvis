@@ -387,11 +387,6 @@ extension YarvisClient {
         try await post(DecisionTrialResult.self, Self.sidecar("/api/decision-playground"), body: trial.json)
     }
 
-    public func specialists() async throws -> [Specialist] {
-        struct Catalog: Decodable { var specialists: [Specialist] }
-        return try await get(Catalog.self, Self.sidecar("/api/specialists")).specialists
-    }
-
     // MARK: GitHub sign-in
 
     /// Whether this build has an OAuth App to sign in with.
