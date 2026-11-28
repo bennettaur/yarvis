@@ -15,9 +15,9 @@ natively, and lists what in the API gets in its way.
 - `YarvisMac`: the SwiftUI app.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Tasks, Review, Memory, Calendar, Alarms, Jobs, Sessions,
-Heads down and Agent Field pages in the web's order and Dashboard and
-Settings at the bottom, and the attention bell as a panel.
+Workspaces, Tasks, Review, Issues, Memory, Calendar, Alarms, Jobs,
+Sessions, Heads down and Agent Field pages in the web's order and
+Dashboard and Settings at the bottom, and the attention bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -49,6 +49,17 @@ Native:
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
   viewed files are kept on this Mac per server.
+- Issues: the GitHub, JIRA and Azure Boards views, their detail views
+  and Start work, over the shared `/api/issues/:provider` routes,
+  `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
+  answers are the summary's fields plus their own, flat, so each detail
+  type decodes an `IssueSummary` from the same decoder. The list rules
+  (grouping, the default transition, key and id detection in search,
+  the starred lookups) follow the web views in `IssueLogic.swift`. A
+  tracker's `400 … not configured` is read as a state, not an error,
+  as the web's probes do. Lists are kept on the model and read again
+  when the page comes back after a minute, as the web's
+  `PROVIDER_FRESHNESS`.
 - Memory: the web's Memories, Activity, Agent todos, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,

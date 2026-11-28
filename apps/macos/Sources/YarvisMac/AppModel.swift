@@ -7,7 +7,7 @@ import YarvisClient
 /// Settings are pinned to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, terminal, workspaces, tasks, review, memory, calendar, alarms, jobs, sessions
+    case chat, terminal, workspaces, tasks, review, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
     case field, dashboard, settings
 
@@ -17,6 +17,7 @@ enum Section: String, Hashable, CaseIterable {
         .workspaces,
         .tasks,
         .review,
+        .issues,
         .memory,
         .calendar,
         .alarms,
@@ -37,6 +38,7 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "Tasks"
         case .review: return "Review"
         case .memory: return "Memory"
+        case .issues: return "Issues"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
@@ -56,6 +58,7 @@ enum Section: String, Hashable, CaseIterable {
         case .tasks: return "checkmark.circle"
         case .review: return "checklist"
         case .memory: return "brain"
+        case .issues: return "smallcircle.filled.circle"
         case .calendar: return "calendar"
         case .alarms: return "alarm"
         case .sessions: return "clock.arrow.circlepath"
@@ -89,6 +92,7 @@ final class AppModel {
     private(set) var terminals: TerminalsModel?
     private(set) var workspaces: WorkspacesModel?
     private(set) var review: ReviewModel?
+    private(set) var issues: IssuesModel?
     private(set) var settings: SettingsModel?
     private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
@@ -147,6 +151,7 @@ final class AppModel {
         terminals = TerminalsModel(app: self, client: client)
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
+        issues = IssuesModel(app: self, client: client)
         settings = SettingsModel(app: self, client: client)
         memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
@@ -194,6 +199,7 @@ final class AppModel {
         terminals?.handle(event)
         workspaces?.handle(event)
         review?.handle(event)
+        issues?.handle(event)
         settings?.handle(event)
         memory?.handle(event)
         calendar?.handle(event)
@@ -212,6 +218,7 @@ final class AppModel {
         terminals?.resync()
         workspaces?.resync()
         review?.resync()
+        issues?.resync()
         settings?.resync()
         memory?.resync()
         calendar?.resync()
@@ -267,6 +274,7 @@ final class AppModel {
         terminals?.stop()
         workspaces?.stop()
         review?.stop()
+        issues?.stop()
         settings?.stop()
         memory?.stop()
         calendar?.stop()
@@ -293,6 +301,7 @@ final class AppModel {
         terminals = nil
         workspaces = nil
         review = nil
+        issues = nil
         settings = nil
         memory = nil
         calendar = nil

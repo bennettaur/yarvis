@@ -97,13 +97,13 @@ socket closed with `4401`, signs the app out.
 
 The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
-Workspaces, Tasks, Memory, Calendar, Alarms, Jobs and Sessions. Review
+Workspaces, Tasks, Issues, Memory, Calendar, Alarms and Jobs. Review
 takes no digit, as on the web, and only the first nine pages that do get
-one, so Heads down and Agent Field have none; the Go menu lists them
-without a shortcut. Only the pages this app builds natively are
-numbered, so these digits differ from the web UI's until it has every
-page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page.
+one, so Sessions, Heads down and Agent Field have none; the Go menu
+lists them without a shortcut. Only the pages this app builds natively
+are numbered, so these digits differ from the web UI's until it has
+every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
+through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -191,6 +191,20 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export.
+- **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
+  behind the same provider toggle as the web UI, with the same tabs:
+  Assigned to me, All open and Filters on GitHub; Assigned to me,
+  Created by me, Search (JQL or a key, or WIQL, title text or an id) and
+  Starred on the other two. Rows star, open, and Start work (▶). A
+  detail view edits the title, description, labels and assignees, and
+  closes or reopens a GitHub issue; changes a JIRA ticket's status,
+  assignee and labels; and changes a work item's state and tags,
+  assigns it to you or unassigns it. All three take comments. GitHub
+  and JIRA issues can be created (+ New issue). Start work on a JIRA
+  ticket or work item opens the repo and status picker, which
+  remembers the last repos per project on this Mac. Not here: the
+  Omni chat context the web page reports, and opening an issue from
+  the attention panel's In progress list.
 - **Memory.** The web's five tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
