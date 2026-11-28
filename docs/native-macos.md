@@ -15,8 +15,9 @@ natively, and lists what in the API gets in its way.
 - `YarvisMac`: the SwiftUI app.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Review, Calendar, Alarms and Heads down pages in the web's
-order and Settings at the bottom, and the attention bell as a panel.
+Workspaces, Tasks, Review, Calendar, Alarms, Sessions and Heads down
+pages in the web's order and Settings at the bottom, and the attention
+bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -36,6 +37,11 @@ Native:
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, and the editor.
+- Tasks: the open tasks (`/api/tasks?status=open`) grouped as
+  `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
+  chips (`describeTaskDate`), adding, completing, deleting, and opening
+  the New workspace form for a task. Today is the UTC date, as the web's
+  `todayIso` takes it.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the sidecar's
@@ -47,6 +53,8 @@ Native:
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
   is a non-activating panel on every screen.
+- Sessions: the read-only `/api/cc` routes, projects and their sessions,
+  a session's transcript, and the plans.
 - Heads-down mode: the run and the model it uses, questions and
   approvals, then the web's Overview, Routines, History and Settings
   tabs, and the merge pop-ups. The live pass comes from
@@ -68,7 +76,7 @@ Native:
   except questions and permission prompts. New attention items
   post a macOS notification when the app runs as `Yarvis.app`.
 
-In a `WKWebView`: everything else, including first-run setup, the PRs list, tasks,
+In a `WKWebView`: everything else, including first-run setup, the PRs list,
 memory, and the rest of Settings.
 
 Checked against a real `yarvis-server` with the sidecar off: sign-in with a
