@@ -61,20 +61,7 @@ struct ReviewReviewersTab: View {
     var body: some View {
         DetailPage(context: context) { detail in
             ReviewSectionTitle("Reviewers")
-            if detail.reviewers.isEmpty {
-                Text("No reviewers requested.").foregroundStyle(.secondary)
-            }
-            ForEach(sortReviewers(detail.reviewers), id: \.login) { reviewer in
-                HStack {
-                    Circle().fill(Self.color(reviewer.state)).frame(width: 8, height: 8)
-                    Text(reviewer.login)
-                    Spacer()
-                    Chip(text: reviewer.state.label, color: Self.color(reviewer.state))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
-            }
+            PrReviewersList(reviewers: detail.reviewers)
         }
     }
 
@@ -89,6 +76,28 @@ struct ReviewReviewersTab: View {
     }
 }
 
+/// A PR's reviewers and where each stands. Also the PRs page's Reviewers section.
+struct PrReviewersList: View {
+    let reviewers: [PrReviewer]
+
+    var body: some View {
+        if reviewers.isEmpty {
+            Text("No reviewers requested.").foregroundStyle(.secondary)
+        }
+        ForEach(sortReviewers(reviewers), id: \.login) { reviewer in
+            HStack {
+                Circle().fill(ReviewReviewersTab.color(reviewer.state)).frame(width: 8, height: 8)
+                Text(reviewer.login)
+                Spacer()
+                Chip(text: reviewer.state.label, color: ReviewReviewersTab.color(reviewer.state))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+        }
+    }
+}
+
 struct ReviewChecksTab: View {
     let context: ReviewTabContext
 
@@ -96,33 +105,9 @@ struct ReviewChecksTab: View {
         DetailPage(context: context) { detail in
             HStack {
                 ReviewSectionTitle("Checks")
-                if !detail.checks.isEmpty {
-                    Text("\(detail.checks.count) checks").font(.caption).foregroundStyle(.secondary)
-                    CopyButton(text: checksClipboardText(detail.checks), help: "Copy every check")
-                }
+                PrChecksCount(checks: detail.checks)
             }
-            if detail.checksUnavailable == true {
-                Text("This GitHub token can't read this pull request's checks. A fine-grained token can't be given "
-                    + "the Checks permission, so open the PR on GitHub to see them.")
-                    .foregroundStyle(.secondary)
-            } else if detail.checks.isEmpty {
-                Text("No checks reported.").foregroundStyle(.secondary)
-            }
-            ForEach(Array(detail.checks.enumerated()), id: \.offset) { _, check in
-                HStack(spacing: 8) {
-                    Text(checkGlyph(check)).foregroundStyle(Self.color(check)).frame(width: 14)
-                    if let url = check.url, clipboardSafeURL(url) != nil {
-                        Button(check.name) { openExternal(url) }
-                            .buttonStyle(.link)
-                            .help(url)
-                    } else {
-                        Text(check.name)
-                    }
-                    Spacer()
-                    Text(checkOutcome(check)).font(.caption).foregroundStyle(.secondary)
-                    if let url = clipboardSafeURL(check.url) { CopyButton(text: url, help: "Copy the check's link") }
-                }
-            }
+            PrChecksList(detail: detail)
         }
     }
 
@@ -131,6 +116,48 @@ struct ReviewChecksTab: View {
         case .running: return .orange
         case .passed: return .green
         case .failed: return .red
+        }
+    }
+}
+
+/// "12 checks" and a button copying them all.
+struct PrChecksCount: View {
+    let checks: [PrCheck]
+
+    var body: some View {
+        if !checks.isEmpty {
+            Text("\(checks.count) checks").font(.caption).foregroundStyle(.secondary)
+            CopyButton(text: checksClipboardText(checks), help: "Copy every check")
+        }
+    }
+}
+
+/// A PR's checks, each linking to its run. Also the PRs page's Checks section.
+struct PrChecksList: View {
+    let detail: PrDetail
+
+    var body: some View {
+        if detail.checksUnavailable == true {
+            Text("This GitHub token can't read this pull request's checks. A fine-grained token can't be given "
+                + "the Checks permission, so open the PR on GitHub to see them.")
+                .foregroundStyle(.secondary)
+        } else if detail.checks.isEmpty {
+            Text("No checks reported.").foregroundStyle(.secondary)
+        }
+        ForEach(Array(detail.checks.enumerated()), id: \.offset) { _, check in
+            HStack(spacing: 8) {
+                Text(checkGlyph(check)).foregroundStyle(ReviewChecksTab.color(check)).frame(width: 14)
+                if let url = check.url, clipboardSafeURL(url) != nil {
+                    Button(check.name) { openExternal(url) }
+                        .buttonStyle(.link)
+                        .help(url)
+                } else {
+                    Text(check.name)
+                }
+                Spacer()
+                Text(checkOutcome(check)).font(.caption).foregroundStyle(.secondary)
+                if let url = clipboardSafeURL(check.url) { CopyButton(text: url, help: "Copy the check's link") }
+            }
         }
     }
 }

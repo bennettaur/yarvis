@@ -46,8 +46,8 @@ struct RepoStatusChip: View {
 
 func prGlanceColor(_ glance: PrGlance) -> Color {
     switch glance {
-    case .merged: return .purple
-    case .closed, .draft: return .secondary
+    case .merged, .queued: return .purple
+    case .closed, .draft, .noPr, .unknown: return .secondary
     case .conflicts, .checksFailing: return .red
     case .changesRequested, .checksRunning: return .orange
     case .readyToMerge, .approved: return .green

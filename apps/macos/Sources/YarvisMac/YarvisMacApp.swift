@@ -135,6 +135,7 @@ struct MainView: View {
         case .omni: if let omni = app.omni { OmniView(model: omni) }
         case .terminal: if let terminals = app.terminals { TerminalsView(model: terminals) }
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
+        case .prs: if let prs = app.prs { PrsView(model: prs) }
         case .review: if let review = app.review { ReviewView(model: review) }
         case .issues: if let issues = app.issues { IssuesView(model: issues) }
         case .memory: if let memory = app.memory { MemoryView(model: memory) }

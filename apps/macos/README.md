@@ -97,13 +97,12 @@ socket closed with `4401`, signs the app out.
 
 The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
-Workspaces, Tasks, Issues, Memory, Calendar and Alarms. Review takes no
+Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
 digit, as on the web, and only the first nine pages that do get one, so
-Jobs, Sessions, Heads down, Voice and Agent Field have none; the Go menu
-lists them without a shortcut. Only the pages this app builds natively
-are numbered, so these digits differ from the web UI's until it has
-every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
-through every page.
+Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
+Go menu lists them without a shortcut. These are the web UI's digits
+too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
+every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -136,10 +135,10 @@ Native:
   layout and conversation are kept on this Mac per server. Rows,
   columns, grids, panels, headings, text and dividers are native, as
   are the Tasks, Calendar, CalendarWeek, CalendarMonth, CalendarDay,
-  Memory, Sessions, Alarms, Settings (the Dashboard's system status, as
-  on the web), Chat (a new conversation each time a layout loads),
-  WorkspaceList and Workspace widgets. Tasks, Memory, Sessions and
-  Alarms share their page's state. PullRequests, the one-PR widgets
+  Memory, PullRequests, Sessions, Alarms, Settings (the Dashboard's
+  system status, as on the web), Chat (a new conversation each time a
+  layout loads), WorkspaceList and Workspace widgets. Tasks, Memory,
+  Sessions and Alarms share their page's state. The one-PR widgets
   (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
   Show Web UI button instead.
   Props read the layout's state through `$state`, `$bindState` and
@@ -178,6 +177,22 @@ Native:
   for it (Start work also starts the agent on the task once the
   workspace is ready), and Delete, which deletes at once with no
   confirmation. "Today" is the UTC day, as on the web.
+- **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
+  Filters for GitHub or Azure DevOps, with a toggle when both are set up
+  and a box that opens a PR link or `repo#123`. Rows group by repo (a
+  folded repo stays folded), nest stacked PRs under their bottom PR, and
+  show stars and, on GitHub, a CI badge. A PR opens in place: status,
+  review and merge actions, the PR's workspace, Open in review
+  workspace, the conflict banner and a note when it moved since your
+  last review, then the description and comments, reviewers, stack,
+  checks and the changed files. Files have viewed boxes and comment
+  counts; their diffs fold once viewed, and a click on a line number
+  comments there (shift-click for a range). The provider, list and open
+  PR come back after a relaunch.
+  - Not as on the web: diffs are unified only, with no Whole file or
+    more context, no "?" questions about lines, and no guided review or
+    flow diagram. Those are in a review workspace (Open in review
+    workspace).
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
@@ -331,7 +346,7 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: PRs, the rest of Settings, first-run setup.
+- Everything else: the rest of Settings, first-run setup.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your

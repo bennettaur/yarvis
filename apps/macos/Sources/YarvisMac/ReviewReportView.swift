@@ -425,7 +425,8 @@ struct ReviewWrapRow: View {
     }
 }
 
-private struct WrapLayout: Layout {
+/// Lays its views out in rows, wrapping at the width offered.
+struct WrapLayout: Layout {
     var spacing: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
