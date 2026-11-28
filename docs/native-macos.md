@@ -14,10 +14,11 @@ natively, and lists what in the API gets in its way.
   or the Android client's authors, would mirror.
 - `YarvisMac`: the SwiftUI app.
 
-The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Tasks, Review, Issues, Memory, Calendar, Alarms, Jobs,
-Sessions, Heads down, Voice and Agent Field pages in the web's order and
-Dashboard and Settings at the bottom, and the attention bell as a panel.
+The app is laid out like the web UI: a sidebar with the Chat, Omni,
+Terminal, Workspaces, Tasks, Review, Issues, Memory, Calendar, Alarms,
+Jobs, Sessions, Heads down, Voice and Agent Field pages in the web's
+order and Dashboard and Settings at the bottom, and the attention bell
+as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -32,6 +33,15 @@ Native:
 - Chat: tabs with concurrent turns, queued messages, reasoning, tool
   cards, edit and resend, the approval bar, artifacts and the MCP
   connection bar.
+- Omni: the canvas, the Builder and saved layouts. The model's prose and
+  spec patches are split, patched and prompted as `@json-render/core`
+  does (`OmniSpec.swift`). The sidecar builds the system prompt from its
+  component catalog, so the app sends only the conversation and the
+  model pick. The layout widgets, the four calendar views, Tasks,
+  Memory, Sessions, Alarms, Settings (the Dashboard view), Chat,
+  WorkspaceList and Workspace are native, the page-backed ones reusing
+  the page's view and model; PullRequests, the one-PR widgets and
+  Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
@@ -183,6 +193,14 @@ A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `URLSession.bytes`; cancelling the request stops the turn. The attention
 stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
+
+**Omni.** `POST /api/omni/generate` takes only the turns and the model
+pick (`messages`, `provider`, `model`); the sidecar adds the system
+prompt and refuses a conversation that doesn't end on the user's turn.
+It answers as SSE (`delta`, `error`, `done`); the client parses the
+deltas itself. Saved layouts are `GET`, `POST`,
+`GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
+without a database, so a failed list leaves the dropdown empty.
 
 ## What in the API gets in the way
 

@@ -7,12 +7,13 @@ import YarvisClient
 /// Settings are pinned to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, terminal, workspaces, tasks, review, issues, memory, calendar, alarms, jobs, sessions
+    case chat, omni, terminal, workspaces, tasks, review, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
     case voice, field, dashboard, settings
 
     static let top: [Section] = [
         .chat,
+        .omni,
         .terminal,
         .workspaces,
         .tasks,
@@ -34,6 +35,7 @@ enum Section: String, Hashable, CaseIterable {
     var title: String {
         switch self {
         case .chat: return "Chat"
+        case .omni: return "Omni"
         case .terminal: return "Terminal"
         case .workspaces: return "Workspaces"
         case .tasks: return "Tasks"
@@ -55,6 +57,7 @@ enum Section: String, Hashable, CaseIterable {
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
+        case .omni: return "rectangle.3.group"
         case .terminal: return "terminal"
         case .workspaces: return "square.stack.3d.up"
         case .tasks: return "checkmark.circle"
@@ -91,6 +94,7 @@ final class AppModel {
     var codeRequest: CheckedContinuation<String?, Never>?
 
     private(set) var chat: ChatModel?
+    private(set) var omni: OmniModel?
     private(set) var attention: AttentionModel?
     private(set) var terminals: TerminalsModel?
     private(set) var workspaces: WorkspacesModel?
@@ -151,6 +155,7 @@ final class AppModel {
         self.client = client
         self.device = device
         chat = ChatModel(app: self, client: client)
+        omni = OmniModel(app: self, client: client)
         attention = AttentionModel(app: self, client: client)
         terminals = TerminalsModel(app: self, client: client)
         workspaces = WorkspacesModel(app: self, client: client)
@@ -201,6 +206,7 @@ final class AppModel {
             break
         }
         chat?.handle(event)
+        omni?.handle(event)
         terminals?.handle(event)
         workspaces?.handle(event)
         review?.handle(event)
@@ -220,6 +226,7 @@ final class AppModel {
         attention?.reloadApprovals()
         attention?.reload()
         chat?.resync()
+        omni?.resync()
         terminals?.resync()
         workspaces?.resync()
         review?.resync()
@@ -276,6 +283,7 @@ final class AppModel {
         if let events { Task { await events.stop() } }
         attention?.stop()
         chat?.stop()
+        omni?.stop()
         terminals?.stop()
         workspaces?.stop()
         review?.stop()
@@ -303,6 +311,7 @@ final class AppModel {
         client = nil
         device = nil
         chat = nil
+        omni = nil
         attention = nil
         terminals = nil
         workspaces = nil

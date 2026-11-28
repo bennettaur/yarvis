@@ -5,6 +5,8 @@ import YarvisClient
 /// behind the Google Calendar connection.
 struct CalendarView: View {
     @Bindable var model: CalendarModel
+    /// Off in an Omni widget, which shows the one view its type names.
+    var showsModePicker = true
 
     var body: some View {
         Group {
@@ -32,13 +34,15 @@ struct CalendarView: View {
     private var connectedContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Picker("View", selection: $model.mode) {
-                    ForEach(CalendarModel.Mode.allCases) { Text($0.title).tag($0) }
+                if showsModePicker {
+                    Picker("View", selection: $model.mode) {
+                        ForEach(CalendarModel.Mode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                if model.mode == .day {
+                if showsModePicker, model.mode == .day {
                     Picker("Orientation", selection: $model.orientation) {
                         ForEach(CalendarModel.Orientation.allCases) { Text($0.title).tag($0) }
                     }

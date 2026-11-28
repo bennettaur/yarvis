@@ -33,8 +33,9 @@ final class ChatModel {
     private static let tabsKey = "yarvis.chat.tabs"
     private static let historyKey = "yarvis.chat.historyOpen"
     private static let reasoningKey = "yarvis.chat.reasoning"
-    private static let providerKey = "chat.provider"
-    private static let modelKey = "chat.model"
+    /// Omni's builder shares the Chat tab's model pick, as on the web.
+    static let providerKey = "chat.provider"
+    static let modelKey = "chat.model"
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -102,6 +103,11 @@ final class ChatModel {
         let id = UUID().uuidString
         tabs.add(id)
         threads[id] = makeThread(id, sessionId: nil)
+    }
+
+    /// A new, empty thread outside the tabs, for an Omni Chat widget.
+    func detachedThread() -> ChatThread {
+        makeThread(UUID().uuidString, sessionId: nil)
     }
 
     private func makeThread(_ tabId: String, sessionId: String?) -> ChatThread {

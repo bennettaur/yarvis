@@ -96,13 +96,13 @@ socket closed with `4401`, signs the app out.
 ## What's native and what's web
 
 The sidebar lists the pages in the web UI's order, with Dashboard and
-Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
-Workspaces, Tasks, Issues, Memory, Calendar, Alarms and Jobs. Review
-takes no digit, as on the web, and only the first nine pages that do get
-one, so Sessions, Heads down, Voice and Agent Field have none; the Go
-menu lists them without a shortcut. Only the pages this app builds
-natively are numbered, so these digits differ from the web UI's until it
-has every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
+Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
+Workspaces, Tasks, Issues, Memory, Calendar and Alarms. Review takes no
+digit, as on the web, and only the first nine pages that do get one, so
+Jobs, Sessions, Heads down, Voice and Agent Field have none; the Go menu
+lists them without a shortcut. Only the pages this app builds natively
+are numbered, so these digits differ from the web UI's until it has
+every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
 through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
@@ -128,6 +128,22 @@ Native:
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
   servers that aren't usable.
+- **Omni.** Describe a layout in the Builder and press Build; the canvas
+  fills in as the model streams, and follow-ups edit it. The Builder
+  shares the Chat tab's model pick, collapses to a rail, and has Clear.
+  Save a layout under a name (the same name replaces it), load one from
+  the dropdown (which clears the conversation), or delete it. The
+  layout and conversation are kept on this Mac per server. Rows,
+  columns, grids, panels, headings, text and dividers are native, as
+  are the Tasks, Calendar, CalendarWeek, CalendarMonth, CalendarDay,
+  Memory, Sessions, Alarms, Settings (the Dashboard's system status, as
+  on the web), Chat (a new conversation each time a layout loads),
+  WorkspaceList and Workspace widgets. Tasks, Memory, Sessions and
+  Alarms share their page's state. PullRequests, the one-PR widgets
+  (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
+  Show Web UI button instead.
+  Not as on the web: the divider's position isn't saved, and an
+  element's `visible` and `repeat` fields are ignored.
 - **Terminal.** Tabs with split panes, as in the web UI: Cmd-T opens a tab,
   Cmd-W closes one (asking first if something is running), Cmd-D splits
   right and Cmd-Shift-D splits below. Tabs reorder by drag. Font size

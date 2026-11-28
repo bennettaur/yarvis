@@ -132,6 +132,7 @@ struct MainView: View {
     @ViewBuilder private var page: some View {
         switch app.section {
         case .chat: if let chat = app.chat { ChatView(chat: chat) }
+        case .omni: if let omni = app.omni { OmniView(model: omni) }
         case .terminal: if let terminals = app.terminals { TerminalsView(model: terminals) }
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
         case .review: if let review = app.review { ReviewView(model: review) }
