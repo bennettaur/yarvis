@@ -15,9 +15,9 @@ natively, and lists what in the API gets in its way.
 - `YarvisMac`: the SwiftUI app.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Tasks, Review, Memory, Calendar, Alarms, Jobs, Sessions and
-Heads down pages in the web's order and Dashboard and Settings at the
-bottom, and the attention bell as a panel.
+Workspaces, Tasks, Review, Memory, Calendar, Alarms, Jobs, Sessions,
+Heads down and Agent Field pages in the web's order and Dashboard and
+Settings at the bottom, and the attention bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -80,6 +80,14 @@ Native:
   form doesn't send those switches. The review stream and the newer
   settings (always on, night shift, the pass limit, ship watching) are
   still web only.
+- Agent Field: the visualizer and its chiptune, from the
+  `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
+  `components/field/engine.ts` ported: the simulation, the step
+  sequencer and a software renderer into a 180-pixel-high buffer the page
+  scales up without smoothing. `ChipSynth` stands in for the Web Audio
+  graph and plays through `AVAudioEngine`; a `tanh` limiter takes the
+  compressor's place. F makes the window full screen rather than only the
+  field.
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows.
 - Settings: devices, pairing tokens and the account.
