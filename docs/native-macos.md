@@ -15,9 +15,9 @@ natively, and lists what in the API gets in its way.
 - `YarvisMac`: the SwiftUI app.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Tasks, Review, Calendar, Alarms, Sessions and Heads down
-pages in the web's order and Settings at the bottom, and the attention
-bell as a panel.
+Workspaces, Tasks, Review, Calendar, Alarms, Jobs, Sessions and Heads
+down pages in the web's order and Dashboard and Settings at the bottom,
+and the attention bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -53,6 +53,12 @@ Native:
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
   is a non-activating panel on every screen.
+- Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
+  the editor, Run now and each job's run history. Run now answers only
+  when the run ends, so its request waits up to 16 minutes, and the 409
+  the sidecar sends for a job already running is read as the `busy`
+  outcome. The specialist picker reads `/api/specialists` and offers only
+  enabled task specialists.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans.
 - Heads-down mode: the run and the model it uses, questions and
@@ -69,6 +75,8 @@ Native:
   form doesn't send those switches. The review stream and the newer
   settings (always on, night shift, the pass limit, ship watching) are
   still web only.
+- Dashboard: the System card from `/health`, `/api/status` and
+  `/api/db/health`, polled every 5 seconds while it shows.
 - Settings: devices, pairing tokens and the account.
 - Attention: items grouped by workspace or session, server approvals,
   answering `ask_user` questions and permission prompts, dismissing an

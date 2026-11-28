@@ -7,9 +7,9 @@ import YarvisClient
 /// to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, terminal, workspaces, tasks, review, calendar, alarms, sessions
+    case chat, terminal, workspaces, tasks, review, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case settings
+    case dashboard, settings
 
     static let top: [Section] = [
         .chat,
@@ -19,6 +19,7 @@ enum Section: String, Hashable, CaseIterable {
         .review,
         .calendar,
         .alarms,
+        .jobs,
         .sessions,
         .headsDown,
     ]
@@ -36,7 +37,9 @@ enum Section: String, Hashable, CaseIterable {
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
+        case .jobs: return "Jobs"
         case .headsDown: return "Heads down"
+        case .dashboard: return "Dashboard"
         case .settings: return "Settings"
         }
     }
@@ -51,7 +54,9 @@ enum Section: String, Hashable, CaseIterable {
         case .calendar: return "calendar"
         case .alarms: return "alarm"
         case .sessions: return "clock.arrow.circlepath"
+        case .jobs: return "timer"
         case .headsDown: return "scope"
+        case .dashboard: return "gauge.with.dots.needle.50percent"
         case .settings: return "gearshape"
         }
     }
@@ -81,6 +86,7 @@ final class AppModel {
     private(set) var settings: SettingsModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
+    private(set) var jobs: JobsModel?
     private(set) var headsDown: HeadsDownModel?
     private(set) var tasks: TasksModel?
     private(set) var sessions: SessionsModel?
@@ -136,6 +142,7 @@ final class AppModel {
         settings = SettingsModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
+        jobs = JobsModel(client: client)
         headsDown = HeadsDownModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
         sessions = SessionsModel(client: client)
@@ -180,6 +187,7 @@ final class AppModel {
         settings?.handle(event)
         calendar?.handle(event)
         alarms?.handle(event)
+        jobs?.handle(event)
         headsDown?.handle(event)
         tasks?.handle(event)
         sessions?.handle(event)
@@ -196,6 +204,7 @@ final class AppModel {
         settings?.resync()
         calendar?.resync()
         alarms?.resync()
+        jobs?.resync()
         headsDown?.resync()
         tasks?.resync()
         sessions?.resync()
@@ -249,6 +258,7 @@ final class AppModel {
         settings?.stop()
         calendar?.stop()
         alarms?.stop()
+        jobs?.stop()
         headsDown?.stop()
         tasks?.stop()
         sessions?.stop()
@@ -272,6 +282,7 @@ final class AppModel {
         settings = nil
         calendar = nil
         alarms = nil
+        jobs = nil
         headsDown = nil
         tasks = nil
         sessions = nil

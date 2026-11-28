@@ -139,25 +139,19 @@ struct MainView: View {
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
         case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
         case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
+        case .jobs: if let jobs = app.jobs { JobsView(model: jobs) }
+        case .dashboard: if let client = app.client { DashboardView(client: client) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
         }
     }
 
-    /// Settings sits at the bottom of the sidebar, as in the web UI's rail,
-    /// under who and where this device is signed in.
+    /// Dashboard and Settings sit at the bottom of the sidebar, as in the web
+    /// UI's rail, over who and where this device is signed in.
     private var sidebarFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { app.openSettings() } label: {
-                Label(Section.settings.title, systemImage: Section.settings.symbol)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
-            .background(app.section == .settings ? Color.accentColor.opacity(0.2) : .clear,
-                        in: RoundedRectangle(cornerRadius: 5))
+            pinnedButton(.dashboard) { app.section = .dashboard }
+            pinnedButton(.settings) { app.openSettings() }
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.device?.name ?? "").font(.caption)
                 Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
@@ -165,6 +159,19 @@ struct MainView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
+    }
+
+    private func pinnedButton(_ page: Section, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(page.title, systemImage: page.symbol)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background(app.section == page ? Color.accentColor.opacity(0.2) : .clear,
+                    in: RoundedRectangle(cornerRadius: 5))
     }
 }
 

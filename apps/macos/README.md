@@ -95,12 +95,13 @@ socket closed with `4401`, signs the app out.
 
 ## What's native and what's web
 
-The sidebar lists the pages in the web UI's order, with Settings at the
-bottom. Cmd-1 to Cmd-8 open Chat, Terminal, Workspaces, Tasks, Calendar,
-Alarms, Sessions and Heads down. Review takes no digit, as on the web.
-Only the pages this app builds natively are numbered, so these digits
-differ from the web UI's until it has every page. Cmd-, opens Settings,
-and Cmd-Shift-] / Cmd-Shift-[ step through every page.
+The sidebar lists the pages in the web UI's order, with Dashboard and
+Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
+Workspaces, Tasks, Calendar, Alarms, Jobs, Sessions and Heads down.
+Review takes no digit, as on the web. Only the pages this app builds
+natively are numbered, so these digits differ from the web UI's until it
+has every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
+through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -209,6 +210,13 @@ Native:
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
   alarm then stays under Ringing.
+- **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
+  agent that runs it (Yarvis with an optional specialist, or a headless
+  Claude Code session with a directory, model and permission mode). Create,
+  edit and delete a job (Delete asks a second time), pick a schedule
+  preset, and Run now, which waits for the run to end. Each job's run
+  history opens a run in place to show its output. The editor warns
+  beside the permission modes that ask for nothing.
 - **Sessions.** Claude Code's sessions on the server's machine, by
   project, with each one's transcript, and its saved plans. Read-only.
 - **Heads down.** Start a run with a focus and an optional stop time,
@@ -232,6 +240,8 @@ Native:
   web's review stream on Overview, the passes-today line, and the
   newer settings (always on, night shift, pass limit, ship watching),
   which the web UI keeps.
+- **Dashboard.** The sidecar's health, whether the database is reachable,
+  and which provider keys are set, read every 5 seconds while it shows.
 - **Settings.** Connection (this device, Sign Out), approvals, devices
   (revoke, pair a device with a token) and the account (passphrase, a new
   authenticator, backup codes, sign out other devices). While the server's
