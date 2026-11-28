@@ -1,0 +1,268 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+private let narratorJSON = """
+{"id":"v/1","name":"Narrator","provider":"gemini","model":"tts-model","voice":"","hasClip":true,
+ "refAudioMode":"inline","extras":{"speed":1.2},"createdAt":"2026-11-01T09:00:00.000Z","updatedAt":"2026-11-01T09:00:00.000Z"}
+"""
+
+private let configJSON = """
+{"sttProvider":"","sttModel":"","sttLanguage":"","ttsProvider":"gemini","ttsModel":"m","ttsVoice":"",
+ "ttsRefAudio":"","ttsExtras":{},"speakReplies":true,"continuous":false,"activeVoiceId":"",
+ "translationProvider":"","translationModel":""}
+"""
+
+private func serverJSON(_ state: String, owner: String? = nil) -> String {
+    let owner = owner.map { "\"\($0)\"" } ?? "null"
+    return #"{"state":"\#(state)","owner":\#(owner),"port":8000,"baseUrl":"http://127.0.0.1:8000","log":["up"],"error":null}"#
+}
+
+private func status(_ state: String, owner: String? = nil) throws -> SpeechServerStatus {
+    try JSONDecoder().decode(SpeechServerStatus.self, from: json(serverJSON(state, owner: owner)))
+}
+
+/// A client whose stub answers each path from `routes`, recording every request.
+private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String) {
+    let (session, id) = StubProtocol.session { req, _ in
+        let path = req.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.percentEncodedPath } ?? ""
+        let key = "\(req.httpMethod ?? "GET") \(path)"
+        return routes[key].map { ($0.0, json($0.1)) } ?? (404, json(#"{"error":"not stubbed"}"#))
+    }
+    return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+}
+
+@Suite struct VoiceAPITests {
+    @Test func readsAndPatchesTheVoiceConfigThroughTheSidecar() async throws {
+        let (c, id) = client([
+            "GET /api/sidecar/api/voice/config": (200, configJSON),
+            "PATCH /api/sidecar/api/voice/config": (200, configJSON.replacingOccurrences(of: #""activeVoiceId":"""#,
+                                                                                        with: #""activeVoiceId":"v/1""#)),
+        ])
+        #expect(try await c.voiceConfig().ttsProvider == "gemini")
+        let saved = try await c.saveVoiceConfig(["activeVoiceId": .string("v/1")])
+        #expect(saved.activeVoiceId == "v/1")
+        let (req, body) = try #require(StubProtocol.recorded(id).last)
+        #expect(req.httpMethod == "PATCH")
+        #expect(bodyJSON(body) == .object(["activeVoiceId": .string("v/1")]))
+    }
+
+    @Test func createsAVoiceWithEmptyExtras() async throws {
+        let (c, id) = client(["POST /api/sidecar/api/voice/voices": (201, narratorJSON)])
+        var input = VoiceProfileInput()
+        input.name = "Narrator"
+        input.provider = "gemini"
+        input.model = "tts-model"
+        input.refAudioMode = .inline
+        let voice = try await c.createVoiceProfile(input)
+        #expect(voice.id == "v/1" && voice.hasClip && voice.refAudioMode == .inline)
+        #expect(voice.extras["speed"] == .number(1.2))
+        let body = bodyJSON(StubProtocol.recorded(id).first?.1)
+        #expect(body == .object([
+            "name": .string("Narrator"), "provider": .string("gemini"), "model": .string("tts-model"),
+            "voice": .string(""), "refAudioMode": .string("inline"), "extras": .object([:]),
+        ]))
+    }
+
+    @Test func uploadsAClipAsRawWavToTheEncodedVoiceId() async throws {
+        let (c, id) = client(["PUT /api/sidecar/api/voice/voices/v%2F1/clip": (200, narratorJSON)])
+        let wav = wavFromSamples([0, 0.5, -0.5], sampleRate: 16_000)
+        _ = try await c.uploadVoiceClip(id: "v/1", wav: wav)
+        let (req, body) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.url?.absoluteString == "https://yarvis.example.ts.net/api/sidecar/api/voice/voices/v%2F1/clip")
+        #expect(req.value(forHTTPHeaderField: "Content-Type") == "audio/wav")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer tok")
+        #expect(body == wav)
+    }
+
+    @Test func speaksInASavedVoiceAndReturnsTheAudioBytes() async throws {
+        let (c, id) = client(["POST /api/sidecar/api/voice/voices/v%2F1/speak": (200, "RIFF")])
+        let audio = try await c.speak(voiceId: "v/1", text: voiceTestPhrase)
+        #expect(audio == Data("RIFF".utf8))
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object(["text": .string(voiceTestPhrase)]))
+    }
+
+    @Test func surfacesTheSidecarsReasonWhenSpeakingFails() async throws {
+        let (c, _) = client(["POST /api/sidecar/api/voice/voices/v/speak": (502, #"{"error":"provider down"}"#)])
+        await #expect(throws: YarvisError.http(status: 502, error: "provider down", detail: nil)) {
+            try await c.speak(voiceId: "v", text: "hi")
+        }
+    }
+
+    @Test func generatesTakesWithALanguageOnlyWhenGiven() async throws {
+        let result = """
+        {"takes":[{"file":"a.wav","voiceId":"default","voiceName":"Default","text":"hi","contentType":"audio/wav",
+          "savedPath":null,"createdAt":"2026-11-01T09:00:00.000Z"}],
+         "failures":[{"voiceId":"v","voiceName":"Narrator","error":"no key"}],"translation":"salut"}
+        """
+        let (c, id) = client(["POST /api/sidecar/api/voice/studio/generate": (200, result)])
+        let out = try await c.generateTakes(text: "hi", voiceIds: ["default", "v"], language: "French")
+        #expect(out.takes.map(\.file) == ["a.wav"] && out.takes[0].savedPath == nil)
+        #expect(out.failures.first?.error == "no key" && out.translation == "salut")
+        _ = try await c.generateTakes(text: "hi", voiceIds: ["default"], language: nil)
+        let bodies = StubProtocol.recorded(id).map { bodyJSON($0.1) }
+        #expect(bodies[0]?["language"] == .string("French"))
+        #expect(bodies[0]?["voiceIds"] == .array([.string("default"), .string("v")]))
+        #expect(bodies[1]?["language"] == nil)
+    }
+
+    @Test func drivesTheLocalSpeechServer() async throws {
+        let models = #"[{"id":"mlx/a","kind":"tts","cloning":true,"note":"n","state":"downloading","error":null}]"#
+        let (c, id) = client([
+            "GET /api/sidecar/api/voice/server": (200, serverJSON("stopped")),
+            "PATCH /api/sidecar/api/voice/server": (200, serverJSON("stopped")),
+            "POST /api/sidecar/api/voice/server/start": (200, serverJSON("starting")),
+            "GET /api/sidecar/api/voice/server/models": (200, models),
+            "POST /api/sidecar/api/voice/server/models/download": (202, models),
+            "POST /api/sidecar/api/voice/server/provider": (200, #"{"providerId":"custom:local-speech"}"#),
+        ])
+        #expect(try await c.speechServer().state == .stopped)
+        _ = try await c.setSpeechServerPort(8001)
+        #expect(try await c.startSpeechServer().state == .starting)
+        #expect(try await c.localSpeechModels().first?.state == .downloading)
+        try await c.downloadLocalSpeechModel("mlx/a")
+        #expect(try await c.registerSpeechServerProvider() == "custom:local-speech")
+        let bodies = StubProtocol.recorded(id).map { bodyJSON($0.1) }
+        #expect(bodies[1] == .object(["port": .number(8001)]))
+        #expect(bodies[4] == .object(["model": .string("mlx/a")]))
+    }
+}
+
+@Suite struct SpeechServerRulesTests {
+    @Test func labelsEachStateAsTheWebDoes() throws {
+        #expect(try status("stopped").label.text == "Stopped")
+        #expect(try status("starting").label.text == "Starting…")
+        #expect(try status("external").label.text == "Running (started elsewhere)")
+        #expect(try status("external", owner: "work").label.text == "Running (started by the work instance)")
+        #expect(try status("occupied").label.text == "Port in use")
+    }
+
+    @Test func offersStopOnlyForThisInstancesServerAndStartOnlyOnAFreePort() throws {
+        let running = try status("running"), starting = try status("starting")
+        let external = try status("external"), occupied = try status("occupied"), failed = try status("failed")
+        #expect(running.isOwnedAndLive && starting.isOwnedAndLive && !external.isOwnedAndLive)
+        #expect(!external.canStart && !occupied.canStart && failed.canStart)
+        #expect(running.isUsable && external.isUsable && !starting.isUsable && !occupied.isUsable)
+        #expect(occupied.startHint == "Another program answers on this port. Choose a different port.")
+    }
+
+    @Test func pollsOnlyWhileSomethingIsChanging() throws {
+        let downloading = LocalModelStatus(id: "m", kind: "stt", cloning: false, note: "", state: .downloading, error: nil)
+        var done = downloading
+        done.state = .downloaded
+        #expect(speechServerIsChanging(try status("starting"), []))
+        #expect(speechServerIsChanging(try status("running"), [downloading]))
+        #expect(!speechServerIsChanging(try status("running"), [done]))
+        #expect(!speechServerIsChanging(nil, []))
+    }
+
+    @Test func useForVoiceFillsOnlyTheHalvesNotYetSet() {
+        let fresh = useForVoicePatch(current: VoiceConfig(), providerId: "p")
+        #expect(fresh == [
+            "sttProvider": .string("p"), "sttModel": .string(starterSTTModel),
+            "ttsProvider": .string("p"), "ttsModel": .string(starterTTSModel),
+        ])
+        let partly = useForVoicePatch(current: VoiceConfig(ttsProvider: "gemini"), providerId: "p")
+        #expect(partly.keys.sorted() == ["sttModel", "sttProvider"])
+    }
+
+    @Test func thePortFieldKeepsDigitsOnly() {
+        #expect(portDigits("80a0 1٣") == "8001")
+    }
+}
+
+@Suite struct VoicePageRulesTests {
+    private func provider(_ id: String, _ caps: [String], tts: [String] = []) -> VoiceProviderInfo {
+        VoiceProviderInfo(id: id, label: id, available: true, capabilities: caps, sttModels: [], ttsModels: tts)
+    }
+
+    @Test func savedVoicesUseOnlyProvidersThatSpeak() {
+        let all = [provider("hf", ["stt"]), provider("gemini", ["stt", "tts"], tts: ["g-tts"])]
+        #expect(ttsProviders(all).map(\.id) == ["gemini"])
+        #expect(ttsModelSuggestions(all, provider: "gemini") == ["g-tts"])
+        #expect(ttsModelSuggestions(all, provider: "") == [])
+    }
+
+    @Test func addVoiceNeedsANameProviderAndModel() {
+        var input = VoiceProfileInput()
+        input.name = "  "
+        input.provider = "gemini"
+        input.model = "m"
+        #expect(!input.isComplete)
+        input.name = "Narrator"
+        #expect(input.isComplete)
+        input.provider = ""
+        #expect(!input.isComplete)
+    }
+
+    @Test func theStudioOffersTheDefaultFirstAndDropsDeletedVoices() throws {
+        let voice = try JSONDecoder().decode(VoiceProfile.self, from: json(narratorJSON))
+        let options = studioVoiceOptions([voice])
+        #expect(options.map(\.id) == [defaultStudioVoice, "v/1"])
+        #expect(options[0].name == "Default (Settings → Voice)")
+        #expect(studioVoiceIds(selected: ["gone", "v/1", "default"], options: options) == ["v/1", "default"])
+    }
+
+    @Test func generateNeedsTextAndATickedVoice() {
+        #expect(canGenerateTakes(text: "hi", selected: ["default"], generating: false))
+        #expect(!canGenerateTakes(text: " \n", selected: ["default"], generating: false))
+        #expect(!canGenerateTakes(text: "hi", selected: [], generating: false))
+        #expect(!canGenerateTakes(text: "hi", selected: ["default"], generating: true))
+        #expect(studioLanguage("  French ") == "French" && studioLanguage(" ") == nil)
+    }
+
+    @Test func showInFinderOnlyForAServerOnThisMac() throws {
+        #expect(canRevealSavedTakes(server: try #require(URL(string: "http://127.0.0.1:7878"))))
+        #expect(!canRevealSavedTakes(server: base))
+    }
+}
+
+@Suite struct ClipRecordingTests {
+    @Test func aRecordingTheUserStopsIsKeptEvenIfQuiet() throws {
+        var rec = ClipRecording(sampleRate: 16_000)
+        rec.append([Float](repeating: 0.001, count: 1600))
+        #expect(!rec.heardSpeech)
+        let wav = try #require(rec.finish(.user))
+        #expect(wav.count == 44 + 1600 * 2)
+    }
+
+    @Test func theCapEndsARecordingAndDropsItWhenNobodySpoke() {
+        var quiet = ClipRecording(sampleRate: 1000, maxSeconds: 1)
+        quiet.append([Float](repeating: 0, count: 1500))
+        #expect(quiet.reachedCap && quiet.samples.count == 1000)
+        #expect(quiet.finish(.cap) == nil)
+
+        var spoken = ClipRecording(sampleRate: 1000, maxSeconds: 1)
+        spoken.append([Float](repeating: 0.5, count: 1000))
+        #expect(spoken.heardSpeech && spoken.finish(.cap) != nil)
+        #expect(spoken.finish(.discard) == nil)
+    }
+}
+
+@Suite struct WavTests {
+    private func u32(_ d: Data, _ at: Int) -> UInt32 {
+        d.subdata(in: at..<at + 4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
+    }
+
+    private func i16(_ d: Data, _ at: Int) -> Int16 {
+        d.subdata(in: at..<at + 2).withUnsafeBytes { $0.loadUnaligned(as: Int16.self) }.littleEndian
+    }
+
+    @Test func writesA16kMonoPcmHeader() {
+        let wav = encodeWav([0, 1, -1, 2], sampleRate: 16_000)
+        #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(String(decoding: wav.subdata(in: 8..<16), as: UTF8.self) == "WAVEfmt ")
+        #expect(u32(wav, 4) == 36 + 8)
+        #expect(u32(wav, 24) == 16_000 && u32(wav, 28) == 32_000)
+        #expect(u32(wav, 40) == 8)
+        // Out-of-range samples clamp rather than wrap.
+        #expect([i16(wav, 44), i16(wav, 46), i16(wav, 48), i16(wav, 50)] == [0, 32767, -32768, 32767])
+    }
+
+    @Test func resamplesAndMixesDown() {
+        #expect(resample([0, 1, 2, 3, 4, 5], from: 48_000, to: 16_000) == [0, 3])
+        #expect(resample([0, 1], from: 16_000, to: 32_000) == [0, 0.5, 1, 1])
+        #expect(mixToMono([[1, 0], [0, 1]]) == [0.5, 0.5])
+        #expect(wavFromSamples([Float](repeating: 0, count: 4800), sampleRate: 48_000).count == 44 + 1600 * 2)
+    }
+}

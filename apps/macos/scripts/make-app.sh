@@ -42,6 +42,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <!-- The Voice page records cloning clips. -->
+  <key>NSMicrophoneUsageDescription</key><string>Yarvis records a short clip from the microphone when you record a voice to clone.</string>
   <!-- Plain http is allowed only to a server on this Mac; the app refuses it elsewhere. -->
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>

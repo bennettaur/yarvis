@@ -266,6 +266,20 @@ Native:
   web's review stream on Overview, the passes-today line, and the
   newer settings (always on, night shift, pass limit, ship watching),
   which the web UI keeps.
+- **Voice.** The web's Voice page. Local speech server: Start, Stop, the
+  port, Use for voice, the models with Download, and the server output,
+  read again every 2 seconds while it starts or a model downloads. Voices:
+  add, activate, test and delete saved voices, and give one a clip to
+  clone. Record clip records up to 15 seconds from the microphone with
+  `AVAudioEngine` (the wrapped app asks for the microphone; a recording
+  the cap ends with no speech in it is dropped). Upload clip takes any
+  audio file the system can decode. Both are converted to 16 kHz mono WAV
+  here before upload, as the web does. Studio: Generate takes in several
+  voices, with translation, and play, save or show each take. Show in
+  Finder works only with a server on this Mac, since the saved file is on
+  the server's machine; otherwise a saved take says Saved. Playback is
+  `AVAudioPlayer`, one clip at a time, with a Play/Stop button in place
+  of the web's audio controls.
 - **Agent Field.** The 8-bit visualizer of what your agents are doing,
   with its chiptune soundtrack, as on the web. Click the field or press
   any key to start the audio. The same keys work: S mutes, D toggles demo

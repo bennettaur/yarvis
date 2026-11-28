@@ -146,6 +146,7 @@ struct MainView: View {
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
         case .field: if let field = app.field { AgentFieldView(model: field) }
+        case .voice: if let voice = app.voice { VoiceView(model: voice) }
         }
     }
 
