@@ -15,9 +15,9 @@ natively, and lists what in the API gets in its way.
 - `YarvisMac`: the SwiftUI app.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
-Workspaces, Tasks, Review, Calendar, Alarms, Jobs, Sessions and Heads
-down pages in the web's order and Dashboard and Settings at the bottom,
-and the attention bell as a panel.
+Workspaces, Tasks, Review, Memory, Calendar, Alarms, Jobs, Sessions and
+Heads down pages in the web's order and Dashboard and Settings at the
+bottom, and the attention bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -49,6 +49,10 @@ Native:
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
   viewed files are kept on this Mac per server.
+- Memory: the web's Memories, Activity, Agent todos, Artifacts and
+  Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
+  model pick. An activity row's payload line lists its keys sorted,
+  since `JSONDecoder` doesn't keep the server's order.
 - Calendar: agenda, week, month and day views, and meeting alarms.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
@@ -86,7 +90,7 @@ Native:
   post a macOS notification when the app runs as `Yarvis.app`.
 
 In a `WKWebView`: everything else, including first-run setup, the PRs list,
-memory, and the rest of Settings.
+and the rest of Settings.
 
 Checked against a real `yarvis-server` with the sidecar off: sign-in with a
 passphrase and TOTP, `/api/devices/me`, signing out with

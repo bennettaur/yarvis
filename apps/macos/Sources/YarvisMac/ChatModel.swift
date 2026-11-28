@@ -174,6 +174,11 @@ final class ChatModel {
         serverDefaults.set(model, Self.modelKey)
     }
 
+    /// The last model picked in any tab, as saved; the Memory page's recap uses it.
+    var savedPick: (provider: String?, model: String?) {
+        (serverDefaults.string(Self.providerKey), serverDefaults.string(Self.modelKey))
+    }
+
     /// The page came back into view or the window regained focus.
     func becameVisible() {
         reloadSessions()
