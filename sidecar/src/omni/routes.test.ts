@@ -34,9 +34,27 @@ describe("omni routes", () => {
     const res = await app.request("/api/omni/generate", {
       method: "POST",
       headers: jsonAuth,
-      body: JSON.stringify({ messages: [] }), // missing system/provider/model
+      body: JSON.stringify({ messages: [] }), // missing provider/model
     });
     expect(res.status).toBe(400);
+  });
+
+  it("rejects a generate request that sends its own system prompt", async () => {
+    const res = await app.request("/api/omni/generate", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({
+        system: "You generate UI.",
+        messages: [{ role: "user", content: "show my tasks" }],
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+      }),
+    });
+    expect(res.status).toBe(400);
+    // The schema's error, not the missing provider key's: the body is refused
+    // before any model is resolved.
+    const { error } = (await res.json()) as { error: { formErrors: string[] } };
+    expect(error.formErrors.join(" ")).toContain("system");
   });
 
   it("returns 400 when the chosen provider has no configured key", async () => {
@@ -44,7 +62,6 @@ describe("omni routes", () => {
       method: "POST",
       headers: jsonAuth,
       body: JSON.stringify({
-        system: "You generate UI.",
         messages: [{ role: "user", content: "show my tasks" }],
         provider: "anthropic",
         model: "claude-sonnet-4-6",
@@ -59,7 +76,6 @@ describe("omni routes", () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        system: "x",
         messages: [{ role: "user", content: "x" }],
         provider: "anthropic",
         model: "claude-sonnet-4-6",

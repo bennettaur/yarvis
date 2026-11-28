@@ -4,9 +4,13 @@ import { z } from "zod";
 
 /**
  * The Omni component catalog: the single source of truth for the UI the agent
- * is allowed to compose. The same definitions drive both the system prompt sent
- * to the model (`catalog.prompt()`) and the React registry that renders the
- * resulting spec (`./registry`), so prop shapes stay in lock-step.
+ * is allowed to compose. The sidecar builds the model's system prompt from it
+ * (`./routes.ts`), and the frontend's React registry (`src/omni/registry.tsx`)
+ * is typed against it, so a renderer missing a component or reading a prop the
+ * catalog doesn't declare fails the frontend typecheck.
+ *
+ * It lives in the sidecar so every client gets the same prompt. It has no React
+ * dependency: `@json-render/react/schema` only wraps `@json-render/core`.
  *
  * Two kinds of components:
  *  - Layout primitives (Row / Column / Grid / Panel / Heading / Text / Divider)
