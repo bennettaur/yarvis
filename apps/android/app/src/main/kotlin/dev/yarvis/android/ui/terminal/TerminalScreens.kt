@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.terminal
 
+import android.view.ViewGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -136,6 +137,9 @@ private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolea
                     }
                 }
                 view = TerminalWebView(context, listener, fontSize)
+                // A WebView left at AndroidView's default WRAP_CONTENT lays the page out
+                // with zero height, so xterm never fits and stays at 80x24.
+                view.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 vm.attachSink(view)
                 view
             },
