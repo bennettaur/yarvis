@@ -13,9 +13,8 @@ import { deleteLayout, getLayout, listLayouts, saveLayout } from "./service.ts";
  * Omni UI-generation routes, mounted under /api/omni.
  *
  * The sidecar builds the system prompt from the component catalog
- * (`./catalog.ts`), so every client gets the same one and a client can't spend
- * the user's provider keys on a system prompt of its own. Clients send only the
- * conversation and the provider/model. The response streams the model's raw
+ * (`./catalog.ts`), so every client gets the same one and no client can replace
+ * it. Clients send only the conversation and the provider/model. The response streams the model's raw
  * output — conversational text interleaved with json-render JSONL spec
  * patches — which the client splits and compiles into a live spec.
  */
@@ -37,7 +36,10 @@ const generateSchema = z
         }),
       )
       .min(1)
-      .max(MAX_OMNI_MESSAGES),
+      .max(MAX_OMNI_MESSAGES)
+      // A trailing assistant turn would be a prefill the model continues, and
+      // some providers reject one outright.
+      .refine((m) => m.at(-1)?.role === "user", "the last message must be from the user"),
     provider: z.string().min(1),
     model: z.string().min(1),
   })
@@ -110,8 +112,14 @@ function createLayoutRoutes(config: Config): Hono {
   return router;
 }
 
-export function createOmniRoutes(config: Config): Hono {
+export interface OmniRouteOptions {
+  /** Replaces model resolution, for tests. */
+  resolveModel?: typeof resolveModel;
+}
+
+export function createOmniRoutes(config: Config, options: OmniRouteOptions = {}): Hono {
   const router = new Hono();
+  const resolve = options.resolveModel ?? resolveModel;
 
   router.post("/generate", async (c) => {
     const body = await c.req.json().catch(() => null);
@@ -121,7 +129,7 @@ export function createOmniRoutes(config: Config): Hono {
 
     let chatModel;
     try {
-      chatModel = await resolveModel(config, provider, model);
+      chatModel = await resolve(config, provider, model);
     } catch (e) {
       console.error("[omni] model resolution failed:", e);
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);

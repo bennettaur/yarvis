@@ -1,7 +1,11 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { MockLanguageModelV3 } from "ai/test";
+import { Hono } from "hono";
 import postgres from "postgres";
 import { createApp } from "../app.ts";
 import type { Config } from "../config.ts";
+import { catalog } from "./catalog.ts";
+import { createOmniRoutes } from "./routes.ts";
 
 const config: Config = {
   port: 0,
@@ -69,6 +73,71 @@ describe("omni routes", () => {
     });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toContain("Anthropic API key");
+  });
+
+  it("rejects a conversation that ends on an assistant turn", async () => {
+    const res = await app.request("/api/omni/generate", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({
+        messages: [
+          { role: "user", content: "show my tasks" },
+          { role: "assistant", content: "Sure, here is" },
+        ],
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+      }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("sends the model the catalog's prompt and streams its reply", async () => {
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: new ReadableStream({
+          start(controller) {
+            for (const part of [
+              { type: "text-start", id: "t1" },
+              { type: "text-delta", id: "t1", delta: "Here you go." },
+              { type: "text-end", id: "t1" },
+              {
+                type: "finish",
+                finishReason: { unified: "stop", raw: undefined },
+                usage: {
+                  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 1, text: 1, reasoning: 0 },
+                },
+              },
+            ]) {
+              controller.enqueue(part as never);
+            }
+            controller.close();
+          },
+        }),
+      }),
+    });
+    const omni = new Hono().route(
+      "/",
+      createOmniRoutes(config, { resolveModel: async () => model }),
+    );
+    const res = await omni.request("/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messages: [{ role: "user", content: "show my tasks" }],
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('"type":"delta","text":"Here you go."');
+    expect(body).toContain('"type":"done"');
+    const prompt = model.doStreamCalls[0]?.prompt ?? [];
+    expect(prompt[0]).toEqual({
+      role: "system",
+      content: catalog.prompt({ mode: "inline", editModes: ["patch"] }),
+    });
   });
 
   it("requires the bearer token", async () => {
