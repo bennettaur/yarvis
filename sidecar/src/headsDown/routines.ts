@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open } from "node:fs/promises";
+import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
@@ -14,6 +14,7 @@ import {
 } from "../agents/frontmatter.ts";
 import type { RegistryTool } from "../agentTools/store.ts";
 import { hasInvisibleChars } from "../web/extract.ts";
+import { clearRoutineSwitches, routineSwitch, setRoutineSwitch } from "./config.ts";
 import emailDrafts from "./routines/email-drafts.md" with { type: "text" };
 import generationReflection from "./routines/generation-reflection.md" with { type: "text" };
 import meetingAlarms from "./routines/meeting-alarms.md" with { type: "text" };
@@ -26,15 +27,16 @@ import reviewReflection from "./routines/review-reflection.md" with { type: "tex
 import slackWatcher from "./routines/slack-watcher.md" with { type: "text" };
 
 /**
- * Routines: recurring jobs a heads-down pass takes on beside the work streams,
+ * Routines: recurring or one-off jobs a heads-down pass takes on beside the work streams,
  * such as setting alarms for the day's meetings.
  *
  * A routine is a markdown file, like a specialist: frontmatter for how often it
  * runs, the body for what the pass is told to do. The shipped ones are embedded
  * at build time; `~/.yarvis/routines/*.md` loads beside them and wins on a name
- * collision. The user's file replaces the shipped one whole, so turning one off
- * takes a complete routine with `enabled: false`. Files rather than rows so a
- * routine can be shared by copying a file.
+ * collision. Whether each one runs is the user's switch in the heads-down
+ * settings (`withSwitches`), keyed by name, so turning a shipped routine on or
+ * off never means copying its file. Files rather than rows so a routine can be
+ * shared by copying a file.
  *
  * Never read from a workspace or a repo: the body goes into an unattended
  * pass's prompt as the user's own words, so a repo that could contribute one
@@ -52,7 +54,13 @@ export interface Routine {
   everyMinutes: number;
   /** Only offered within the user's working hours. */
   workingHoursOnly: boolean;
+  /**
+   * Whether it runs, once `withSwitches` has applied the user's switch from the
+   * heads-down settings. Straight from the loader it equals `enabledByDefault`.
+   */
   enabled: boolean;
+  /** The file's `enabled`: on unless it says otherwise. Shipped routines that need setup ship off. */
+  enabledByDefault: boolean;
   /**
    * Tools the routine wants ready, as written in the file: a bare tool name or
    * a registry id. They are mounted for the pass; calling one still goes through
@@ -63,7 +71,17 @@ export interface Routine {
   config: RoutineConfig;
   /** What it does during night shift. */
   nightShift: NightShiftMode;
+  /** Ad hoc work the user wants done when a pass has room. Offered until a pass reports it done, then its file is deleted. */
+  once: boolean;
   source: RoutineSource;
+  /** Where it was read from: a shipped path, or the user's file. */
+  path: string;
+  /**
+   * The user's file's mtime. A `once` routine is due until a pass that started
+   * after this reports it done, so a name reused for a new one-off isn't held
+   * back by the old one's history. Null for a shipped routine.
+   */
+  writtenAt: Date | null;
 }
 
 /** A routine's settings: each value is text or a list of text. */
@@ -116,7 +134,17 @@ export function routinesDir(): string {
 /** A name is a filename and what `finish_pass` reports back, so it stays to the shape of both. */
 export const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
-const KNOWN_KEYS = ["name", "description", "every", "workingHours", "enabled"] as const;
+const KNOWN_KEYS = ["name", "description", "every", "workingHours", "enabled", "once"] as const;
+
+/**
+ * How long a routine a pass was given but didn't finish waits before it is
+ * given again, at most. Without it a routine that keeps failing would be given
+ * to every pass and take a slot from the routines that work.
+ */
+const RETRY_AFTER_MINUTES = 60;
+
+/** A one-off has no cadence of its own; this only sets how long an unfinished one waits to be retried. */
+const ONCE_EVERY_MINUTES = RETRY_AFTER_MINUTES;
 
 /** Keys that hand the pass more than the body: tools to mount and settings to read. */
 const PASS_INPUT_KEYS = ["tools", "config"] as const;
@@ -159,9 +187,19 @@ export function parseEvery(value: string): number | null {
   return match && unit ? Number(match[1]) * unit : null;
 }
 
-export function parseRoutine(path: string, content: string, source: RoutineSource): Routine {
+export function parseRoutine(
+  path: string,
+  content: string,
+  source: RoutineSource,
+  writtenAt: Date | null = null,
+): Routine {
   const { data, body } = parseDocument(path, content);
   assertKnownKeys(path, data, [...KNOWN_KEYS, ...PASS_INPUT_KEYS, "nightShift"]);
+  const once = asBoolean(path, data, "once") ?? false;
+  // A one-off is finished by deleting its file, which a shipped routine doesn't have.
+  if (once && source === "builtin") {
+    throw new FrontmatterError(path, "a shipped routine can't be a one-off", 1);
+  }
 
   const name = asRequiredString(path, data, "name");
   if (!NAME_PATTERN.test(name)) {
@@ -182,7 +220,10 @@ export function parseRoutine(path: string, content: string, source: RoutineSourc
       1,
     );
   }
-  const everyMinutes = parseEvery(asRequiredString(path, data, "every"));
+  const everyMinutes =
+    once && data.every === undefined
+      ? ONCE_EVERY_MINUTES
+      : parseEvery(asRequiredString(path, data, "every"));
   if (everyMinutes === null) {
     throw new FrontmatterError(path, "'every' must be a duration such as 30m, 3h or 1d", 1);
   }
@@ -197,17 +238,22 @@ export function parseRoutine(path: string, content: string, source: RoutineSourc
     );
   }
 
+  const enabledByDefault = asBoolean(path, data, "enabled") ?? true;
   return {
     name,
     description,
     prompt: body,
     everyMinutes,
     workingHoursOnly: asBoolean(path, data, "workingHours") ?? false,
-    enabled: asBoolean(path, data, "enabled") ?? true,
+    enabled: enabledByDefault,
+    enabledByDefault,
     tools: parseTools(path, data),
     config: parseConfig(path, data.config),
     nightShift: parseNightShift(path, data),
+    once,
     source,
+    path,
+    writtenAt,
   };
 }
 
@@ -300,9 +346,9 @@ export async function loadRoutines(): Promise<RoutineCatalog> {
   const problems: RoutineProblem[] = [];
   const byName = new Map<string, Routine>();
 
-  const add = (path: string, content: string, source: RoutineSource) => {
+  const add = (path: string, content: string, source: RoutineSource, writtenAt: Date | null) => {
     try {
-      const routine = parseRoutine(path, content, source);
+      const routine = parseRoutine(path, content, source, writtenAt);
       // Two of the user's own files can't both win, so the second is reported, not loaded.
       if (source === "user" && byName.get(routine.name)?.source === "user") {
         throw new Error(`${path}: another file already defines '${routine.name}'`);
@@ -313,11 +359,11 @@ export async function loadRoutines(): Promise<RoutineCatalog> {
     }
   };
 
-  for (const file of BUILTIN_FILES) add(file.path, file.content, "builtin");
+  for (const file of BUILTIN_FILES) add(file.path, file.content, "builtin", null);
   const dir = routinesDir();
   for (const file of await readMarkdownDir(dir)) {
     if ("error" in file) problems.push({ path: file.path, message: file.error });
-    else add(file.path, file.content, "user");
+    else add(file.path, file.content, "user", file.modifiedAt);
   }
 
   return {
@@ -343,46 +389,48 @@ export function reloadRoutines(): Promise<RoutineCatalog> {
 export interface NewRoutine {
   name: string;
   description: string;
-  every: string;
+  /** Required unless `once` is set. */
+  every?: string;
   workingHours?: boolean;
   nightShift?: NightShiftMode;
+  tools?: string[];
+  config?: RoutineConfig;
+  once?: boolean;
   body: string;
 }
 
-/**
- * Writes a routine the user approved to `~/.yarvis/routines/<name>.md` and
- * reloads the catalogue, so the next pass can be given it. Refuses a name
- * already in use, shipped or the user's, rather than replacing it: the user
- * approved a new routine, not a change to one they have.
- */
-export async function writeRoutineFile(
-  input: NewRoutine,
-): Promise<{ path: string } | { error: string }> {
+/** A routine's `every`, as the files and the tools that write them accept it. */
+export const EVERY_PATTERN = /^\d+[mhd]$/;
+
+/** The file a `NewRoutine` is written as. Keys left at their default are left out. */
+function routineFileContent(input: NewRoutine, { enabledByDefault = true } = {}): string {
   const frontmatter: Record<string, unknown> = {
     name: input.name,
     description: input.description,
-    every: input.every,
   };
+  if (input.every) frontmatter.every = input.every;
+  if (input.once) frontmatter.once = true;
   if (input.workingHours) frontmatter.workingHours = true;
   if (input.nightShift && input.nightShift !== "run") frontmatter.nightShift = input.nightShift;
-  const content = `---\n${stringifyYaml(frontmatter)}---\n\n${input.body.trim()}\n`;
+  if (!enabledByDefault) frontmatter.enabled = false;
+  if (input.tools?.length) frontmatter.tools = input.tools;
+  if (input.config && Object.keys(input.config).length) frontmatter.config = input.config;
+  return `---\n${stringifyYaml(frontmatter)}---\n\n${input.body.trim()}\n`;
+}
+
+/**
+ * The user's routines folder, created if missing. A symlinked folder is
+ * refused: the loader skips one, so a file written through it would never load.
+ */
+async function ensureRoutinesDir(): Promise<{ dir: string } | { error: string }> {
   const dir = routinesDir();
-  const path = join(dir, `${input.name}.md`);
-  // A routine is read by every pass unfenced; invisible text would reach them unseen.
-  if (hasInvisibleChars(`${input.description}\n${input.body}`)) {
-    return { error: "the description or body contains invisible characters" };
-  }
-  try {
-    parseRoutine(path, content, "user");
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : String(e) };
-  }
-  if ((await routineCatalog()).routines.some((r) => r.name === input.name)) {
-    return { error: `a routine named '${input.name}' already exists` };
-  }
   await mkdir(dir, { recursive: true });
-  // The loader refuses a symlinked folder, so writing through one would only hide the file.
   if ((await lstat(dir)).isSymbolicLink()) return { error: `${dir} is a symlink` };
+  return { dir };
+}
+
+/** Writes a new file, failing if anything is already at `path`, symlinks included. */
+async function createFile(path: string, content: string): Promise<{ error: string } | null> {
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     handle = await open(
@@ -391,9 +439,7 @@ export async function writeRoutineFile(
       0o600,
     );
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") {
-      return { error: `${path} already exists` };
-    }
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return { error: `${path} already exists` };
     throw e;
   }
   try {
@@ -401,16 +447,168 @@ export async function writeRoutineFile(
   } finally {
     await handle.close();
   }
+  return null;
+}
+
+/**
+ * Replaces a file whole: written beside it under a name the loader skips, then
+ * renamed over it, so a pass loading mid-write never reads half a routine.
+ */
+async function replaceFile(path: string, content: string): Promise<{ error: string } | null> {
+  const temp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  const failed = await createFile(temp, content);
+  if (failed) return failed;
+  try {
+    await rename(temp, path);
+  } catch (e) {
+    await unlink(temp).catch(() => {});
+    throw e;
+  }
+  return null;
+}
+
+/**
+ * Writes a routine to `~/.yarvis/routines/<name>.md` and reloads the
+ * catalogue, so the next pass can be given it.
+ *
+ * Without `replace`, a name already in use, shipped or the user's, is refused:
+ * a pass's proposal is approved as a new routine, not a change to one the user
+ * has. With it, the user's own file of that name is rewritten, and a shipped
+ * routine gets a file of the user's that replaces it.
+ */
+export async function writeRoutineFile(
+  input: NewRoutine,
+  { replace = false }: { replace?: boolean } = {},
+): Promise<{ path: string } | { error: string }> {
+  // A routine is read by every pass unfenced; invisible text would reach them unseen.
+  const configValues = Object.values(input.config ?? {}).flat();
+  if ([input.description, input.body, ...configValues].some(hasInvisibleChars)) {
+    return { error: "the description, body or config contains invisible characters" };
+  }
+  const folder = await ensureRoutinesDir();
+  if ("error" in folder) return folder;
+  const existing = (await routineCatalog()).routines.find((r) => r.name === input.name);
+  if (existing && !replace) return { error: `a routine named '${input.name}' already exists` };
+  const rewritesUserFile = existing?.source === "user";
+  const path = rewritesUserFile ? existing.path : join(folder.dir, `${input.name}.md`);
+  // A file that starts the routine off keeps saying so: turning it on is its own approval.
+  const content = routineFileContent(input, {
+    enabledByDefault: existing?.enabledByDefault ?? true,
+  });
+  try {
+    const parsed = parseRoutine(path, content, "user");
+    // What was approved has to be what passes read. A value whose text the file
+    // format could misread, such as a `---` line in a config value ending the
+    // frontmatter early, would otherwise move into the unfenced body.
+    const config = Object.fromEntries(
+      Object.entries(input.config ?? {}).map(([k, v]) => [
+        k,
+        Array.isArray(v) ? v.map((item) => item.trim()) : v.trim(),
+      ]),
+    );
+    if (
+      parsed.prompt !== input.body.trim() ||
+      parsed.description !== input.description.trim() ||
+      JSON.stringify(parsed.config) !== JSON.stringify(config)
+    ) {
+      return {
+        error: "the routine wouldn't read back as written; keep each config value on one line",
+      };
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+  const failed = rewritesUserFile
+    ? await replaceFile(path, content)
+    : await createFile(path, content);
+  if (failed) return failed;
+  // A new routine starts with its file's default, not a switch left by an old one of the name.
+  if (!existing) await clearRoutineSwitches([input.name]);
   await reloadRoutines();
   return { path };
 }
 
 /**
- * How long a routine a pass was given but didn't finish waits before it is
- * given again, at most. Without it a routine that keeps failing would be given
- * to every pass and take a slot from the routines that work.
+ * Each routine with `enabled` set from the user's switches in the heads-down
+ * settings, falling back to its file's default. Switches for routines that
+ * didn't load are ignored.
  */
-const RETRY_AFTER_MINUTES = 60;
+export function withSwitches(
+  routines: readonly Routine[],
+  switches: Readonly<Record<string, boolean>>,
+): Routine[] {
+  return routines.map((r) => ({
+    ...r,
+    enabled: routineSwitch(switches, r.name) ?? r.enabledByDefault,
+  }));
+}
+
+/** Turns a routine on or off in the heads-down settings. Its file is left alone. */
+export async function setRoutineEnabled(
+  name: string,
+  enabled: boolean,
+): Promise<{ enabled: boolean } | { error: string }> {
+  if (!(await routineCatalog()).routines.some((r) => r.name === name)) {
+    return { error: `no routine named '${name}'` };
+  }
+  await setRoutineSwitch(name, enabled);
+  return { enabled };
+}
+
+/**
+ * Deletes the user's own routine file. A file that replaced a shipped routine
+ * leaves the shipped one in its place. Shipped routines can only be turned off.
+ */
+export async function deleteRoutineFile(
+  name: string,
+): Promise<{ deleted: true } | { error: string }> {
+  const routine = (await routineCatalog()).routines.find((r) => r.name === name);
+  if (!routine) return { error: `no routine named '${name}'` };
+  if (routine.source !== "user") return { error: "a shipped routine can only be turned off" };
+  // Already gone, say removed by hand since the last reload: that is what was asked for.
+  await unlink(routine.path).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+  });
+  await reloadRoutines();
+  return { deleted: true };
+}
+
+/**
+ * Deletes the files of one-off routines a pass reported done. One rewritten
+ * after the pass started is kept, since the pass did the old version. A file
+ * that can't be deleted is only logged: `dueRoutines` already holds a one-off
+ * back once a pass that started after it was written has done it.
+ */
+export async function removeFinishedOnceRoutines(
+  done: readonly string[],
+  passStartedAt: Date,
+): Promise<string[]> {
+  if (!done.length) return [];
+  const finished = (await routineCatalog()).routines.filter(
+    (r) =>
+      r.once &&
+      r.source === "user" &&
+      done.includes(r.name) &&
+      r.writtenAt !== null &&
+      r.writtenAt <= passStartedAt,
+  );
+  const removed: string[] = [];
+  for (const routine of finished) {
+    try {
+      // The catalogue may predate an edit made by hand during the pass, so the file itself decides.
+      if ((await lstat(routine.path)).mtime > passStartedAt) continue;
+      await unlink(routine.path);
+      removed.push(routine.name);
+    } catch (e) {
+      console.error(`[heads-down] couldn't remove finished one-off routine ${routine.path}:`, e);
+    }
+  }
+  if (removed.length) {
+    await clearRoutineSwitches(removed);
+    await reloadRoutines();
+  }
+  return removed;
+}
 
 export interface DueInput {
   routines: Routine[];
@@ -434,33 +632,105 @@ export interface DueInput {
  * goes before a daily one last done 26 hours ago (about 1.08), even though the
  * daily one has waited longer. One not done in the last 30 days goes first of
  * all. The rest stay due and get the next pass. One a pass was given and didn't finish waits its
- * cadence or an hour, whichever is shorter, before it is given again.
+ * cadence or an hour, whichever is shorter, before it is given again. A one-off
+ * is due until a pass that started after its file was written reports it done.
  */
 export function dueRoutines(input: DueInput): Routine[] {
+  const timing = routineTiming(input);
+  return input.routines
+    .filter((r) => holdReason(r, input, timing) === null)
+    .map((routine) => ({ routine, overdue: timing.cadencesSinceDone(routine) }))
+    .filter(({ overdue }) => overdue >= 1)
+    .sort((a, b) => b.overdue - a.overdue || a.routine.name.localeCompare(b.routine.name))
+    .slice(0, input.limit)
+    .map(({ routine }) => routine);
+}
+
+/** The clock arithmetic `dueRoutines` and `routineSchedules` share. */
+function routineTiming(input: DueInput) {
   const minutesSince = (at: Date) => (input.now.getTime() - at.getTime()) / 60_000;
   const cadence = (routine: Routine): number =>
     input.duringNightShift && routine.nightShift === "slow"
       ? routine.everyMinutes * NIGHT_SLOW_FACTOR
       : routine.everyMinutes;
+  /** Done by a pass that started after a one-off's file was written: finished, whatever the clock says. */
+  const onceFinished = (routine: Routine): boolean => {
+    const last = input.lastDone.get(routine.name);
+    return Boolean(last && routine.writtenAt && last >= routine.writtenAt);
+  };
   const cadencesSinceDone = (routine: Routine): number => {
+    if (routine.once) return onceFinished(routine) ? 0 : Number.POSITIVE_INFINITY;
     const last = input.lastDone.get(routine.name);
     return last ? minutesSince(last) / cadence(routine) : Number.POSITIVE_INFINITY;
   };
-  const waitingToRetry = (routine: Routine): boolean => {
+  /** When a routine a pass was given but didn't finish may be given again, or null when it isn't waiting. */
+  const retryAt = (routine: Routine): Date | null => {
     const offered = input.lastOffered.get(routine.name);
     const done = input.lastDone.get(routine.name);
-    if (!offered || (done && done >= offered)) return false;
-    return minutesSince(offered) < Math.min(routine.everyMinutes, RETRY_AFTER_MINUTES);
+    if (!offered || (done && done >= offered)) return null;
+    const wait = Math.min(routine.everyMinutes, RETRY_AFTER_MINUTES);
+    return minutesSince(offered) < wait ? new Date(offered.getTime() + wait * 60_000) : null;
   };
-  return input.routines
-    .filter((r) => r.enabled && (input.withinWorkingHours || !r.workingHoursOnly))
-    .filter((r) => !(input.duringNightShift && r.nightShift === "skip"))
-    .filter((r) => !waitingToRetry(r))
-    .map((routine) => ({ routine, overdue: cadencesSinceDone(routine) }))
-    .filter(({ overdue }) => overdue >= 1)
-    .sort((a, b) => b.overdue - a.overdue || a.routine.name.localeCompare(b.routine.name))
-    .slice(0, input.limit)
-    .map(({ routine }) => routine);
+  return { cadence, onceFinished, cadencesSinceDone, retryAt };
+}
+
+/**
+ * Why a routine can't be given to a pass right now, whether or not it is due:
+ * turned off, or held by working hours, night shift or a retry wait.
+ */
+export type RoutineHold = "off" | "working-hours" | "night-shift" | "retry";
+
+function holdReason(
+  routine: Routine,
+  input: DueInput,
+  timing: ReturnType<typeof routineTiming>,
+): RoutineHold | null {
+  if (!routine.enabled) return "off";
+  if (!input.withinWorkingHours && routine.workingHoursOnly) return "working-hours";
+  if (input.duringNightShift && routine.nightShift === "skip") return "night-shift";
+  if (timing.retryAt(routine)) return "retry";
+  return null;
+}
+
+export interface RoutineSchedule {
+  /** Whether the next pass, if it started now, would be given it. */
+  nextPass: boolean;
+  /** Due now but past the per-pass limit, so it waits for a later pass. */
+  queued: boolean;
+  /**
+   * When it next comes due by its cadence, or when a failed one may be retried.
+   * Now or earlier when it is already due. Null when it never will again: off,
+   * or a one-off already done.
+   */
+  dueAt: Date | null;
+  heldBy: RoutineHold | null;
+}
+
+/**
+ * Where each routine stands, for the Heads down page: whether the next pass
+ * would take it, and if not, why and when. Uses the same rules as `dueRoutines`.
+ */
+export function routineSchedules(input: DueInput): Map<string, RoutineSchedule> {
+  const timing = routineTiming(input);
+  const nextPass = new Set(dueRoutines(input).map((r) => r.name));
+  const schedules = new Map<string, RoutineSchedule>();
+  for (const routine of input.routines) {
+    const hold = holdReason(routine, input, timing);
+    const due = timing.cadencesSinceDone(routine) >= 1;
+    const last = input.lastDone.get(routine.name);
+    let dueAt: Date | null;
+    if (!routine.enabled || (routine.once && timing.onceFinished(routine))) dueAt = null;
+    else if (hold === "retry") dueAt = timing.retryAt(routine);
+    else if (routine.once || !last) dueAt = input.now;
+    else dueAt = new Date(last.getTime() + timing.cadence(routine) * 60_000);
+    schedules.set(routine.name, {
+      nextPass: nextPass.has(routine.name),
+      queued: hold === null && due && !nextPass.has(routine.name),
+      dueAt,
+      heldBy: hold,
+    });
+  }
+  return schedules;
 }
 
 /** A registry row, as much of it as matching a routine's tools needs. */

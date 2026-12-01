@@ -61,7 +61,7 @@ const SETTINGS_KEY = "customProviders";
  * tags stores bare ids, and the file can be edited by hand, so each model is
  * checked as it is read.
  */
-type StoredCustomProviderRow = Omit<CustomProviderRow, "models"> & { models: unknown[] };
+type StoredCustomProviderRow = Omit<CustomProviderRow, "models"> & { models?: unknown };
 
 type CustomProvidersSection = Record<string, StoredCustomProviderRow>;
 
@@ -73,7 +73,7 @@ type CustomProvidersSection = Record<string, StoredCustomProviderRow>;
  */
 function withTaggedModels(row: StoredCustomProviderRow): CustomProviderRow {
   const models = (Array.isArray(row.models) ? row.models : []).flatMap(
-    (m): CustomProviderModel[] => {
+    (m: unknown): CustomProviderModel[] => {
       if (typeof m === "string") return m ? [{ id: m, capabilities: ["chat"] }] : [];
       const { id, capabilities } = (m ?? {}) as { id?: unknown; capabilities?: unknown };
       if (typeof id !== "string" || !id) return [];
@@ -86,6 +86,14 @@ function withTaggedModels(row: StoredCustomProviderRow): CustomProviderRow {
   return { ...row, models };
 }
 
+/** An own key only, so an id like `constructor` doesn't find an inherited value. */
+function storedRow(
+  section: CustomProvidersSection | undefined,
+  id: string,
+): StoredCustomProviderRow | null {
+  return section && Object.hasOwn(section, id) ? (section[id] ?? null) : null;
+}
+
 export async function listCustomProviders(): Promise<CustomProviderRow[]> {
   const section = await readSection<CustomProvidersSection>(SETTINGS_KEY);
   return Object.values(section ?? {})
@@ -94,9 +102,8 @@ export async function listCustomProviders(): Promise<CustomProviderRow[]> {
 }
 
 export async function getCustomProvider(id: string): Promise<CustomProviderRow | null> {
-  const section = await readSection<CustomProvidersSection>(SETTINGS_KEY);
-  // An own-key check, so an id like `__proto__` can't reach the object's prototype.
-  return section && Object.hasOwn(section, id) ? withTaggedModels(section[id]!) : null;
+  const row = storedRow(await readSection<CustomProvidersSection>(SETTINGS_KEY), id);
+  return row ? withTaggedModels(row) : null;
 }
 
 export async function createCustomProvider(input: CustomProviderInput): Promise<CustomProviderRow> {
@@ -117,7 +124,7 @@ export async function updateCustomProvider(
   patch: CustomProviderUpdate,
 ): Promise<CustomProviderRow | null> {
   return withSection<CustomProvidersSection, CustomProviderRow | null>(SETTINGS_KEY, (current) => {
-    const existing = current && Object.hasOwn(current, id) ? current[id] : undefined;
+    const existing = storedRow(current, id);
     if (!existing) return { next: current ?? {}, result: null };
     const row: CustomProviderRow = withTaggedModels({
       ...existing,
