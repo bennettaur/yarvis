@@ -19,6 +19,7 @@ final class TasksModel {
 
     /// Bumped per load, so an older answer that lands last is dropped.
     private var generation = 0
+    private var started = false
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -34,17 +35,18 @@ final class TasksModel {
         if event.kind == "sidecar.started" { resync() }
     }
 
+    /// Reloads once the page has been opened, even if its first load failed
+    /// because the sidecar wasn't up yet.
     func resync() {
-        guard tasks != nil else { return }
+        guard started else { return }
         Task { await refresh() }
     }
 
     /// The page came on screen. What was loaded stays up while it reloads.
     func appeared() {
+        started = true
         Task { await refresh() }
     }
-
-    var groups: TaskGroups { TaskGroups(tasks ?? [], today: taskToday()) }
 
     func refresh() async {
         generation += 1

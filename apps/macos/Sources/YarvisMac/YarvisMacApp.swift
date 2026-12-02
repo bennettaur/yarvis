@@ -37,9 +37,9 @@ struct YarvisMacApp: App {
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(app.client == nil)
             }
-            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for the first nine
-            // digit-taking pages, and Cmd-Shift-] / Cmd-Shift-[ to cycle
-            // through all of them. The rest are listed without a shortcut.
+            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
+            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
+            // are listed without a shortcut.
             CommandMenu("Go") {
                 ForEach(Section.top, id: \.self) { page in
                     if let index = Section.digitPages.firstIndex(of: page) {

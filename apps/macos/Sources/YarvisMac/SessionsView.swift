@@ -32,11 +32,14 @@ struct SessionsView: View {
     }
 
     @ViewBuilder private var sessions: some View {
-        Picker("Project", selection: projectBinding) {
-            ForEach(model.projects) { Text($0.label).tag($0.dir) }
+        // Hidden with no projects, since an empty selection would match no tag.
+        if !model.projects.isEmpty {
+            Picker("Project", selection: projectBinding) {
+                ForEach(model.projects) { Text($0.label).tag($0.dir) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
         }
-        .labelsHidden()
-        .frame(maxWidth: .infinity)
         if model.initialLoading || model.sessionsLoading || model.transcriptLoading {
             SessionsLoading(label: model.transcriptLoading ? "Loading transcript…" : "Loading sessions…")
         } else if let transcript = model.transcript {
@@ -65,6 +68,8 @@ struct SessionsView: View {
                     SessionsRow(title: session.displayTitle, meta: session.metaLine)
                 }
                 .buttonStyle(.plain)
+                // No id, no transcript to open.
+                .disabled(session.id == nil)
             }
             .sessionsPanel()
         }

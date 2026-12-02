@@ -23,13 +23,8 @@ enum Section: String, Hashable, CaseIterable {
         .headsDown,
     ]
 
-    /// Review is off the Cmd-digit shortcuts, as in the web UI, so the pages
-    /// after it keep their numbers.
-    var takesDigit: Bool { self != .review }
-
-    /// The pages Cmd-1 to Cmd-9 open, in order. As in the web UI, only the
-    /// first nine digit-taking pages get one.
-    static let digitPages: [Section] = Array(top.filter(\.takesDigit).prefix(9))
+    /// The pages Cmd-1 to Cmd-9 open, in order.
+    static let digitPages: [Section] = digitShortcutPageIds(top.map(\.rawValue)).compactMap(Section.init(rawValue:))
 
     var title: String {
         switch self {

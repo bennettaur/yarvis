@@ -48,34 +48,52 @@ final class SessionsModel {
         if event.kind == "sidecar.started" { resync() }
     }
 
-    /// Reads the lists again, keeping the selected project when it's still there.
+    /// Reads the lists again. The selected project, and a transcript open in
+    /// it, stay up when the project is still there.
     func resync() {
         guard started else { return }
-        Task { await load(keeping: projectDir) }
+        Task { await load(initial: false) }
     }
 
     func appeared() {
         guard !started else { return }
         started = true
-        Task { await load(keeping: nil) }
+        Task { await load(initial: true) }
     }
 
-    private func load(keeping dir: String?) async {
+    private func load(initial: Bool) async {
+        error = nil
         async let plansDone: Void = loadPlans()
         do {
             let found = try await client.ccProjects()
             projects = found
-            if let pick = found.first(where: { $0.dir == dir }) ?? found.first {
-                await selectProject(pick.dir)
+            // Read after the await, so a project picked while it ran is kept.
+            if !initial, found.contains(where: { $0.dir == projectDir }) {
+                await refreshSessions()
+            } else if let first = found.first {
+                await selectProject(first.dir)
             } else {
+                latestProject += 1
                 projectDir = ""
                 sessions = []
+                transcript = nil
             }
         } catch {
             fail(error)
         }
         initialLoading = false
         await plansDone
+    }
+
+    /// Reloads the selected project's sessions behind what's on screen.
+    private func refreshSessions() async {
+        let seq = latestProject
+        do {
+            let next = try await client.ccSessions(projectDir: projectDir)
+            if seq == latestProject { sessions = next }
+        } catch {
+            if seq == latestProject { fail(error) }
+        }
     }
 
     private func loadPlans() async {

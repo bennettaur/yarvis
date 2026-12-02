@@ -53,8 +53,8 @@ struct TasksView: View {
     }
 
     @ViewBuilder private var groups: some View {
-        let groups = model.groups
         let today = taskToday()
+        let groups = TaskGroups(model.tasks ?? [], today: today)
         if !groups.overdue.isEmpty {
             TaskGroupView(model: model, title: "Overdue", caption: "Carry over or complete to clear",
                           tasks: groups.overdue, accent: .gray, today: today)
@@ -122,34 +122,29 @@ private struct TaskRowView: View {
     let today: String
     @State private var hovering = false
 
-    private var done: Bool { task.status == .done }
-
+    // The page lists only open tasks, so a row never shows a completed one.
     var body: some View {
         HStack(spacing: 10) {
             Button { Task { await model.complete(task) } } label: {
-                Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(done ? .green : .secondary)
+                Image(systemName: "circle")
+                    .foregroundStyle(.secondary)
                     .imageScale(.large)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(done ? "Completed" : "Mark complete")
+            .accessibilityLabel("Mark complete")
             Text(task.title)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .strikethrough(done)
-                .foregroundStyle(done ? .secondary : .primary)
                 .help(task.title)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let target = task.targetDate { dateChip(target) }
-            if task.status == .open {
-                rowAction("folder.badge.plus", label: "Create workspace for this task", help: "Create workspace") {
-                    model.createWorkspace(for: task, startWork: false)
-                }
-                rowAction("play.fill", label: "Start work on this task", help: "Start work") {
-                    model.createWorkspace(for: task, startWork: true)
-                }
+            rowAction("folder.badge.plus", label: "Create workspace for this task", help: "Create workspace") {
+                model.createWorkspace(for: task, startWork: false)
             }
-            rowAction("xmark", label: "Delete task", help: nil) {
+            rowAction("play.fill", label: "Start work on this task", help: "Start work") {
+                model.createWorkspace(for: task, startWork: true)
+            }
+            rowAction("xmark", label: "Delete task") {
                 Task { await model.delete(task) }
             }
         }
@@ -161,7 +156,7 @@ private struct TaskRowView: View {
     }
 
     private func dateChip(_ target: String) -> some View {
-        let overdue = task.status == .open && taskIsOverdue(target, today: today)
+        let overdue = taskIsOverdue(target, today: today)
         let tint: Color = overdue ? .red : target == today ? .indigo : .secondary
         return Text(describeTaskDate(target, today: today))
             .font(.caption)
@@ -172,7 +167,7 @@ private struct TaskRowView: View {
     }
 
     /// Shown on hover, as on the web; kept in the layout so the row doesn't shift.
-    private func rowAction(_ symbol: String, label: String, help: String?,
+    private func rowAction(_ symbol: String, label: String, help: String? = nil,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
             .buttonStyle(.borderless)

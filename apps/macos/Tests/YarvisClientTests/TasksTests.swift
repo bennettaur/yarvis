@@ -57,9 +57,13 @@ private let toronto: Calendar = {
         #expect(label("2026-11-26") == "Yesterday")
         #expect(label("2026-11-30") == "Monday")
         #expect(label("2026-12-03") == "Thursday")
+        // A week out is past the weekday range, so it reads as a date.
         #expect(label("2026-12-04") == "Dec 4")
         #expect(label("2026-11-24") == "3d ago")
+        #expect(label("2026-11-20") == "7d ago")
         #expect(label("soon") == "soon")
+        #expect(label("2026-11") == "2026-11")
+        #expect(label("2026-xx-01") == "2026-xx-01")
     }
 
     @Test func aClockChangeStillCountsAsOneDay() {

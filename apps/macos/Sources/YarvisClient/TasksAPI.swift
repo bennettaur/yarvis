@@ -56,13 +56,10 @@ extension YarvisClient {
 /// Today as `YYYY-MM-DD`. It's the UTC day, as the web's `todayIso` takes it,
 /// so both clients date a new task and pick its group the same way.
 public func taskToday(now: Date = Date()) -> String {
-    let formatter = DateFormatter()
-    formatter.calendar = Calendar(identifier: .gregorian)
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "UTC")
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: now)
+    now.formatted(utcDay)
 }
+
+private let utcDay = Date.ISO8601FormatStyle(timeZone: .gmt).year().month().day()
 
 public struct TaskGroups: Equatable, Sendable {
     public var overdue: [UserTask] = []
@@ -106,17 +103,12 @@ public func describeTaskDate(_ target: String, today: String, calendar: Calendar
     let diff = Int((t.timeIntervalSince(now) / 86_400).rounded())
     if diff == 1 { return "Tomorrow" }
     if diff == -1 { return "Yesterday" }
-    let formatter = DateFormatter()
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.locale = locale
-    if diff > 1 && diff < 7 {
-        formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        return formatter.string(from: t)
-    }
+    // A FormatStyle rather than a DateFormatter per call: chips are drawn on
+    // every render and hover, and Foundation caches the formatter behind a style.
+    let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+    if diff > 1 && diff < 7 { return t.formatted(style.weekday(.wide)) }
     if diff < 0 { return "\(-diff)d ago" }
-    formatter.setLocalizedDateFormatFromTemplate("MMMd")
-    return formatter.string(from: t)
+    return t.formatted(style.month(.abbreviated).day())
 }
 
 private func localMidnight(_ iso: String, _ calendar: Calendar) -> Date? {
