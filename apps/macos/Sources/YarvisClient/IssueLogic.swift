@@ -186,3 +186,29 @@ public func isNotConfigured(_ error: Error) -> Bool {
 public func startWorkButtonLabel(busy: Bool, selectedRepos: Int) -> String {
     busy ? "Starting…" : selectedRepos == 0 ? "Start (scratch)" : "Start"
 }
+
+/// The repos last picked when starting work on a ticket, kept per server and
+/// per project (`StartWorkTicket.pickerKey`), as the web keeps them per project.
+public struct RememberedStartRepos {
+    private let defaults: UserDefaults
+    private let server: URL
+
+    public init(defaults: UserDefaults = .standard, server: URL) {
+        self.defaults = defaults
+        self.server = server
+    }
+
+    func key(_ pickerKey: String) -> String {
+        serverScopedKey("jira-start-repos:\(pickerKey)", server: server)
+    }
+
+    /// The saved picks that are still registered.
+    public func load(pickerKey: String, registered: [Repo]) -> Set<String> {
+        let saved = defaults.stringArray(forKey: key(pickerKey)) ?? []
+        return Set(saved.filter { id in registered.contains { $0.id == id } })
+    }
+
+    public func save(_ repoIds: [String], pickerKey: String) {
+        defaults.set(repoIds, forKey: key(pickerKey))
+    }
+}

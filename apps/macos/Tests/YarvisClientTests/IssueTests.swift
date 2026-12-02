@@ -84,6 +84,8 @@ private func transition(_ id: String, _ name: String, _ category: String) -> Jir
     @Test func readsKeysAndIdsTypedIntoSearch() {
         #expect(isJiraIssueKey("proj-45"))
         #expect(!isJiraIssueKey("project = PROJ"))
+        #expect(!isJiraIssueKey("PROJ-"))
+        #expect(!isJiraIssueKey("1PROJ-4"))
         let summary = jiraSummaryForKey("proj_x-45")
         #expect(summary.externalId == "PROJ_X-45")
         #expect(summary.sourceKey == "PROJ_X")
@@ -92,6 +94,9 @@ private func transition(_ id: String, _ name: String, _ category: String) -> Jir
         #expect(workItemId("1234") == "1234")
         #expect(workItemId("12345678901") == nil)
         #expect(workItemId("login bug") == nil)
+        #expect(workItemId("#") == nil)
+        #expect(workItemId("12a") == nil)
+        #expect(workItemId("1234567890") == "1234567890")
         #expect(boardsSummaryForId("9").displayId == "#9")
     }
 
@@ -104,14 +109,16 @@ private func transition(_ id: String, _ name: String, _ category: String) -> Jir
         #expect(starredJiraJQL(stars) == "issuekey in (PROJ-1,PROJ-2) ORDER BY updated DESC")
         #expect(starredJiraJQL([]) == nil)
         let ids = (0..<250).map { IssueStar(provider: "azure", sourceKey: "", externalId: "\($0)") }
-            + [IssueStar(provider: "azure", sourceKey: "", externalId: "#5")]
         #expect(starredWorkItemIds(ids).count == maxStarredWorkItems)
-        #expect(!starredWorkItemIds(ids).contains("#5"))
+        #expect(starredWorkItemIds(ids).last == "199")
+        let mixed = ["#5", "abc", "7", "12a"].map { IssueStar(provider: "azure", sourceKey: "", externalId: $0) }
+        #expect(starredWorkItemIds(mixed) == ["7"])
     }
 
     @Test func splitsLabelsAndTags() {
         #expect(splitJiraLabels(" a, b  c,,") == ["a", "b", "c"])
         #expect(splitBoardsTags("needs review; web , ;") == ["needs review", "web"])
+        #expect(splitBoardsTags("  front  end  ;back end") == ["front  end", "back end"])
     }
 
     @Test func pickersKeepWhatTheIssueCarries() {
@@ -126,6 +133,21 @@ private func transition(_ id: String, _ name: String, _ category: String) -> Jir
                                   emptyText: "No labels in this repo.") == "No labels in this repo.")
         #expect(pickerEmptyReason(itemNoun: "labels", loadError: nil, loading: false, optionCount: 3,
                                   emptyText: "x") == "No matches.")
+    }
+
+    @Test func remembersStartReposPerProjectAndServer() throws {
+        let suite = "issue-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let repo = { (id: String) in Repo(id: id, name: id, owner: "o", repo: id, cloneUrl: "") }
+        let here = RememberedStartRepos(defaults: defaults, server: URL(string: "https://a.example")!)
+        let elsewhere = RememberedStartRepos(defaults: defaults, server: URL(string: "https://b.example")!)
+        here.save(["r1", "r2"], pickerKey: "PROJ")
+        #expect(here.load(pickerKey: "PROJ", registered: [repo("r1"), repo("r2")]) == ["r1", "r2"])
+        // A repo removed since is dropped from the picks.
+        #expect(here.load(pickerKey: "PROJ", registered: [repo("r2")]) == ["r2"])
+        #expect(here.load(pickerKey: "OTHER", registered: [repo("r1")]).isEmpty)
+        #expect(elsewhere.load(pickerKey: "PROJ", registered: [repo("r1")]).isEmpty)
     }
 
     @Test func tellsNotConfiguredApartFromFailures() {
@@ -156,6 +178,22 @@ private let jiraDetail = """
 """
 
 @Suite struct IssuesAPITests {
+    @Test func decodesStarsAndFilters() async throws {
+        let (stars, _) = client(200, """
+        [{"id":"s1","provider":"jira","sourceKey":"PROJ","externalId":"PROJ-1","title":null,"url":null,
+          "createdAt":"2026-11-01T00:00:00Z"}]
+        """)
+        #expect(try await stars.issueStars(.jira) == [IssueStar(provider: "jira", sourceKey: "PROJ",
+                                                                externalId: "PROJ-1")])
+        let (filters, id) = client(200, """
+        [{"id":"f1","provider":"azure","name":"Mine","query":"SELECT [System.Id]",
+          "createdAt":"2026-11-01T00:00:00Z"}]
+        """)
+        #expect(try await filters.issueFilters(.azure) == [IssueFilter(id: "f1", provider: "azure", name: "Mine",
+                                                                       query: "SELECT [System.Id]")])
+        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/issues/azure/filters")
+    }
+
     @Test func githubDetailRoutesEncodeTheRepo() async throws {
         let (c, id) = client(200, githubDetail)
         let detail = try await c.issueDetail(sourceKey: "acme/api", externalId: "12")

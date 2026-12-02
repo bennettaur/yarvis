@@ -50,7 +50,7 @@ struct GithubIssueDetailView: View {
                     if let error = model.error { ErrorText(error) }
                     if let error = model.startFlow.error { ErrorText(error) }
                     BodySection(heading: "Description", loaded: model.detail != nil, text: model.detail?.body ?? "",
-                                busy: model.busyField, save: model.saveBody)
+                                busy: model.busyField, hideLoading: model.error != nil, save: model.saveBody)
                     if let detail = model.detail {
                         CommentsSection(comments: detail.comments, draft: $model.commentDraft,
                                         posting: model.postingComment) { Task { await model.postComment() } }
@@ -275,7 +275,7 @@ struct JiraIssueDetailView: View {
                     if let error = model.error { ErrorText(error) }
                     if model.startFlow.pending == nil, let error = model.startFlow.error { ErrorText(error) }
                     BodySection(heading: "Description", loaded: detail != nil, text: detail?.body ?? "",
-                                busy: model.busyField, save: model.saveDescription)
+                                busy: model.busyField, hideLoading: model.error != nil, save: model.saveDescription)
                     if let detail, !detail.linkedIssues.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             SectionHeading("Linked issues")
@@ -348,6 +348,7 @@ private struct JiraAssigneePicker: View {
             guard !Task.isCancelled else { return }
             do {
                 results = try await model.assignableUsers(query)
+                error = nil
             } catch {
                 self.error = error.localizedDescription
             }
@@ -402,8 +403,9 @@ struct BoardsItemDetailView: View {
                         EditableTitle(title: model.title, help: "Edit title", busy: model.busyField,
                                       editable: detail != nil, save: model.saveTitle)
                         if let detail {
-                            Text("\(detail.summary.issueType ?? "") · \(detail.summary.author) created this "
-                                + relativeTime(detail.summary.createdAt))
+                            Text([detail.summary.issueType ?? "",
+                                  "\(detail.summary.author) created this \(relativeTime(detail.summary.createdAt))"]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

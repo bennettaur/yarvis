@@ -401,7 +401,9 @@ private struct IssueRow: View {
             .help(starred ? "Unstar" : "Star")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(issue.title).lineLimit(1)
+                    // A button rather than only the row's tap, so VoiceOver can open it.
+                    Button(action: onOpen) { Text(issue.title).lineLimit(1) }
+                        .buttonStyle(.plain)
                     ForEach(Array(issue.labels.prefix(3)), id: \.name) { label in
                         LabelPill(label: showStatus ? IssueLabel(name: label.name) : label)
                     }
@@ -505,11 +507,16 @@ struct ErrorText: View {
     }
 }
 
-/// "3 days ago", or nothing for a date that doesn't parse, as the web's
-/// `formatRelativeTime`.
-func relativeTime(_ iso: String) -> String {
-    guard let date = parseISODate(iso) else { return "" }
+@MainActor private let relativeTimeFormatter: RelativeDateTimeFormatter = {
     let f = RelativeDateTimeFormatter()
     f.unitsStyle = .full
-    return f.localizedString(for: date, relativeTo: Date())
+    return f
+}()
+
+/// "3 days ago", or nothing for a date that doesn't parse, as the web's
+/// `formatRelativeTime`.
+@MainActor
+func relativeTime(_ iso: String) -> String {
+    guard let date = parseISODate(iso) else { return "" }
+    return relativeTimeFormatter.localizedString(for: date, relativeTo: Date())
 }

@@ -131,6 +131,9 @@ final class GithubIssuesModel {
     private(set) var startFlow: GithubStartWork!
     private var loadedAt: Date?
     private var generation = 0
+    private var filterGeneration = 0
+    /// Stars being added or removed, so a double click doesn't send both.
+    private var starring: Set<String> = []
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -202,8 +205,11 @@ final class GithubIssuesModel {
     func isStarting(_ issue: IssueSummary) -> Bool { startFlow.startingKey == issue.key }
 
     func toggleStar(_ issue: IssueSummary) {
+        guard !starring.contains(issue.key) else { return }
+        starring.insert(issue.key)
         let wasStarred = isStarred(issue)
         Task {
+            defer { starring.remove(issue.key) }
             do {
                 if wasStarred { try await client.removeIssueStar(issue) } else { try await client.addIssueStar(issue) }
                 starred = Set(try await client.issueStars(.github).map(\.key))
@@ -224,10 +230,15 @@ final class GithubIssuesModel {
     }
 
     func runFilter(_ query: String) {
+        filterGeneration += 1
+        let generation = filterGeneration
         Task {
             do {
-                filterResults = try await client.issuesSearch(query)
+                let results = try await client.issuesSearch(query)
+                guard generation == filterGeneration else { return }
+                filterResults = results
             } catch {
+                guard generation == filterGeneration else { return }
                 self.error = error.localizedDescription
             }
         }
@@ -261,7 +272,10 @@ final class GithubIssuesModel {
     }
 
     /// A created issue opens straight away, and the lists read again.
+    /// Opening it replaces the view that hosts the sheet, so the sheet is
+    /// closed here or Back would show it again.
     func created(_ issue: IssueSummary) {
+        creating = false
         open(issue)
         refresh()
     }
@@ -398,6 +412,10 @@ final class TrackerIssuesModel {
     private(set) var startFlow: TrackerStartWork!
     private var loadedAt: Date?
     private var generation = 0
+    private var searchGeneration = 0
+    private var starredGeneration = 0
+    /// Stars being added or removed, so a double click doesn't send both.
+    private var starring: Set<String> = []
 
     init(kind: IssueProvider, app: AppModel, client: YarvisClient) {
         self.kind = kind
@@ -478,6 +496,8 @@ final class TrackerIssuesModel {
     func loadStarred() {
         let jql = kind == .jira ? starredJiraJQL(stars) : nil
         let ids = kind == .azure ? starredWorkItemIds(stars) : []
+        starredGeneration += 1
+        let generation = starredGeneration
         guard jql != nil || !ids.isEmpty else {
             starredIssues = []
             return
@@ -485,8 +505,11 @@ final class TrackerIssuesModel {
         searchError = nil
         Task {
             do {
-                starredIssues = if let jql { try await client.jiraSearch(jql: jql) } else { try await client.boardsItems(ids) }
+                let issues = if let jql { try await client.jiraSearch(jql: jql) } else { try await client.boardsItems(ids) }
+                guard generation == starredGeneration else { return }
+                starredIssues = issues
             } catch {
+                guard generation == starredGeneration else { return }
                 searchError = error.localizedDescription
             }
         }
@@ -505,8 +528,11 @@ final class TrackerIssuesModel {
     func link(_ issue: IssueSummary) -> IssueLink? { links[issue.key] }
 
     func toggleStar(_ issue: IssueSummary) {
+        guard !starring.contains(issue.key) else { return }
+        starring.insert(issue.key)
         let wasStarred = isStarred(issue)
         Task {
+            defer { starring.remove(issue.key) }
             do {
                 if wasStarred { try await client.removeIssueStar(issue) } else { try await client.addIssueStar(issue) }
                 stars = try await client.issueStars(kind)
@@ -549,10 +575,15 @@ final class TrackerIssuesModel {
 
     func runSearch(_ query: String) {
         searchError = nil
+        searchGeneration += 1
+        let generation = searchGeneration
         Task {
             do {
-                searchResults = kind == .jira ? try await client.jiraSearch(jql: query) : try await client.boardsSearch(query)
+                let results = kind == .jira ? try await client.jiraSearch(jql: query) : try await client.boardsSearch(query)
+                guard generation == searchGeneration else { return }
+                searchResults = results
             } catch {
+                guard generation == searchGeneration else { return }
                 searchError = error.localizedDescription
             }
         }

@@ -198,9 +198,7 @@ struct StartWorkSheet: View {
             do {
                 let rows = try await flow.client.repos()
                 repos = rows
-                // The last repos used for this project, minus any since removed.
-                let saved = UserDefaults.standard.stringArray(forKey: storageKey(t)) ?? []
-                selected = Set(saved.filter { id in rows.contains { $0.id == id } })
+                selected = remembered.load(pickerKey: t.pickerKey, registered: rows)
             } catch {
                 self.error = error.localizedDescription
             }
@@ -208,13 +206,11 @@ struct StartWorkSheet: View {
         }
     }
 
-    private func storageKey(_ t: StartWorkTicket) -> String {
-        serverScopedKey("jira-start-repos:\(t.pickerKey)", server: flow.client.baseURL)
-    }
+    private var remembered: RememberedStartRepos { RememberedStartRepos(server: flow.client.baseURL) }
 
     private func confirm(_ t: StartWorkTicket) {
         let ids = repos.map(\.id).filter(selected.contains)
-        UserDefaults.standard.set(ids, forKey: storageKey(t))
+        remembered.save(ids, pickerKey: t.pickerKey)
         let choice = StartWorkChoice(repoIds: ids, transitionId: statusChoice == "none" ? nil : statusChoice)
         Task { await flow.confirm(choice) }
     }
