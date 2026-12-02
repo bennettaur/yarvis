@@ -6,24 +6,36 @@ import YarvisClient
 /// The pages in the sidebar, in the web UI's nav order. Settings is pinned
 /// to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
-    case chat, terminal, workspaces, review, calendar, alarms
+    // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
+    case chat, terminal, workspaces, tasks, review, calendar, alarms, sessions
     case headsDown = "heads-down"
     case settings
 
-    static let top: [Section] = [.chat, .terminal, .workspaces, .review, .calendar, .alarms, .headsDown]
+    static let top: [Section] = [
+        .chat,
+        .terminal,
+        .workspaces,
+        .tasks,
+        .review,
+        .calendar,
+        .alarms,
+        .sessions,
+        .headsDown,
+    ]
 
-    /// Review is off the Cmd-digit shortcuts, as in the web UI, so the pages
-    /// after it keep their numbers.
-    var takesDigit: Bool { self != .review }
+    /// The pages Cmd-1 to Cmd-9 open, in order.
+    static let digitPages: [Section] = digitShortcutPageIds(top.map(\.rawValue)).compactMap(Section.init(rawValue:))
 
     var title: String {
         switch self {
         case .chat: return "Chat"
         case .terminal: return "Terminal"
         case .workspaces: return "Workspaces"
+        case .tasks: return "Tasks"
         case .review: return "Review"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
+        case .sessions: return "Sessions"
         case .headsDown: return "Heads down"
         case .settings: return "Settings"
         }
@@ -34,9 +46,11 @@ enum Section: String, Hashable, CaseIterable {
         case .chat: return "bubble.left.and.bubble.right"
         case .terminal: return "terminal"
         case .workspaces: return "square.stack.3d.up"
+        case .tasks: return "checkmark.circle"
         case .review: return "checklist"
         case .calendar: return "calendar"
         case .alarms: return "alarm"
+        case .sessions: return "clock.arrow.circlepath"
         case .headsDown: return "scope"
         case .settings: return "gearshape"
         }
@@ -68,6 +82,8 @@ final class AppModel {
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
     private(set) var headsDown: HeadsDownModel?
+    private(set) var tasks: TasksModel?
+    private(set) var sessions: SessionsModel?
     private var events: EventStream?
     private var eventsTask: Task<Void, Never>?
     /// Changes on every connect and sign-out, so a 401 or 4401 that an older
@@ -121,6 +137,8 @@ final class AppModel {
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
         headsDown = HeadsDownModel(app: self, client: client)
+        tasks = TasksModel(app: self, client: client)
+        sessions = SessionsModel(client: client)
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
@@ -163,6 +181,8 @@ final class AppModel {
         calendar?.handle(event)
         alarms?.handle(event)
         headsDown?.handle(event)
+        tasks?.handle(event)
+        sessions?.handle(event)
     }
 
     /// Events were missed (`lagged`), so every page reads its data again.
@@ -177,6 +197,8 @@ final class AppModel {
         calendar?.resync()
         alarms?.resync()
         headsDown?.resync()
+        tasks?.resync()
+        sessions?.resync()
     }
 
     /// True from the user pressing Sign Out until the app has forgotten the token.
@@ -228,6 +250,8 @@ final class AppModel {
         calendar?.stop()
         alarms?.stop()
         headsDown?.stop()
+        tasks?.stop()
+        sessions?.stop()
     }
 
     /// Drops the token and everything signed in with it, and shows sign-in.
@@ -249,6 +273,8 @@ final class AppModel {
         calendar = nil
         alarms = nil
         headsDown = nil
+        tasks = nil
+        sessions = nil
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)

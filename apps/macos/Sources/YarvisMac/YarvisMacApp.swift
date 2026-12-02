@@ -37,14 +37,18 @@ struct YarvisMacApp: App {
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(app.client == nil)
             }
-            // The web UI's page shortcuts: Cmd-1… for the pages in nav order,
-            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through all of them.
+            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
+            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
+            // are listed without a shortcut.
             CommandMenu("Go") {
-                ForEach(Array(Section.top.filter(\.takesDigit).enumerated()), id: \.element) { index, page in
-                    Button(page.title) { app.section = page }
-                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                ForEach(Section.top, id: \.self) { page in
+                    if let index = Section.digitPages.firstIndex(of: page) {
+                        Button(page.title) { app.section = page }
+                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                    } else {
+                        Button(page.title) { app.section = page }
+                    }
                 }
-                Button(Section.review.title) { app.section = .review }
                 Divider()
                 Button("Next Page") { app.cycleSection(by: 1) }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
@@ -133,6 +137,8 @@ struct MainView: View {
         case .review: if let review = app.review { ReviewView(model: review) }
         case .calendar: if let calendar = app.calendar { CalendarView(model: calendar) }
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
+        case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
+        case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
         }

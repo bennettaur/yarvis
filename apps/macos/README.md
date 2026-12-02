@@ -96,14 +96,17 @@ socket closed with `4401`, signs the app out.
 ## What's native and what's web
 
 The sidebar lists the pages in the web UI's order, with Settings at the
-bottom. Cmd-1 to Cmd-6 open Chat, Terminal, Workspaces, Calendar, Alarms
-and Heads down, Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
-through every page. Review has no Cmd-digit shortcut, as in the web UI,
-so the pages after it keep their numbers. Open chat tabs, the model pick, terminal
-layouts and the selected workspace are saved on this Mac per server,
-since they hold that server's ids; signing in to another server shows
-that server's own. The last page and display choices (the Chats
-sidebar, Thinking, Show archived) are shared.
+bottom. Cmd-1 to Cmd-8 open Chat, Terminal, Workspaces, Tasks, Calendar,
+Alarms, Sessions and Heads down. Review takes no digit, as on the web.
+Only the pages this app builds natively are numbered, so these digits
+differ from the web UI's until it has every page. Cmd-, opens Settings,
+and Cmd-Shift-] / Cmd-Shift-[ step through every page.
+
+Open chat tabs, the model pick, terminal layouts and the selected
+workspace are saved on this Mac per server, since they hold that
+server's ids; signing in to another server shows that server's own. The
+last page and display choices (the Chats sidebar, Thinking, Show
+archived) are shared.
 
 Native:
 
@@ -145,6 +148,13 @@ Native:
   overwrite a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
+- **Tasks.** Type a task in "Add a task..." and pick Today or This
+  week. Open tasks show under Overdue, Today, Upcoming or This week
+  with a date chip. The circle completes a task. Hovering a task shows
+  Create workspace and Start work, which open the New workspace form
+  for it (Start work also starts the agent on the task once the
+  workspace is ready), and Delete, which deletes at once with no
+  confirmation. "Today" is the UTC day, as on the web.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
@@ -199,6 +209,8 @@ Native:
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
   alarm then stays under Ringing.
+- **Sessions.** Claude Code's sessions on the server's machine, by
+  project, with each one's transcript, and its saved plans. Read-only.
 - **Heads down.** Start a run with a focus and an optional stop time,
   then pause, resume, stop, change the stop time or clear old work. The
   header names the model passes run on. Needs you lists the pass's
@@ -242,7 +254,7 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: PRs, tasks, memory, the rest of Settings, first-run
+- Everything else: PRs, memory, the rest of Settings, first-run
   setup.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
