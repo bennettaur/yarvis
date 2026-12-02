@@ -57,7 +57,8 @@ Native:
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
   the sidecar sends for a job already running is read as the `busy`
-  outcome. The specialist picker reads `/api/specialists` and offers only
+  outcome and shown as "Already running."; the web treats that 409 as
+  an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
   enabled task specialists.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
   a session's transcript, and the plans.

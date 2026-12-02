@@ -36,6 +36,8 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", nil)) == "running")
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:00:00.250Z")) == "250ms")
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:00:12.340Z")) == "12.3s")
+        #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:00:59.940Z")) == "59.9s")
+        #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:00:59.950Z")) == "1m")
         #expect(describeRunDuration(run("2026-11-30T14:00:00.000Z", "2026-11-30T14:02:40Z")) == "3m")
     }
 
@@ -64,6 +66,17 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
     @Test func switchingAgentStartsItsFieldsBlank() {
         #expect(AgentJobTarget.blank(.claudeCode) == .claudeCode(cwd: "", model: nil, permissionMode: nil))
         #expect(AgentJobTarget.blank(.yarvis) == .yarvis(specialist: nil))
+    }
+
+    @Test func targetsDecodeByKind() throws {
+        func target(_ body: String) throws -> AgentJobTarget {
+            try JSONDecoder().decode(AgentJobTarget.self, from: json(body))
+        }
+        #expect(try target(#"{"kind":"yarvis","specialist":"researcher"}"#) == .yarvis(specialist: "researcher"))
+        #expect(try target(#"{"kind":"yarvis","specialist":null}"#) == .yarvis(specialist: nil))
+        #expect(try target(#"{"kind":"claude-code","model":null,"permissionMode":null}"#)
+            == .claudeCode(cwd: "", model: nil, permissionMode: nil))
+        #expect(throws: DecodingError.self) { try target(#"{"kind":"codex","specialist":null}"#) }
     }
 
     @Test func runOutcomesBecomeTheWebsNotices() {
@@ -143,6 +156,27 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         await #expect(throws: YarvisError.http(status: 404, error: "unknown job", detail: nil)) {
             _ = try await missing.runScheduledJob(id: "j1")
         }
+
+        // A 409 that isn't a run outcome is an ordinary refusal.
+        let (refused, _) = stub { _, _ in (409, json(#"{"error":"job is disabled"}"#)) }
+        await #expect(throws: YarvisError.http(status: 409, error: "job is disabled", detail: nil)) {
+            _ = try await refused.runScheduledJob(id: "j1")
+        }
+    }
+
+    @Test func runNowSignsOutOnA401() async throws {
+        let (session, _) = StubProtocol.session { _, _ in (401, json(#"{"error":"sign in first"}"#)) }
+        let lost = Counter()
+        let client = YarvisClient(baseURL: base, token: "t", session: session, onUnauthorized: { lost.bump() })
+        await #expect(throws: YarvisError.unauthorized) { _ = try await client.runScheduledJob(id: "j1") }
+        #expect(lost.value == 1)
+    }
+
+    @Test func aDescriptionAndPermissionModeAreSent() {
+        let input = ScheduledJobInput(name: "n", description: "why", prompt: "p",
+                                      target: .claudeCode(cwd: "/x", model: nil, permissionMode: "plan"))
+        #expect(input.json["description"] == .string("why"))
+        #expect(input.json["target"]?["permissionMode"] == .string("plan"))
     }
 
     @Test func offersOnlyEnabledTaskSpecialists() async throws {

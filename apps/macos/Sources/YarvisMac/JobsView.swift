@@ -165,8 +165,17 @@ private struct JobEditor: View {
     private static let cronHint = "Five fields — minute, hour, day of month, month, day of week — in this machine's "
         + "local time; for example 0 9 * * 1-5 is 09:00 on weekdays."
 
+    /// Not `Binding($model.draft)`: that force-unwraps, and a field can still
+    /// write through it in the update after Cancel or Delete clears the draft.
+    private var draft: Binding<ScheduledJobInput> {
+        Binding(
+            get: { model.draft ?? ScheduledJobInput() },
+            set: { if model.draft != nil { model.draft = $0 } }
+        )
+    }
+
     var body: some View {
-        if let draft = Binding($model.draft) {
+        if model.draft != nil {
             VStack(alignment: .leading, spacing: 14) {
                 if let error = model.editorError {
                     Text(error).foregroundStyle(.red)
@@ -251,9 +260,17 @@ private struct JobEditor: View {
                     set: { target.wrappedValue = .yarvis(specialist: $0.isEmpty ? nil : $0) }
                 )) {
                     Text("Default agent").tag("")
+                    // A saved specialist that is gone or failed to load still
+                    // needs a row, or the picker shows nothing selected.
+                    if let specialist, !model.specialists.contains(where: { $0.name == specialist }) {
+                        Text(specialist).tag(specialist)
+                    }
                     ForEach(model.specialists, id: \.name) { Text($0.name).tag($0.name) }
                 }
                 .labelsHidden()
+                if let error = model.specialistsError {
+                    Text(error).foregroundStyle(.red).font(.caption)
+                }
             }
         case .claudeCode(let cwd, let modelName, let permissionMode):
             VStack(alignment: .leading, spacing: 12) {

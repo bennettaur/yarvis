@@ -3,8 +3,8 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The pages in the sidebar, in the web UI's nav order. Settings is pinned
-/// to the bottom, as in the web UI's rail.
+/// The pages in the sidebar, in the web UI's nav order. Dashboard and
+/// Settings are pinned to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
     case chat, terminal, workspaces, tasks, review, calendar, alarms, jobs, sessions

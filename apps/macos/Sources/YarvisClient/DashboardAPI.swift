@@ -44,7 +44,7 @@ public struct SystemStatus: Sendable, Equatable {
         self.db = db
     }
 
-    /// The Database row's words, or nil when it shows a reachable dot.
+    /// The Database row's words.
     public var databaseText: String {
         guard let db else { return "unknown" }
         guard db.configured else { return "not configured" }

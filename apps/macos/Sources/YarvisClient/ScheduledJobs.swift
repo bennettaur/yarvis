@@ -49,12 +49,18 @@ public enum AgentJobTarget: Codable, Sendable, Equatable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        if try c.decode(String.self, forKey: .kind) == Kind.claudeCode.rawValue {
+        // The sidecar sends a stored kind it doesn't know as a yarvis target it
+        // won't run, so an unknown kind here comes from a newer sidecar. Failing
+        // beats reading it as yarvis, which a save would then write back.
+        switch Kind(rawValue: try c.decode(String.self, forKey: .kind)) {
+        case .claudeCode:
             self = .claudeCode(cwd: try c.decodeIfPresent(String.self, forKey: .cwd) ?? "",
                                model: try c.decodeIfPresent(String.self, forKey: .model),
                                permissionMode: try c.decodeIfPresent(String.self, forKey: .permissionMode))
-        } else {
+        case .yarvis:
             self = .yarvis(specialist: try c.decodeIfPresent(String.self, forKey: .specialist))
+        case nil:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "Unknown agent kind.")
         }
     }
 
@@ -255,7 +261,9 @@ public func runDurationMs(_ run: ScheduledJobRun) -> Int? {
 public func describeRunDuration(_ run: ScheduledJobRun) -> String {
     guard let ms = runDurationMs(run) else { return "running" }
     if ms < 1_000 { return "\(ms)ms" }
-    if ms < 60_000 { return String(format: "%.1fs", Double(ms) / 1_000) }
+    // Compared after rounding to a tenth, so 59,950 ms reads "1m", not "60.0s".
+    let tenths = (Double(ms) / 100).rounded()
+    if tenths < 600 { return String(format: "%.1fs", tenths / 10) }
     return "\(Int((Double(ms) / 60_000).rounded()))m"
 }
 
