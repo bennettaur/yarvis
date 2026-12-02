@@ -347,6 +347,74 @@ async fn an_approval_whose_requester_stopped_waiting_is_denied() {
 }
 
 #[tokio::test]
+async fn an_approval_abandoned_before_its_insert_returned_is_denied() {
+    let schema = new_schema().await;
+    let store = store_on(&schema).await;
+    let approvals = Approvals::new(store.clone(), EventLog::new(store));
+    // The test's own queries use another pool, so the request's pool keeps the
+    // one connection this warm-up prepares its INSERT on. A prepared INSERT
+    // waits on the lock at execute, and commits without being polled again.
+    approvals
+        .request("test", "warm-up", json!({}), Duration::ZERO)
+        .await
+        .unwrap();
+    let observer = store_on(&schema).await;
+    let observed = Approvals::new(observer.clone(), EventLog::new(observer.clone()));
+
+    // SHARE mode blocks the request's INSERT but not the SELECT in `pending()`.
+    let locker = store_on(&schema).await;
+    let mut lock = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE approvals IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+
+    // Polled here rather than spawned, so it can't see its INSERT return.
+    let mut request = Box::pin(approvals.request(
+        "test",
+        "abandoned mid-insert",
+        json!({}),
+        Duration::from_secs(600),
+    ));
+    let blocked = until("the INSERT to wait on the lock", || async {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM pg_stat_activity
+             WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE 'INSERT INTO approvals%'",
+        )
+        .bind(holder)
+        .fetch_optional(observer.db().unwrap())
+        .await
+        .unwrap()
+    });
+    tokio::select! {
+        biased;
+        done = &mut request => panic!("the request finished under the lock: {done:?}"),
+        _ = blocked => {}
+    }
+    lock.commit().await.unwrap();
+    until("the INSERT to commit", || async {
+        (!observed.pending().await.unwrap().is_empty()).then_some(())
+    })
+    .await;
+    drop(request);
+
+    let outcome = until("the abandoned approval to be denied", || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT outcome FROM approvals WHERE summary = 'abandoned mid-insert'",
+        )
+        .fetch_one(observer.db().unwrap())
+        .await
+        .unwrap()
+    })
+    .await;
+    assert_eq!(outcome, "abandoned");
+}
+
+#[tokio::test]
 async fn approvals_left_pending_by_a_restart_are_denied() {
     let schema = new_schema().await;
     let store = store_on(&schema).await;

@@ -102,7 +102,9 @@ Whether it needs approval:
 - **Ask** (the default). Each call raises the approval bar above the chat's
   message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
-  shows what the tool was called with.
+  shows what the tool was called with. If you leave the chat while a call
+  waits, the bar floats in the bottom right of every page until you answer it
+  (with the buttons; the keys only work in the chat itself).
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.
