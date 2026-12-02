@@ -1,9 +1,10 @@
 import { PlusIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ArtifactPaneContext, useArtifactPane } from "../lib/artifactPane";
 import { type ChatSession, listSessions, type ProviderId } from "../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT, SESSION_HINT } from "../lib/chatControlHints";
 import { type DisplayError, formatError } from "../lib/errors";
+import { usePublishOffscreenApprovals } from "../lib/offscreenApprovals";
 import { useOmniChatOverlayOpen } from "../lib/omniChatOverlay";
 import { useChatThread } from "../lib/useChatThread";
 import { REASONING_HINT, useReasoningPreference } from "../lib/useReasoningPreference";
@@ -126,6 +127,17 @@ export default function ChatPanel({
   // The Omni Chat overlay covers this panel and carries an approval bar of its
   // own, so ours must stop answering the keyboard while it is up.
   const overlayOpen = useOmniChatOverlayOpen();
+
+  // Behind another tab, the app shell floats this thread's waiting calls instead.
+  const approvalsKey = useId();
+  usePublishOffscreenApprovals({
+    key: approvalsKey,
+    label: "Chat",
+    approvals,
+    onScreen: active,
+    respond: respondApproval,
+    alwaysAllow,
+  });
 
   // Off screen behind another tab, or under the overlay.
   const voice = useVoice({ send, streaming, busy, visible: active && !overlayOpen });

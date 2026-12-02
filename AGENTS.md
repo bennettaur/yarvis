@@ -699,7 +699,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   for a surface the user cannot see: Omni Chat and the Chat tab stay mounted and
   streaming while hidden, and the overlay covers a `ChatPanel` that has a bar of
   its own (`lib/omniChatOverlay.ts`). Anything else that mounts a second bar owes
-  the same gate.
+  the same gate. `FloatingApprovals` floats an off-screen chat's bar over
+  other pages (fed by `lib/offscreenApprovals.ts`) with `shortcuts={false}`,
+  since the user's keys there belong to the page they're on.
 - Stopping a turn is the user's own doing, and both layers say so. The AI SDK
   ends its iteration normally on an abort rather than throwing, so `runAgentTurn`
   checks the abort *before* the empty-turn branch and saves nothing; the surface

@@ -26,6 +26,7 @@ export default function ToolApprovalBar({
   onRespond,
   onAlwaysAllow,
   visible = true,
+  shortcuts = true,
 }: {
   approvals: PendingApproval[];
   onRespond: (id: string, approved: boolean) => void;
@@ -36,25 +37,31 @@ export default function ToolApprovalBar({
    * Omni Chat or Chat tab keeps streaming, and its shortcuts must not answer for it.
    */
   visible?: boolean;
+  /**
+   * False for a copy floating over other pages, where the user's focus is on
+   * something else and a stray `A` must not approve a call.
+   */
+  shortcuts?: boolean;
 }) {
   const [showArgs, setShowArgs] = useState(false);
   const [armed, setArmed] = useState(false);
   const current = approvals[0];
+  const keysLive = visible && shortcuts;
 
   // Also re-arms on coming back into view: a call that arrived while the host
   // was hidden would otherwise be answerable the instant it first appears.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-arm per call
   useEffect(() => {
     setArmed(false);
-    if (!visible) return;
+    if (!keysLive) return;
     const timer = setTimeout(() => setArmed(true), ARMING_MS);
     return () => clearTimeout(timer);
-  }, [current?.id, visible]);
+  }, [current?.id, keysLive]);
 
   // Answer without leaving the composer. Ignored while the user is typing, so
   // an "a" in a sentence never approves anything.
   useEffect(() => {
-    if (!current || !visible || !armed) return;
+    if (!current || !keysLive || !armed) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
@@ -71,7 +78,7 @@ export default function ToolApprovalBar({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [current, onRespond, visible, armed]);
+  }, [current, onRespond, keysLive, armed]);
 
   // Each decision brings the next call forward; its arguments are its own to open.
   // A call that comes with a reason opens them: a convincing story shouldn't
@@ -126,19 +133,25 @@ export default function ToolApprovalBar({
           <Button
             size="xs"
             onClick={() => onRespond(current.id, true)}
-            title="Approve this call (press A when not typing in a field)."
+            title={
+              shortcuts
+                ? "Approve this call (press A when not typing in a field)."
+                : "Approve this call."
+            }
           >
             <CheckIcon />
-            Approve <kbd className="font-sans text-indigo-200">A</kbd>
+            Approve {shortcuts && <kbd className="font-sans text-indigo-200">A</kbd>}
           </Button>
           <Button
             variant="outline"
             size="xs"
             onClick={() => onRespond(current.id, false)}
-            title="Deny this call (press D when not typing in a field)."
+            title={
+              shortcuts ? "Deny this call (press D when not typing in a field)." : "Deny this call."
+            }
           >
             <XIcon />
-            Deny <kbd className="font-sans text-zinc-500">D</kbd>
+            Deny {shortcuts && <kbd className="font-sans text-zinc-500">D</kbd>}
           </Button>
         </div>
       </div>
