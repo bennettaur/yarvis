@@ -20,8 +20,8 @@
 # RUSTSEC-2026-0620 is wrong results from curve25519-dalek's AVX-512 backend.
 # ssh-key 0.6 reaches it through ed25519-dalek 2, which pins curve25519-dalek
 # 4, and the fix is only in 5.1. In 4.x that backend is compiled only by a
-# nightly compiler, and every build of the server (CI, the nightly workflow,
-# mise's `rust = "latest"`) uses stable, so it uses the AVX2 or serial backend,
-# which the advisory says are fine. Drop this once ssh-agent-lib moves to
+# nightly compiler, and every build of the server (CI, the nightly release
+# workflow, mise's `rust = "latest"`) uses the stable compiler, so it gets the
+# AVX2 or serial backend, which the advisory says are fine. Drop this once ssh-agent-lib moves to
 # ssh-key 0.7, or if the server is ever built on nightly.
 ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387", "RUSTSEC-2026-0620"]
