@@ -1,0 +1,469 @@
+import Foundation
+
+// The sidecar routes behind the Credentials, LLM Providers, Tools & MCP and
+// Repositories tabs, typed after the web's `lib/modelCatalog.ts`,
+// `lib/customProviders.ts`, `lib/decisionModel.ts`, `lib/githubAuth.ts`,
+// `lib/mcp.ts` and `lib/repos.ts`.
+
+private func optionalString(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
+
+// MARK: Model catalogue
+
+/// A saved catalogue row. A provider with any rows uses only those.
+public struct ProviderModel: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var providerId: String
+    public var modelId: String
+    public var capabilities: [String]
+    public var enabled: Bool
+    public var sortOrder: Int
+    public var compactAtTokens: Double?
+}
+
+public struct ModelCatalog: Codable, Sendable, Equatable {
+    public var capabilities: [String]
+    /// What each provider offers while it has no rows of its own.
+    public var defaults: [String: [ModelInfo]]
+    public var models: [ProviderModel]
+}
+
+public struct ProviderModelInput: Sendable, Equatable {
+    public var providerId: String
+    public var modelId: String
+    public var capabilities: [String]
+    public var enabled: Bool?
+    public var sortOrder: Int?
+    /// `.some(nil)` clears a saved value; nil leaves it out.
+    public var compactAtTokens: Double??
+
+    public init(providerId: String, modelId: String, capabilities: [String], enabled: Bool? = nil,
+                sortOrder: Int? = nil, compactAtTokens: Double?? = nil) {
+        self.providerId = providerId
+        self.modelId = modelId
+        self.capabilities = capabilities
+        self.enabled = enabled
+        self.sortOrder = sortOrder
+        self.compactAtTokens = compactAtTokens
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = [
+            "providerId": .string(providerId),
+            "modelId": .string(modelId),
+            "capabilities": .array(capabilities.map(JSONValue.string)),
+        ]
+        if let enabled { o["enabled"] = .bool(enabled) }
+        if let sortOrder { o["sortOrder"] = .number(Double(sortOrder)) }
+        if let compactAtTokens { o["compactAtTokens"] = compactAtTokens.map(JSONValue.number) ?? .null }
+        return .object(o)
+    }
+}
+
+// MARK: Custom providers
+
+public struct CustomProvider: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var baseUrl: String
+    /// `openai`, `openai-chat`, `anthropic`, `ollama` or `systemone`.
+    public var apiKind: String
+    public var models: [String]
+    public var headerNames: [String]
+}
+
+public struct CustomProviderInput: Sendable, Equatable {
+    public var name: String
+    public var baseUrl: String
+    public var apiKind: String
+    public var models: [String]
+    public var headerNames: [String]
+
+    public init(name: String, baseUrl: String, apiKind: String, models: [String], headerNames: [String]) {
+        self.name = name
+        self.baseUrl = baseUrl
+        self.apiKind = apiKind
+        self.models = models
+        self.headerNames = headerNames
+    }
+
+    var json: JSONValue {
+        .object([
+            "name": .string(name), "baseUrl": .string(baseUrl), "apiKind": .string(apiKind),
+            "models": .array(models.map(JSONValue.string)), "headerNames": .array(headerNames.map(JSONValue.string)),
+        ])
+    }
+}
+
+// MARK: Decision model
+
+public struct ModelSelection: Codable, Sendable, Equatable, Hashable {
+    public var provider: String
+    public var model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct DecisionModelConfig: Codable, Sendable, Equatable {
+    public var model: ModelSelection?
+    public var autoApproveTools: Bool
+    public var autoApproveHeadsDown: Bool
+    public var routeComplexity: Bool
+    public var pickSpecialists: Bool
+
+    public init(model: ModelSelection? = nil, autoApproveTools: Bool = false, autoApproveHeadsDown: Bool = false,
+                routeComplexity: Bool = false, pickSpecialists: Bool = false) {
+        self.model = model
+        self.autoApproveTools = autoApproveTools
+        self.autoApproveHeadsDown = autoApproveHeadsDown
+        self.routeComplexity = routeComplexity
+        self.pickSpecialists = pickSpecialists
+    }
+}
+
+/// One field of the decision config to save, leaving the rest alone.
+public enum DecisionModelPatch: Sendable, Equatable {
+    case model(ModelSelection?)
+    case autoApproveTools(Bool)
+    case autoApproveHeadsDown(Bool)
+    case routeComplexity(Bool)
+    case pickSpecialists(Bool)
+
+    var json: JSONValue {
+        switch self {
+        case .model(let m):
+            return .object(["model": m.map { .object(["provider": .string($0.provider), "model": .string($0.model)]) } ?? .null])
+        case .autoApproveTools(let on): return .object(["autoApproveTools": .bool(on)])
+        case .autoApproveHeadsDown(let on): return .object(["autoApproveHeadsDown": .bool(on)])
+        case .routeComplexity(let on): return .object(["routeComplexity": .bool(on)])
+        case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
+        }
+    }
+
+    /// The config with this patch applied, shown while the save runs.
+    public func applied(to c: DecisionModelConfig) -> DecisionModelConfig {
+        var c = c
+        switch self {
+        case .model(let m): c.model = m
+        case .autoApproveTools(let on): c.autoApproveTools = on
+        case .autoApproveHeadsDown(let on): c.autoApproveHeadsDown = on
+        case .routeComplexity(let on): c.routeComplexity = on
+        case .pickSpecialists(let on): c.pickSpecialists = on
+        }
+        return c
+    }
+}
+
+public struct DecisionOption: Codable, Sendable, Equatable {
+    public var value: String
+    public var description: String?
+
+    public init(value: String, description: String? = nil) {
+        self.value = value
+        self.description = description
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = ["value": .string(value)]
+        if let description { o["description"] = .string(description) }
+        return .object(o)
+    }
+}
+
+/// A playground run: a decision specialist by name, or instructions with options.
+public struct DecisionTrial: Sendable, Equatable {
+    public var specialist: String?
+    public var instructions: String?
+    public var input: String
+    public var options: [DecisionOption]
+
+    public init(specialist: String? = nil, instructions: String? = nil, input: String, options: [DecisionOption]) {
+        self.specialist = specialist
+        self.instructions = instructions
+        self.input = input
+        self.options = options
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = ["input": .string(input)]
+        if let specialist {
+            o["specialist"] = .string(specialist)
+            // A specialist with its own choices uses them when none are sent.
+            if !options.isEmpty { o["options"] = .array(options.map(\.json)) }
+        } else {
+            o["instructions"] = .string(instructions ?? "")
+            o["options"] = .array(options.map(\.json))
+        }
+        return .object(o)
+    }
+}
+
+public struct DecisionTrialResult: Codable, Sendable, Equatable {
+    public var choice: String
+    public var reason: String
+    public var model: ModelSelection
+    public var elapsedMs: Double
+}
+
+// MARK: GitHub sign-in
+
+public struct GithubDeviceFlowStart: Codable, Sendable, Equatable {
+    public var id: String
+    public var userCode: String
+    public var verificationUri: String
+}
+
+/// `pending`, `authorized` (with `login`), `denied`, `expired` or `failed` (with `error`).
+public struct GithubDeviceFlowStatus: Codable, Sendable, Equatable {
+    public var state: String
+    public var login: String?
+    public var error: String?
+}
+
+// MARK: MCP
+
+/// What a tool's registry row says about it (`GET /api/mcp/tools`).
+public struct RegistryTool: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    /// `builtin` or `mcp`.
+    public var source: String
+    public var serverId: String?
+    public var name: String
+    public var description: String
+    /// `always`, `search` or `disabled`.
+    public var policy: String
+    /// `ask` or `auto`.
+    public var approval: String
+}
+
+/// Where an outside MCP client connects to Yarvis, and with what token.
+public struct McpEndpoint: Codable, Sendable, Equatable {
+    public var url: String
+    public var token: String
+}
+
+public struct McpServerInput: Sendable, Equatable {
+    public var name: String
+    public var transport: String
+    public var url: String?
+    public var command: String?
+    public var args: [String]
+    public var headerNames: [String]
+    public var oauth: Bool
+    public var oauthScope: String?
+
+    public init(name: String, transport: String, url: String?, command: String?, args: [String],
+                headerNames: [String], oauth: Bool, oauthScope: String?) {
+        self.name = name
+        self.transport = transport
+        self.url = url
+        self.command = command
+        self.args = args
+        self.headerNames = headerNames
+        self.oauth = oauth
+        self.oauthScope = oauthScope
+    }
+
+    var json: JSONValue {
+        .object([
+            "name": .string(name), "transport": .string(transport),
+            "url": optionalString(url), "command": optionalString(command),
+            "args": .array(args.map(JSONValue.string)), "headerNames": .array(headerNames.map(JSONValue.string)),
+            "oauth": .bool(oauth), "oauthScope": optionalString(oauthScope),
+        ])
+    }
+}
+
+// MARK: Repos
+
+/// Where a repo's tickets are filed; mirrors the sidecar's `RepoTracker`.
+public struct RepoTracker: Codable, Sendable, Equatable, Hashable {
+    /// `github`, `azure-boards` or `jira`.
+    public var provider: String
+    public var project: String?
+    public var areaPath: String?
+    public var projectKey: String?
+
+    public init(provider: String, project: String? = nil, areaPath: String? = nil, projectKey: String? = nil) {
+        self.provider = provider
+        self.project = project
+        self.areaPath = areaPath
+        self.projectKey = projectKey
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = ["provider": .string(provider)]
+        if let project { o["project"] = .string(project) }
+        if let areaPath { o["areaPath"] = .string(areaPath) }
+        if let projectKey { o["projectKey"] = .string(projectKey) }
+        return .object(o)
+    }
+}
+
+public struct RepoInput: Sendable, Equatable {
+    public var cloneUrl: String
+    public var name: String?
+    public var setupScript: String?
+    public var runScript: String?
+    public var pullIssues: Bool
+    public var tracker: RepoTracker?
+    public var playbooks: [String: String]
+    /// Nil keeps Yarvis's default checks.
+    public var verificationChecks: [String]?
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = [
+            "cloneUrl": .string(cloneUrl),
+            "setupScript": optionalString(setupScript),
+            "runScript": optionalString(runScript),
+            "pullIssues": .bool(pullIssues),
+            "tracker": tracker?.json ?? .null,
+            "playbooks": .object(playbooks.mapValues(JSONValue.string)),
+            "verificationChecks": verificationChecks.map { .array($0.map(JSONValue.string)) } ?? .null,
+        ]
+        if let name { o["name"] = .string(name) }
+        return .object(o)
+    }
+}
+
+extension YarvisClient {
+    // MARK: Model catalogue
+
+    public func providers(capability: String) async throws -> [ProviderInfo] {
+        try await get([ProviderInfo].self, Self.sidecar("/api/chat/providers?capability=\(encodeQueryValue(capability))"))
+    }
+
+    public func modelCatalog() async throws -> ModelCatalog {
+        try await get(ModelCatalog.self, Self.sidecar("/api/model-catalog"))
+    }
+
+    /// Creates or updates one model, keyed on provider and model id.
+    public func saveProviderModel(_ input: ProviderModelInput) async throws {
+        try await send("PUT", Self.sidecar("/api/model-catalog"), body: input.json)
+    }
+
+    public func deleteProviderModel(providerId: String, modelId: String) async throws {
+        let query = "providerId=\(encodeQueryValue(providerId))&modelId=\(encodeQueryValue(modelId))"
+        try await send("DELETE", Self.sidecar("/api/model-catalog/model?\(query)"))
+    }
+
+    /// Clears a provider's rows, handing it back to the bundled defaults.
+    public func resetProviderModels(providerId: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/model-catalog/provider/\(encodePathSegment(providerId))"))
+    }
+
+    // MARK: Custom providers
+
+    public func customProviders() async throws -> [CustomProvider] {
+        try await get([CustomProvider].self, Self.sidecar("/api/custom-providers"))
+    }
+
+    public func createCustomProvider(_ input: CustomProviderInput) async throws {
+        try await send("POST", Self.sidecar("/api/custom-providers"), body: input.json)
+    }
+
+    public func updateCustomProvider(id: String, _ input: CustomProviderInput) async throws {
+        try await send("PATCH", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"), body: input.json)
+    }
+
+    public func deleteCustomProvider(id: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/custom-providers/\(encodePathSegment(id))"))
+    }
+
+    // MARK: Decision model
+
+    public func decisionModelConfig() async throws -> DecisionModelConfig {
+        try await get(DecisionModelConfig.self, Self.sidecar("/api/decision-model"))
+    }
+
+    public func saveDecisionModelConfig(_ patch: DecisionModelPatch) async throws -> DecisionModelConfig {
+        try Self.decode(DecisionModelConfig.self,
+                        await send("PATCH", Self.sidecar("/api/decision-model"), body: patch.json))
+    }
+
+    public func tryDecision(_ trial: DecisionTrial) async throws -> DecisionTrialResult {
+        try await post(DecisionTrialResult.self, Self.sidecar("/api/decision-playground"), body: trial.json)
+    }
+
+    public func specialists() async throws -> [Specialist] {
+        struct Catalog: Decodable { var specialists: [Specialist] }
+        return try await get(Catalog.self, Self.sidecar("/api/specialists")).specialists
+    }
+
+    // MARK: GitHub sign-in
+
+    /// Whether this build has an OAuth App to sign in with.
+    public func githubSignInConfigured() async throws -> Bool {
+        struct Configured: Decodable { var configured: Bool }
+        return try await get(Configured.self, Self.sidecar("/api/github-auth")).configured
+    }
+
+    public func startGithubSignIn() async throws -> GithubDeviceFlowStart {
+        try await post(GithubDeviceFlowStart.self, Self.sidecar("/api/github-auth/device"))
+    }
+
+    public func githubSignInStatus(id: String) async throws -> GithubDeviceFlowStatus {
+        try await get(GithubDeviceFlowStatus.self, Self.sidecar("/api/github-auth/device/\(encodePathSegment(id))"))
+    }
+
+    public func cancelGithubSignIn(id: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/github-auth/device/\(encodePathSegment(id))"))
+    }
+
+    // MARK: MCP servers and tools
+
+    public func createMcpServer(_ input: McpServerInput) async throws {
+        try await send("POST", Self.sidecar("/api/mcp/servers"), body: input.json)
+    }
+
+    public func updateMcpServer(id: String, _ input: McpServerInput) async throws {
+        try await send("PATCH", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))"), body: input.json)
+    }
+
+    public func setMcpServerEnabled(id: String, _ enabled: Bool) async throws {
+        try await send("PATCH", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))"),
+                       body: .object(["enabled": .bool(enabled)]))
+    }
+
+    public func deleteMcpServer(id: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))"))
+    }
+
+    /// Forgets a server's OAuth tokens and client registration.
+    public func disconnectMcpOAuth(id: String) async throws {
+        try await send("POST", Self.sidecar("/api/mcp/servers/\(encodePathSegment(id))/oauth/disconnect"))
+    }
+
+    public func agentTools() async throws -> [RegistryTool] {
+        try await get([RegistryTool].self, Self.sidecar("/api/mcp/tools"))
+    }
+
+    /// Sets a tool's policy, its approval, or both; nil leaves a field as it is.
+    public func setToolSettings(id: String, policy: String? = nil, approval: String? = nil) async throws -> RegistryTool {
+        var body: [String: JSONValue] = [:]
+        if let policy { body["policy"] = .string(policy) }
+        if let approval { body["approval"] = .string(approval) }
+        return try Self.decode(RegistryTool.self, await send("PATCH", Self.sidecar("/api/mcp/tools/\(encodePathSegment(id))"),
+                                                             body: .object(body)))
+    }
+
+    public func mcpEndpoint() async throws -> McpEndpoint {
+        try await get(McpEndpoint.self, Self.sidecar("/api/mcp-endpoint/connection"))
+    }
+
+    // MARK: Repos
+
+    public func createRepo(_ input: RepoInput) async throws {
+        try await send("POST", Self.sidecar("/api/repos"), body: input.json)
+    }
+
+    public func updateRepo(id: String, _ input: RepoInput) async throws {
+        try await send("PATCH", Self.sidecar("/api/repos/\(encodePathSegment(id))"), body: input.json)
+    }
+
+    public func deleteRepo(id: String) async throws {
+        try await send("DELETE", Self.sidecar("/api/repos/\(encodePathSegment(id))"))
+    }
+}

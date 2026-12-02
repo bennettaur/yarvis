@@ -2,9 +2,10 @@
 
 A native SwiftUI client for your own `yarvis-server`. It signs in with the
 server's passphrase and an authenticator code, and is laid out like the web
-UI: Chat, Terminal and Workspaces pages, Settings for devices and the
-account, and the attention bell. Those are native (chat, workspaces and
-attention are so far tested only against stubs; see Test). Everything else
+UI: Chat, Terminal and Workspaces pages, Settings (credentials,
+providers, tools and MCP, repositories, devices and the account), and the
+attention bell. Those pages are native, though chat, workspaces and
+attention are so far tested only against stubs (see Test). Everything else
 opens in a web view of the full web UI. The API it uses is in
 [docs/client-server.md](../../docs/client-server.md), and
 [docs/native-macos.md](../../docs/native-macos.md) maps it to Swift.
@@ -324,9 +325,30 @@ Native:
   and inverted frames.
 - **Dashboard.** The sidecar's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows.
-- **Settings.** Connection (this device, Sign Out), approvals, devices
-  (revoke, pair a device with a token) and the account (passphrase, a new
-  authenticator, backup codes, sign out other devices). While the server's
+- **Settings.** Connection (this device, Sign Out), then the web's tabs
+  in its order:
+  - Credentials: the secret store (Keychain or 1Password, or the one
+    server.toml pins), the built-in secrets with Sign in with GitHub, the
+    database URL (read-only), and the Azure DevOps, JIRA and Google
+    settings.
+  - LLM Providers: the model catalogue (capability tags, the per-model
+    summarize threshold, reset to the built-in list) and custom
+    providers with their API key and header values.
+  - Tools & MCP: the decision model, its features and playground; MCP
+    servers (HTTP or stdio, OAuth sign-in in the browser, header and env
+    secrets, Connect); Yarvis's own MCP endpoint, with its token masked
+    until shown; and the tool manager.
+  - Repositories: repos (scripts, issues, tracker, playbooks,
+    verification checks), the workspace agent with its harnesses and
+    their secrets, allowed slash commands, channel messaging, and the
+    terminal session limit.
+  - Approvals, devices (revoke, pair a device with a token) and the
+    account (passphrase, a new authenticator, backup codes, sign out
+    other devices).
+
+  Secret fields are write-only, as on the web: the server reports only
+  whether a value is set. A secret change restarts the sidecar and waits
+  for it, then chat, workspaces and the bell reload. While the server's
   vault is locked or not set up, an unlock screen replaces the app.
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
@@ -346,7 +368,7 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: the rest of Settings, first-run setup.
+- Everything else: the Settings tabs not listed above, first-run setup.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your
