@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { actAsDesktopApp } from "../../test/desktopApp";
 import { mountForInteraction, renderToHtml, textOf } from "../../test/render";
 import NavRail from "./NavRail";
 
@@ -30,11 +31,22 @@ describe("NavRail", () => {
   });
 
   it("names the chord in every button's tooltip, held or not", async () => {
+    const restore = actAsDesktopApp();
+    try {
+      const html = await renderToHtml(rail(false), 0);
+      expect(html).toContain('title="Chat (⌘1)"');
+      expect(html).toContain('title="Keyboard shortcuts (⌘/)"');
+      // The pinned-bottom tabs have no digit, so their tooltip stays bare.
+      expect(html).toContain('title="Settings"');
+    } finally {
+      restore();
+    }
+  });
+
+  it("names the Ctrl+Option view chords in a browser, where Chrome keeps Cmd+digit", async () => {
     const html = await renderToHtml(rail(false), 0);
-    expect(html).toContain('title="Chat (⌘1)"');
+    expect(html).toContain('title="Chat (⌃⌥1)"');
     expect(html).toContain('title="Keyboard shortcuts (⌘/)"');
-    // The pinned-bottom tabs have no digit, so their tooltip stays bare.
-    expect(html).toContain('title="Settings"');
   });
 });
 

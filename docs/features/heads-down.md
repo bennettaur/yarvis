@@ -249,8 +249,13 @@ another on, see [Turn on a shipped routine](#turn-on-a-shipped-routine).
   meaning. Comments verification missed become suggested changes to the
   verify-pr skill, the reviewer agents, the review-scout prompt or the
   verification layer. Flags you never commented near, on several PRs, are
-  listed as likely noise. A PR with no verification report is skipped, and a
-  week with fewer than three has too little to learn from.
+  listed as likely noise. It also reads the feedback you gave on report items
+  in a review workspace: what you accepted, rejected or rerated, your reasons,
+  and what you posted or asked about. It weighs that above the comment
+  matching. Sections whose items you keep rejecting, and ratings you keep
+  changing, become suggestions aimed at your reasons. A PR with no
+  verification report is skipped, and a week with fewer than three reports
+  and no feedback has too little to learn from.
 - **generation-reflection**, off by default, weekly in working hours: looks at
   your PRs merged this week and the review comments other people left on them
   (bots are left out), compares them with what verification flagged, and
@@ -711,6 +716,10 @@ stream, and under **General** otherwise. See
 
 One left unanswered gets a reminder in the bell after a while; see
 [Reminders about stalled work](assistant.md#reminders-about-stalled-work).
+
+While an approval waits, a card for it also floats in the bottom right of
+every page but Heads down, so it isn't forgotten. **Review** on the card opens
+the same window as the bell.
 
 Opening one from the bell answers it in a window over the page you're on,
 rather than taking you to the Heads down page. The window then shows the next

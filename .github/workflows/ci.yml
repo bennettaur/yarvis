@@ -200,6 +200,15 @@ jobs:
       # Only build tooling reaches it (vite, and chokidar under the sass that
       # Excalidraw lists but doesn't bundle), matching our own globs. Drop it
       # once fixed 4.x and 2.x releases ship and an override can pin both.
+      #
+      # GHSA-ghv9-86vm-4v8m is command injection in cross-spawn 7.0 when it
+      # runs a batch file on Windows. Nothing we ship reaches it: in the MCP
+      # SDK only the stdio client imports it, which only sidecar tests use,
+      # and cross-env and execa come from build and test tooling (Excalidraw,
+      # Stryker). The fix, 7.1.0, is younger than bunfig.toml's
+      # minimumReleaseAge, so an override can't install it yet. Once it is a
+      # week old (after 2026-12-05), add a "cross-spawn": "^7.1.0" override
+      # and drop this.
       - name: Audit production dependencies
         run: >-
           bun audit --prod
@@ -209,6 +218,7 @@ jobs:
           --ignore=GHSA-6688-9rhm-gjv2
           --ignore=GHSA-c6gr-qvv4-5v3f
           --ignore=GHSA-fc5q-39xc-vjpf
+          --ignore=GHSA-ghv9-86vm-4v8m
 
   # The gated jobs below run unless the changes job said "false", so a failed
   # changes job runs them rather than skipping required checks, which GitHub

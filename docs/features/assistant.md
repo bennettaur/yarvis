@@ -507,6 +507,11 @@ calling the tool for: it has to give a one-sentence reason with every call that
 needs your approval. It's the assistant's own account, so check it against what
 you asked.
 
+If you leave the chat while a call waits, for another page or by closing Omni
+Chat, the same bar floats in the bottom right of the page you're on until you
+answer it or go back. The floating copy doesn't take **A** and **D**, since
+your keys there are meant for the page you're on.
+
 - **Booking a calendar event** asks every time.
 - **Registering a repo** asks every time. Later tools clone the repo and run
   its code, and a repo name can come from an issue or a look-alike name. Check

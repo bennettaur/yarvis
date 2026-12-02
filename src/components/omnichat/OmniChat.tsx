@@ -3,6 +3,7 @@ import { ArtifactPaneContext, useArtifactPane } from "../../lib/artifactPane";
 import type { ProviderId } from "../../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT } from "../../lib/chatControlHints";
 import { modelTakesEffort, useChatEffort } from "../../lib/effort";
+import { usePublishOffscreenApprovals } from "../../lib/offscreenApprovals";
 import { OMNI_CHAT_SESSION_KEY } from "../../lib/omniChat";
 import { collectContext, formatContext } from "../../lib/omniChatContext";
 import { useChatThread } from "../../lib/useChatThread";
@@ -72,6 +73,16 @@ export default function OmniChat({
     getContext: useCallback(() => formatContext(collectContext()), []),
     onAttention,
     visible: open,
+  });
+
+  // While the overlay is closed, the app shell floats its waiting calls instead.
+  usePublishOffscreenApprovals({
+    key: "omni-chat",
+    label: "Omni Chat",
+    approvals,
+    onScreen: open,
+    respond: respondApproval,
+    alwaysAllow,
   });
 
   const [input, setInput] = useState("");
