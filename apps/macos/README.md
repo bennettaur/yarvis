@@ -99,10 +99,10 @@ The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
 Workspaces, Tasks, Issues, Memory, Calendar, Alarms and Jobs. Review
 takes no digit, as on the web, and only the first nine pages that do get
-one, so Sessions, Heads down and Agent Field have none; the Go menu
-lists them without a shortcut. Only the pages this app builds natively
-are numbered, so these digits differ from the web UI's until it has
-every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
+one, so Sessions, Heads down, Voice and Agent Field have none; the Go
+menu lists them without a shortcut. Only the pages this app builds
+natively are numbered, so these digits differ from the web UI's until it
+has every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
 through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
@@ -266,6 +266,20 @@ Native:
   web's review stream on Overview, the passes-today line, and the
   newer settings (always on, night shift, pass limit, ship watching),
   which the web UI keeps.
+- **Voice.** The web's Voice page. Local speech server: Start, Stop, the
+  port, Use for voice, the models with Download, and the server output,
+  read again every 2 seconds while it starts or a model downloads. Voices:
+  add, activate, test and delete saved voices, and give one a clip to
+  clone. Record clip records up to 15 seconds from the microphone with
+  `AVAudioEngine` (the wrapped app asks for the microphone; a recording
+  the cap ends with no speech in it is dropped). Upload clip takes any
+  audio file the system can decode. Both are converted to 16 kHz mono WAV
+  here before upload, as the web does. Studio: Generate takes in several
+  voices, with translation, and play, save or show each take. Show in
+  Finder works only with a server on this Mac, since the saved file is on
+  the server's machine; otherwise a saved take says Saved. Playback is
+  `AVAudioPlayer`, one clip at a time, with a Play/Stop button in place
+  of the web's audio controls.
 - **Agent Field.** The 8-bit visualizer of what your agents are doing,
   with its chiptune soundtrack, as on the web. Click the field or press
   any key to start the audio. The same keys work: S mutes, D toggles demo

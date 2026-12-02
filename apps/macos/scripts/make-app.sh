@@ -42,6 +42,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <!-- The Voice page records cloning clips. -->
+  <key>NSMicrophoneUsageDescription</key><string>Yarvis records a short clip from the microphone when you record a voice to clone.</string>
   <!-- Plain http is allowed only to a server on this Mac; the app refuses it elsewhere. -->
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
@@ -49,8 +51,21 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# The hardened runtime blocks the microphone unless the signature asks for
+# it. The Voice page's clip recording is the only capability that needs one.
+entitlements="$out/Yarvis.entitlements"
+cat > "$entitlements" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>
+PLIST
+
 # The hardened runtime stops another process from loading code into the app
 # and reading the token through its Keychain access.
-codesign --force --sign - --options runtime --timestamp=none "$app"
+codesign --force --sign - --options runtime --entitlements "$entitlements" --timestamp=none "$app"
 codesign --verify --strict "$app"
 echo "Built $app"

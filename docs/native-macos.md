@@ -16,7 +16,7 @@ natively, and lists what in the API gets in its way.
 
 The app is laid out like the web UI: a sidebar with the Chat, Terminal,
 Workspaces, Tasks, Review, Issues, Memory, Calendar, Alarms, Jobs,
-Sessions, Heads down and Agent Field pages in the web's order and
+Sessions, Heads down, Voice and Agent Field pages in the web's order and
 Dashboard and Settings at the bottom, and the attention bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
@@ -91,6 +91,17 @@ Native:
   form doesn't send those switches. The review stream and the newer
   settings (always on, night shift, the pass limit, ship watching) are
   still web only.
+- Voice: the web's Voice page (the local speech server, saved voices
+  and the studio) over the sidecar's `/api/voice/server*`,
+  `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
+  `/api/voice/providers`. Audio bodies are raw bytes, not JSON: a clip
+  goes up as `PUT /voices/:id/clip` with `Content-Type: audio/wav`, and
+  a clip, a test phrase or a take comes back in whatever format the
+  provider sent. Recording is `AVAudioEngine`; `ClipRecording`, the
+  16 kHz mono WAV encoder and the page's rules live in `YarvisClient`,
+  so they're tested without a microphone. Voice in chat (the mic,
+  Speak replies, Continuous and the turn detector socket) is still web
+  only.
 - Agent Field: the visualizer and its chiptune, from the
   `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
   `components/field/engine.ts` ported: the simulation, the step
