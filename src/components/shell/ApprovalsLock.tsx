@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { endSigningGrant } from "../../lib/auth";
 import { invalidate } from "../../lib/resourceCache";
 import ApprovalsList, { formatClockTime, SIGNING_KEY, useApprovals } from "../ApprovalsList";
@@ -17,7 +18,8 @@ export default function ApprovalsLock() {
   const [open, setOpen] = useState(false);
   const [endingGrant, setEndingGrant] = useState(false);
   const [endGrantError, setEndGrantError] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
 
   // A server without the signing agent answers 404, which reads as null.
   const visible = Boolean(signing.data) || pending.length > 0;
@@ -49,13 +51,15 @@ export default function ApprovalsLock() {
 
   useEffect(() => {
     if (!popoverOpen) return;
+    const inside = (target: EventTarget | null) =>
+      [buttonRef.current, popoverRef.current].some((el) => el?.contains(target as Node));
     const onPointerDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) close();
+      if (!inside(e.target)) close();
     };
     // Only from inside the popover: Escape typed in a terminal or editor
     // shouldn't hide a request a `git commit` is waiting on.
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && rootRef.current?.contains(e.target as Node)) close();
+      if (e.key === "Escape" && inside(e.target)) close();
     };
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
@@ -96,8 +100,9 @@ export default function ApprovalsLock() {
   }
 
   return (
-    <div ref={rootRef}>
+    <>
       <button
+        ref={buttonRef}
         type="button"
         onClick={() => {
           if (clickEndsGrant) void endGrant();
@@ -122,22 +127,26 @@ export default function ApprovalsLock() {
           </span>
         )}
       </button>
-      {popoverOpen && (
-        // Fixed, because the top bar clips what overflows it.
-        <div
-          role="dialog"
-          aria-label="Approvals"
-          className="fixed right-4 top-14 z-40 w-96 max-w-[92vw] rounded-xl bg-zinc-950 shadow-xl"
-        >
-          {endGrantError && (
-            <p className="px-5 pt-3 text-sm text-red-400" role="alert">
-              {endGrantError}
-            </p>
-          )}
-          {/* It can appear under the pointer, so its buttons wait a moment. */}
-          <ApprovalsList armingMs={AUTO_OPEN_ARMING_MS} />
-        </div>
-      )}
-    </div>
+      {popoverOpen &&
+        // On the body, because the top bar is its own stacking context: inside
+        // it, the page below would paint over the popover.
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label="Approvals"
+            className="fixed right-4 top-14 z-40 w-96 max-w-[92vw] rounded-xl bg-zinc-950 shadow-xl"
+          >
+            {endGrantError && (
+              <p className="px-5 pt-3 text-sm text-red-400" role="alert">
+                {endGrantError}
+              </p>
+            )}
+            {/* It can appear under the pointer, so its buttons wait a moment. */}
+            <ApprovalsList armingMs={AUTO_OPEN_ARMING_MS} />
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }

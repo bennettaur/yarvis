@@ -71,8 +71,10 @@ const signing: Approval = {
 const padlock = (host: HTMLElement) =>
   host.querySelector<HTMLButtonElement>("button[aria-expanded]");
 const popoverOpen = (host: HTMLElement) => padlock(host)?.getAttribute("aria-expanded") === "true";
-const buttonNamed = (host: HTMLElement, text: string) =>
-  [...host.querySelectorAll("button")].find((b) => b.textContent === text);
+// The popover is portalled onto the body, outside the component's host.
+const popover = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const buttonNamed = (text: string) =>
+  [...(popover()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === text);
 const label = (host: HTMLElement) => padlock(host)?.getAttribute("aria-label") ?? "";
 const pressEscapeOn = (target: Element | null | undefined) =>
   target?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -122,9 +124,9 @@ describe("ApprovalsLock", () => {
     expect(padlock(host)?.getAttribute("aria-label")).toBe("1 approval waiting");
 
     // Held at first, since it opened under wherever the pointer was.
-    expect(buttonNamed(host, "15 min")?.disabled).toBe(true);
-    await waitFor(() => buttonNamed(host, "15 min")?.disabled === false, "the buttons to arm");
-    buttonNamed(host, "15 min")?.click();
+    expect(buttonNamed("15 min")?.disabled).toBe(true);
+    await waitFor(() => buttonNamed("15 min")?.disabled === false, "the buttons to arm");
+    buttonNamed("15 min")?.click();
 
     await waitFor(() => !popoverOpen(host), "the popover to close once answered");
     expect(server.calls.find((c) => c.route === "POST /api/approvals/ap-1")?.body).toEqual({
@@ -159,7 +161,7 @@ describe("ApprovalsLock", () => {
       });
 
       await waitFor(() => popoverOpen(host), "the popover to open");
-      expect(host.textContent).toContain("Sign with SHA256:abc");
+      expect(popover()?.textContent).toContain("Sign with SHA256:abc");
     } finally {
       unmount?.();
       unmount = undefined;
@@ -191,7 +193,7 @@ describe("ApprovalsLock", () => {
 
     padlock(host)?.click();
     await waitFor(() => popoverOpen(host), "the popover to open");
-    expect(host.textContent).toContain("Nothing is waiting.");
+    expect(popover()?.textContent).toContain("Nothing is waiting.");
 
     padlock(host)?.click();
     await waitFor(() => !popoverOpen(host), "the popover to close");
@@ -210,7 +212,7 @@ describe("ApprovalsLock", () => {
       // Escape outside the popover, as in a terminal, leaves it up.
       pressEscapeOn(document.body);
       expect(popoverOpen(host)).toBe(true);
-      pressEscapeOn(buttonNamed(host, "Deny"));
+      pressEscapeOn(buttonNamed("Deny"));
       await waitFor(() => !popoverOpen(host), "the popover to close");
 
       // Past the seq the earlier socket test used, which the event stream remembers.
@@ -246,7 +248,7 @@ describe("ApprovalsLock", () => {
     const host = await mount();
     await waitFor(() => popoverOpen(host), "the popover to open");
 
-    mouseDownOn(buttonNamed(host, "Deny"));
+    mouseDownOn(buttonNamed("Deny"));
     expect(popoverOpen(host)).toBe(true);
 
     mouseDownOn(document.body);
@@ -261,8 +263,8 @@ describe("ApprovalsLock", () => {
 
     padlock(host)?.click();
 
-    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the error");
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("vault unreachable");
+    await waitFor(() => (popover()?.querySelector('[role="alert"]') ?? null) !== null, "the error");
+    expect(popover()?.querySelector('[role="alert"]')?.textContent).toContain("vault unreachable");
     expect(popoverOpen(host)).toBe(true);
     expect(label(host).endsWith("Click to lock.")).toBe(true);
   });
