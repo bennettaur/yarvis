@@ -255,6 +255,8 @@ private func output(_ offset: UInt64, _ s: String) -> FakeSocket.Step {
             throw CancellationError()
         }
 
+        func ping() async throws {}
+
         func close() {}
     }
 

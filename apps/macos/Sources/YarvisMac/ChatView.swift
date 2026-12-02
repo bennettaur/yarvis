@@ -140,7 +140,7 @@ private struct BusyDot: View {
 
 /// One tab's thread: the conversation, then the approval bar, errors, MCP
 /// issues, the queue and the composer.
-private struct ChatPanel: View {
+struct ChatPanel: View {
     @Bindable var thread: ChatThread
     let chat: ChatModel
 

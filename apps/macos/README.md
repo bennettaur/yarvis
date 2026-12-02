@@ -2,10 +2,10 @@
 
 A native SwiftUI client for your own `yarvis-server`. It signs in with the
 server's passphrase and an authenticator code, and is laid out like the web
-UI: Chat, Terminal and Workspaces pages, Settings for devices and the
-account, and the attention bell. Those are native (chat, workspaces and
-attention are so far tested only against stubs; see Test). Everything else
-opens in a web view of the full web UI. The API it uses is in
+UI: the same pages in the same order, Settings, and the attention bell.
+Nearly every page is native (see What's native and what's web; chat,
+workspaces and attention are so far tested only against stubs, see Test).
+The rest opens in a web view of the full web UI. The API it uses is in
 [docs/client-server.md](../../docs/client-server.md), and
 [docs/native-macos.md](../../docs/native-macos.md) maps it to Swift.
 
@@ -95,15 +95,20 @@ socket closed with `4401`, signs the app out.
 
 ## What's native and what's web
 
-The sidebar lists the pages in the web UI's order, with Settings at the
-bottom. Cmd-1 to Cmd-6 open Chat, Terminal, Workspaces, Calendar, Alarms
-and Heads down, Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
-through every page. Review has no Cmd-digit shortcut, as in the web UI,
-so the pages after it keep their numbers. Open chat tabs, the model pick, terminal
-layouts and the selected workspace are saved on this Mac per server,
-since they hold that server's ids; signing in to another server shows
-that server's own. The last page and display choices (the Chats
-sidebar, Thinking, Show archived) are shared.
+The sidebar lists the pages in the web UI's order, with Dashboard and
+Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
+Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
+digit, as on the web, and only the first nine pages that do get one, so
+Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
+Go menu lists them without a shortcut. These are the web UI's digits
+too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
+every page.
+
+Open chat tabs, the model pick, terminal layouts and the selected
+workspace are saved on this Mac per server, since they hold that
+server's ids; signing in to another server shows that server's own. The
+last page and display choices (the Chats sidebar, Thinking, Show
+archived) are shared.
 
 Native:
 
@@ -122,6 +127,26 @@ Native:
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
   servers that aren't usable.
+- **Omni.** Describe a layout in the Builder and press Build; the canvas
+  fills in as the model streams, and follow-ups edit it. The Builder
+  shares the Chat tab's model pick, collapses to a rail, and has Clear.
+  Save a layout under a name (the same name replaces it), load one from
+  the dropdown (which clears the conversation), or delete it. The
+  layout and conversation are kept on this Mac per server. Rows,
+  columns, grids, panels, headings, text and dividers are native, as
+  are the Tasks, Calendar, CalendarWeek, CalendarMonth, CalendarDay,
+  Memory, PullRequests, Sessions, Alarms, Settings (the Dashboard's
+  system status, as on the web), Chat (a new conversation each time a
+  layout loads), WorkspaceList and Workspace widgets. Tasks, Memory,
+  Sessions and Alarms share their page's state. The one-PR widgets
+  (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
+  Show Web UI button instead.
+  Props read the layout's state through `$state`, `$bindState` and
+  `$template`, as on the web. Not as on the web: the divider's position
+  isn't saved, an element's `visible` and `repeat` fields are ignored,
+  and so are `$cond` props (and `$item` and `$index`, which only mean
+  something inside `repeat`). The canvas draws at most 16 levels and 200
+  elements of a layout.
 - **Terminal.** Tabs with split panes, as in the web UI: Cmd-T opens a tab,
   Cmd-W closes one (asking first if something is running), Cmd-D splits
   right and Cmd-Shift-D splits below. Tabs reorder by drag. Font size
@@ -145,6 +170,29 @@ Native:
   overwrite a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
+- **Tasks.** Type a task in "Add a task..." and pick Today or This
+  week. Open tasks show under Overdue, Today, Upcoming or This week
+  with a date chip. The circle completes a task. Hovering a task shows
+  Create workspace and Start work, which open the New workspace form
+  for it (Start work also starts the agent on the task once the
+  workspace is ready), and Delete, which deletes at once with no
+  confirmation. "Today" is the UTC day, as on the web.
+- **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
+  Filters for GitHub or Azure DevOps, with a toggle when both are set up
+  and a box that opens a PR link or `repo#123`. Rows group by repo (a
+  folded repo stays folded), nest stacked PRs under their bottom PR, and
+  show stars and, on GitHub, a CI badge. A PR opens in place: status,
+  review and merge actions, the PR's workspace, Open in review
+  workspace, the conflict banner and a note when it moved since your
+  last review, then the description and comments, reviewers, stack,
+  checks and the changed files. Files have viewed boxes and comment
+  counts; their diffs fold once viewed, and a click on a line number
+  comments there (shift-click for a range). The provider, list and open
+  PR come back after a relaunch.
+  - Not as on the web: diffs are unified only, with no Whole file or
+    more context, no "?" questions about lines, and no guided review or
+    flow diagram. Those are in a review workspace (Open in review
+    workspace).
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
@@ -178,6 +226,30 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export.
+- **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
+  behind the same provider toggle as the web UI, with the same tabs:
+  Assigned to me, All open and Filters on GitHub; Assigned to me,
+  Created by me, Search (JQL or a key, or WIQL, title text or an id) and
+  Starred on the other two. Rows star, open, and Start work (▶). A
+  detail view edits the title, description, labels and assignees, and
+  closes or reopens a GitHub issue; changes a JIRA ticket's status,
+  assignee and labels; and changes a work item's state and tags,
+  assigns it to you or unassigns it. All three take comments. GitHub
+  and JIRA issues can be created (+ New issue). Start work on a JIRA
+  ticket or work item opens the repo and status picker, which
+  remembers the last repos per project on this Mac. Not here: the
+  Omni chat context the web page reports, and opening an issue from
+  the attention panel's In progress list.
+- **Memory.** The web's five tabs. Memories has the Today and This week
+  recaps (summarized with the chat's last model pick), quick notes,
+  ingesting a URL or pasted text, and the list with a kind filter,
+  search, paging and delete. Activity pages through the event log with
+  a domain filter and search, and marks events not yet summarized.
+  Agent todos can be marked done or deleted, Artifacts can be read,
+  deleted one at a time or several at once (with a confirm), and opened
+  beside the chat, and Projects shows each project's tickets and open
+  tasks, with its status and Done on a ticket. An event's payload line
+  lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
   Google calendar, with overlapping meetings side by side. Each meeting
   has an alarm button, which knows the alarms the agent already set.
@@ -199,6 +271,15 @@ Native:
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
   alarm then stays under Ringing.
+- **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
+  agent that runs it (Yarvis with an optional specialist, or a headless
+  Claude Code session with a directory, model and permission mode). Create,
+  edit and delete a job (Delete asks a second time), pick a schedule
+  preset, and Run now, which waits for the run to end. Each job's run
+  history opens a run in place to show its output. The editor warns
+  beside the permission modes that ask for nothing.
+- **Sessions.** Claude Code's sessions on the server's machine, by
+  project, with each one's transcript, and its saved plans. Read-only.
 - **Heads down.** Start a run with a focus and an optional stop time,
   then pause, resume, stop, change the stop time or clear old work. The
   header names the model passes run on. Needs you lists the pass's
@@ -220,9 +301,74 @@ Native:
   web's review stream on Overview, the passes-today line, and the
   newer settings (always on, night shift, pass limit, ship watching),
   which the web UI keeps.
-- **Settings.** Connection (this device, Sign Out), approvals, devices
-  (revoke, pair a device with a token) and the account (passphrase, a new
-  authenticator, backup codes, sign out other devices). While the server's
+- **Voice.** The web's Voice page. Local speech server: Start, Stop, the
+  port, Use for voice, the models with Download, and the server output,
+  read again every 2 seconds while it starts or a model downloads. Voices:
+  add, activate, test and delete saved voices, and give one a clip to
+  clone. Record clip records up to 15 seconds from the microphone with
+  `AVAudioEngine` (the wrapped app asks for the microphone; a recording
+  the cap ends with no speech in it is dropped). Upload clip takes any
+  audio file the system can decode. Both are converted to 16 kHz mono WAV
+  here before upload, as the web does. Studio: Generate takes in several
+  voices, with translation, and play, save or show each take. Show in
+  Finder works only with a server on this Mac, since the saved file is on
+  the server's machine; otherwise a saved take says Saved. Playback is
+  `AVAudioPlayer`, one clip at a time, with a Play/Stop button in place
+  of the web's audio controls.
+- **Agent Field.** The 8-bit visualizer of what your agents are doing,
+  with its chiptune soundtrack, as on the web. Click the field or press
+  any key to start the audio. The same keys work: S mutes, D toggles demo
+  traffic, A shows the intensity slider, 1 to 8 fire test events, H hides
+  the HUD and F makes the window full screen. Leaving the page stops the
+  field and the music. macOS's Reduce motion drops the flashes, glitches
+  and inverted frames.
+- **Dashboard.** The sidecar's health, whether the database is reachable,
+  and which provider keys are set, read every 5 seconds while it shows.
+- **Settings.** Connection (this device, Sign Out), then the web's tabs
+  in its order and with its labels, with approvals and the account
+  before Devices:
+  - Credentials: the secret store (Keychain or 1Password, or the one
+    server.toml pins), the built-in secrets with Sign in with GitHub, the
+    database URL (read-only), and the Azure DevOps, JIRA and Google
+    settings.
+  - LLM Providers: the model catalogue (capability tags, the per-model
+    summarize threshold, reset to the built-in list) and custom
+    providers with their API key and header values.
+  - Tools & MCP: the decision model, its features and playground; MCP
+    servers (HTTP or stdio, OAuth sign-in in the browser, header and env
+    secrets, Connect); Yarvis's own MCP endpoint, with its token masked
+    until shown; and the tool manager.
+  - Repositories: repos (scripts, issues, tracker, playbooks,
+    verification checks), the workspace agent with its harnesses and
+    their secrets, allowed slash commands, channel messaging, and the
+    terminal session limit.
+  - PR review: the "Needs review" search and its presets, the
+    "Reviewing" lookback, the review models (guided review, line
+    questions, the verification report's budget, harness, per-tier
+    OpenCode or Pi models and per-check model and effort, and the
+    "What's changed" summary), and mutation testing.
+  - Voice: the speech-to-text and text-to-speech backends, models,
+    language and voice, the reference clip, extra request fields, the
+    defaults, and Test voice.
+  - Embeddings: the endpoint, model, dimension and extra headers, the
+    API key and header values, Disable, and Re-embed all.
+  - Telegram: the bot token, the chat-id allowlist and OTP enrollment.
+  - Work in progress: the sources and the GitHub issue labels.
+  - Assistant: the turn budget, complexity tiers, delegation
+    specialists and background jobs (with the session digest's consent).
+  - Approvals, Account (passphrase, a new authenticator, backup codes,
+    sign out other devices) and Devices (revoke, pair a device with a
+    token).
+  - Appearance: the colour theme and the attention animation, shared
+    with the web UI. Here the theme colours the terminals only, since the
+    rest of the app follows macOS's appearance, and the animation bounces
+    the toolbar bell every few seconds rather than drawing the web's
+    amber band.
+  - Diagnostics: the sidecar's log tail with its filters, Follow, and Copy.
+
+  Secret fields are write-only, as on the web: the server reports only
+  whether a value is set. A secret change restarts the sidecar and waits
+  for it, then chat, workspaces and the bell reload. While the server's
   vault is locked or not set up, an unlock screen replaces the app.
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
@@ -242,8 +388,8 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: PRs, tasks, memory, the rest of Settings, first-run
-  setup.
+- First-run setup, and what a native page doesn't build yet (listed under
+  each page above), such as Omni's one-PR and Terminal widgets.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your

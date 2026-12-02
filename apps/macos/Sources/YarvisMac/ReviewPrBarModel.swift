@@ -3,12 +3,14 @@ import Observation
 import YarvisClient
 
 /// The PR bar's state for one PR: its review and merge actions, the
-/// workspace on its branch, the conflict hand-off, and moving the checkout
-/// to new commits.
+/// workspace on its branch, the conflict hand-off, and, in a review
+/// workspace, moving the checkout to new commits.
 @MainActor @Observable
 final class ReviewPrBarModel {
     /// Weak: actions finish after awaits, by which time the workspace may be gone.
     private weak var workspace: ReviewWorkspaceModel?
+    /// The PR when there is no review workspace: the PRs page's detail.
+    private weak var detached: (any PrProviderSource)?
     private let client: YarvisClient
     private let workspaceId: String
     private unowned let app: AppModel
@@ -66,6 +68,15 @@ final class ReviewPrBarModel {
         self.prId = prId
     }
 
+    /// For a PR outside any review workspace, which has no checkout to update.
+    init(source: any PrProviderSource, app: AppModel) {
+        detached = source
+        client = source.client
+        workspaceId = ""
+        self.app = app
+        prId = source.ref.key
+    }
+
     func stop() {
         stopped = true
         refreshTask?.cancel()
@@ -73,18 +84,19 @@ final class ReviewPrBarModel {
     }
 
     private var pr: ReviewPrModel? { workspace?.prs[prId] }
+    private var source: (any PrProviderSource)? { detached ?? pr }
 
     // MARK: Review and merge
 
-    var approved: Bool { justApproved || pr?.detail.value?.viewerReview == .approved }
+    var approved: Bool { justApproved || source?.detail.value?.viewerReview == .approved }
 
     /// Runs one provider write, then reads back what it changed.
     private func run(_ write: @escaping (YarvisClient, PrRef, SeenCommits) async throws -> Void,
                      afterReview: Bool, onSuccess: (() -> Void)? = nil) {
-        guard let pr, !busy else { return }
+        guard let pr = source, !busy else { return }
         busy = true
         actionError = nil
-        let (ref, seen) = (pr.ref, pr.pr.seen)
+        let (ref, seen) = (pr.ref, pr.seen)
         Task { [client] in
             defer { busy = false }
             do {
@@ -132,11 +144,12 @@ final class ReviewPrBarModel {
             afterReview: false)
     }
 
-    /// The checkout's commit, which a merge is pinned to so a push since can't
+    /// The commit on screen, which a merge is pinned to so a push since can't
     /// merge unseen. Nil, with an error shown, while there is none to pin to.
     private func reviewedHead() -> String? {
-        guard let head = pr?.pr.seen.headSha, isFullSha(head) else {
-            actionError = "There's no reviewed commit to merge yet."
+        let pin = source?.mergePin
+        guard let head = pin?.head, isFullSha(head) else {
+            actionError = pin?.refusal ?? "There's no reviewed commit to merge yet."
             return nil
         }
         return head
@@ -154,7 +167,7 @@ final class ReviewPrBarModel {
     // MARK: The PR's workspace
 
     func lookUpWorkspace() {
-        guard !workspaceLookedUp, let ref = pr?.ref else { return }
+        guard !workspaceLookedUp, let ref = source?.ref else { return }
         Task { [client] in
             let found = try? await client.workspaceForPr(ref)
             linkedWorkspace = found
@@ -167,7 +180,7 @@ final class ReviewPrBarModel {
             app.openWorkspace(id: linkedWorkspace.id)
             return
         }
-        guard let ref = pr?.ref, !startingWorkspace else { return }
+        guard let ref = source?.ref, !startingWorkspace else { return }
         startingWorkspace = true
         workspaceError = nil
         Task { [client] in
@@ -185,7 +198,7 @@ final class ReviewPrBarModel {
     // MARK: Conflicts
 
     func resolveConflicts(confirm: Bool) {
-        guard let pr else { return }
+        guard let pr = source else { return }
         let ref = pr.ref
         conflictStep = .pending
         conflictError = nil
@@ -208,6 +221,10 @@ final class ReviewPrBarModel {
 
     func askSendAgain() {
         if case .done(let handOff) = conflictStep { conflictStep = .confirmAgain(handOff) }
+    }
+
+    func openHandOffWorkspace(_ handOff: AgentHandOff) {
+        app.openWorkspace(id: handOff.workspaceId)
     }
 
     func cancelConflictStep() {

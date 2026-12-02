@@ -7,40 +7,45 @@ import { getDb } from "../db/client.ts";
 import { reasoningEffortSchema } from "../llm/effort.ts";
 import { clientError, describeError } from "../llm/errors.ts";
 import { resolveModel } from "../llm/providers.ts";
+import { catalog } from "./catalog.ts";
 import { deleteLayout, getLayout, listLayouts, saveLayout } from "./service.ts";
 
 /**
  * Omni UI-generation routes, mounted under /api/omni.
  *
- * The frontend owns the component catalog (it must agree with the React
- * registry that renders the result), so it builds the system prompt with
- * `catalog.prompt()` and sends it here. This endpoint is a thin LLM gateway: it
- * resolves the provider/model with the configured credentials and streams the
- * model's raw output — conversational text interleaved with json-render JSONL
- * spec patches — which the frontend splits and compiles into a live spec.
+ * The sidecar builds the system prompt from the component catalog
+ * (`./catalog.ts`), so every client gets the same one and no client can replace
+ * it. Clients send only the conversation and the provider/model. The response streams the model's raw
+ * output — conversational text interleaved with json-render JSONL spec
+ * patches — which the client splits and compiles into a live spec.
  */
-const MAX_OMNI_SYSTEM_CHARS = 64 * 1024;
 const MAX_OMNI_MESSAGE_CHARS = 32 * 1024;
 const MAX_OMNI_MESSAGES = 200;
 
-const generateSchema = z.object({
-  // Hard cap on the system-prompt size. The catalog prompt that the frontend
-  // sends is well under this; a much larger value indicates either abuse or a
-  // client mistake worth surfacing as a 400 rather than billing as tokens.
-  system: z.string().min(1).max(MAX_OMNI_SYSTEM_CHARS),
-  messages: z
-    .array(
-      z.object({
-        role: z.enum(["user", "assistant"]),
-        content: z.string().max(MAX_OMNI_MESSAGE_CHARS),
-      }),
-    )
-    .min(1)
-    .max(MAX_OMNI_MESSAGES),
-  provider: z.string().min(1),
-  model: z.string().min(1),
-  effort: reasoningEffortSchema.optional(),
-});
+// `inline` mode: converse first, then emit JSONL spec patches.
+const OMNI_SYSTEM_PROMPT = catalog.prompt({ mode: "inline", editModes: ["patch"] });
+
+// Strict so a client that still sends `system` gets a 400 instead of having
+// its prompt silently ignored.
+const generateSchema = z
+  .object({
+    messages: z
+      .array(
+        z.object({
+          role: z.enum(["user", "assistant"]),
+          content: z.string().max(MAX_OMNI_MESSAGE_CHARS),
+        }),
+      )
+      .min(1)
+      .max(MAX_OMNI_MESSAGES)
+      // A trailing assistant turn would be a prefill the model continues, and
+      // some providers reject one outright.
+      .refine((m) => m.at(-1)?.role === "user", "the last message must be from the user"),
+    provider: z.string().min(1),
+    model: z.string().min(1),
+    effort: reasoningEffortSchema.optional(),
+  })
+  .strict();
 
 const saveLayoutSchema = z.object({
   name: z.string().min(1).max(120),
@@ -109,18 +114,24 @@ function createLayoutRoutes(config: Config): Hono {
   return router;
 }
 
-export function createOmniRoutes(config: Config): Hono {
+export interface OmniRouteOptions {
+  /** Replaces model resolution, for tests. */
+  resolveModel?: typeof resolveModel;
+}
+
+export function createOmniRoutes(config: Config, options: OmniRouteOptions = {}): Hono {
   const router = new Hono();
+  const resolve = options.resolveModel ?? resolveModel;
 
   router.post("/generate", async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = generateSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-    const { system, messages, provider, model, effort } = parsed.data;
+    const { messages, provider, model, effort } = parsed.data;
 
     let chatModel;
     try {
-      chatModel = await resolveModel(config, provider, model, { effort });
+      chatModel = await resolve(config, provider, model, { effort });
     } catch (e) {
       console.error("[omni] model resolution failed:", e);
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
@@ -133,7 +144,7 @@ export function createOmniRoutes(config: Config): Hono {
       const _startedAt = Date.now();
       const result = streamText({
         model: chatModel,
-        system,
+        system: OMNI_SYSTEM_PROMPT,
         messages: messages as ModelMessage[],
         // A rendered layout is small; cap output so a runaway generation can't
         // spend unbounded tokens.

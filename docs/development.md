@@ -520,7 +520,8 @@ src/            React frontend (Vite + TS + Tailwind)
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
-  omni/         json-render component catalog, registry, layout primitives
+  omni/         json-render registry (typed against sidecar/src/omni/catalog.ts),
+                layout primitives
 src-tauri/      thin desktop client (Tauri v2)
   connect/              the app's own page: progress and the local/remote choice
   src/server_link.rs    connects the window to a server, grants its origin the bridge
@@ -576,7 +577,8 @@ sidecar/        Bun + TS service (Hono)
   src/azureBoards/ Azure Boards work item client, routes, HTML to Markdown
   src/google/      Google Calendar OAuth, reads, and create
   src/alarms/      alarms: the list, when each is due, and the agent's alarm tools
-  src/omni/        Omni UI generation and saved layouts
+  src/omni/        Omni UI generation (component catalog, system prompt) and
+                   saved layouts
   src/workspaces/  repo registry, worktree provisioning, base-branch sync,
                    teardown, self-review comments, gh-stack bridge, file editor
   src/reviewWorkspaces/ PRs checked out for review: blobless clones, a detached

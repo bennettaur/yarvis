@@ -3,28 +3,55 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The pages in the sidebar, in the web UI's nav order. Settings is pinned
-/// to the bottom, as in the web UI's rail.
+/// The pages in the sidebar, in the web UI's nav order. Dashboard and
+/// Settings are pinned to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
-    case chat, terminal, workspaces, review, calendar, alarms
+    // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
+    case chat, omni, terminal, workspaces, tasks, prs, review, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case settings
+    case voice, field, dashboard, settings
 
-    static let top: [Section] = [.chat, .terminal, .workspaces, .review, .calendar, .alarms, .headsDown]
+    static let top: [Section] = [
+        .chat,
+        .omni,
+        .terminal,
+        .workspaces,
+        .tasks,
+        .prs,
+        .review,
+        .issues,
+        .memory,
+        .calendar,
+        .alarms,
+        .jobs,
+        .sessions,
+        .headsDown,
+        .voice,
+        .field,
+    ]
 
-    /// Review is off the Cmd-digit shortcuts, as in the web UI, so the pages
-    /// after it keep their numbers.
-    var takesDigit: Bool { self != .review }
+    /// The pages Cmd-1 to Cmd-9 open, in order.
+    static let digitPages: [Section] = digitShortcutPageIds(top.map(\.rawValue)).compactMap(Section.init(rawValue:))
 
     var title: String {
         switch self {
         case .chat: return "Chat"
+        case .omni: return "Omni"
         case .terminal: return "Terminal"
         case .workspaces: return "Workspaces"
+        case .tasks: return "Tasks"
+        case .prs: return "PRs"
         case .review: return "Review"
+        case .issues: return "Issues"
+        case .memory: return "Memory"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
+        case .sessions: return "Sessions"
+        case .jobs: return "Jobs"
         case .headsDown: return "Heads down"
+        case .dashboard: return "Dashboard"
+        case .field: return "Agent Field"
+        case .voice: return "Voice"
         case .settings: return "Settings"
         }
     }
@@ -32,12 +59,22 @@ enum Section: String, Hashable, CaseIterable {
     var symbol: String {
         switch self {
         case .chat: return "bubble.left.and.bubble.right"
+        case .omni: return "rectangle.3.group"
         case .terminal: return "terminal"
         case .workspaces: return "square.stack.3d.up"
+        case .tasks: return "checkmark.circle"
+        case .prs: return "arrow.triangle.pull"
         case .review: return "checklist"
+        case .issues: return "smallcircle.filled.circle"
+        case .memory: return "brain"
         case .calendar: return "calendar"
         case .alarms: return "alarm"
+        case .sessions: return "clock.arrow.circlepath"
+        case .jobs: return "timer"
         case .headsDown: return "scope"
+        case .dashboard: return "gauge.with.dots.needle.50percent"
+        case .field: return "sparkles"
+        case .voice: return "waveform"
         case .settings: return "gearshape"
         }
     }
@@ -60,14 +97,23 @@ final class AppModel {
     var codeRequest: CheckedContinuation<String?, Never>?
 
     private(set) var chat: ChatModel?
+    private(set) var omni: OmniModel?
     private(set) var attention: AttentionModel?
     private(set) var terminals: TerminalsModel?
     private(set) var workspaces: WorkspacesModel?
     private(set) var review: ReviewModel?
+    private(set) var issues: IssuesModel?
+    private(set) var prs: PrsModel?
     private(set) var settings: SettingsModel?
+    private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
+    private(set) var jobs: JobsModel?
     private(set) var headsDown: HeadsDownModel?
+    private(set) var tasks: TasksModel?
+    private(set) var sessions: SessionsModel?
+    private(set) var field: AgentFieldModel?
+    private(set) var voice: VoiceModel?
     private var events: EventStream?
     private var eventsTask: Task<Void, Never>?
     /// Changes on every connect and sign-out, so a 401 or 4401 that an older
@@ -113,14 +159,23 @@ final class AppModel {
         self.client = client
         self.device = device
         chat = ChatModel(app: self, client: client)
+        omni = OmniModel(app: self, client: client)
         attention = AttentionModel(app: self, client: client)
         terminals = TerminalsModel(app: self, client: client)
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
+        issues = IssuesModel(app: self, client: client)
+        prs = PrsModel(app: self, client: client)
         settings = SettingsModel(app: self, client: client)
+        memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
+        jobs = JobsModel(client: client)
         headsDown = HeadsDownModel(app: self, client: client)
+        tasks = TasksModel(app: self, client: client)
+        sessions = SessionsModel(client: client)
+        field = AgentFieldModel(client: client)
+        voice = VoiceModel(app: self, client: client)
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
@@ -156,13 +211,20 @@ final class AppModel {
             break
         }
         chat?.handle(event)
+        omni?.handle(event)
         terminals?.handle(event)
         workspaces?.handle(event)
         review?.handle(event)
+        issues?.handle(event)
+        prs?.handle(event)
         settings?.handle(event)
+        memory?.handle(event)
         calendar?.handle(event)
         alarms?.handle(event)
+        jobs?.handle(event)
         headsDown?.handle(event)
+        tasks?.handle(event)
+        sessions?.handle(event)
     }
 
     /// Events were missed (`lagged`), so every page reads its data again.
@@ -170,13 +232,20 @@ final class AppModel {
         attention?.reloadApprovals()
         attention?.reload()
         chat?.resync()
+        omni?.resync()
         terminals?.resync()
         workspaces?.resync()
         review?.resync()
+        issues?.resync()
+        prs?.resync()
         settings?.resync()
+        memory?.resync()
         calendar?.resync()
         alarms?.resync()
+        jobs?.resync()
         headsDown?.resync()
+        tasks?.resync()
+        sessions?.resync()
     }
 
     /// True from the user pressing Sign Out until the app has forgotten the token.
@@ -221,13 +290,22 @@ final class AppModel {
         if let events { Task { await events.stop() } }
         attention?.stop()
         chat?.stop()
+        omni?.stop()
         terminals?.stop()
         workspaces?.stop()
         review?.stop()
+        issues?.stop()
+        prs?.stop()
         settings?.stop()
+        memory?.stop()
         calendar?.stop()
         alarms?.stop()
+        jobs?.stop()
         headsDown?.stop()
+        tasks?.stop()
+        sessions?.stop()
+        field?.close()
+        voice?.stop()
     }
 
     /// Drops the token and everything signed in with it, and shows sign-in.
@@ -241,14 +319,23 @@ final class AppModel {
         client = nil
         device = nil
         chat = nil
+        omni = nil
         attention = nil
         terminals = nil
         workspaces = nil
         review = nil
+        issues = nil
+        prs = nil
         settings = nil
+        memory = nil
         calendar = nil
         alarms = nil
+        jobs = nil
         headsDown = nil
+        tasks = nil
+        sessions = nil
+        field = nil
+        voice = nil
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)

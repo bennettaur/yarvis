@@ -1,0 +1,191 @@
+import Foundation
+
+/// How much room one chat turn gets. Every chat surface reads it per turn.
+public struct ChatConfig: Codable, Sendable, Equatable {
+    public var maxSteps: Int
+    /// Nil leaves the provider's own output limit in place.
+    public var maxOutputTokens: Int?
+    /// How much of each tool result the chat keeps to show; the model sees all of it.
+    public var toolResultChars: Int
+    /// Estimated history size, in tokens, past which older messages are summarized.
+    public var compactAtTokens: Int
+
+    /// Set explicitly so a nil cap is sent as `null`, which turns the cap off.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(maxSteps, forKey: .maxSteps)
+        try c.encode(maxOutputTokens, forKey: .maxOutputTokens)
+        try c.encode(toolResultChars, forKey: .toolResultChars)
+        try c.encode(compactAtTokens, forKey: .compactAtTokens)
+    }
+
+    /// The cap a ticked "Cap the reply length" starts from.
+    public static let defaultOutputCap = 8000
+}
+
+/// A whole number typed into a Settings field. The field holds text until
+/// Save, so Save sends what is on screen; the server checks the range.
+public enum SettingsNumber {
+    public struct Problem: Error, Equatable {
+        public var message: String
+    }
+
+    public static func whole(_ raw: String, label: String) -> Result<Int, Problem> {
+        guard let n = Int(raw.trimmingCharacters(in: .whitespaces)) else {
+            return .failure(Problem(message: "\(label) must be a whole number."))
+        }
+        return .success(n)
+    }
+}
+
+/// A file-defined specialist the chat agent delegates to.
+extension Specialist {
+    public var badge: String {
+        if let extends { return "extends built-in \(extends)" }
+        return source == "user" ? "yours" : "built-in"
+    }
+
+    public var modelLine: String {
+        if let provider, let model { return "\(provider)/\(model)" }
+        if let complexityTier { return "\(complexityTier) complexity" }
+        return "default model"
+    }
+}
+
+public struct SpecialistCatalog: Codable, Sendable, Equatable {
+    public struct Problem: Codable, Sendable, Equatable {
+        public var path: String
+        public var message: String
+    }
+
+    public var specialists: [Specialist]
+    public var problems: [Problem]
+    /// Where user definitions are read from.
+    public var userDir: String
+}
+
+public struct JobStatus: Codable, Sendable, Equatable, Identifiable {
+    public struct Schedule: Codable, Sendable, Equatable {
+        /// `interval` or `daily`.
+        public var kind: String
+        public var everyMs: Double?
+        public var hour: Int?
+    }
+
+    public var name: String
+    public var description: String
+    public var schedule: Schedule
+    public var lastFinishedAt: String?
+    public var lastStatus: String?
+    public var lastError: String?
+    public var running: Bool
+    public var due: Bool
+
+    public var id: String { name }
+
+    public var scheduleLine: String {
+        if schedule.kind == "interval" { return "every \(Int(((schedule.everyMs ?? 0) / 3_600_000).rounded()))h" }
+        return "daily around \(String(format: "%02d", schedule.hour ?? 0)):00"
+    }
+}
+
+public struct JobRunResult: Codable, Sendable, Equatable {
+    public var ran: Bool
+    /// `ok`, `error`, `skipped` or `busy`.
+    public var status: String
+    public var detail: String?
+
+    public func outcome(job: String) -> String {
+        "\(job): \(status)" + (detail.map { $0.isEmpty ? "" : " — \($0)" } ?? "")
+    }
+}
+
+public struct JobConfig: Codable, Sendable, Equatable {
+    public var ccDigestEnabled: Bool
+    public var ccDigestProjectDirs: [String]
+}
+
+public struct JobConfigResult: Codable, Sendable, Equatable {
+    public struct ProjectDir: Codable, Sendable, Equatable, Hashable {
+        public var dir: String
+        public var path: String?
+    }
+
+    public var config: JobConfig
+    /// Claude Code project directories on the server's machine.
+    public var availableProjectDirs: [ProjectDir]
+}
+
+/// Labels for the Assistant tab's tiers, matching `ComplexityModelSection`.
+public enum ComplexityTiers {
+    public static let all: [(tier: String, hint: String)] = [
+        ("low", "Cheap, fast calls — a session or activity summary."),
+        ("medium", "A bit more judgment — consolidating memory, scouting work."),
+        ("max", "Whatever actually needs the best model available."),
+    ]
+}
+
+extension YarvisClient {
+    // MARK: Turn budget
+
+    public func chatConfig() async throws -> ChatConfig {
+        struct Wrapped: Decodable { var config: ChatConfig }
+        return try await get(Wrapped.self, Self.sidecar("/api/chat/config")).config
+    }
+
+    public func saveChatConfig(_ config: ChatConfig) async throws -> ChatConfig {
+        struct Wrapped: Decodable { var config: ChatConfig }
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(config))
+        return try Self.decode(Wrapped.self, await send("PUT", Self.sidecar("/api/chat/config"), body: body)).config
+    }
+
+    // MARK: Complexity tiers
+
+    public func complexityModelConfig() async throws -> [String: ModelSelection?] {
+        try await get([String: ModelSelection?].self, Self.sidecar("/api/complexity-models"))
+    }
+
+    public func saveComplexityModel(tier: String, _ selection: ModelSelection?) async throws -> [String: ModelSelection?] {
+        try Self.decode([String: ModelSelection?].self, await send(
+            "PATCH", Self.sidecar("/api/complexity-models"), body: .object([tier: selection.json])))
+    }
+
+    // MARK: Specialists
+
+    public func specialists() async throws -> SpecialistCatalog {
+        try await get(SpecialistCatalog.self, Self.sidecar("/api/specialists"))
+    }
+
+    /// Re-reads the definition files.
+    public func reloadSpecialists() async throws -> SpecialistCatalog {
+        try await post(SpecialistCatalog.self, Self.sidecar("/api/specialists/reload"))
+    }
+
+    // MARK: Background jobs
+
+    public func jobs() async throws -> [JobStatus] {
+        struct List: Decodable { var jobs: [JobStatus] }
+        return try await get(List.self, Self.sidecar("/api/jobs")).jobs
+    }
+
+    /// A 409 is the lease refusing a second copy of a run already going: an
+    /// outcome to report, read from the body rather than thrown.
+    public func runJob(_ name: String) async throws -> JobRunResult {
+        let req = try request("POST", Self.sidecar("/api/jobs/\(encodePathSegment(name))/run"), body: .object([:]))
+        let (data, res) = try await session.data(for: req, delegate: SameOriginRedirects(origin: baseURL))
+        if (res as? HTTPURLResponse)?.statusCode != 409 { try checkAuthed(data, res) }
+        return try Self.decode(JobRunResult.self, data)
+    }
+
+    public func jobConfig() async throws -> JobConfigResult {
+        try await get(JobConfigResult.self, Self.sidecar("/api/jobs/config"))
+    }
+
+    public func saveJobConfig(_ config: JobConfig) async throws -> JobConfig {
+        struct Wrapped: Decodable { var config: JobConfig }
+        return try Self.decode(Wrapped.self, await send("PUT", Self.sidecar("/api/jobs/config"), body: .object([
+            "ccDigestEnabled": .bool(config.ccDigestEnabled),
+            "ccDigestProjectDirs": .array(config.ccDigestProjectDirs.map(JSONValue.string)),
+        ]))).config
+    }
+}

@@ -6,7 +6,7 @@ import {
 } from "@json-render/core";
 import { JSONUIProvider, Renderer } from "@json-render/react";
 import { LayoutDashboardIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listProviders, type ProviderId, type ProviderInfo } from "../../lib/chat";
 import { MODEL_HINT, PROVIDER_HINT } from "../../lib/chatControlHints";
 import { modelTakesEffort, useChatEffort } from "../../lib/effort";
@@ -18,7 +18,6 @@ import {
   saveLayout,
   streamOmni,
 } from "../../lib/omni";
-import { catalog } from "../../omni/catalog";
 import { registry } from "../../omni/registry";
 import {
   Conversation,
@@ -110,10 +109,6 @@ export default function OmniView() {
   );
   // Fraction of the width given to the canvas when the builder is expanded.
   const [canvasRatio, setCanvasRatio] = usePersistedRatio("yarvis.omni.canvasRatio", 0.72);
-
-  // The catalog defines what the agent may compose; turn it into a system
-  // prompt once. `inline` mode = converse first, then emit JSONL spec patches.
-  const system = useMemo(() => catalog.prompt({ mode: "inline", editModes: ["patch"] }), []);
 
   useEffect(() => {
     void (async () => {
@@ -234,7 +229,6 @@ export default function OmniView() {
       let failureMessage: string | null = null;
       try {
         for await (const evt of streamOmni({
-          system,
           messages: outMessages,
           provider,
           model,
@@ -266,7 +260,7 @@ export default function OmniView() {
         setBusy(false);
       }
     },
-    [provider, model, effort, busy, messages, spec, system],
+    [provider, model, effort, busy, messages, spec],
   );
 
   const reset = useCallback(() => {

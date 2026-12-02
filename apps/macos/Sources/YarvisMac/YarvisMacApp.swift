@@ -37,14 +37,18 @@ struct YarvisMacApp: App {
                     .keyboardShortcut(",", modifiers: .command)
                     .disabled(app.client == nil)
             }
-            // The web UI's page shortcuts: Cmd-1… for the pages in nav order,
-            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through all of them.
+            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
+            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
+            // are listed without a shortcut.
             CommandMenu("Go") {
-                ForEach(Array(Section.top.filter(\.takesDigit).enumerated()), id: \.element) { index, page in
-                    Button(page.title) { app.section = page }
-                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                ForEach(Section.top, id: \.self) { page in
+                    if let index = Section.digitPages.firstIndex(of: page) {
+                        Button(page.title) { app.section = page }
+                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                    } else {
+                        Button(page.title) { app.section = page }
+                    }
                 }
-                Button(Section.review.title) { app.section = .review }
                 Divider()
                 Button("Next Page") { app.cycleSection(by: 1) }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
@@ -128,30 +132,32 @@ struct MainView: View {
     @ViewBuilder private var page: some View {
         switch app.section {
         case .chat: if let chat = app.chat { ChatView(chat: chat) }
+        case .omni: if let omni = app.omni { OmniView(model: omni) }
         case .terminal: if let terminals = app.terminals { TerminalsView(model: terminals) }
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
+        case .prs: if let prs = app.prs { PrsView(model: prs) }
         case .review: if let review = app.review { ReviewView(model: review) }
+        case .issues: if let issues = app.issues { IssuesView(model: issues) }
+        case .memory: if let memory = app.memory { MemoryView(model: memory) }
         case .calendar: if let calendar = app.calendar { CalendarView(model: calendar) }
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
+        case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
+        case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
+        case .jobs: if let jobs = app.jobs { JobsView(model: jobs) }
+        case .dashboard: if let client = app.client { DashboardView(client: client) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
+        case .field: if let field = app.field { AgentFieldView(model: field) }
+        case .voice: if let voice = app.voice { VoiceView(model: voice) }
         }
     }
 
-    /// Settings sits at the bottom of the sidebar, as in the web UI's rail,
-    /// under who and where this device is signed in.
+    /// Dashboard and Settings sit at the bottom of the sidebar, as in the web
+    /// UI's rail, over who and where this device is signed in.
     private var sidebarFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Button { app.openSettings() } label: {
-                Label(Section.settings.title, systemImage: Section.settings.symbol)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
-            .background(app.section == .settings ? Color.accentColor.opacity(0.2) : .clear,
-                        in: RoundedRectangle(cornerRadius: 5))
+            pinnedButton(.dashboard) { app.section = .dashboard }
+            pinnedButton(.settings) { app.openSettings() }
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.device?.name ?? "").font(.caption)
                 Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
@@ -160,17 +166,32 @@ struct MainView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
     }
+
+    private func pinnedButton(_ page: Section, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(page.title, systemImage: page.symbol)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background(app.section == page ? Color.accentColor.opacity(0.2) : .clear,
+                    in: RoundedRectangle(cornerRadius: 5))
+    }
 }
 
 /// The toolbar bell: how many things are waiting, and the panel that lists them.
 struct AttentionBell: View {
     @Environment(AppModel.self) private var app
+    @State private var bounce = 0
 
     var body: some View {
         let count = (app.attention?.count ?? 0) + (app.alarms?.ringing.count ?? 0)
         Button { app.attentionOpen.toggle() } label: {
             Label("Attention", systemImage: count > 0 ? "bell.badge.fill" : "bell")
                 .foregroundStyle(count > 0 ? .orange : .primary)
+                .symbolEffect(.bounce, value: bounce)
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
                         Text("\(count)")
@@ -183,6 +204,17 @@ struct AttentionBell: View {
                 }
         }
         .help(count > 0 ? "\(count) waiting for you" : "Nothing is waiting")
+        // Settings → Appearance can turn this off; the count shows either way.
+        .task(id: count > 0 && AppearancePrefs.shared.attentionAnimation) {
+            guard count > 0, AppearancePrefs.shared.attentionAnimation else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                bounce += 1
+            }
+        }
+        .task(id: app.client.map(ObjectIdentifier.init)) {
+            if let client = app.client { AppearancePrefs.shared.load(client: client) }
+        }
     }
 }
 

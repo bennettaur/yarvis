@@ -9,9 +9,8 @@ export interface OmniMessage {
   content: string;
 }
 
+/** The sidecar adds the system prompt, built from its component catalog. */
 export interface OmniRequest {
-  /** System prompt describing the component catalog (from `catalog.prompt()`). */
-  system: string;
   messages: OmniMessage[];
   provider: ProviderId;
   model: string;

@@ -21,10 +21,10 @@ final class ReviewAnnotationStore {
     private static var stores: [ObjectIdentifier: (pr: WeakPr, store: ReviewAnnotationStore)] = [:]
 
     struct WeakPr {
-        weak var value: ReviewPrModel?
+        weak var value: (any PrProviderSource)?
     }
 
-    static func of(_ pr: ReviewPrModel) -> ReviewAnnotationStore {
+    static func of(_ pr: any PrProviderSource) -> ReviewAnnotationStore {
         stores = stores.filter { $0.value.pr.value != nil }
         let key = ObjectIdentifier(pr)
         if let hit = stores[key] { return hit.store }
@@ -62,17 +62,17 @@ final class ReviewAnnotationStore {
         if kept != resolvedOverrides { resolvedOverrides = kept }
     }
 
-    func reply(_ context: ReviewTabContext, to thread: PrThread, body: String) async throws {
-        try await context.client.replyToPrThread(context.pr.ref, thread, body: body)
+    func reply(_ pr: any PrProviderSource, to thread: PrThread, body: String) async throws {
+        try await pr.client.replyToPrThread(pr.ref, thread, body: body)
         replies.append(PostedReply(id: nextId, threadId: thread.id, body: body, afterCount: thread.comments.count))
         nextId += 1
-        context.pr.loadDetail(force: true)
+        pr.loadDetail(force: true)
     }
 
-    func setResolved(_ context: ReviewTabContext, _ thread: PrThread, _ resolved: Bool) async throws {
-        try await context.client.setPrThreadResolved(context.pr.ref, threadId: thread.id, resolved: resolved)
+    func setResolved(_ pr: any PrProviderSource, _ thread: PrThread, _ resolved: Bool) async throws {
+        try await pr.client.setPrThreadResolved(pr.ref, threadId: thread.id, resolved: resolved)
         resolvedOverrides[thread.id] = resolved
-        context.pr.loadDetail(force: true)
+        pr.loadDetail(force: true)
     }
 
     // MARK: Line comments
@@ -109,11 +109,11 @@ final class ReviewAnnotationStore {
         if pending.count != list.count { posted[path] = pending }
     }
 
-    func submitComment(_ context: ReviewTabContext, path: String, target: CommentTarget, body: String) async throws {
+    func submitComment(_ pr: any PrProviderSource, path: String, target: CommentTarget, body: String) async throws {
         let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
                                    startLine: target.startLine)
-        let result = try await context.client.postPrComment(context.pr.ref, comment, seen: context.pr.pr.seen)
-        context.pr.invalidateLastReview()
+        let result = try await pr.client.postPrComment(pr.ref, comment, seen: pr.seen)
+        pr.invalidateLastReview()
         if result.placement == .file {
             movedToFile[path] = target
         } else {
@@ -121,7 +121,7 @@ final class ReviewAnnotationStore {
             nextId += 1
         }
         composers[path] = nil
-        context.pr.loadDetail(force: true)
+        pr.loadDetail(force: true)
     }
 
     // MARK: Questions

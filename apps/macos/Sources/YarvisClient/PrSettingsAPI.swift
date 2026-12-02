@@ -1,0 +1,298 @@
+import Foundation
+
+/// The search behind the PR page's "Needs review" list, and how far back
+/// "Reviewing" looks.
+public struct GhPrConfig: Codable, Sendable, Equatable {
+    public var reviewQuery: String
+    public var reviewingLookbackDays: Int
+
+    public init(reviewQuery: String, reviewingLookbackDays: Int) {
+        self.reviewQuery = reviewQuery
+        self.reviewingLookbackDays = reviewingLookbackDays
+    }
+}
+
+/// The settings page's rules for the PR review tab, matching the web's
+/// `PrReviewSection`, `PrModelSection` and `MutationTestingSection`.
+public enum PrSettingsRules {
+    public struct Preset: Sendable, Equatable {
+        public var label: String
+        public var query: String
+        public var hint: String
+    }
+
+    public static let searchDocs =
+        "https://docs.github.com/en/search-github/searching-on-github/searching-issues-and-pull-requests"
+
+    public static let presets: [Preset] = [
+        Preset(label: "Requested of me", query: "is:open is:pr review-requested:@me",
+               hint: "Review requested from you directly or via one of your teams"),
+        Preset(label: "Requested of me, no drafts", query: "is:open is:pr review-requested:@me -is:draft",
+               hint: "Same, minus PRs the author hasn't published yet"),
+        Preset(label: "Requested of me, not yet reviewed",
+               query: "is:open is:pr review-requested:@me -reviewed-by:@me -is:draft",
+               hint: "Drops PRs you've already left a review on"),
+    ]
+
+    // MARK: Mutation testing
+
+    public enum MutationNumber: String, CaseIterable, Sendable {
+        case planningBudgetUsd, explanationBudgetUsd, maxMutants, testTimeoutCapSeconds
+
+        public var label: String {
+            switch self {
+            case .planningBudgetUsd: return "Planning budget (USD)"
+            case .explanationBudgetUsd: return "Explanation budget (USD)"
+            case .maxMutants: return "Most mutants per run"
+            case .testTimeoutCapSeconds: return "Longest test run (seconds)"
+            }
+        }
+
+        /// The sidecar's limits (`mutationTestingConfigSchema`). The budgets
+        /// have no upper limit because nothing stops a pass that goes over them.
+        public var limits: (min: Double, max: Double?) {
+            switch self {
+            case .planningBudgetUsd: return (0.1, nil)
+            case .explanationBudgetUsd: return (0.05, nil)
+            case .maxMutants: return (1, 30)
+            case .testTimeoutCapSeconds: return (30, 3600)
+            }
+        }
+
+        public var integer: Bool { self == .maxMutants || self == .testTimeoutCapSeconds }
+
+        public func value(in config: MutationTestingConfig) -> Double {
+            switch self {
+            case .planningBudgetUsd: return config.planningBudgetUsd
+            case .explanationBudgetUsd: return config.explanationBudgetUsd
+            case .maxMutants: return Double(config.maxMutants)
+            case .testTimeoutCapSeconds: return Double(config.testTimeoutCapSeconds)
+            }
+        }
+    }
+
+    public static let mutationModelAliases = ["haiku", "sonnet", "opus"]
+
+    /// The model choices, with a saved model that isn't an alias kept on the list.
+    public static func mutationModels(current: String?) -> [String] {
+        guard let current, !mutationModelAliases.contains(current) else { return mutationModelAliases }
+        return mutationModelAliases + [current]
+    }
+
+    /// What a typed number commits to: nil when it equals the saved value,
+    /// `.failure` with the web's message when it's out of range.
+    public static func commit(_ raw: String, _ field: MutationNumber,
+                              saved: MutationTestingConfig) -> Result<Double, NumberProblem>? {
+        let value = Double(raw.trimmingCharacters(in: .whitespaces))
+        if value == field.value(in: saved) { return nil }
+        let (min, max) = field.limits
+        guard let value, value.isFinite, value >= min, max.map({ value <= $0 }) ?? true,
+              !field.integer || value.rounded() == value else {
+            return .failure(NumberProblem(message: max.map { "\(field.label) must be from \(format(min)) to \(format($0))." }
+                ?? "\(field.label) must be at least \(format(min))."))
+        }
+        return .success(value)
+    }
+
+    public struct NumberProblem: Error, Equatable {
+        public var message: String
+    }
+
+    /// A number as JavaScript's `String()` prints it: `1`, not `1.0`.
+    public static func format(_ n: Double) -> String {
+        n.rounded() == n && abs(n) < 1e15 ? String(Int(n)) : String(n)
+    }
+
+    // MARK: Review models
+
+    public static let featureLabels: [(feature: String, label: String, hint: String)] = [
+        ("guide", "Guided review", "Reads the whole change and plans the walkthrough."),
+        ("ask", "Line questions", "Answers a question about the lines you selected."),
+    ]
+
+    /// Mirrors `VERIFICATION_BUDGET_MIN_USD` in `sidecar/src/pr/models.ts`.
+    public static let verificationBudgetMinUsd = 0.25
+
+    public static let verificationModels = ["sonnet", "opus", "haiku"]
+    public static let verificationEfforts = ["low", "medium", "high", "xhigh", "max"]
+
+    public static func verificationModelLabel(_ model: String) -> String {
+        switch model {
+        case "sonnet": return "Claude Sonnet"
+        case "opus": return "Claude Opus"
+        case "haiku": return "Claude Haiku"
+        default: return model
+        }
+    }
+
+    public static func tierName(_ tier: String) -> String {
+        switch tier {
+        case "opus": return "Opus"
+        case "sonnet": return "Sonnet"
+        case "haiku": return "Haiku"
+        default: return tier
+        }
+    }
+
+    public static func tierHint(_ tier: String) -> String {
+        switch tier {
+        case "opus": return "the hardest checks (risk, malicious intent)"
+        case "sonnet": return "most checks"
+        case "haiku": return "the lightest checks (comments, observability)"
+        default: return ""
+        }
+    }
+
+    /// The budget a typed value commits to; nil leaves it as saved.
+    public static func commitBudget(_ raw: String, saved: Double) -> Result<Double, NumberProblem>? {
+        guard let budget = Double(raw.trimmingCharacters(in: .whitespaces)), budget.isFinite,
+              budget >= verificationBudgetMinUsd else {
+            return .failure(NumberProblem(message: "The budget must be at least $\(format(verificationBudgetMinUsd))."))
+        }
+        return budget == saved ? nil : .success(budget)
+    }
+
+    /// Mirrors `harnessModelSchema` in `sidecar/src/pr/models.ts`.
+    nonisolated(unsafe) private static let harnessModelPattern =
+        /^[A-Za-z0-9][\w.-]*\/[^\s#]+(#[\w.-]+)?$/
+
+    /// Whether `model` is a `provider/model` the harness takes: Pi has no `#variant`.
+    public static func modelFitsHarness(kind: String, _ model: String) -> Bool {
+        model.wholeMatch(of: harnessModelPattern) != nil && (kind != "pi" || !model.contains("#"))
+    }
+
+    /// The CLI's display name for a harness kind that takes a model per tier, or nil.
+    public static func tierCliName(_ kind: String?) -> String? {
+        switch kind {
+        case "opencode": return "OpenCode"
+        case "pi": return "Pi"
+        default: return nil
+        }
+    }
+}
+
+/// A model and effort for one verification check; nil means its default.
+/// A change to the verification run settings: only the fields set are sent.
+public struct VerificationRunConfigPatch: Sendable, Equatable {
+    public var maxBudgetUsd: Double?
+    public var sections: [String: RunChoice]?
+    /// `.some(nil)` goes back to the built-in agent.
+    public var harness: String??
+    /// A nil tier map clears that harness's.
+    public var harnessModels: [String: [String: String]?]?
+
+    public init(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil, harness: String?? = nil,
+                harnessModels: [String: [String: String]?]? = nil) {
+        self.maxBudgetUsd = maxBudgetUsd
+        self.sections = sections
+        self.harness = harness
+        self.harnessModels = harnessModels
+    }
+
+    /// `config` with this change made, to show before the save returns, so a
+    /// second change made meanwhile builds on it rather than undoing it.
+    public func applied(to config: VerificationRunConfig) -> VerificationRunConfig {
+        var next = config
+        if let maxBudgetUsd { next.maxBudgetUsd = maxBudgetUsd }
+        if let sections { next.sections = (config.sections ?? [:]).merging(sections) { _, new in new } }
+        if let harness { next.harness = harness }
+        if let harnessModels {
+            var models = config.harnessModels ?? [:]
+            for (id, tiers) in harnessModels { models[id] = tiers }
+            next.harnessModels = models
+        }
+        return next
+    }
+}
+
+public struct RunChoice: Codable, Sendable, Equatable, Hashable {
+    public var model: String?
+    public var effort: String?
+
+    public init(model: String? = nil, effort: String? = nil) {
+        self.model = model
+        self.effort = effort
+    }
+
+    var json: JSONValue {
+        var o: [String: JSONValue] = [:]
+        if let model { o["model"] = .string(model) }
+        if let effort { o["effort"] = .string(effort) }
+        return .object(o)
+    }
+}
+
+extension YarvisClient {
+    // MARK: PR search
+
+    public func ghPrConfig() async throws -> GhPrConfig {
+        try await get(GhPrConfig.self, Self.sidecar("/api/github/config"))
+    }
+
+    public func saveGhPrConfig(_ config: GhPrConfig) async throws -> GhPrConfig {
+        try Self.decode(GhPrConfig.self, await send("PUT", Self.sidecar("/api/github/config"), body: .object([
+            "reviewQuery": .string(config.reviewQuery),
+            "reviewingLookbackDays": .number(Double(config.reviewingLookbackDays)),
+        ])))
+    }
+
+    // MARK: Review models
+
+    /// Keyed by feature (`guide`, `ask`); nil uses the default chat model.
+    public func prModelConfig() async throws -> [String: ModelSelection?] {
+        try await get([String: ModelSelection?].self, Self.sidecar("/api/pr-models"))
+    }
+
+    public func savePrModel(feature: String, _ selection: ModelSelection?) async throws -> [String: ModelSelection?] {
+        try Self.decode([String: ModelSelection?].self, await send(
+            "PATCH", Self.sidecar("/api/pr-models"), body: .object([feature: selection.json])))
+    }
+
+    /// Saves only the fields given. `harness: .some(nil)` goes back to the
+    /// built-in agent; a nil tier map in `harnessModels` clears that harness's.
+    public func saveVerificationRunConfig(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil,
+                                          harness: String?? = nil,
+                                          harnessModels: [String: [String: String]?]? = nil)
+        async throws -> VerificationRunConfig {
+        try await saveVerificationRunConfig(VerificationRunConfigPatch(
+            maxBudgetUsd: maxBudgetUsd, sections: sections, harness: harness, harnessModels: harnessModels))
+    }
+
+    public func saveVerificationRunConfig(_ patch: VerificationRunConfigPatch) async throws -> VerificationRunConfig {
+        var body: [String: JSONValue] = [:]
+        if let maxBudgetUsd = patch.maxBudgetUsd { body["maxBudgetUsd"] = .number(maxBudgetUsd) }
+        if let sections = patch.sections { body["sections"] = .object(sections.mapValues(\.json)) }
+        if let harness = patch.harness { body["harness"] = harness.map(JSONValue.string) ?? .null }
+        if let harnessModels = patch.harnessModels {
+            body["harnessModels"] = .object(harnessModels.mapValues { tiers in
+                tiers.map { .object($0.mapValues(JSONValue.string)) } ?? .null
+            })
+        }
+        return try Self.decode(VerificationRunConfig.self, await send(
+            "PATCH", Self.sidecar("/api/pr-models/verification"), body: .object(body)))
+    }
+
+    public func saveRereviewRunConfig(model: String? = nil, maxBudgetUsd: Double? = nil,
+                                      autoStart: Bool? = nil) async throws -> RereviewRunConfig {
+        var body: [String: JSONValue] = [:]
+        if let model { body["model"] = .string(model) }
+        if let maxBudgetUsd { body["maxBudgetUsd"] = .number(maxBudgetUsd) }
+        if let autoStart { body["autoStart"] = .bool(autoStart) }
+        return try Self.decode(RereviewRunConfig.self, await send(
+            "PATCH", Self.sidecar("/api/pr-models/rereview"), body: .object(body)))
+    }
+
+    // MARK: Mutation testing
+
+    public func saveMutationTestingConfig(_ patch: [String: JSONValue]) async throws -> MutationTestingConfig {
+        try Self.decode(MutationTestingConfig.self, await send(
+            "PATCH", Self.sidecar("/api/mutation-testing-config"), body: .object(patch)))
+    }
+}
+
+extension Optional where Wrapped == ModelSelection {
+    var json: JSONValue {
+        guard let self else { return .null }
+        return .object(["provider": .string(self.provider), "model": .string(self.model)])
+    }
+}

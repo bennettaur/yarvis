@@ -16,6 +16,18 @@ struct SettingsView: View {
                 Group {
                     switch model.tab {
                     case .connection: ConnectionSection(model: model)
+                    case .credentials: SettingsCredentialsTab(settings: model)
+                    case .providers: SettingsProvidersTab(settings: model)
+                    case .tools: SettingsToolsTab(settings: model)
+                    case .repos: SettingsReposTab(settings: model)
+                    case .prs: SettingsPrTab(client: model.client)
+                    case .voice: SettingsVoiceTab(client: model.client)
+                    case .embeddings: SettingsEmbeddingsTab(settings: model)
+                    case .telegram: SettingsTelegramTab(settings: model)
+                    case .wip: SettingsWipTab(client: model.client)
+                    case .assistant: SettingsAssistantTab(client: model.client)
+                    case .appearance: SettingsAppearanceTab(client: model.client)
+                    case .diagnostics: SettingsDiagnosticsTab(client: model.client)
                     case .approvals: ApprovalsSection(model: model)
                     case .account: AccountSection(model: model)
                     case .devices: DevicesSection(model: model)
