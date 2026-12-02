@@ -7,7 +7,7 @@ import YarvisClient
 /// Settings are pinned to the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
-    case chat, terminal, workspaces, tasks, review, calendar, alarms, jobs, sessions
+    case chat, terminal, workspaces, tasks, review, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
     case dashboard, settings
 
@@ -17,6 +17,7 @@ enum Section: String, Hashable, CaseIterable {
         .workspaces,
         .tasks,
         .review,
+        .memory,
         .calendar,
         .alarms,
         .jobs,
@@ -34,6 +35,7 @@ enum Section: String, Hashable, CaseIterable {
         case .workspaces: return "Workspaces"
         case .tasks: return "Tasks"
         case .review: return "Review"
+        case .memory: return "Memory"
         case .calendar: return "Calendar"
         case .alarms: return "Alarms"
         case .sessions: return "Sessions"
@@ -51,6 +53,7 @@ enum Section: String, Hashable, CaseIterable {
         case .workspaces: return "square.stack.3d.up"
         case .tasks: return "checkmark.circle"
         case .review: return "checklist"
+        case .memory: return "brain"
         case .calendar: return "calendar"
         case .alarms: return "alarm"
         case .sessions: return "clock.arrow.circlepath"
@@ -84,6 +87,7 @@ final class AppModel {
     private(set) var workspaces: WorkspacesModel?
     private(set) var review: ReviewModel?
     private(set) var settings: SettingsModel?
+    private(set) var memory: MemoryModel?
     private(set) var calendar: CalendarModel?
     private(set) var alarms: AlarmsModel?
     private(set) var jobs: JobsModel?
@@ -140,6 +144,7 @@ final class AppModel {
         workspaces = WorkspacesModel(app: self, client: client)
         review = ReviewModel(app: self, client: client)
         settings = SettingsModel(app: self, client: client)
+        memory = MemoryModel(app: self, client: client)
         calendar = CalendarModel(app: self, client: client)
         alarms = AlarmsModel(app: self, client: client)
         jobs = JobsModel(client: client)
@@ -185,6 +190,7 @@ final class AppModel {
         workspaces?.handle(event)
         review?.handle(event)
         settings?.handle(event)
+        memory?.handle(event)
         calendar?.handle(event)
         alarms?.handle(event)
         jobs?.handle(event)
@@ -202,6 +208,7 @@ final class AppModel {
         workspaces?.resync()
         review?.resync()
         settings?.resync()
+        memory?.resync()
         calendar?.resync()
         alarms?.resync()
         jobs?.resync()
@@ -256,6 +263,7 @@ final class AppModel {
         workspaces?.stop()
         review?.stop()
         settings?.stop()
+        memory?.stop()
         calendar?.stop()
         alarms?.stop()
         jobs?.stop()
@@ -280,6 +288,7 @@ final class AppModel {
         workspaces = nil
         review = nil
         settings = nil
+        memory = nil
         calendar = nil
         alarms = nil
         jobs = nil

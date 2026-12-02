@@ -97,11 +97,12 @@ socket closed with `4401`, signs the app out.
 
 The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
-Workspaces, Tasks, Calendar, Alarms, Jobs, Sessions and Heads down.
-Review takes no digit, as on the web. Only the pages this app builds
-natively are numbered, so these digits differ from the web UI's until it
-has every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
-through every page.
+Workspaces, Tasks, Memory, Calendar, Alarms, Jobs and Sessions. Review
+takes no digit, as on the web, and only the first nine pages that do get
+one, so Heads down has none; the Go menu lists it without a shortcut.
+Only the pages this app builds natively are numbered, so these digits
+differ from the web UI's until it has every page. Cmd-, opens Settings,
+and Cmd-Shift-] / Cmd-Shift-[ step through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -189,6 +190,16 @@ Native:
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
     no image export.
+- **Memory.** The web's five tabs. Memories has the Today and This week
+  recaps (summarized with the chat's last model pick), quick notes,
+  ingesting a URL or pasted text, and the list with a kind filter,
+  search, paging and delete. Activity pages through the event log with
+  a domain filter and search, and marks events not yet summarized.
+  Agent todos can be marked done or deleted, Artifacts can be read,
+  deleted one at a time or several at once (with a confirm), and opened
+  beside the chat, and Projects shows each project's tickets and open
+  tasks, with its status and Done on a ticket. An event's payload line
+  lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
   Google calendar, with overlapping meetings side by side. Each meeting
   has an alarm button, which knows the alarms the agent already set.
@@ -264,8 +275,7 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: PRs, memory, the rest of Settings, first-run
-  setup.
+- Everything else: PRs, the rest of Settings, first-run setup.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your
