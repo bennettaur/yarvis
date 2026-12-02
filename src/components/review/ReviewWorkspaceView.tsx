@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { currentChordStyle } from "../../lib/chords";
 import { refDisplayRepo, refKey, refNumber } from "../../lib/pr/ref";
 import type { PrRef, PrSummary } from "../../lib/pr/types";
 import { invalidatePrefix, primeCache } from "../../lib/resourceCache";
@@ -261,7 +262,7 @@ export default function ReviewWorkspaceView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!root.current?.contains(document.activeElement)) return;
-      const action = resolveReviewShortcut(e);
+      const action = resolveReviewShortcut(e, currentChordStyle());
       if (!action) return;
       const typing = isTextEntry(e.target);
       if (typing && (action === "close-tab" || action === "next-file" || action === "prev-file")) {

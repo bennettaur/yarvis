@@ -41,6 +41,9 @@ so `Ctrl+D` to exit and similar work as usual.
   Claude Code.
 - App shortcuts like Cmd+1–9 and Cmd+/ still work while a terminal has focus.
   See [Keyboard shortcuts](keyboard-shortcuts.md).
+- In a browser tab, the Cmd shortcuts above use **Ctrl+Option** instead
+  (Ctrl+Option+T, Ctrl+Option+=, and so on), so Cmd+T, Cmd+W and Cmd+= keep
+  doing what Chrome does with them.
 
 ## What persists
 
