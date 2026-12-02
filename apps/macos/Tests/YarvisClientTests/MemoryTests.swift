@@ -41,18 +41,22 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(try sent(id).url == "\(sidecar)/api/memory/search?q=tea%20%26%20cake")
     }
 
-    @Test func addsANoteDeletesAndIngests() async throws {
+    @Test func addsANote() async throws {
         let (note, noteId) = client(201, #"{"id":"n","content":"hi","kind":"note","createdAt":"","validFrom":"","validity":"current"}"#)
         try await note.addMemoryNote("hi")
         let n = try sent(noteId)
         #expect(n.method == "POST" && n.url == "\(sidecar)/api/memory/notes")
         #expect(n.body == .object(["content": .string("hi")]))
+    }
 
+    @Test func deletesAMemoryWithAnEncodedId() async throws {
         let (del, delId) = client(200, #"{"deleted":true}"#)
         try await del.deleteMemory(id: "a/b")
         let d = try sent(delId)
         #expect(d.method == "DELETE" && d.url == "\(sidecar)/api/memory/a%2Fb")
+    }
 
+    @Test func ingestsAURL() async throws {
         let (ingest, ingestId) = client(201, #"{"source":"https://x.dev","chunks":3}"#)
         let result = try await ingest.ingestMemory(url: "https://x.dev")
         #expect(result == IngestResult(source: "https://x.dev", chunks: 3))
@@ -100,7 +104,7 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(try await c.eventTypes() == ["chat.started", "pr.viewed"])
     }
 
-    @Test func listsAndCorrectsTodos() async throws {
+    @Test func listsOpenTodosWithTheirLatestNotes() async throws {
         let (c, id) = client(200, """
         [{"id":"t1","title":"Chase CI","details":null,"status":"blocked","priority":"high","projectId":null,
           "dueAt":null,"notes":[{"at":"1","text":"a"},{"at":"2","text":"b"},{"at":"3","text":"c"},{"at":"4","text":"d"}],
@@ -110,13 +114,17 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         #expect(todos.first?.status == .blocked)
         #expect(todos.first?.recentNotes.map(\.text) == ["b", "c", "d"])
         #expect(try sent(id).url == "\(sidecar)/api/todos?status=pending&status=in_progress&status=blocked")
+    }
 
+    @Test func closesATodo() async throws {
         let (patch, patchId) = client(200, "{}")
         try await patch.setAgentTodoStatus(id: "t1", .done)
         let p = try sent(patchId)
         #expect(p.method == "PATCH" && p.url == "\(sidecar)/api/todos/t1")
         #expect(p.body == .object(["status": .string("done")]))
+    }
 
+    @Test func deletesATodo() async throws {
         let (del, delId) = client(200, #"{"deleted":true}"#)
         try await del.deleteAgentTodo(id: "t1")
         #expect(try sent(delId).method == "DELETE")
@@ -199,6 +207,11 @@ private let sidecar = "https://yarvis.example.ts.net/api/sidecar"
         let data = json(#"{"id":"e","type":"t","occurredAt":"","payload":{"zeta":1,"alpha":2,"mid":3}}"#)
         let event = try JSONDecoder().decode(EventRecord.self, from: data)
         #expect(event.payloadSummary == "alpha=2 mid=3 zeta=1")
+    }
+
+    @Test func sortsANestedObjectsKeys() {
+        let nested = JSONValue.object(["zeta": .number(1), "alpha": .string("a/b")])
+        #expect(summarizeEventPayload([("pr", nested)]) == #"pr={"alpha":"a/b","zeta":1}"#)
     }
 
     @Test func groupsTypesByDomain() {

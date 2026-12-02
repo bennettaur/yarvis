@@ -85,7 +85,13 @@ final class MemoryLibraryModel {
 
     /// The kind filter, or "" for every kind.
     var kind = "" {
-        didSet { if kind != oldValue { offset = 0; load() } }
+        didSet {
+            guard kind != oldValue else { return }
+            // The old kind's rows would sit under the new filter until the answer lands.
+            page = nil
+            // Resetting the offset loads on its own.
+            if offset == 0 { load() } else { offset = 0 }
+        }
     }
     var offset = 0 {
         didSet { if offset != oldValue { load() } }
@@ -105,6 +111,7 @@ final class MemoryLibraryModel {
     private(set) var status: String?
     var error: String?
     var generation = 0
+    private var searchGeneration = 0
 
     init(app: AppModel, client: YarvisClient) {
         self.app = app
@@ -130,6 +137,7 @@ final class MemoryLibraryModel {
                                                      limit: Self.pageSize, offset: offset)
                 guard generation == self.generation else { return }
                 self.page = page
+                error = nil
             } catch {
                 guard generation == self.generation else { return }
                 self.error = error.localizedDescription
@@ -139,19 +147,25 @@ final class MemoryLibraryModel {
     }
 
     func runSearch() async {
+        searchGeneration += 1
+        let generation = searchGeneration
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             searchResults = nil
             return
         }
         do {
-            searchResults = try await client.searchMemories(q)
+            let results = try await client.searchMemories(q)
+            guard generation == searchGeneration else { return }
+            searchResults = results
         } catch {
+            guard generation == searchGeneration else { return }
             self.error = error.localizedDescription
         }
     }
 
     func clearSearch() {
+        searchGeneration += 1
         query = ""
         searchResults = nil
     }
@@ -234,7 +248,13 @@ final class MemoryEventsModel {
     private var typesLoaded = false
     /// The domain filter, or "" for all activity.
     var domain = "" {
-        didSet { if domain != oldValue { offset = 0; load() } }
+        didSet {
+            guard domain != oldValue else { return }
+            // The old domain's rows would sit under the new filter until the answer lands.
+            page = nil
+            // Resetting the offset loads on its own.
+            if offset == 0 { load() } else { offset = 0 }
+        }
     }
     var query = ""
     private(set) var applied = ""
@@ -261,12 +281,11 @@ final class MemoryEventsModel {
     }
 
     func apply() {
-        offset = 0
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q != applied {
-            applied = q
-            load()
-        }
+        let changed = q != applied
+        applied = q
+        // Resetting the offset loads on its own, now with the new search.
+        if offset != 0 { offset = 0 } else if changed { load() }
     }
 
     func load() {
@@ -432,8 +451,10 @@ final class MemoryArtifactsModel {
         }
     }
 
+    /// Picking the open artifact again only does something when it failed to
+    /// load, as a retry.
     func select(_ id: String) {
-        guard id != selectedId else { return }
+        guard id != selectedId || selectedError != nil else { return }
         selectedId = id
         selectedArtifact = nil
         loadSelected()
@@ -579,6 +600,7 @@ final class MemoryProjectsModel {
                 let overview = try await client.project(id: id)
                 guard generation == overviewGeneration else { return }
                 self.overview = overview
+                error = nil
             } catch {
                 guard generation == overviewGeneration else { return }
                 self.error = error.localizedDescription

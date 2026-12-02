@@ -386,8 +386,10 @@ struct MemoryProjectsView: View {
         }
     }
 
+    /// Wraps onto more rows when the projects don't fit across, as the web's does.
     private var picker: some View {
-        HStack(spacing: 6) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 6, alignment: .leading)],
+                  alignment: .leading, spacing: 6) {
             ForEach(model.list) { project in
                 Button { model.select(project.id) } label: {
                     HStack(spacing: 6) {

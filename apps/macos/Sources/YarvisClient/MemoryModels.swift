@@ -238,7 +238,7 @@ private func compactJSON(_ value: JSONValue) -> String {
     case .null: return "null"
     case .array, .object:
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
     }
 }

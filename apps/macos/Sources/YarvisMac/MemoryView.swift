@@ -182,6 +182,8 @@ private struct MemoryLibraryView: View {
                 }
                 .labelsHidden()
                 .fixedSize()
+                // A search is answered across every kind, so the filter has nothing to act on.
+                .disabled(model.searching)
                 Spacer()
                 TextField("Search memories", text: $model.query, prompt: Text("Search memories…"))
                     .labelsHidden()
