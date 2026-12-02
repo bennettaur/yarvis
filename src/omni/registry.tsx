@@ -1,4 +1,5 @@
 import { defineRegistry } from "@json-render/react";
+import { catalog } from "../../sidecar/src/omni/catalog.ts";
 import AlarmsPanel from "../components/AlarmsPanel";
 import CalendarPanel from "../components/CalendarPanel";
 import ChatPanel from "../components/ChatPanel";
@@ -19,7 +20,6 @@ import WorkspaceListWidget from "../components/workspaces/WorkspaceListWidget";
 import WorkspaceWidget from "../components/workspaces/WorkspaceWidget";
 import type { PrRef } from "../lib/pr/types";
 import { usePrViewedFiles } from "../lib/pr/viewed";
-import { catalog } from "./catalog";
 import { Column, Divider, Grid, Heading, Panel, Row, Text } from "./primitives";
 import WidgetFrame from "./WidgetFrame";
 
