@@ -89,8 +89,9 @@ Someone with a terminal on the server machine can also create a token with
 ## Approvals
 
 Some actions wait for you to allow them, such as the server signing a git
-commit. They show in a box at the bottom right of every page, and under
-**Settings → Devices**. Any device with the `approve` scope can answer, and
+commit. A padlock at the top right of every page opens them, and a new
+request opens them on its own and closes once it's answered. They're also
+under **Settings → Devices**. Any device with the `approve` scope can answer, and
 the first answer counts. If another device answered first, the request just
 disappears from the list.
 
@@ -98,8 +99,9 @@ A commit signature can also be approved for a while: on the row below
 **Approve**, next to **Approve and stop asking for**, pick **15 min**,
 **30 min** or **1 hour**, or type a number of minutes up to 60 and press
 **Allow**. Until then the server signs commits without asking, for any
-terminal or agent session on it, and the box says
-until when. Press **Stop** there to go back to asking. Locking the vault or
+terminal or agent session on it, the padlock shows open, and hovering it says
+until when. Click the open padlock, or **Stop** in the approvals box, to go
+back to asking. Locking the vault or
 restarting the server stops it too. A rebase signs each commit again, so this
 saves you a prompt per commit.
 

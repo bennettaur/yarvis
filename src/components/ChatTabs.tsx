@@ -293,6 +293,7 @@ export default function ChatTabs({
               >
                 <ChatTabPanel
                   tabId={t.id}
+                  title={tabLabel(t, sessions)}
                   onScreen={active && isActiveTab}
                   pendingSessionId={
                     t.sessionId && pendingLoads.has(t.sessionId) ? t.sessionId : null
@@ -319,6 +320,7 @@ export default function ChatTabs({
  */
 const ChatTabPanel = memo(function ChatTabPanel({
   tabId,
+  title,
   onScreen,
   pendingSessionId,
   onLoadConsumed,
@@ -328,6 +330,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   onStatusChange,
 }: {
   tabId: string;
+  title: string;
   onScreen: boolean;
   pendingSessionId: string | null;
   onLoadConsumed: (sessionId: string) => void;
@@ -349,6 +352,7 @@ const ChatTabPanel = memo(function ChatTabPanel({
   );
   return (
     <ChatPanel
+      title={title}
       active={onScreen}
       focusOnShow
       showSessionControls={false}

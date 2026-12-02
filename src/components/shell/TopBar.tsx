@@ -16,9 +16,12 @@ type Health = "checking" | "ok" | "down";
 export default function TopBar({
   title,
   onOpenAttention,
+  children,
 }: {
   title: string;
   onOpenAttention: () => void;
+  /** Extra controls shown left of the attention bell. */
+  children?: React.ReactNode;
 }) {
   const [health, setHealth] = useState<Health>("checking");
   // Counts origins, not items, so the badge matches the grouped rows in the panel.
@@ -71,6 +74,7 @@ export default function TopBar({
       )}
       <h1 className="text-sm font-medium tracking-tight text-zinc-200">{title}</h1>
       <div className="flex items-center gap-4">
+        {children}
         <button
           type="button"
           onClick={onOpenAttention}
