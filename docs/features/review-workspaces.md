@@ -1187,6 +1187,10 @@ in a box (a comment, a reply, the Add PR field), Cmd+W and Option+J / K are
 left to the box. The focused side is the one you last clicked in; its strip
 has an indigo underline when the view is split.
 
+In a browser tab, Chrome keeps Ctrl+Tab, Cmd+W and Cmd+Option+arrows, so tabs
+cycle on Ctrl+Option+→ / ← and close on Ctrl+Option+W instead. See
+[Keyboard shortcuts](keyboard-shortcuts.md#in-a-browser).
+
 ### Where things live
 
 Each repo is cloned once, without file contents until they are needed, under

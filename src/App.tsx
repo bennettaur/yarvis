@@ -2,7 +2,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
-import ApprovalsList from "./components/ApprovalsList";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
 import PermissionRequestModal from "./components/attention/PermissionRequestModal";
@@ -523,7 +522,6 @@ export default function App() {
           hideHeadsDown={tab === "heads-down"}
           onOpenHeadsDown={openAttentionItem}
         />
-        <ApprovalsList hideWhenEmpty />
       </div>
 
       <AttentionPanel
