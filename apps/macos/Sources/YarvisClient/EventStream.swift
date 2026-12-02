@@ -22,6 +22,7 @@ public actor EventStream {
     private let token: String
     private let opener: any WebSocketOpener
     private let sleep: Sleeper
+    private let keepAlive: KeepAlive
     private var backoff = Backoff(min: .seconds(1), max: .seconds(30))
     private var task: Task<Void, Never>?
     private var socket: (any WebSocketConnection)?
@@ -31,8 +32,10 @@ public actor EventStream {
     /// `since` replays events after that `seq` on the first connect; nil
     /// starts from now.
     public init(baseURL: URL, token: String, since: Int64? = nil,
-                opener: any WebSocketOpener = URLSessionWebSocketOpener(), sleep: @escaping Sleeper = realSleep) {
+                opener: any WebSocketOpener = URLSessionWebSocketOpener(), sleep: @escaping Sleeper = realSleep,
+                keepAlive: KeepAlive = .standard) {
         self.lastSeq = since
+        self.keepAlive = keepAlive
         self.url = baseURL.webSocketURL(path: "/api/events") ?? baseURL
         self.token = token
         self.opener = opener
@@ -72,6 +75,8 @@ public actor EventStream {
         while !Task.isCancelled {
             let socket = opener.open(url)
             self.socket = socket
+            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket) }
+            defer { watchdog.cancel() }
             var hello: [String: JSONValue] = [:]
             if let lastSeq { hello["since"] = .number(Double(lastSeq)) }
             var reconnectNow = false

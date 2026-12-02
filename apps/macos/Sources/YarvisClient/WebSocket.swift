@@ -24,7 +24,16 @@ public protocol WebSocketConnection: Sendable {
     /// The next message. Throws `WebSocketClosed` when the server closed the
     /// socket with a code, or another error when the connection dropped.
     func receive() async throws -> WebSocketMessage
+    /// Returns when the server answers with a pong, and throws if the socket
+    /// closed first. On a dead connection it may never return, so `KeepAlive`
+    /// puts a deadline on it.
+    func ping() async throws
     func close()
+}
+
+extension WebSocketConnection {
+    /// Scripted test sockets always answer.
+    public func ping() async throws {}
 }
 
 public protocol WebSocketOpener: Sendable {
@@ -95,6 +104,14 @@ final class URLSessionSocket: WebSocketConnection, @unchecked Sendable {
                 throw WebSocketClosed(code: code, reason: reason)
             }
             throw error
+        }
+    }
+
+    func ping() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            task.sendPing { error in
+                if let error { c.resume(throwing: error) } else { c.resume() }
+            }
         }
     }
 

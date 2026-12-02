@@ -45,7 +45,8 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         pump = Task { [weak self] in
             await pty.start()
             for await update in pty.updates {
-                self?.apply(update)
+                guard let self else { return }
+                await self.apply(update)
             }
             self?.ended = true
         }
@@ -69,26 +70,16 @@ final class TerminalController: NSObject, TerminalViewDelegate {
         view.window?.makeFirstResponder(view)
     }
 
-    private func apply(_ update: PtyConnection.Update) {
+    private func apply(_ update: PtyConnection.Update) async {
         switch update {
         case .reset:
             // RIS, so a snapshot replays onto a clean screen.
             view.feed(text: "\u{1b}c")
             snapshotNext = true
         case .output(let bytes):
-            if snapshotNext {
-                snapshotNext = false
-                // The snapshot holds the program's old queries (DA, DECRQM, OSC
-                // colour), and SwiftTerm answers them again. Those answers are
-                // stale and would reach the program as typed input. SwiftTerm
-                // queues them on the main queue while parsing, so they all run
-                // before this flag is cleared.
-                replaying = true
-                view.feed(byteArray: ArraySlice(bytes))
-                DispatchQueue.main.async { [weak self] in self?.replaying = false }
-            } else {
-                view.feed(byteArray: ArraySlice(bytes))
-            }
+            let snapshot = snapshotNext
+            snapshotNext = false
+            await feed(bytes, snapshot: snapshot)
         case .exit(let code):
             view.feed(text: "\r\n[process exited\(code.map { " with code \($0)" } ?? "")]\r\n")
         case .error(let message):
@@ -99,6 +90,31 @@ final class TerminalController: NSObject, TerminalViewDelegate {
             app.serverSignedOut(client: client)
         case .reconnecting, .size:
             break
+        }
+    }
+
+    /// Feeds output a slice at a time, letting the app handle typing and draw
+    /// between slices, so the catch-up after a reconnect doesn't freeze it.
+    private func feed(_ data: Data, snapshot: Bool) async {
+        let bytes = [UInt8](data)
+        for (i, range) in terminalFeedSlices(count: bytes.count).enumerated() {
+            if i > 0 {
+                await nextRunLoopTurn()
+                if Task.isCancelled { return }
+            }
+            guard snapshot else {
+                view.feed(byteArray: bytes[range])
+                continue
+            }
+            // The snapshot holds the program's old queries (DA, DECRQM, OSC
+            // colour), and SwiftTerm answers them again. Those answers are
+            // stale and would reach the program as typed input. SwiftTerm
+            // queues them on the main queue while parsing, so they have all
+            // run, and been dropped, before this flag is cleared.
+            replaying = true
+            view.feed(byteArray: bytes[range])
+            await afterQueuedMainWork()
+            replaying = false
         }
     }
 
@@ -197,5 +213,22 @@ final class FocusReportingView: NSView {
         let hit = super.hitTest(point)
         if hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown { onFocus?() }
         return hit
+    }
+}
+
+/// Returns on a later pass of the main run loop, after it has handled the
+/// input and drawing waiting for it.
+@MainActor
+private func nextRunLoopTurn() async {
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        RunLoop.main.perform(inModes: [.common]) { c.resume() }
+    }
+}
+
+/// Returns once the blocks already on the main queue have run.
+@MainActor
+private func afterQueuedMainWork() async {
+    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+        DispatchQueue.main.async { c.resume() }
     }
 }

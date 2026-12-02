@@ -157,6 +157,7 @@ public actor PtyConnection {
     private let token: String
     private let opener: any WebSocketOpener
     private let sleep: Sleeper
+    private let keepAlive: KeepAlive
     private let cwd: String?
     private var cols: UInt16
     private var rows: UInt16
@@ -171,8 +172,10 @@ public actor PtyConnection {
     /// `mayReconnect` runs before each reconnect; false ends the connection.
     public init(baseURL: URL, token: String, sessionId: String, cols: UInt16, rows: UInt16,
                 cwd: String? = nil, mayReconnect: (@Sendable () async -> Bool)? = nil,
-                opener: any WebSocketOpener = URLSessionWebSocketOpener(), sleep: @escaping Sleeper = realSleep) {
+                opener: any WebSocketOpener = URLSessionWebSocketOpener(), sleep: @escaping Sleeper = realSleep,
+                keepAlive: KeepAlive = .standard) {
         self.mayReconnect = mayReconnect
+        self.keepAlive = keepAlive
         self.url = baseURL.webSocketURL(path: "/api/pty/\(encodePathSegment(sessionId))") ?? baseURL
         self.token = token
         self.cols = cols
@@ -234,6 +237,8 @@ public actor PtyConnection {
         connecting: while !Task.isCancelled {
             let socket = opener.open(url)
             self.socket = socket
+            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket) }
+            defer { watchdog.cancel() }
             do {
                 try await socket.send(.text(hello()))
                 while true {
