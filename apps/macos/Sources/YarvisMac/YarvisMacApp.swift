@@ -135,6 +135,7 @@ struct MainView: View {
         case .terminal: if let terminals = app.terminals { TerminalsView(model: terminals) }
         case .workspaces: if let workspaces = app.workspaces { WorkspacesView(model: workspaces) }
         case .review: if let review = app.review { ReviewView(model: review) }
+        case .issues: if let issues = app.issues { IssuesView(model: issues) }
         case .memory: if let memory = app.memory { MemoryView(model: memory) }
         case .calendar: if let calendar = app.calendar { CalendarView(model: calendar) }
         case .alarms: if let alarms = app.alarms { AlarmsView(model: alarms) }
