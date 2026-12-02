@@ -7,7 +7,7 @@ import { ensureOk, sidecarFetch, streamSSE } from "./api";
 export type ProviderId = string;
 
 /** What a model can be asked to do; mirrors the sidecar's `ModelCapability`. */
-export type ModelCapability = "chat" | "stt" | "tts" | "vision" | "embed";
+export type ModelCapability = "chat" | "stt" | "tts" | "vision" | "embed" | "decision";
 
 export interface ModelInfo {
   id: string;
@@ -43,7 +43,7 @@ export interface ChatSession {
  * Telegram-originated messages and record the sender.
  */
 export interface ChatMessageMetadata {
-  source?: "telegram" | "voice";
+  source?: "telegram" | "voice" | "browser" | "scheduled-task";
   telegramUserId?: number;
   telegramUsername?: string;
   telegramFirstName?: string;
@@ -96,6 +96,9 @@ export function messageLabel(role: string, metadata?: ChatMessageMetadata | null
   // A spoken turn is worth marking in the transcript: it was transcribed rather
   // than typed, so a word that looks wrong probably was misheard.
   if (metadata?.source === "voice") return `${role} · spoken`;
+  if (metadata?.source === "browser") return `${role} · Chrome`;
+  // Stored with the user role, but the assistant wrote it for itself.
+  if (metadata?.source === "scheduled-task") return "Yarvis · scheduled task";
   if (metadata?.source === "telegram") {
     const who =
       (metadata.telegramUsername && `@${metadata.telegramUsername}`) ||
@@ -115,7 +118,9 @@ export interface ChatEvent {
     | "done"
     | "error"
     | "attention"
-    | "tool_approval_request";
+    | "tool_approval_request"
+    // Sent on a quiet stream so the connection isn't closed as idle; carries nothing.
+    | "ping";
   text?: string;
   message?: string;
   /** `error`: the full redacted diagnosis (status, endpoint, provider body). */
@@ -123,8 +128,11 @@ export interface ChatEvent {
   /** `done`: why the model stopped, and how many steps the turn took. */
   finishReason?: string;
   steps?: number;
-  /** Present on `attention` events: why the agent needs the user. */
-  reason?: string;
+  /**
+   * `attention`: why the agent needs the user. `tool_approval_request`: why the
+   * assistant says it is making the call, null when it gave no reason.
+   */
+  reason?: string | null;
   /** `tool_approval_request`: the tool call id to approve or deny. */
   id?: string;
   /** `tool_approval_request`: the tool's registry id, for a standing "always allow". */
@@ -148,6 +156,8 @@ export interface PendingApproval {
   name: string;
   server: string;
   args: unknown;
+  /** Why the assistant says it is making the call: its own account, not the user's request. */
+  reason: string | null;
 }
 
 /**
@@ -236,6 +246,8 @@ export interface ChatConfig {
   maxSteps: number;
   /** Null leaves the provider's own output limit in place. */
   maxOutputTokens: number | null;
+  /** How much of each tool result the chat keeps to show; the model sees all of it. */
+  toolResultChars: number;
   /** Estimated history size, in tokens, past which older messages are summarized. */
   compactAtTokens: number;
 }

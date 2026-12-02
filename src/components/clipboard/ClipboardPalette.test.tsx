@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from "bun:test";
 import { createElement } from "react";
 import type { ClipboardEntry } from "../../lib/clipboard";
+import { resetCore, stubCore } from "../../test/coreApi";
+import { actAsDesktopApp } from "../../test/desktopApp";
 import { nativeInvoke } from "../../test/nativeInvoke";
 import { mountForInteraction, renderToHtml } from "../../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import ClipboardPalette from "./ClipboardPalette";
 
 const ENTRIES: ClipboardEntry[] = [
@@ -33,8 +36,7 @@ mock.module("@tauri-apps/api/core", () => ({
     command === "clipboard_history" ? HISTORY : nativeInvoke(command),
 }));
 
-mock.module("../../lib/api", () => ({
-  sidecarInfo: async () => ({ port: 0, token: "test-token" }),
+stubSidecarApi({
   getHealth: async () => ({
     status: "ok",
     service: "sidecar",
@@ -56,49 +58,20 @@ mock.module("../../lib/api", () => ({
       : ENTRIES;
     return new Response(JSON.stringify(body), { status: 200 });
   },
-  // Faithful copy of the real implementation: a naive stub here would leak
-  // into any other test file that runs in the same process (`mock.module` is
-  // process-global, not file-scoped) and break its assertions about the
-  // actual error-detail-extraction behavior.
-  ensureOk: async (res: Response, context: string) => {
-    if (res.ok) return;
-    let raw = "";
-    try {
-      raw = (await res.text()).trim();
-    } catch {
-      // no body to read
-    }
-    let detail: string | null = null;
-    if (raw) {
-      try {
-        const body = JSON.parse(raw) as { error?: unknown };
-        const err = body?.error;
-        if (typeof err === "string") {
-          detail = err;
-        } else if (err && typeof err === "object") {
-          const flat = err as { formErrors?: string[]; fieldErrors?: Record<string, string[]> };
-          const parts: string[] = [];
-          if (Array.isArray(flat.formErrors)) parts.push(...flat.formErrors);
-          for (const [field, msgs] of Object.entries(flat.fieldErrors ?? {})) {
-            if (Array.isArray(msgs) && msgs.length) parts.push(`${field}: ${msgs.join(", ")}`);
-          }
-          if (parts.length) detail = parts.join("; ");
-        }
-        if (detail === null) detail = raw;
-      } catch {
-        detail = raw;
-      }
-    }
-    throw new Error(
-      detail ? `${context} failed (${res.status}): ${detail}` : `${context} failed: ${res.status}`,
-    );
-  },
-}));
+});
 
 // The entry list is debounced, so the render has to settle past the debounce.
 const SETTLE_MS = 400;
 /** Long enough for a tab click's state change to render. */
 const TAB_SWITCH_MS = 50;
+
+// History is a desktop-app feature, so the suite runs as the app except where
+// a test says otherwise.
+let restoreBrowser: () => void = () => {};
+beforeAll(() => {
+  restoreBrowser = actAsDesktopApp();
+});
+afterAll(() => restoreBrowser());
 
 describe("ClipboardPalette", () => {
   it("renders nothing while closed", async () => {
@@ -172,3 +145,42 @@ describe("ClipboardPalette", () => {
     });
   });
 });
+
+describe("ClipboardPalette in a browser", () => {
+  it("offers only the saved entries, since history is the desktop app's", async () => {
+    restoreBrowser();
+    try {
+      const { host, unmount } = await mountForInteraction(
+        createElement(ClipboardPalette, { open: true, onClose: () => {} }),
+        SETTLE_MS,
+      );
+      const tabs = [...host.querySelectorAll("button[aria-pressed]")].map((el) => el.textContent);
+      unmount();
+      expect(tabs).toEqual(["Saved"]);
+    } finally {
+      restoreBrowser = actAsDesktopApp();
+    }
+  });
+});
+
+describe("ClipboardPalette in a desktop app pointed at a remote server", () => {
+  afterAll(resetCore);
+
+  it("drops the History tab when the app won't hand over its history", async () => {
+    stubCore({
+      core: async (command: string) => {
+        if (command === "clipboard_history") throw new Error("not allowed from this origin");
+        return nativeInvoke(command);
+      },
+    });
+    const { host, unmount } = await mountForInteraction(
+      createElement(ClipboardPalette, { open: true, onClose: () => {} }),
+      SETTLE_MS,
+    );
+    const tabs = [...host.querySelectorAll("button[aria-pressed]")].map((el) => el.textContent);
+    unmount();
+    expect(tabs).toEqual(["Saved"]);
+  });
+});
+
+afterAll(resetSidecarApi);

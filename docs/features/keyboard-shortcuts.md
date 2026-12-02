@@ -6,6 +6,30 @@ The keyboard icon in the nav rail opens the same list. Hold **Cmd** for a moment
 to label each nav-rail button with its number. The **?** button opens Help: the
 setup guide, a tour of the app, and Ask Yarvis.
 
+## In a browser
+
+The tables below are for the desktop app. Yarvis in a browser tab leaves
+Chrome's own shortcuts alone, so the chords Chrome uses move to
+**Ctrl+Option** instead of Cmd:
+
+| Desktop app | In a browser |
+| --- | --- |
+| Cmd+1 … Cmd+9 | Ctrl+Option+1 … Ctrl+Option+9 |
+| Cmd+Shift+] / Cmd+Shift+[ | Ctrl+Option+Shift+] / Ctrl+Option+Shift+[ |
+| Cmd+T, Cmd+W, Cmd+D, Cmd+Shift+D (terminal) | Ctrl+Option+T, +W, +D, +Shift+D |
+| Cmd+= / Cmd+- / Cmd+0 (terminal text size) | Ctrl+Option+= / - / 0 |
+| Cmd+Option+→ / ← (Review tabs) | Ctrl+Option+→ / ← |
+| Cmd+W (Review tab) | Ctrl+Option+W |
+
+Cmd+=, Cmd+- and Cmd+0 zoom the page as usual. Ctrl+Tab in Review and the
+"anywhere" shortcuts aren't available in a browser. Everything else, including
+Cmd+/, Cmd+F and Cmd+\\, is the same in both. The cheat sheet and the nav-rail
+tooltips show whichever set applies; holding Cmd still labels the rail with
+each view's number.
+
+Window managers such as Rectangle, and VoiceOver, use Ctrl+Option chords of
+their own. While one of them holds a chord, it never reaches Yarvis.
+
 ## Anywhere, even with Yarvis in the background
 
 | Keys | Does |
@@ -23,7 +47,7 @@ setup guide, a tour of the app, and Ask Yarvis.
 | Cmd+F | Find on page |
 | Cmd+G / Cmd+Shift+G | Next / previous match, while Find is open |
 
-Alarms, Jobs, Sessions, Dashboard and Settings have no number. Click them, or
+Review, Alarms, Jobs, Sessions, Dashboard and Settings have no number. Click them, or
 cycle to them with Cmd+Shift+].
 
 **Find on page** tints every match and picks out the current one. Enter and
@@ -40,19 +64,37 @@ scrollback that has scrolled off screen are not searched.
 | Cmd+W | Close the tab (asks first if something is running) |
 | Cmd+D | Split the pane to the right |
 | Cmd+Shift+D | Split the pane downward |
+| Cmd+= / Cmd+- | Larger / smaller text in every terminal |
+| Cmd+0 | Reset the terminal text size |
 | Shift+Enter | New line in Claude Code, instead of submitting |
 
 These use Cmd only, so Ctrl+D, Ctrl+T and Ctrl+W still reach the shell. See
 [Terminals](terminals.md).
 
+## Review
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab on the focused side |
+| Cmd+Option+→ / Cmd+Option+← | Next / previous tab, the same way |
+| Cmd+W | Close the tab |
+| Cmd+\ | Move the tab to the other side, splitting the view if it isn't yet |
+| Option+J / Option+K | Open the next / previous changed file of the PR in front |
+| F12 or Cmd+click | Go to the definition of the name under the cursor, in a diff or file tab |
+| Shift+F12 | Find references to it |
+
+Cmd+1 … Cmd+9 and Cmd+Shift+] / [ still move between the app's views, which is
+why tabs cycle on other keys here. See [Review workspaces](review-workspaces.md).
+
 ## Chat and approvals
 
 | Keys | Does |
 | --- | --- |
-| Enter | Send |
+| Enter | Send, or queue the message while a reply is running |
 | Shift+Enter | New line |
 | A / D | Approve / deny the tool call in the approval bar |
 | Esc | Hide Omni Chat (the reply keeps streaming) |
+| Cmd+Shift+H | In Omni Chat, switch to [Send to heads down](quick-chat.md#send-to-heads-down) |
 
 ## Editor
 

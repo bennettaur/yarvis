@@ -4,12 +4,23 @@ Yarvis keeps its configuration in three places, split by what the value is:
 
 | Kind | Where | Set from |
 | --- | --- | --- |
-| Secrets: the database URL, API keys, tokens | One item in the macOS Keychain, or in 1Password | **Settings → Credentials** |
+| Secrets: API keys, tokens | One item in the macOS Keychain, or in 1Password | **Settings → Credentials** |
 | Everything else you change from the UI | `~/.yarvis/settings.json` | The Settings screen, or by hand |
 | Machine-level overrides | Environment variables | Your shell, before `bun run tauri dev` |
 
 Your data (chat history, memory, tasks, workspaces, PR notes) isn't
 configuration. It lives in Postgres.
+
+## The database URL
+
+The server needs Postgres before anyone can sign in, so its URL is set where
+the server starts, not in Settings. It comes from `YARVIS_DATABASE_URL`, then
+`url` under `[database]` in the server's `server.toml`, then (on an install
+from before this) the `database_url` the Keychain or 1Password item still
+holds, and otherwise `postgres://localhost:5432/yarvis`. The server passes it
+to the sidecar as `DATABASE_URL`. **Settings → Credentials** shows it with any
+password masked, and where it came from. See "Postgres" in
+`docs/client-server.md`.
 
 Secrets never go in env files or in the repo.
 
@@ -25,15 +36,15 @@ reads one back.
 
 | Setting | Used for | Passed to the sidecar as |
 | --- | --- | --- |
-| Database URL | Everything stored in Postgres | `DATABASE_URL` |
 | Anthropic API key | Claude chat | `ANTHROPIC_API_KEY` |
 | Gemini API key | Gemini chat, embeddings, cloud voice | `GEMINI_API_KEY` |
 | Cerebras API key | Cerebras chat | `CEREBRAS_API_KEY` |
 | Hugging Face token | Cloud speech to text | `HUGGINGFACE_API_KEY` |
-| GitHub token | PRs, issues, stacks | `GITHUB_TOKEN` |
+| GitHub token | PRs, issues, stacks, review sync | `GITHUB_TOKEN` |
 | Azure DevOps token | Azure PRs, Azure Boards | `AZURE_DEVOPS_TOKEN` |
 | JIRA API token | JIRA issues | `JIRA_API_TOKEN` |
 | Google client secret | Google Calendar | `GOOGLE_CLIENT_SECRET` |
+| Merge reviewer signing key | Signing the merge reviewer's PR approvals | `VERIFY_AGENT_SIGNING_KEY` |
 | Telegram bot token | The Telegram bot | `TELEGRAM_BOT_TOKEN` |
 | Telegram allowed chat ids | Who the bot answers | `TELEGRAM_ALLOWED_CHAT_IDS` |
 | Telegram OTP secret | The bot's optional second factor | `TELEGRAM_OTP_SECRET` |
@@ -54,21 +65,63 @@ AWS Bedrock uses the standard AWS credential chain (`~/.aws`, `AWS_PROFILE`,
 
 ### Token scopes
 
-- **GitHub.** A classic PAT needs `repo`. A fine-grained PAT needs
+- **GitHub.** The simplest option is **Sign in with GitHub** above the GitHub
+  token field. Yarvis shows a short code and
+  opens github.com/login/device. Enter the code and approve the app, and the
+  token is saved for you. It acts as you, with the `repo` and `read:org`
+  scopes. `repo` is GitHub's only scope for private repos, so it allows reading
+  and writing all of them. The token doesn't expire, though GitHub revokes one
+  left unused for a year. An organization that restricts OAuth app access has
+  to approve Yarvis before it can see that org's repos.
+
+  To sign in through a different OAuth App, set `YARVIS_GITHUB_CLIENT_ID`. A
+  release build opened from Finder doesn't pass shell variables on, so this
+  only works for a dev build or an app started from a shell. The app needs
+  **Enable Device Flow** ticked, and no client secret.
+
+  To paste a token instead: a classic PAT needs `repo` and `read:org`. A fine-grained PAT needs
   **Contents: Read** (the review reads file bodies to show context) plus pull
   request and issue access. Merging a stack needs write access to the repo.
+  The review sync only sees reviews in repos the token can reach. An org that
+  enforces SAML SSO also needs the token authorized for it. The sync's status
+  under **Settings → Assistant** reports how many contributions were hidden.
+  Add **Commit statuses: Read** to see legacy status checks. GitHub doesn't
+  offer fine-grained tokens a Checks permission, so CI check runs can't be
+  read with one: the PR still opens, and its **Checks** section says the
+  token can't read them. The review workspace's verification checklist then
+  shows no check annotations either. That checklist's code scanning row needs
+  **Code scanning alerts: Read** on a fine-grained token; `repo` (or
+  `security_events`) covers it for a signed-in token or a classic PAT. The row
+  says so when the token can't read the alerts. A token used with an organization that enforces SAML
+  SSO also has to be authorized for that org on GitHub.
+
+  When GitHub refuses a request, the app says why: an expired or revoked
+  token, an org that needs SSO authorization, a missing scope or permission,
+  a private repo the token can't see, or a rate limit and when it resets.
+  After a rate limit, Yarvis stops calling GitHub until the time GitHub gave.
+
+  GitHub gives REST and GraphQL separate budgets. The reads Yarvis repeats
+  most (the workspace poller, each PR row's status, issue lists and the
+  signed-in account) go through GraphQL, so polling doesn't spend the REST
+  budget. Most switch to REST while GraphQL is rate-limited or failing. The
+  workspace poller switches only while GraphQL is failing: when GraphQL's
+  limit is spent, it waits for the reset rather than spending the REST budget
+  the PR pages need.
 - **Azure DevOps.** A PAT with **Code (read & write)** and **Pull Request
   Threads (read & write)**. Code (read) is enough to browse and comment, but
   voting and publishing a draft write to the PR itself.
   Add **Work Items (read & write)** to use Azure Boards on the Issues
-  tab. Set the organization URL (`https://dev.azure.com/your-org`) under
+  tab. **Work Items (read)** also lets a review workspace's change map and
+  claims checks read a PR's linked work items. Set the organization URL (`https://dev.azure.com/your-org`) under
   Settings → Credentials. The project is picked per search, so there is
   nothing else to set. Code search needs the **Code Search** extension
   installed in your organization. Without it, guided review still works, but
   the agent can't search the repo.
 - **JIRA.** Atlassian Cloud only. Create the token at id.atlassian.com →
   Security → API tokens. Set your site URL (`https://your-org.atlassian.net`)
-  and account email under Settings → Credentials.
+  and account email under Settings → Credentials. The same credentials let a
+  review workspace's change map and claims checks read the Jira tickets a PR
+  is for.
 
 ### Upgrading from an older build
 
@@ -78,6 +131,9 @@ if you like. The non-secret values that used to be in the Keychain (org URLs,
 the JIRA email, the Google client id, the OTP window) move to
 `~/.yarvis/settings.json` by themselves on the first launch. So does the old
 `embeddings_provider_secrets` item, which is folded into the single item.
+A `settings.json` that a build from before September 2026 left in the app's
+data folder moves to `~/.yarvis/settings.json` when the app next starts its
+local server, unless one is already there.
 
 ### Touch ID
 
@@ -113,6 +169,151 @@ How switching works:
 Writes pass the secrets to `op` on standard input, never as command arguments.
 Other processes can read command arguments with no prompt at all.
 
+### Secrets on `yarvis-server`
+
+`yarvis-server` can keep the secrets item in its own encrypted vault instead of
+the Keychain or 1Password, for a server that starts before anyone logs in. It
+is set in `server.toml`, not the Settings screen. `docs/client-server.md` has
+the full setup and the API. When `server.toml` sets `[secrets] backend`,
+**Settings → Credentials → Secret store** shows that store and offers no
+switch, since the server refuses one; a pinned 1Password store still lets you
+change its vault and item.
+
+```toml
+[secrets]
+backend = "vault"
+
+[ssh_agent]
+enabled = true   # the server signs git commits with a key in the vault
+```
+
+- `yarvis-server vault init` asks for the vault passphrase (twice, with no
+  echo; `--passphrase-stdin` reads it from stdin instead), creates
+  `vault.json` in the server's data dir, and prints a recovery key once. Keep
+  the key somewhere safe: it is the way in if you forget the passphrase.
+- The vault passphrase is separate from the passphrase you sign in with, and
+  has to be different: the vault refuses the sign-in one. Signing in proves who is asking the server; the vault
+  passphrase decrypts `vault.json`, which anyone with a copy of the file can
+  attack offline, so it is stretched harder and never stored.
+- The vault starts locked every time the server starts. Unlock it with its
+  passphrase or the recovery key. Until then the sidecar can't read its
+  secrets. A wrong passphrase makes the next try wait, doubling up to 5
+  minutes. Settings can't change the vault passphrase yet; the API can
+  (`POST /api/vault/passphrase`, see `docs/client-server.md`).
+- With `ssh_agent.enabled = true`, the server runs an ssh-agent while the
+  vault is unlocked, and asks for an approval on every commit it signs.
+
+**Sign from the vault, keep the secrets in the Keychain.** The agent needs a
+vault for its key, but not for your other secrets:
+
+```toml
+[secrets]
+backend = "keychain"   # or "onepassword", or leave [secrets] out
+
+[ssh_agent]
+enabled = true
+```
+
+Run `yarvis-server vault init` to make the vault and the key. The app opens
+without an unlock screen. Unlock the vault from **Settings → Devices →
+Approvals** to start signing; locking it stops only signing.
+
+**Keep signing in 1Password.** Leave the vault off and keep the
+key where it is:
+
+```toml
+[secrets]
+backend = "onepassword"   # or "keychain"
+
+[ssh_agent]
+enabled = false           # the default
+# Needed when launchd starts the server; written out in full, since ~ isn't expanded.
+upstream_socket = "/Users/<you>/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+```
+
+With `ssh_agent.enabled = false` the server never makes a signing key or opens
+an agent socket. Workspace shells sign through 1Password's agent, which asks
+for approval on the Mac it runs on. [Running the server](server.md#commit-signing-and-the-ssh-agent)
+explains how the server picks the socket and walks through both setups.
+
+### Moving secrets to another store
+
+`yarvis-server secrets migrate` copies your secrets from one store to another,
+in any direction between `keychain`, `onepassword` and `vault`:
+
+```bash
+yarvis-server secrets migrate --from keychain --to vault
+```
+
+- **The source is only read.** It keeps its copy, so you can switch back. Remove
+  it yourself once the new store works.
+- **The vault.** It asks for the vault passphrase (`--passphrase-stdin` reads it
+  from stdin). If you're moving into the vault and there isn't one yet, it
+  offers to create it, as `vault init` would, and prints the recovery key. It
+  checks the source has secrets first, so it never leaves an empty vault.
+- **Stop the server first** when it already uses the vault. A running server
+  keeps its own copy of the vault in memory and would write over what was
+  copied, so the command refuses while the server answers on its address.
+- **1Password.** It uses the vault and item set in **Settings → Credentials →
+  Secret store**, and may ask you to approve `op` in 1Password.
+- **When both hold a secret.** If the destination already has a key with a
+  different value, nothing is copied. The command lists those keys, never their
+  values. Run it again with `--force-source` to take the source's values, or
+  `--force-dest` to keep the destination's. Either way, keys only the source has
+  are added and keys only the destination has are kept.
+- **Then switch.** Set `backend` under `[secrets]` in `server.toml` to the new
+  store and restart the server. The command prints the line when it isn't set
+  already.
+
+Settings' own **Secret store** switch still moves between the Keychain and
+1Password. It copies only into an empty store, and it can't reach the vault.
+
+### `PATH` for a server launchd starts
+
+A server the desktop app starts gets your login shell's `PATH`. One that
+launchd starts gets launchd's short one (`/usr/bin:/bin:/usr/sbin:/sbin`), so
+the sidecar, terminals and agent sessions can't find `claude`, `git`, `gh` or
+`bun` from Homebrew or mise. Set `path` under `[server]` in `server.toml` to
+the `PATH` they should have:
+
+```toml
+[server]
+# Written out in full, since ~ isn't expanded. `echo $PATH` in a terminal
+# prints yours.
+path = "/Users/<you>/.local/share/mise/shims:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+```
+
+The server gives it to the sidecar, which passes it on to the Claude Code runs
+it starts, and to every terminal and agent session. It is also where a bare
+`[sidecar] command` such as `bun` is looked up. Unset, they all inherit the
+server's own `PATH`. A shell's rc files can still change it after it starts.
+The server refuses to start when an entry is empty (a leading, trailing or
+doubled `:`) or not an absolute path, since either is looked up from the
+folder a process runs in, which for a session is a repo checkout.
+
+### Where the server's sockets go
+
+The server listens on two Unix sockets: `core-control.sock`, which the
+sidecar uses, and, with `[ssh_agent] enabled`, `ssh-agent.sock`. A Unix socket
+path must fit in about 104 bytes on macOS (108 on Linux). By default the
+sockets go in the data dir, or in `~/.yarvis/run/<hash of the data dir>/` when
+a path there would be too long. Set `socket_dir` under `[server]` to put them
+somewhere else:
+
+```toml
+[server]
+socket_dir = "/Users/<you>/.yarvis/sock"
+```
+
+It must be an absolute path. The server creates it with mode 0700 if it's
+missing, but its parent folder must already exist. An existing folder must be a real folder (not a symlink), owned by
+the user the server runs as, with mode 0700, or the server refuses to start.
+The folders under `~/.yarvis/run` get the same checks, and `~/.yarvis` must be
+owned by that user and not writable by anyone else. The server never uses a
+temp folder, since macOS and systemd delete old files there. When no location
+gives a short enough path, the server refuses to start and asks you to set
+`socket_dir`.
+
 ## `~/.yarvis/settings.json`
 
 This file holds everything you set from the Settings screen that isn't a
@@ -145,6 +346,9 @@ has written your providers and MCP servers into it.
 | --- | --- | --- |
 | `agentName` | `"Claude"` | Title of a workspace's agent tab |
 | `agentCommand` | `"claude --permission-mode auto"` | The command a workspace's agent session runs. Add a model or permission flags here. `YARVIS_CLAUDE_COMMAND` overrides it. |
+| `agentHarnesses` | unset | Agent harnesses beyond the built-in one: `id`, `name`, `kind` (`claude-code`, `pi`, `opencode` or `custom`), `command`, `promptArgs`, `env` and `secretEnv` (names only; the values are in the secrets item). Set from Settings → Repositories → Agent; see [Workspaces](features/workspaces.md#agent-harnesses). |
+| `defaultAgentHarness` | unset (`claude`, the built-in agent) | Id of the harness a session gets when none is picked. |
+| `allowedSlashCommands` | unset | Slash commands or skills, beyond `/compact`, that the assistant may run in a workspace's agent session. Names without the `/`, e.g. `["do-code-review"]`. Set from Settings → Repositories → Agent. |
 | `maxPtySessions` | `60` | Maximum number of open terminal sessions (1–1000) |
 | `secretBackend` | `"keychain"` | `"keychain"` or `"onepassword"` |
 | `onePasswordVault`, `onePasswordItem` | unset | Where the secrets item lives when using 1Password |
@@ -153,6 +357,10 @@ has written your providers and MCP servers into it.
 | `jiraEmail` | unset | The Atlassian account the JIRA token belongs to |
 | `googleClientId` | unset | The Google OAuth client id. The secret half goes in the Keychain. |
 | `telegramOtpWindowMinutes` | `120` | How long `/unlock` keeps the Telegram bot open |
+| `colorTheme` | `"default"` | `"default"` or `"palenight"`. An unknown name falls back to the default. |
+| `terminalFontSize` | `16` | Text size in every terminal (10–32). Cmd+= and Cmd+- change it (Ctrl+Option+= and Ctrl+Option+- in a browser). |
+| `channelMessaging` | unset (off) | Experimental: lets the assistant message a workspace's agent session over a Claude Code channel and read its replies, instead of typing at its prompt. Also needs the channel flag in `agentCommand`. Set from Settings → Repositories → Agent; see [Workspaces](features/workspaces.md#messaging-a-session-over-a-channel-experimental). |
+| `attentionAnimation` | `true` | `false` stops the amber band sweeping across the top bar and the bell shaking while the bell has something pending. The count badge still shows. |
 
 `null` and a missing key both mean "use the default".
 
@@ -160,16 +368,26 @@ has written your providers and MCP servers into it.
 
 | Key | Holds | Set from |
 | --- | --- | --- |
-| `customProviders` | Your OpenAI- or Anthropic-compatible endpoints, keyed by id | Settings → LLM Providers |
+| `customProviders` | Your OpenAI-, Anthropic-, Ollama- or System One-compatible endpoints, keyed by id | Settings → LLM Providers |
 | `providerModels` | Your edited model list per provider. Replaces the built-in list for that provider once saved. | Settings → LLM Providers → Models |
 | `mcpServers` | MCP servers Yarvis connects to, keyed by id | Settings → Tools & MCP |
 | `chatConfig` | `maxSteps` (100, up to 500), `maxOutputTokens` (none, up to 200000), `compactAtTokens` (200000, from 10000 to 2000000). A model's own compaction threshold in its catalog entry wins over `compactAtTokens`. | Settings → Assistant → Turn budget |
 | `complexityModels` | The provider and model behind the `low`, `medium` and `max` tiers specialists can ask for | Settings → Assistant |
+| `decisionModel` | `model`, the provider and model tagged `decision` that answers quick judgements, `autoApproveTools`, which lets it approve MCP tool calls before you are asked, and `autoApproveHeadsDown`, which lets it approve a heads-down call to an MCP tool you've approved in similar situations before (see [Heads-down mode](features/heads-down.md)), `routeComplexity`, which lets it pick the complexity tier for a specialist that names no model, and `pickSpecialists`, which lets it pick the specialist for a delegation that names none (see [Decision specialists](features/assistant.md#decision-specialists)) | Settings → Tools & MCP |
 | `githubPrConfig` | `reviewQuery` for the Needs review tab, `reviewingLookbackDays` for Reviewing | Settings → PR review |
 | `prModels` | The provider and model behind guided reviews (`guide`) and line questions (`ask`). Unset uses the default chat model. | Settings → PR review |
+| `prVerification` | `sections`, the user's overrides of each verification check's Claude Code `model` (`sonnet`, `opus` or `haiku`) and `effort` (`low`, `medium`, `high`, `xhigh` or `max`), by section name; a check with no override runs on its default (Opus at high effort for `risk` and `malice`, Haiku at low effort for `comments` and `observability`, Sonnet at medium effort for the rest). A `model` saved before checks had their own is ignored. `harness`, the id of the Claude Code, OpenCode or Pi [agent harness](features/workspaces.md#agent-harnesses) the checks run with; left out, the built-in agent. `harnessModels`, by harness id, the model an OpenCode or Pi harness runs each tier on (`provider/model`, optionally OpenCode's `#variant` or Pi's `:level`): `opus`, `sonnet` and `haiku`. Also `maxBudgetUsd`, the budget one report is checked against (2 by default, at least 0.25, no upper limit). It only warns: when the assistant is asked for a report estimated over it, it asks before starting. The review workspace runs the checks you pick without asking, and a run that goes over it still finishes | Settings → PR review |
+| `prRereview` | The "What's changed" re-review summary: its Claude Code `model` (`sonnet` by default), `maxBudgetUsd` (1 by default, at least 0.25, no upper limit; it only warns, like the verification report's), and `autoStart` (off by default), which starts it when the **Since last review** tab opens on changes it hasn't summarised. The `pr-updates` job runs it with the same model and budget whatever `autoStart` says, and asks first instead of starting a run estimated over the budget | Settings → PR review |
+| `reviewPrep` | `maxConcurrentVerifications` (2, from 1 to 5): how many PRs [review prep](features/review-workspaces.md#review-prep) verifies at once; the rest wait their turn. `maxReady` (5, from 1 to 50): how many PRs review prep keeps ready or being prepared at once; further PRs wait in a backlog, and a stack is prepared whole even past this. `sizeTiers`: when a PR counts as small (`smallMaxLines` 20 and `smallMaxFiles` 2, both at or under) or big (`bigMinLines` 500 or `bigMinFiles` 10, either at or over), which decides the checks review prep runs | Edit the file by hand |
+| `revertInvestigation` | `autoStart` (off by default): starts the investigation of a detected revert of your PR straight away instead of raising a bell item to ask first. See [Revert investigations](features/workspaces.md#revert-investigations) | Edit `settings.json`, or `PUT /api/revert-investigations/settings` |
+| `stalledWork` | [Reminders about stalled work](features/assistant.md#reminders-about-stalled-work): `enabled` (on by default) and `thresholdHours`, the hours an item waits before its first reminder, by attention category: `review` (24), `build` (48), `slack` (8) and `general` (24), each from 1 to 720 | Edit the file by hand |
+| `mutationTesting` | Mutation testing in a review workspace: the Claude Code `planningModel` and `explanationModel` (`sonnet`; `null` uses Claude Code's default) with their budgets, `planningBudgetUsd` (1, at least 0.1) and `explanationBudgetUsd` (0.5, at least 0.05), `maxMutants` (12, up to 30) and `testTimeoutCapSeconds` (300, from 30 to 3600), the longest one test command may run. A mutant's tests get three times the baseline's time, at least 30 seconds, up to that cap. The budgets have no upper limit and stop nothing: they are shown before a pass starts, and a run that goes over them still finishes. | Settings → PR review |
 | `wipConfig` | Which sources feed the **In progress** list in the attention panel (the bell in the top bar), and a GitHub issue label filter | Settings → Work in progress |
 | `jobConfig` | `ccDigestEnabled` and `ccDigestProjectDirs` for the Claude Code transcript digest | Settings → Assistant |
-| `voiceConfig` | Speech providers and models, voice, speak replies, hands-free | Settings → Voice |
+| `headsDown` | Heads-down mode: `minSleepMinutes` (5), `maxSleepMinutes` (120) and `idleSleepMinutes` (60) between passes, `workingHours` (`days` with 0 for Sunday, `start` and `end` as `HH:MM`; Monday to Friday 09:00–17:00 by default; an end at or before the start runs past midnight; `null` for any time), which is also when it may tag people, `userAwayAfterMinutes` (120), `passTimeoutMinutes` (20, at most 240), how long one pass may run before it is stopped, the `provider` and `model` its passes run on (unset uses the default chat model), `guidance`, your standing rules for every pass in your own words (`null` for none), and `maxRoutinesPerPass` (2, from 0 to 10), the most routines one pass takes on (0 turns them off, meeting alarms included; routines themselves are files in `~/.yarvis/routines`), `alwaysOn` (false), which keeps a run going and starts one after a restart, `nightShift` (`start` and `end` as `HH:MM`, every day; `null`, the default, for none) with `nightShiftMinSleepMinutes` (120, at most 1440 and never past `maxSleepMinutes`), the shortest sleep in those hours, `maxPassesPerDay` (`null` for no limit, at most 1440), the most passes started in one day, and `routines`, a map of routine name to `true` or `false` set by **Turn on** and **Turn off** on the Routines tab (a routine with no entry follows its file's `enabled`; entries for routines that no longer load are ignored). `shipMonitorWindowMinutes` (60 minutes, from 0 to 1440) is how long a ship stream watches production after its deploy, and `shipCheckEveryMinutes` (15 minutes, from 5 to 240) how often it checks in that time. Per machine, so a work laptop and a personal one can keep different hours. See [Heads-down mode](features/heads-down.md). | Heads down → Settings |
+| `voiceConfig` | Speech providers and models, voice, speak replies, continuous mode, the active saved voice (`activeVoiceId`, blank for none), and the Voice Studio's translation model (`translationProvider`, `translationModel`) | Settings → Voice, Voice page |
+| `voiceProfiles` | Saved voices. Their cloning clips are files in `~/.yarvis/voices/`. | Voice page |
+| `speechServer` | The local speech server's `port` (8000) | Voice page |
 | `embeddingsConfig` | The embeddings endpoint | Settings → Embeddings |
 
 Custom providers and MCP servers carry generated ids and timestamps. Add them
@@ -211,6 +429,38 @@ providers, Settings → Embeddings warns that some memories were made by a
 different embedder. **Re-embed all** there (or `POST /api/memory/reembed`)
 regenerates every vector.
 
+## Google Calendar on a server you reach remotely
+
+When yarvis-server's `auth.origins` lists an `https` origin that isn't
+`localhost` (a server behind `tailscale serve`, say), Google's sign-in
+redirects to `https://<that origin>/api/oauth/google/callback` instead of the
+sidecar's loopback port. The server forwards it to the sidecar, which accepts
+only a sign-in it started. A "Desktop app" client can't use that redirect, so
+such a server needs a "Web application" client:
+
+1. In the [Google Cloud Console](https://console.cloud.google.com), open
+   **APIs & Services → Credentials** in the project with the Google Calendar
+   API enabled, and choose **Create credentials → OAuth client ID**.
+2. Pick **Web application** as the application type.
+3. Under **Authorized redirect URIs**, add
+   `https://<your server's origin>/api/oauth/google/callback`, with the host
+   in lowercase and no `:443` (Google matches it character for character).
+   The origin is the first `https` one in `auth.origins` that isn't loopback.
+4. Create it, then enter its client ID and secret in **Settings →
+   Credentials** as for a Desktop client (`googleClientId` and
+   `google_client_secret`). Connect again from the Calendar tab.
+
+Which kind of client the server expects follows from its config: an `https`
+origin off loopback means Web application, none means Desktop app. Changing
+`auth.origins` either way means switching the client too.
+
+Google only accepts an `https` redirect whose host ends in a domain on the
+[Public Suffix List](https://publicsuffix.org/), and refuses raw IP
+addresses. `ts.net` is on that list (in its private section, added by
+Tailscale), so a `<machine>.<tailnet>.ts.net` name from `tailscale serve`
+meets the rule. Nobody has tried one against Google yet, so if the console
+refuses it, use a domain you own.
+
 ## Environment variables
 
 You don't need any of these for normal use. They are for running more than one
@@ -219,17 +469,19 @@ copy of the app, or for debugging.
 | Variable | Effect |
 | --- | --- |
 | `YARVIS_WORKSPACES_ROOT` | Where workspace clones and worktrees go. Default `~/dev/yarvis-workspaces`. |
-| `YARVIS_DATABASE_URL` | Overrides the database URL from the Keychain, for this process only |
+| `YARVIS_DATABASE_URL` | The Postgres database the server and the sidecar use. Wins over `[database] url` in `server.toml`. |
 | `YARVIS_CLAUDE_COMMAND` | Overrides `agentCommand` |
 | `YARVIS_OP_BIN` | Path to the 1Password `op` binary |
 | `YARVIS_INSTANCE` | Names this process as a secondary instance. Use `bun run dev:instance` instead of setting this by hand. |
 | `YARVIS_BACKGROUND_WORKERS` | `1` or `0`: whether this instance runs the pollers, jobs and Telegram bot |
+| `YARVIS_GITHUB_CLIENT_ID` | The OAuth App that **Sign in with GitHub** uses, in place of the built-in one. The app needs **Enable Device Flow** ticked. |
 | `YARVIS_GLOBAL_SHORTCUTS` | `1` or `0`: whether this instance owns the global hotkeys |
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |
 | `YARVIS_SETTINGS_PATH` | A different settings file, for the sidecar only. The Rust core ignores it. |
 | `YARVIS_AGENTS_DIR` | A different directory for your specialist definitions. Default `~/.yarvis/agents`. |
+| `YARVIS_ROUTINES_DIR` | A different directory for your heads-down routines. Default `~/.yarvis/routines`. |
 | `YARVIS_LOG_DEV_TOKEN` | `1` makes a standalone sidecar (`bun run sidecar:dev`) print its API token instead of a fingerprint |
 | `TAURI_DEV_HOST` | Serve the Vite dev server on this host. Also turns on the HMR socket port. |
 | `CLAUDE_HOME` | Where Claude Code keeps sessions. Default `~/.claude`. |
@@ -247,8 +499,13 @@ URL on `localhost`, `127.0.0.1` or `[::1]`, and ignores half a pair, logging a
 warning either way.
 
 The sidecar inherits the environment of the shell that started the app. A
-`DATABASE_URL` or provider key exported in that shell reaches the sidecar
-unless the Keychain has its own value for it.
+provider key exported in that shell reaches the sidecar unless the Keychain
+has its own value for it. A `DATABASE_URL` there is ignored: the server sets
+the sidecar's from its own database URL. A release build opened from
+Finder has no such shell: it only takes `PATH` from your login shell, and the
+other variables above don't reach it. A server launchd starts gets neither, so
+set `[server] path` for it (see
+[`PATH` for a server launchd starts](#path-for-a-server-launchd-starts)).
 
 ## Settings screen map
 
@@ -258,17 +515,38 @@ The tabs in **Settings**, in order:
    integration fields (Azure org URL, JIRA URL and email, Google client id).
 2. **LLM Providers.** Each provider's model list and capability tags, and your
    custom providers.
-3. **Tools & MCP.** MCP servers Yarvis connects to, Yarvis's own MCP endpoint,
-   and the Tool manager.
-4. **Repositories.** The repos workspaces can use, the workspace agent
-   command, and the terminal cap.
-5. **PR review.** The Needs review search, the Reviewing lookback, and the
-   models behind guided reviews and line questions.
+3. **Tools & MCP.** The decision model (auto mode, picking specialists and
+   model tiers, and a playground to try it), MCP servers Yarvis
+   connects to, Yarvis's own MCP endpoint, and the Tool manager, whose tool
+   groups start collapsed.
+4. **Repositories.** The repos workspaces can use, with each repo's setup and
+   run scripts, ticket tracker, verification checks (which report checks
+   its PRs run by default) and playbooks (a prompt of up to 4000
+   characters for each step of shipping a PR, from CI and review to
+   deploying, monitoring and reverting, plus one for verifying a PR; they live with the repo in the
+   database, not in `settings.json`, and agents read them only through the
+   `get_repo_playbook` tool; see
+   [Repo playbooks](features/workspaces.md#repo-playbooks)), the workspace
+   agent command, and the terminal cap.
+5. **PR review.** The Needs review search, the Reviewing lookback, the
+   models behind guided reviews and line questions, and the model, budget and
+   mutant cap for mutation testing.
 6. **Voice.** Speech to text and text to speech.
 7. **Embeddings.** The embeddings endpoint.
 8. **Telegram.** Bot token, allowed chats, and the optional second factor.
 9. **Work in progress.** Which sources feed the **In progress** list in the
-   attention panel.
+   attention panel: your open PRs, starred PRs, guided reviews you haven't
+   finished, issues, today's tasks and active workspaces.
 10. **Assistant.** Turn budget, complexity tiers, specialists, and background
     jobs.
-11. **Diagnostics.** The sidecar log.
+11. **Devices.** The devices signed in to the server, revoking one, creating a
+    token to pair a client that can't sign in itself, the account (passphrase,
+    authenticator app, backup codes, signing out other devices), and the
+    approvals waiting
+    on an answer. See [Signing in and devices](features/devices.md).
+12. **Appearance.** The color theme: **Default** or **Palenight**. It applies
+    straight away, to terminals and code too, and is saved as `colorTheme` in
+    `settings.json`. Below it, a toggle turns off the amber band that sweeps
+    across the top bar and the bell's shake while the bell has something
+    pending, saved as `attentionAnimation`.
+13. **Diagnostics.** The sidecar log.

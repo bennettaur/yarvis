@@ -416,3 +416,13 @@ export class JiraClient {
     return (data ?? []).map((u) => this.toUser(u));
   }
 }
+
+/** Builds a JIRA client from configured secrets, or null when unconfigured. */
+export function jiraClientFromConfig(
+  config: Pick<Config, "secrets" | "endpoints">,
+): JiraClient | null {
+  const { jiraBaseUrl, jiraEmail, jiraApiToken } = config.secrets;
+  if (!jiraBaseUrl || !jiraEmail || !jiraApiToken) return null;
+  if (!isAllowedJiraBaseUrl(jiraBaseUrl)) return null;
+  return createJiraClient(config, jiraBaseUrl, jiraEmail, jiraApiToken);
+}

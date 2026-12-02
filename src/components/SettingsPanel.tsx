@@ -1,8 +1,13 @@
 import { SETTINGS_TABS, type SettingsTabKey, useSettingsTab } from "../lib/settingsTabs";
+import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
+import AppearanceSection from "./AppearanceSection";
+import ApprovalsList from "./ApprovalsList";
 import ChatBudgetSection from "./ChatBudgetSection";
 import ComplexityModelSection from "./ComplexityModelSection";
 import CustomProviderSection from "./CustomProviderSection";
+import DecisionModelSection from "./DecisionModelSection";
+import DevicesSection from "./DevicesSection";
 import DiagnosticsSection from "./DiagnosticsSection";
 import EmbeddingsSection from "./EmbeddingsSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
@@ -11,6 +16,7 @@ import KeychainSection from "./KeychainSection";
 import McpEndpointSection from "./McpEndpointSection";
 import McpServerSection from "./McpServerSection";
 import ModelCatalogSection from "./ModelCatalogSection";
+import MutationTestingSection from "./MutationTestingSection";
 import PrModelSection from "./PrModelSection";
 import PrReviewSection from "./PrReviewSection";
 import ReposSection from "./ReposSection";
@@ -71,6 +77,7 @@ export default function SettingsPanel({
       )}
       {active === "tools" && (
         <div className="space-y-5">
+          <DecisionModelSection />
           <McpServerSection />
           <McpEndpointSection />
           <ToolManagerSection />
@@ -95,12 +102,21 @@ export default function SettingsPanel({
         <div className="space-y-5">
           <PrReviewSection />
           <PrModelSection />
+          <MutationTestingSection />
         </div>
       )}
       {active === "voice" && <VoiceSection />}
       {active === "embeddings" && <EmbeddingsSection />}
       {active === "telegram" && <TelegramSection />}
       {active === "wip" && <WipSection />}
+      {active === "devices" && (
+        <div className="space-y-5">
+          <ApprovalsList />
+          <AccountSection />
+          <DevicesSection />
+        </div>
+      )}
+      {active === "appearance" && <AppearanceSection />}
       {active === "diagnostics" && <DiagnosticsSection />}
     </div>
   );

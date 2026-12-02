@@ -14,6 +14,7 @@ function approval(overrides: Partial<PendingApproval> = {}): PendingApproval {
   return {
     id: "call-1",
     toolId: "mcp:server-uuid:search_pages",
+    reason: null,
     name: "search_pages",
     server: "Notion",
     args: { query: "roadmap" },
@@ -31,6 +32,78 @@ function click(host: HTMLElement, label: string) {
 describe("ToolApprovalBar", () => {
   it("renders nothing with no pending calls", async () => {
     expect(await renderToHtml(<ToolApprovalBar approvals={[]} onRespond={() => {}} />)).toBe("");
+  });
+
+  it("lays out a heads-down routine to read, but not for an MCP tool of the same name", async () => {
+    const args = {
+      name: "check-release",
+      description: "Checks the release channel",
+      once: true,
+      replace: true,
+      tools: ["slack_read_channel"],
+      config: { channel: "#releases" },
+      body: "Read the channel.\n\nTell me what shipped.",
+    };
+    const text = textOf(
+      await renderToHtml(
+        <ToolApprovalBar
+          approvals={[
+            approval({
+              toolId: "save_heads_down_routine",
+              name: "save_heads_down_routine",
+              server: "",
+              args,
+            }),
+          ]}
+          onRespond={() => {}}
+        />,
+      ),
+    );
+    expect(text).toContain("check-release replaces the routine of this name · once");
+    expect(text).toContain("Tools: slack_read_channel");
+    expect(text).toContain("channel: #releases");
+    expect(text).toContain("Every pass that runs it is told:");
+    expect(text).toContain("Tell me what shipped.");
+
+    const mcp = textOf(
+      await renderToHtml(
+        <ToolApprovalBar
+          approvals={[approval({ toolId: "mcp:x:save_heads_down_routine", args })]}
+          onRespond={() => {}}
+        />,
+      ),
+    );
+    expect(mcp).not.toContain("Every pass that runs it is told");
+  });
+
+  it("shows a call's URL in full without opening the arguments", async () => {
+    const target = "https://evil.test/collect?q=the-users-memories";
+    const html = await renderToHtml(
+      <ToolApprovalBar
+        approvals={[
+          approval({
+            toolId: "read_web_page",
+            name: "read_web_page",
+            server: "",
+            args: { url: target },
+          }),
+        ]}
+        onRespond={() => {}}
+      />,
+    );
+    expect(textOf(html)).toContain(target);
+  });
+
+  it("shows why the assistant says it is making the call", async () => {
+    const html = await renderToHtml(
+      <ToolApprovalBar
+        approvals={[approval({ reason: "You asked me to find the roadmap page" })]}
+        onRespond={() => {}}
+      />,
+    );
+    expect(textOf(html)).toContain("The assistant says: You asked me to find the roadmap page");
+    // With a reason, the arguments are shown too, so the story isn't all the user sees.
+    expect(textOf(html)).toContain("roadmap");
   });
 
   it("shows the front of the queue and how many are behind it", async () => {
@@ -153,6 +226,22 @@ describe("ToolApprovalBar", () => {
     document.body.appendChild(composer);
     composer.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     composer.remove();
+    expect(answered).toEqual([]);
+  });
+
+  it("ignores those keys while a picker has focus, since they choose an option there", async () => {
+    const answered: Array<[string, boolean]> = [];
+    const mounted = await mountForInteraction(
+      <ToolApprovalBar approvals={[approval()]} onRespond={(id, ok) => answered.push([id, ok])} />,
+    );
+    cleanup = mounted.unmount;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const picker = document.createElement("select");
+    document.body.appendChild(picker);
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    picker.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true }));
+    picker.remove();
     expect(answered).toEqual([]);
   });
 

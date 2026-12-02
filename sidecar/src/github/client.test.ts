@@ -4,13 +4,14 @@ import {
   createGitHubClient,
   encodeRepoPath,
   GitHubClient,
-  type PrSummary,
   summarizeCheckItems,
   summarizeChecks,
   summarizeReviewDecision,
   toPrDetail,
+  toReviewThread,
   toStackEntry,
 } from "./client.ts";
+import { GitHubError } from "./errors.ts";
 
 function fakeFetch(routes: Record<string, unknown>): typeof fetch {
   return (async (url: string) => {
@@ -201,6 +202,212 @@ describe("github client", () => {
     expect(st.checks).toMatchObject({ total: 1, success: 1 });
   });
 
+  it("counts legacy commit statuses alongside check runs", async () => {
+    const gh = new GitHubClient(
+      "t",
+      fakeFetch({
+        "/repos/o/r/pulls/1": { state: "open", head: { sha: "abc" } },
+        "/repos/o/r/commits/abc/check-runs": {
+          check_runs: [{ status: "completed", conclusion: "success" }],
+        },
+        "/repos/o/r/commits/abc/status": {
+          state: "failure",
+          statuses: [
+            { context: "ci/jenkins", state: "failure" },
+            { context: "ci/lint", state: "error" },
+            { context: "ci/deploy", state: "pending" },
+            { context: "ci/unit", state: "success" },
+          ],
+        },
+      }),
+    );
+    const st = await gh.prStatus("o", "r", 1);
+    expect(st.checks).toEqual({ total: 5, success: 2, failure: 2, pending: 1 });
+  });
+
+  it("keeps the check runs when commit statuses can't be read", async () => {
+    // fakeFetch answers 404 for the unrouted status endpoint.
+    const gh = new GitHubClient(
+      "t",
+      fakeFetch({
+        "/repos/o/r/pulls/1": { state: "open", head: { sha: "abc" } },
+        "/repos/o/r/commits/abc/check-runs": {
+          check_runs: [{ status: "in_progress", conclusion: null }],
+        },
+      }),
+    );
+    const st = await gh.prStatus("o", "r", 1);
+    expect(st.checks).toEqual({ total: 1, success: 0, failure: 0, pending: 1 });
+  });
+
+  it("reads the PR's conversation comments and says when there are more", () => {
+    const base = { number: 5, title: "t", state: "OPEN", reviewThreads: { nodes: [] } };
+    const detail = toPrDetail({
+      ...base,
+      comments: {
+        totalCount: 5,
+        nodes: [
+          null,
+          {
+            id: "IC_1",
+            author: { login: "rev" },
+            body: "Looks good overall",
+            createdAt: "2026-01-02T00:00:00Z",
+            url: "https://github.com/o/r/pull/5#issuecomment-1",
+          },
+          { id: "IC_2", author: null, body: "+1", createdAt: "2026-01-03T00:00:00Z" },
+        ],
+      },
+    });
+    expect(detail.conversation).toEqual([
+      {
+        id: "IC_1",
+        author: "rev",
+        body: "Looks good overall",
+        createdAt: "2026-01-02T00:00:00Z",
+        url: "https://github.com/o/r/pull/5#issuecomment-1",
+      },
+      {
+        id: "IC_2",
+        author: "ghost",
+        body: "+1",
+        createdAt: "2026-01-03T00:00:00Z",
+        url: undefined,
+      },
+    ]);
+    expect(detail.conversationTruncated).toBe(true);
+    expect(toPrDetail(base).conversation).toEqual([]);
+  });
+
+  it("marks comments a bot wrote, in threads and in the conversation", () => {
+    const detail = toPrDetail({
+      number: 5,
+      title: "t",
+      state: "OPEN",
+      reviewThreads: {
+        nodes: [
+          {
+            id: "T1",
+            path: "a.ts",
+            comments: {
+              nodes: [
+                { id: "C1", author: { __typename: "Bot", login: "semgrep-app" }, body: "b" },
+                { id: "C2", author: { __typename: "User", login: "alice" }, body: "u" },
+              ],
+            },
+          },
+        ],
+      },
+      comments: {
+        nodes: [{ id: "IC1", author: { __typename: "Bot", login: "codecov" }, body: "c" }],
+      },
+    });
+    expect(detail.reviewThreads[0]?.comments.map((c) => c.isBot)).toEqual([true, undefined]);
+    expect(detail.conversation?.[0]?.isBot).toBe(true);
+  });
+
+  it("reads the issues a PR closes, in any repository, skipping nodes it can't place", async () => {
+    let query = "";
+    const gh = new GitHubClient("t", (async (_url: string, init?: RequestInit) => {
+      query = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                closingIssuesReferences: {
+                  nodes: [
+                    { number: 3, repository: { nameWithOwner: "o/r" } },
+                    { number: 9, repository: { nameWithOwner: "other/repo" } },
+                    { number: 4, repository: null },
+                    null,
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch);
+    expect(await gh.prClosingIssues("o", "r", 12)).toEqual([
+      { owner: "o", repo: "r", number: 3 },
+      { owner: "other", repo: "repo", number: 9 },
+    ]);
+    expect(query).toContain("closingIssuesReferences");
+  });
+
+  it("reads a commit's check runs, their annotations and the PR's open code scanning alerts", async () => {
+    const asked: string[] = [];
+    const routes: Record<string, unknown> = {
+      "/repos/o/r/commits/abc/check-runs": {
+        check_runs: [
+          {
+            id: 7,
+            name: "tests",
+            output: { title: "1 failed", summary: "s", annotations_count: 2 },
+          },
+        ],
+      },
+      "/repos/o/r/check-runs/7/annotations": [
+        { path: "a.ts", start_line: 3, annotation_level: "failure", title: "t", message: "m" },
+        { path: "b.ts", annotation_level: "bogus", message: "n" },
+      ],
+      "/repos/o/r/code-scanning/alerts": [
+        {
+          html_url: "https://github.com/o/r/security/code-scanning/4",
+          tool: { name: "CodeQL" },
+          rule: {
+            id: "js/xss",
+            severity: "error",
+            security_severity_level: "high",
+            description: "XSS",
+          },
+          most_recent_instance: {
+            location: { path: "src/v.ts", start_line: 9 },
+            message: { text: "Cross-site scripting" },
+          },
+        },
+      ],
+    };
+    const gh = new GitHubClient("t", (async (url: string) => {
+      const path = String(url).replace("https://api.github.com", "");
+      asked.push(path);
+      const key = Object.keys(routes).find((k) => path.startsWith(k));
+      return key
+        ? new Response(JSON.stringify(routes[key]), { status: 200 })
+        : new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch);
+
+    expect(await gh.commitCheckRuns("o", "r", "abc")).toEqual([
+      {
+        id: 7,
+        name: "tests",
+        title: "1 failed",
+        summary: "s",
+        annotationsCount: 2,
+      },
+    ]);
+    expect(await gh.checkRunAnnotations("o", "r", 7)).toEqual([
+      { path: "a.ts", line: 3, level: "failure", title: "t", message: "m" },
+      { path: "b.ts", line: null, level: "notice", title: null, message: "n" },
+    ]);
+    expect(await gh.prCodeScanningAlerts("o", "r", 12)).toEqual([
+      {
+        tool: "CodeQL",
+        rule: "js/xss",
+        severity: "high",
+        description: "XSS",
+        path: "src/v.ts",
+        line: 9,
+        message: "Cross-site scripting",
+        url: "https://github.com/o/r/security/code-scanning/4",
+      },
+    ]);
+    // Scanners analyse a PR at its merge ref.
+    expect(asked.at(-1)).toContain("ref=refs%2Fpull%2F12%2Fmerge&state=open");
+  });
+
   it("normalizes CheckRun and StatusContext into a flat check list", () => {
     const detail = toPrDetail({
       number: 5,
@@ -235,6 +442,7 @@ describe("github client", () => {
                   nodes: [
                     {
                       __typename: "CheckRun",
+                      databaseId: 41,
                       name: "build",
                       status: "COMPLETED",
                       conclusion: "SUCCESS",
@@ -263,7 +471,13 @@ describe("github client", () => {
       mergeable: "MERGEABLE",
     });
     expect(detail.checks).toEqual([
-      { name: "build", status: "COMPLETED", conclusion: "SUCCESS", url: "https://ci/build" },
+      {
+        name: "build",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        url: "https://ci/build",
+        checkRunId: 41,
+      },
       { name: "legacy", status: "COMPLETED", conclusion: "FAILURE", url: "https://ci/legacy" },
     ]);
     expect(detail.reviewThreads[0]).toMatchObject({
@@ -298,14 +512,100 @@ describe("github client", () => {
                 headRefName: "f",
                 reviewThreads: { nodes: [] },
                 commits: { nodes: [] },
+                latestOpinionatedReviews: {
+                  nodes: [{ author: { login: "me" }, state: "APPROVED" }],
+                },
               },
             },
+            viewer: { login: "me" },
           },
         },
       }),
     );
     const detail = await gh.prDetail("o", "r", 9);
-    expect(detail).toMatchObject({ number: 9, draft: true, checks: [] });
+    expect(detail).toMatchObject({ number: 9, draft: true, checks: [], viewerReview: "approved" });
+    expect(detail.checksUnavailable).toBeUndefined();
+  });
+
+  // A fine-grained PAT cannot be granted the Checks permission, so GitHub nulls
+  // every CheckRun in the rollup and reports each one as FORBIDDEN.
+  const forbiddenCheck = (i: number) => ({
+    type: "FORBIDDEN",
+    path: [
+      "repository",
+      "pullRequest",
+      "commits",
+      "nodes",
+      0,
+      "commit",
+      "statusCheckRollup",
+      "contexts",
+      "nodes",
+      i,
+    ],
+    message: "Resource not accessible by personal access token",
+  });
+  const detailPayload = (contexts: unknown[]) => ({
+    repository: {
+      pullRequest: {
+        number: 9,
+        title: "T",
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        author: { login: "me" },
+        reviewThreads: { nodes: [] },
+        commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: contexts } } } }] },
+      },
+    },
+  });
+
+  it("loads PR detail when the token may not read its checks, and says so", async () => {
+    const gh = new GitHubClient(
+      "t",
+      fakeFetch({
+        "/graphql": {
+          data: detailPayload([
+            null,
+            {
+              __typename: "StatusContext",
+              context: "ci/legacy",
+              state: "SUCCESS",
+              targetUrl: null,
+            },
+            null,
+          ]),
+          errors: [forbiddenCheck(0), forbiddenCheck(2)],
+        },
+      }),
+    );
+    const detail = await gh.prDetail("o", "r", 9);
+    expect(detail.title).toBe("T");
+    expect(detail.checksUnavailable).toBe(true);
+    // What the token could read is still shown.
+    expect(detail.checks).toEqual([
+      { name: "ci/legacy", status: "COMPLETED", conclusion: "SUCCESS", url: null },
+    ]);
+  });
+
+  it("still fails PR detail on an error outside the checks", async () => {
+    const gh = new GitHubClient(
+      "t",
+      fakeFetch({
+        "/graphql": {
+          data: detailPayload([null]),
+          errors: [
+            forbiddenCheck(0),
+            {
+              type: "FORBIDDEN",
+              path: ["repository", "pullRequest", "reviewThreads"],
+              message: "no",
+            },
+          ],
+        },
+      }),
+    );
+    await expect(gh.prDetail("o", "r", 9)).rejects.toThrow("github graphql");
   });
 
   it("reads merge methods and auto-merge state from the detail payload", () => {
@@ -346,8 +646,12 @@ describe("github client", () => {
       },
       latestReviews: {
         nodes: [
-          { author: { login: "bob" }, state: "APPROVED" },
-          { author: { login: "carol" }, state: "CHANGES_REQUESTED" },
+          { author: { login: "bob" }, state: "APPROVED", authorAssociation: "NONE" },
+          {
+            author: { login: "carol" },
+            state: "CHANGES_REQUESTED",
+            authorAssociation: "COLLABORATOR",
+          },
           // A re-requested user who previously commented should surface as
           // pending — the outstanding request wins over the historical review.
           { author: { login: "alice" }, state: "COMMENTED" },
@@ -356,11 +660,83 @@ describe("github client", () => {
     });
 
     expect(detail.reviewers).toEqual([
-      { login: "bob", state: "approved", isRequested: false },
-      { login: "carol", state: "changes_requested", isRequested: false },
-      { login: "alice", state: "pending", isRequested: true },
-      { login: "org/frontend", state: "pending", isRequested: true },
+      { login: "bob", state: "approved", isRequested: false, isTeam: false, trusted: false },
+      {
+        login: "carol",
+        state: "changes_requested",
+        isRequested: false,
+        isTeam: false,
+        trusted: true,
+      },
+      // The earlier review is kept, so a standing request for changes isn't lost.
+      {
+        login: "alice",
+        state: "pending",
+        isRequested: true,
+        isTeam: false,
+        previousState: "commented",
+        trusted: false,
+      },
+      { login: "org/frontend", state: "pending", isRequested: true, isTeam: true },
     ]);
+  });
+
+  it("keeps a reviewer's changes request when their latest review is only a comment", () => {
+    const detail = toPrDetail({
+      number: 1,
+      state: "OPEN",
+      author: { login: "me" },
+      reviewThreads: { nodes: [] },
+      commits: { nodes: [] },
+      // Carol asked for changes, then replied in a thread; Bob only commented.
+      latestReviews: {
+        nodes: [
+          { author: { login: "carol" }, state: "COMMENTED", authorAssociation: "MEMBER" },
+          { author: { login: "bob" }, state: "COMMENTED", authorAssociation: "NONE" },
+        ],
+      },
+      latestOpinionatedReviews: {
+        nodes: [
+          { author: { login: "carol" }, state: "CHANGES_REQUESTED", authorAssociation: "MEMBER" },
+        ],
+      },
+    });
+    expect(detail.reviewers).toEqual([
+      {
+        login: "carol",
+        state: "changes_requested",
+        isRequested: false,
+        isTeam: false,
+        trusted: true,
+      },
+      { login: "bob", state: "commented", isRequested: false, isTeam: false, trusted: false },
+    ]);
+  });
+
+  it("reads the viewer's own standing verdict", () => {
+    const pr = {
+      number: 1,
+      state: "OPEN",
+      author: { login: "author" },
+      reviewThreads: { nodes: [] },
+      commits: { nodes: [] },
+      reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "alice" } }] },
+      // Bob approved, then replied to a thread: his latest review is a comment.
+      latestReviews: { nodes: [{ author: { login: "bob" }, state: "COMMENTED" }] },
+      latestOpinionatedReviews: {
+        nodes: [
+          { author: { login: "bob" }, state: "APPROVED" },
+          { author: { login: "alice" }, state: "APPROVED" },
+          { author: { login: "carol" }, state: "CHANGES_REQUESTED" },
+        ],
+      },
+    };
+    expect(toPrDetail(pr, undefined, "bob").viewerReview).toBe("approved");
+    expect(toPrDetail(pr, undefined, "carol").viewerReview).toBe("changes_requested");
+    // Re-requested after approving: a fresh look is expected, so Approve is offered again.
+    expect(toPrDetail(pr, undefined, "alice").viewerReview).toBe("pending");
+    expect(toPrDetail(pr, undefined, "zed").viewerReview).toBe("pending");
+    expect(toPrDetail(pr).viewerReview).toBeUndefined();
   });
 
   it("defaults merge fields off when no repository node is supplied", () => {
@@ -377,7 +753,7 @@ describe("github client", () => {
     expect(detail.canDisableAutoMerge).toBe(false);
   });
 
-  it("merges a PR with the chosen method after resolving its node id", async () => {
+  it("merges a PR pinned to the reviewed head after resolving its node id", async () => {
     const bodies: Array<Record<string, any>> = [];
     const capturing = (async (_url: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
@@ -387,14 +763,16 @@ describe("github client", () => {
       );
     }) as unknown as typeof fetch;
     const gh = new GitHubClient("t", capturing);
-    await gh.mergePullRequest("o", "r", 3, "SQUASH");
+    const head = "a".repeat(40);
+    await gh.mergePullRequest("o", "r", 3, "SQUASH", head);
     // First call resolves the node id; second runs the merge mutation.
     expect(bodies).toHaveLength(2);
     expect(bodies[1]!.query).toContain("mergePullRequest");
-    expect(bodies[1]!.variables).toEqual({ id: "PR_node1", method: "SQUASH" });
+    expect(bodies[1]!.query).toContain("expectedHeadOid:$head");
+    expect(bodies[1]!.variables).toEqual({ id: "PR_node1", method: "SQUASH", head });
   });
 
-  it("enables auto-merge with the chosen method", async () => {
+  it("enables auto-merge pinned to the reviewed head", async () => {
     const bodies: Array<Record<string, any>> = [];
     const capturing = (async (_url: string, init?: RequestInit) => {
       bodies.push(JSON.parse(String(init?.body)));
@@ -404,9 +782,93 @@ describe("github client", () => {
       );
     }) as unknown as typeof fetch;
     const gh = new GitHubClient("t", capturing);
-    await gh.enableAutoMerge("o", "r", 4, "MERGE");
+    const head = "e".repeat(40);
+    await gh.enableAutoMerge("o", "r", 4, "MERGE", head);
     expect(bodies[1]!.query).toContain("enablePullRequestAutoMerge");
-    expect(bodies[1]!.variables).toEqual({ id: "PR_node2", method: "MERGE" });
+    expect(bodies[1]!.query).toContain("expectedHeadOid:$head");
+    expect(bodies[1]!.variables).toEqual({ id: "PR_node2", method: "MERGE", head });
+  });
+
+  describe("prFilesAtHead", () => {
+    const file = { filename: "a.ts", status: "modified", additions: 1, deletions: 0, patch: "@@" };
+    // Answers the PR read with each head in turn, so a test can move the head mid-read.
+    const pushingFetch = (heads: string[]) =>
+      (async (url: string) => {
+        const path = String(url).replace("https://api.github.com", "");
+        const body = path.includes("/files") ? [file] : { head: { sha: heads.shift() } };
+        return new Response(JSON.stringify(body), { status: 200 });
+      }) as unknown as typeof fetch;
+
+    it("names the commit the files were read at", async () => {
+      const head = "c".repeat(40);
+      const gh = new GitHubClient("t", pushingFetch([head, head]));
+      const result = await gh.prFilesAtHead("o", "r", 1);
+      expect(result.headSha).toBe(head);
+      expect(result.files.map((f) => f.filename)).toEqual(["a.ts"]);
+    });
+
+    it("reads the head strictly before and after the file list", async () => {
+      const order: string[] = [];
+      const head = "c".repeat(40);
+      const gh = new GitHubClient("t", (async (url: string) => {
+        const isFiles = String(url).includes("/files");
+        // Head reads answer slowly, so one overlapping the file list would finish after it.
+        if (!isFiles) await new Promise((resolve) => setTimeout(resolve, 10));
+        order.push(isFiles ? "files" : "head");
+        return new Response(JSON.stringify(isFiles ? [file] : { head: { sha: head } }), {
+          status: 200,
+        });
+      }) as unknown as typeof fetch);
+      await gh.prFilesAtHead("o", "r", 1);
+      expect(order).toEqual(["head", "files", "head"]);
+    });
+
+    it("reads every page of files, and says when GitHub stopped listing", async () => {
+      const head = "c".repeat(40);
+      const page = (n: number) =>
+        Array.from({ length: n }, (_, i) => ({ ...file, filename: `f${i}.ts` }));
+      // Lists `total` files, 100 a page, but never more than GitHub's 3,000,
+      // and records each request in order.
+      const listing = (total: number, order: string[] = []) =>
+        (async (url: string) => {
+          const match = String(url).match(/\/files\?.*page=(\d+)/);
+          order.push(match ? "files" : "head");
+          const listed = Math.min(total, 3000);
+          const body = match
+            ? page(Math.max(0, Math.min(100, listed - (Number(match[1]) - 1) * 100)))
+            : { head: { sha: head }, changed_files: total };
+          return new Response(JSON.stringify(body), { status: 200 });
+        }) as unknown as typeof fetch;
+
+      const order: string[] = [];
+      const two = await new GitHubClient("t", listing(101, order)).prFilesAtHead("o", "r", 1);
+      expect(two.files).toHaveLength(101);
+      expect(two.incomplete).toBe(false);
+      expect(two.headSha).toBe(head);
+      expect(order).toEqual(["head", "files", "files", "head"]);
+
+      const even = await new GitHubClient("t", listing(200)).prFilesAtHead("o", "r", 1);
+      expect(even.files).toHaveLength(200);
+      expect(even.incomplete).toBe(false);
+
+      const exact = await new GitHubClient("t", listing(3000)).prFilesAtHead("o", "r", 1);
+      expect(exact.files).toHaveLength(3000);
+      expect(exact.incomplete).toBe(false);
+
+      const capped = await new GitHubClient("t", listing(3001)).prFilesAtHead("o", "r", 1);
+      expect(capped.files).toHaveLength(3000);
+      expect(capped.incomplete).toBe(true);
+    });
+
+    it("names no commit when the PR reports no head", async () => {
+      const gh = new GitHubClient("t", pushingFetch([]));
+      expect((await gh.prFilesAtHead("o", "r", 1)).headSha).toBeNull();
+    });
+
+    it("names no commit when a push lands mid-read", async () => {
+      const gh = new GitHubClient("t", pushingFetch(["c".repeat(40), "d".repeat(40)]));
+      expect((await gh.prFilesAtHead("o", "r", 1)).headSha).toBeNull();
+    });
   });
 
   it("fetches a single PR's list summary", async () => {
@@ -521,6 +983,55 @@ describe("github client", () => {
       throw new Error("should not be called");
     }) as unknown as typeof fetch;
     expect(await new GitHubClient("t", failing).lookupInvolvement([], "me")).toEqual([]);
+  });
+
+  it("looks PRs up as review candidates, with their review decision, in the order asked", async () => {
+    let query = "";
+    const answering = (async (_url: string, init?: RequestInit) => {
+      query = JSON.parse(String(init?.body)).query;
+      return new Response(
+        JSON.stringify({
+          data: {
+            pr0: {
+              pullRequest: {
+                number: 7,
+                title: "Approved",
+                url: "https://github.com/o/r/pull/7",
+                state: "OPEN",
+                createdAt: "2026-07-01",
+                updatedAt: "2026-07-01",
+                author: { login: "them" },
+                repository: { name: "r", owner: { login: "o" } },
+                reviews: { nodes: [{ state: "COMMENTED" }] },
+                additions: 3,
+                deletions: 2,
+                changedFiles: 1,
+                reviewDecision: "APPROVED",
+                latestOpinionatedReviews: { nodes: [{ state: "APPROVED" }] },
+              },
+            },
+            pr1: null,
+          },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const [pr, gone] = await new GitHubClient("t", answering).lookupReviewCandidates(
+      [
+        { owner: "o", repo: "r", number: 7 },
+        { owner: "gone", repo: "r", number: 8 },
+      ],
+      "me",
+    );
+    // In the order asked, with null for what didn't resolve.
+    expect(gone).toBeNull();
+    expect(query).toContain("reviewDecision");
+    expect(pr).toMatchObject({
+      reviewDecision: "approved",
+      approvals: 1,
+      changedLines: 5,
+      myReviewStates: ["commented"],
+    });
   });
 
   it("disables auto-merge by node id", async () => {
@@ -708,6 +1219,20 @@ describe("github client", () => {
     expect(toPrDetail({ number: 7, isCrossRepository: true }).fromFork).toBe(true);
     expect(toPrDetail({ number: 7 }).fromFork).toBe(false);
   });
+
+  // DIRTY is how GitHub's merge state names conflicts; the review header reads both.
+  it("reports conflicts from either the mergeable verdict or the merge state", () => {
+    expect(toPrDetail({ number: 7, mergeable: "CONFLICTING" }).hasConflicts).toBe(true);
+    expect(
+      toPrDetail({ number: 7, mergeable: "UNKNOWN", mergeStateStatus: "DIRTY" }).hasConflicts,
+    ).toBe(true);
+    expect(
+      toPrDetail({ number: 7, mergeable: "MERGEABLE", mergeStateStatus: "BEHIND" }).hasConflicts,
+    ).toBe(false);
+    const computing = toPrDetail({ number: 7 });
+    expect(computing.mergeable).toBe("UNKNOWN");
+    expect(computing.hasConflicts).toBe(false);
+  });
 });
 
 /**
@@ -757,6 +1282,13 @@ function stackFetch(
       }
       return { repository: out };
     }
+    if (variables.n0 !== undefined) {
+      const out: Record<string, unknown> = {};
+      for (let i = 0; variables[`n${i}`] !== undefined; i++) {
+        out[`k${i}`] = nodes.find((n) => n.number === variables[`n${i}`]) ?? null;
+      }
+      return { repository: out };
+    }
     if (query.includes("defaultBranchRef")) {
       return {
         repository: {
@@ -766,8 +1298,14 @@ function stackFetch(
       };
     }
     const key = query.includes("headRefName:$branch") ? "headRefName" : "baseRefName";
-    const match = nodes.find((n) => n[key] === variables.branch);
-    return { repository: { pullRequests: { nodes: match ? [match] : [] } } };
+    // Answers with only the fields the query asks for, so a test sees where the checks come from.
+    const asked = (n: any) =>
+      query.includes("statusCheckRollup") ? n : { ...n, commits: undefined };
+    return {
+      repository: {
+        pullRequests: { nodes: nodes.filter((n) => n[key] === variables.branch).map(asked) },
+      },
+    };
   });
 }
 
@@ -783,6 +1321,71 @@ describe("github stacked pull requests", () => {
     expect(result.trunk).toBe("main");
     expect(result.entries.map((e) => e.number)).toEqual([1, 2, 3]);
     expect(result.entries.map((e) => e.isCurrent)).toEqual([false, true, false]);
+  });
+
+  it("skips a fork's pull request whose branch shares a layer's name", async () => {
+    const forked = [
+      node(7, "auth", "main", { isCrossRepository: true }),
+      ...stack,
+      node(8, "api", "elsewhere", { isCrossRepository: true }),
+      node(9, "x", "ui", { isCrossRepository: true }),
+    ];
+    const gh = new GitHubClient("t", stackFetch(forked));
+    expect((await gh.prStack("o", "r", 2)).entries.map((e) => e.number)).toEqual([1, 2, 3]);
+  });
+
+  it("finds no layers above a fork's pull request, whose head branch isn't in this repo", async () => {
+    const fromFork = node(5, "main", "api", { isCrossRepository: true });
+    const gh = new GitHubClient("t", stackFetch([node(6, "docs", "main"), ...stack, fromFork]));
+    expect((await gh.prStack("o", "r", 5)).entries.map((e) => e.number)).toEqual([1, 2, 5]);
+  });
+
+  it("reads every layer's checks in one request after the walk", async () => {
+    const failing = {
+      commits: {
+        nodes: [
+          {
+            commit: {
+              statusCheckRollup: {
+                contexts: {
+                  nodes: [
+                    {
+                      __typename: "CheckRun",
+                      name: "test",
+                      status: "COMPLETED",
+                      conclusion: "FAILURE",
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    };
+    const layered = [
+      node(1, "auth", "main", failing),
+      node(2, "api", "auth"),
+      node(3, "ui", "api", failing),
+    ];
+    const queries: string[] = [];
+    const serve = stackFetch(layered);
+    const gh = new GitHubClient("t", (async (url: string, init: any) => {
+      queries.push(JSON.parse(init.body).query);
+      return serve(url, init);
+    }) as unknown as typeof fetch);
+    const entries = (await gh.prStack("o", "r", 2)).entries;
+
+    const failingChecks = toStackEntry(node(1, "auth", "main", failing), REF, false).checks;
+    expect(entries.map((e) => e.checks)).toEqual([
+      failingChecks,
+      toStackEntry(node(2, "api", "auth"), REF, true).checks,
+      failingChecks,
+    ]);
+    // The steps pick among up to ten candidates, so they don't carry the checks.
+    const steps = queries.filter((q) => q.includes("pullRequests("));
+    expect(steps.length).toBeGreaterThan(0);
+    expect(steps.every((q) => !q.includes("statusCheckRollup"))).toBe(true);
   });
 
   it("reports a pull request that is not stacked as a stack of one", async () => {
@@ -924,6 +1527,146 @@ describe("github stack restack detection", () => {
   });
 });
 
+describe("review contributions", () => {
+  const node = (id: string, state: string, number: number) => ({
+    occurredAt: "2026-10-01T10:00:00Z",
+    pullRequestReview: { id, state, submittedAt: "2026-10-01T10:00:05Z" },
+    pullRequest: { number, repository: { name: "r", owner: { login: "o" } } },
+  });
+
+  /** Answers each GraphQL page request in turn, recording the variables sent. */
+  function pagedFetch(pages: unknown[], restricted = 0) {
+    const variables: Array<Record<string, unknown>> = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      variables.push(JSON.parse(String(init?.body)).variables);
+      const page = pages[Math.min(variables.length - 1, pages.length - 1)];
+      return new Response(
+        JSON.stringify({
+          data: {
+            viewer: {
+              contributionsCollection: {
+                restrictedContributionsCount: restricted,
+                pullRequestReviewContributions: page,
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    return { fetchImpl, variables };
+  }
+
+  const from = new Date("2026-09-30T00:00:00Z");
+  const to = new Date("2026-10-02T00:00:00Z");
+
+  it("follows pages and drops nodes it can't identify", async () => {
+    const { fetchImpl, variables } = pagedFetch(
+      [
+        {
+          pageInfo: { hasNextPage: true, endCursor: "c1" },
+          nodes: [
+            node("R_1", "APPROVED", 1),
+            { pullRequestReview: null },
+            // A name GitHub would never return, which would corrupt the ref key.
+            {
+              ...node("R_x", "APPROVED", 3),
+              pullRequest: { number: 3, repository: { name: "a/b", owner: { login: "o" } } },
+            },
+          ],
+        },
+        {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [node("R_2", "CHANGES_REQUESTED", 2)],
+        },
+      ],
+      2,
+    );
+
+    const read = await new GitHubClient("t", fetchImpl).reviewContributions(from, to);
+    expect(variables.map((v) => v.after)).toEqual([null, "c1"]);
+    expect(variables[0]).toMatchObject({ from: from.toISOString(), to: to.toISOString() });
+    expect(read.truncated).toBe(false);
+    expect(read.restrictedCount).toBe(2);
+    expect(read.contributions).toEqual([
+      {
+        reviewId: "R_1",
+        state: "approved",
+        submittedAt: "2026-10-01T10:00:05Z",
+        owner: "o",
+        repo: "r",
+        number: 1,
+      },
+      expect.objectContaining({ reviewId: "R_2", state: "changes_requested", number: 2 }),
+    ]);
+  });
+
+  it("falls back to the contribution's time when the review has no submit time", async () => {
+    const { fetchImpl } = pagedFetch([
+      {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { ...node("R_1", "APPROVED", 1), pullRequestReview: { id: "R_1", state: "APPROVED" } },
+        ],
+      },
+    ]);
+    const read = await new GitHubClient("t", fetchImpl).reviewContributions(from, to);
+    expect(read.contributions[0]!.submittedAt).toBe("2026-10-01T10:00:00Z");
+  });
+
+  it("stops at the page cap and says so", async () => {
+    const { fetchImpl, variables } = pagedFetch([
+      { pageInfo: { hasNextPage: true, endCursor: "more" }, nodes: [node("R_1", "APPROVED", 1)] },
+    ]);
+    const read = await new GitHubClient("t", fetchImpl).reviewContributions(from, to);
+    expect(variables.length).toBe(5);
+    expect(read.truncated).toBe(true);
+  });
+
+  it("returns the submitted review's node id and the commit it was made on", async () => {
+    const commit = "a".repeat(40);
+    const gh = new GitHubClient(
+      "t",
+      fakeFetch({ "/repos/o/r/pulls/1/reviews": { id: 9, node_id: "PRR_9", commit_id: commit } }),
+    );
+    expect(await gh.submitReview("o", "r", 1, "APPROVE")).toEqual({
+      nodeId: "PRR_9",
+      commitId: commit,
+    });
+  });
+
+  it("posts line comments together as one COMMENT review at the given commit", async () => {
+    let sent: { url: string; body: unknown } | null = null;
+    const capture = (async (url: string, init?: RequestInit) => {
+      sent = { url: String(url), body: JSON.parse(String(init?.body)) };
+      return new Response(JSON.stringify({ node_id: "PRR_3" }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const result = await new GitHubClient("t", capture).submitCommentReview("o", "r", 1, {
+      commitId: "c".repeat(40),
+      body: "Summary",
+      comments: [{ path: "a.ts", line: 4, body: "Look here" }],
+    });
+    expect(result).toEqual({ nodeId: "PRR_3" });
+    expect(sent as unknown).toEqual({
+      url: "https://api.github.com/repos/o/r/pulls/1/reviews",
+      body: {
+        event: "COMMENT",
+        commit_id: "c".repeat(40),
+        body: "Summary",
+        comments: [{ path: "a.ts", line: 4, side: "RIGHT", body: "Look here" }],
+      },
+    });
+  });
+
+  it("still succeeds when the submit reply has no readable node id", async () => {
+    const empty = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+    expect(await new GitHubClient("t", empty).submitReview("o", "r", 1, "APPROVE")).toEqual({
+      nodeId: null,
+      commitId: null,
+    });
+  });
+});
+
 describe("github endpoints", () => {
   const recording = (urls: string[]) =>
     (async (url: string) => {
@@ -937,9 +1680,9 @@ describe("github endpoints", () => {
       api: "http://127.0.0.1:4010",
       graphql: "http://127.0.0.1:4010/graphql",
     });
+    await gh.searchIssues("is:open");
     await gh.viewer();
-    await gh.lookupBranches([{ owner: "o", repo: "r", number: 1 } as PrSummary]);
-    expect(urls[0]).toBe("http://127.0.0.1:4010/user");
+    expect(urls[0]).toStartWith("http://127.0.0.1:4010/search/issues");
     expect(urls[1]).toBe("http://127.0.0.1:4010/graphql");
   });
 
@@ -960,7 +1703,7 @@ describe("github endpoints", () => {
     } finally {
       globalThis.fetch = original;
     }
-    expect(urls[0]).toBe("http://127.0.0.1:4010/user");
+    expect(urls[0]).toBe("http://127.0.0.1:4011/q");
   });
 
   it("uses github.com when the config doesn't override it", async () => {
@@ -972,6 +1715,459 @@ describe("github endpoints", () => {
     } finally {
       globalThis.fetch = original;
     }
-    expect(urls[0]).toBe("https://api.github.com/user");
+    expect(urls[0]).toBe("https://api.github.com/graphql");
+  });
+});
+
+describe("github review threads", () => {
+  const threadNode = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    isResolved: false,
+    isOutdated: false,
+    path: "src/a.ts",
+    line: 12,
+    startLine: null,
+    diffSide: "RIGHT",
+    viewerCanReply: true,
+    viewerCanResolve: true,
+    viewerCanUnresolve: false,
+    comments: {
+      nodes: [
+        {
+          id: `${id}-c`,
+          author: { login: "rev" },
+          body: "nit",
+          createdAt: "",
+          url: "https://github.com/o/r/pull/4#discussion_r1",
+        },
+      ],
+    },
+    ...extra,
+  });
+
+  it("keeps the ids, side, range, permissions and links a reply or resolve needs", () => {
+    expect(
+      toReviewThread(
+        threadNode("T1", {
+          startLine: 9,
+          diffSide: "LEFT",
+          startDiffSide: "LEFT",
+          isResolved: true,
+          viewerCanUnresolve: true,
+          viewerCanResolve: false,
+        }),
+      ),
+    ).toEqual({
+      id: "T1",
+      path: "src/a.ts",
+      line: 12,
+      startLine: 9,
+      startSide: "LEFT",
+      side: "LEFT",
+      isResolved: true,
+      isOutdated: false,
+      canReply: true,
+      canResolve: false,
+      canUnresolve: true,
+      comments: [
+        {
+          id: "T1-c",
+          author: "rev",
+          trusted: false,
+          body: "nit",
+          createdAt: "",
+          url: "https://github.com/o/r/pull/4#discussion_r1",
+        },
+      ],
+    });
+  });
+
+  it("trusts a comment only from the repo's owners, members and collaborators", () => {
+    const trustedFor = (authorAssociation: string | undefined) => {
+      const node = threadNode("T1");
+      const comments = node.comments.nodes.map((c) => ({ ...c, authorAssociation }));
+      return toReviewThread({ ...node, comments: { nodes: comments } }).comments[0]?.trusted;
+    };
+    expect(trustedFor("OWNER")).toBe(true);
+    expect(trustedFor("MEMBER")).toBe(true);
+    expect(trustedFor("COLLABORATOR")).toBe(true);
+    expect(trustedFor("CONTRIBUTOR")).toBe(false);
+    expect(trustedFor("NONE")).toBe(false);
+    expect(trustedFor(undefined)).toBe(false);
+  });
+
+  it("says when a thread has more comments than were loaded", () => {
+    const node = threadNode("T1");
+    const count = node.comments.nodes.length;
+    const truncated = (totalCount: number) =>
+      toReviewThread({ ...node, comments: { ...node.comments, totalCount } }).commentsTruncated;
+    expect(truncated(count + 1)).toBe(true);
+    expect(truncated(count)).toBeUndefined();
+  });
+
+  it("drops a start line that only repeats the line", () => {
+    expect(toReviewThread(threadNode("T1", { startLine: 12 })).startLine).toBeUndefined();
+  });
+
+  // Old line 12 and new line 12 are different lines, so this is a range.
+  it("keeps a range that crosses from the old file to the new one", () => {
+    const thread = toReviewThread(
+      threadNode("T1", { startLine: 12, startDiffSide: "LEFT", diffSide: "RIGHT" }),
+    );
+    expect(thread).toMatchObject({ startLine: 12, startSide: "LEFT", line: 12, side: "RIGHT" });
+  });
+
+  /**
+   * A fetch answering the detail query with `pages[0]` and each follow-up
+   * (`after` = the previous page's cursor) with the next, or failing it when
+   * the page is `"fail"`.
+   */
+  function pagedFetch(
+    pages: ({ ids: string[]; next: string | null; hasNextPage?: boolean } | "fail")[],
+  ) {
+    const afters: unknown[] = [];
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      afters.push(body.variables.after);
+      const page = pages[afters.length - 1] ?? { ids: [], next: null };
+      if (page === "fail") return new Response("boom", { status: 500 });
+      const reviewThreads = {
+        pageInfo: { hasNextPage: page.hasNextPage ?? page.next != null, endCursor: page.next },
+        nodes: page.ids.map((id) => threadNode(id)),
+      };
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 4,
+                state: "OPEN",
+                author: { login: "me" },
+                commits: { nodes: [] },
+                reviewThreads,
+              },
+            },
+          },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    return { afters, gh: new GitHubClient("t", fetchImpl) };
+  }
+
+  it("pages through threads past the first page", async () => {
+    const { afters, gh } = pagedFetch([
+      { ids: ["T1"], next: "c1" },
+      { ids: ["T2"], next: "c2" },
+      { ids: ["T3"], next: null },
+    ]);
+    const detail = await gh.prDetail("o", "r", 4);
+    expect(detail.reviewThreads.map((t) => t.id)).toEqual(["T1", "T2", "T3"]);
+    expect(detail.reviewThreadsTruncated).toBeUndefined();
+    expect(afters).toEqual([undefined, "c1", "c2"]);
+  });
+
+  it("stops at the page cap and says threads are missing", async () => {
+    const pages = Array.from({ length: 15 }, (_, i) => ({ ids: [`T${i}`], next: `c${i}` }));
+    const { afters, gh } = pagedFetch(pages);
+    const detail = await gh.prDetail("o", "r", 4);
+    // The detail query plus ten follow-up pages.
+    expect(afters).toHaveLength(11);
+    expect(detail.reviewThreads).toHaveLength(11);
+    expect(detail.reviewThreadsTruncated).toBe(true);
+  });
+
+  it("stops when GitHub says there is more but gives no cursor to it", async () => {
+    const { afters, gh } = pagedFetch([
+      { ids: ["T1"], next: "c1" },
+      { ids: ["T2"], next: null, hasNextPage: true },
+    ]);
+    const detail = await gh.prDetail("o", "r", 4);
+    expect(afters).toHaveLength(2);
+    expect(detail.reviewThreads.map((t) => t.id)).toEqual(["T1", "T2"]);
+    expect(detail.reviewThreadsTruncated).toBe(true);
+  });
+
+  it("keeps the threads it read when a later page fails", async () => {
+    const { gh } = pagedFetch([{ ids: ["T1"], next: "c1" }, { ids: ["T2"], next: "c2" }, "fail"]);
+    const detail = await gh.prDetail("o", "r", 4);
+    expect(detail.reviewThreads.map((t) => t.id)).toEqual(["T1", "T2"]);
+    expect(detail.reviewThreadsTruncated).toBe(true);
+  });
+
+  /** Records each request and answers GraphQL and REST alike with `reply`. */
+  function capture(reply: unknown = { data: {} }) {
+    const calls: { url: string; body: any }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify(reply), { status: 200 });
+    }) as unknown as typeof fetch;
+    return { calls, gh: new GitHubClient("t", fetchImpl) };
+  }
+
+  it("posts a range with its start line and side", async () => {
+    const { calls, gh } = capture({ head: { sha: "abc" } });
+    await gh.postComment("o", "r", 4, {
+      path: "a.ts",
+      line: 12,
+      startLine: 9,
+      side: "LEFT",
+      body: "x",
+    });
+    expect(calls[1]!.url).toBe("https://api.github.com/repos/o/r/pulls/4/comments");
+    expect(calls[1]!.body).toEqual({
+      body: "x",
+      commit_id: "abc",
+      path: "a.ts",
+      line: 12,
+      side: "LEFT",
+      start_line: 9,
+      start_side: "LEFT",
+    });
+  });
+
+  it("posts a single line without range fields", async () => {
+    const { calls, gh } = capture({ head: { sha: "abc" } });
+    await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" });
+    expect(calls[1]!.body).not.toHaveProperty("start_line");
+    expect(calls[1]!.body.side).toBe("RIGHT");
+  });
+
+  /** A client whose comment POSTs answer with `replies` in turn; the PR read always succeeds. */
+  function commentReplies(...replies: { status: number; body: unknown }[]) {
+    const calls: { url: string; body: any }[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (init?.method !== "POST") {
+        return new Response(JSON.stringify({ head: { sha: "abc" } }), { status: 200 });
+      }
+      const reply = replies.shift() ?? { status: 201, body: {} };
+      return new Response(JSON.stringify(reply.body), { status: reply.status });
+    }) as unknown as typeof fetch;
+    return { calls, gh: new GitHubClient("t", fetchImpl) };
+  }
+
+  const outsideDiff = {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: ["pull_request_review_thread.line must be part of the diff"],
+    },
+  };
+
+  it("says a comment landed on its line when GitHub takes it", async () => {
+    const { gh } = commentReplies({ status: 201, body: {} });
+    const result = await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" });
+    expect(result).toEqual({ commitId: "abc", placement: "line" });
+  });
+
+  it("moves a comment onto the file when its line is outside the diff", async () => {
+    const { calls, gh } = commentReplies(outsideDiff, { status: 201, body: {} });
+    const result = await gh.postComment("o", "r", 4, {
+      path: "a.ts",
+      line: 12,
+      side: "LEFT",
+      body: "x",
+    });
+    expect(result).toEqual({ commitId: "abc", placement: "file" });
+    expect(calls[2]!.body).toEqual({
+      commit_id: "abc",
+      path: "a.ts",
+      subject_type: "file",
+      body: "**Line 12 of the old file**\n\nx",
+    });
+  });
+
+  it("names a range's lines in the file-level fallback", async () => {
+    const { calls, gh } = commentReplies(outsideDiff, { status: 201, body: {} });
+    await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, startLine: 9, body: "x" });
+    expect(calls[2]!.body.body).toBe("**Lines 9-12**\n\nx");
+  });
+
+  it("moves a comment onto the file when GitHub says its line could not be resolved", async () => {
+    const { calls, gh } = commentReplies(
+      {
+        status: 422,
+        body: {
+          message: "Validation Failed",
+          errors: [
+            {
+              resource: "PullRequestReviewComment",
+              code: "custom",
+              field: "pull_request_review_thread.line",
+              message: "could not be resolved",
+            },
+          ],
+        },
+      },
+      { status: 201, body: {} },
+    );
+    const result = await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" });
+    expect(result.placement).toBe("file");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("moves a comment onto the file when GitHub finds no diff hunk for it", async () => {
+    const { calls, gh } = commentReplies(
+      {
+        status: 422,
+        body: {
+          message: "Validation Failed",
+          errors: [{ field: "pull_request_review_thread.diff_hunk", code: "missing_field" }],
+        },
+      },
+      { status: 201, body: {} },
+    );
+    const result = await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" });
+    expect(result.placement).toBe("file");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("anchors a comment to the head the reviewer viewed, without reading the PR", async () => {
+    const { calls, gh } = commentReplies({ status: 201, body: {} });
+    const result = await gh.postComment(
+      "o",
+      "r",
+      4,
+      { path: "a.ts", line: 12, body: "x" },
+      "d".repeat(40),
+    );
+    expect(result.commitId).toBe("d".repeat(40));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body.commit_id).toBe("d".repeat(40));
+  });
+
+  it("says so when the viewed head is no longer part of the PR", async () => {
+    const { calls, gh } = commentReplies({
+      status: 422,
+      body: {
+        message: "Validation Failed",
+        errors: [{ field: "commit_id", code: "invalid" }],
+      },
+    });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" }, "d".repeat(40))
+      .catch((e: unknown) => e);
+    expect((error as GitHubError).explanation).toContain("no longer part of the pull request");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rethrows a token failure on the fallback as it is", async () => {
+    const { gh } = commentReplies(outsideDiff, {
+      status: 401,
+      body: { message: "Bad credentials" },
+    });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" })
+      .catch((e: unknown) => e);
+    expect((error as GitHubError).reason).toBe("unauthorized");
+    expect((error as GitHubError).explanation).not.toContain("isn't part of the diff");
+  });
+
+  it("falls back when one of several 422 reasons is about the line", async () => {
+    const { calls, gh } = commentReplies(
+      {
+        status: 422,
+        body: {
+          message: "Validation Failed",
+          errors: [
+            "pull_request_review_thread.line must be part of the diff",
+            { field: "subject", code: "custom" },
+          ],
+        },
+      },
+      { status: 201, body: {} },
+    );
+    const result = await gh.postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" });
+    expect(result.placement).toBe("file");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("names a range that crosses from the old file to the new one", async () => {
+    const { calls, gh } = commentReplies(outsideDiff, { status: 201, body: {} });
+    await gh.postComment("o", "r", 4, {
+      path: "a.ts",
+      line: 12,
+      startLine: 9,
+      startSide: "LEFT",
+      body: "x",
+    });
+    expect(calls[2]!.body.body).toBe("**Line 9 of the old file to line 12**\n\nx");
+  });
+
+  it("throws when GitHub refuses the file-level fallback too", async () => {
+    const { calls, gh } = commentReplies(outsideDiff, {
+      status: 422,
+      body: { message: "Validation Failed" },
+    });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect((error as GitHubError).explanation).toStartWith("The line isn't part of the diff");
+    expect(calls).toHaveLength(3);
+  });
+
+  it("does not fall back when the path could not be resolved", async () => {
+    const { calls, gh } = commentReplies({
+      status: 422,
+      body: {
+        message: "Validation Failed",
+        errors: [{ field: "pull_request_review_thread.path", message: "could not be resolved" }],
+      },
+    });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("falls back only on a 422", async () => {
+    const { calls, gh } = commentReplies({ ...outsideDiff, status: 403 });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("throws other validation failures with GitHub's reason, without a fallback", async () => {
+    const { calls, gh } = commentReplies({
+      status: 422,
+      body: {
+        message: "Validation Failed",
+        errors: [{ resource: "PullRequestReviewComment", field: "path", code: "invalid" }],
+      },
+    });
+    const error = await gh
+      .postComment("o", "r", 4, { path: "a.ts", line: 12, body: "x" })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect((error as GitHubError).message).toContain("Validation Failed (path invalid)");
+    expect(calls).toHaveLength(2);
+  });
+
+  it("replies through the thread reply mutation", async () => {
+    const { calls, gh } = capture();
+    await gh.replyToThread("T1", "agreed");
+    expect(calls[0]!.body.query).toContain("addPullRequestReviewThreadReply");
+    expect(calls[0]!.body.variables).toEqual({ id: "T1", body: "agreed" });
+  });
+
+  it("resolves and unresolves by thread id", async () => {
+    const { calls, gh } = capture();
+    await gh.setThreadResolved("T1", true);
+    await gh.setThreadResolved("T1", false);
+    expect(calls[0]!.body.query).toContain("resolveReviewThread");
+    expect(calls[1]!.body.query).toContain("unresolveReviewThread");
+    expect(calls.map((c) => c.body.variables)).toEqual([{ id: "T1" }, { id: "T1" }]);
+  });
+
+  it("fails a mutation GitHub refused", async () => {
+    const { gh } = capture({ errors: [{ type: "FORBIDDEN", message: "no" }] });
+    const error = await gh.setThreadResolved("T1", true).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(error).toMatchObject({ status: 403, reason: "forbidden" });
   });
 });

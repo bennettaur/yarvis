@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "../api";
 import { prRefQuery } from "./guide";
-import type { PrRef } from "./types";
+import type { CommentPlacement, PrRef } from "./types";
 
 /**
  * Client for line insights: answers to questions the reviewer asked about
@@ -19,6 +19,11 @@ export interface PrInsight {
   /** Set once the insight has been shared with the pull request's author. */
   postedAt: string | null;
   createdAt: string;
+  /**
+   * Only on the answer to a post: "file" when GitHub put the comment on the
+   * whole file because the line isn't part of the diff. Not stored, so it is gone once the list reloads.
+   */
+  placement?: CommentPlacement;
 }
 
 async function request<T>(path: string, method: string, body?: unknown): Promise<T> {
@@ -46,6 +51,8 @@ export interface AskAboutLinesInput {
   /** The selected lines as rendered, so the agent sees what the reader sees. */
   selection: string;
   question: string;
+  /** A verification report's item the question follows up on; the sidecar fences it. */
+  about?: string;
 }
 
 /**

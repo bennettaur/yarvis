@@ -5,8 +5,9 @@ import type {
   GhPrConfig,
   MergeMethod,
   NewComment,
+  PostedCommentResult,
   PrDetail,
-  PrFile,
+  PrFileSet,
   PrInvolvement,
   PrRef,
   PrStatus,
@@ -111,13 +112,24 @@ export const ghSavePrConfig = (config: GhPrConfig) =>
 
 export const ghPrStatus = (ref: PrRef) => get<PrStatus>(refApiPath(ref));
 export const ghPrDetail = (ref: PrRef) => get<PrDetail>(`${refApiPath(ref)}/detail`);
-export const ghPrFiles = (ref: PrRef) => get<PrFile[]>(`${refApiPath(ref)}/files`);
+export const ghPrFiles = (ref: PrRef) => get<PrFileSet>(`${refApiPath(ref)}/files`);
 export const ghFileContent = (ref: PrRef, path: string, sha: string) =>
   get<{ content: string }>(
     `${refApiPath(ref)}/content?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(sha)}`,
   );
-export const ghPostComment = (ref: PrRef, comment: NewComment) =>
-  send<{ ok: boolean }>(`${refApiPath(ref)}/comments`, "POST", comment);
+export const ghPostComment = (ref: PrRef, comment: NewComment & Record<string, unknown>) =>
+  send<PostedCommentResult>(`${refApiPath(ref)}/comments`, "POST", comment);
+export const ghReplyToThread = (ref: PrRef, threadId: string, body: string) =>
+  send<{ ok: boolean }>(
+    `${refApiPath(ref)}/threads/${encodeURIComponent(threadId)}/replies`,
+    "POST",
+    { body },
+  );
+export const ghSetThreadResolved = (ref: PrRef, threadId: string, resolved: boolean) =>
+  send<{ ok: boolean }>(
+    `${refApiPath(ref)}/threads/${encodeURIComponent(threadId)}/${resolved ? "resolve" : "unresolve"}`,
+    "POST",
+  );
 
 export const ghMarkReady = (ref: PrRef) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/ready`, "POST");
@@ -126,13 +138,16 @@ export const ghSubmitReview = (
   ref: PrRef,
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT",
   body?: string,
-) => send<{ ok: boolean }>(`${refApiPath(ref)}/reviews`, "POST", { event, body });
+  seen: Record<string, string> = {},
+) => send<{ ok: boolean }>(`${refApiPath(ref)}/reviews`, "POST", { event, body, ...seen });
 
-export const ghMergePr = (ref: PrRef, method: MergeMethod) =>
-  send<{ ok: boolean }>(`${refApiPath(ref)}/merge`, "POST", { method });
+// `headSha` is the commit the user reviewed; GitHub refuses the merge once the
+// branch has moved past it.
+export const ghMergePr = (ref: PrRef, method: MergeMethod, headSha: string) =>
+  send<{ ok: boolean }>(`${refApiPath(ref)}/merge`, "POST", { method, headSha });
 
-export const ghEnableAutoMerge = (ref: PrRef, method: MergeMethod) =>
-  send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "POST", { method });
+export const ghEnableAutoMerge = (ref: PrRef, method: MergeMethod, headSha: string) =>
+  send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "POST", { method, headSha });
 
 export const ghDisableAutoMerge = (ref: PrRef) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "DELETE");

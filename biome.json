@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.5.12/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.5.14/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -16,6 +16,8 @@
       "!**/bun.lock",
       "!**/Cargo.lock",
       "!**/*.min.js",
+      "!**/apps/android/app/src/main/assets/terminal/xterm.js",
+      "!**/apps/android/app/src/main/assets/terminal/addon-fit.js",
       "!**/*.css",
       "!**/*.svg"
     ]

@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createElement } from "react";
 import type { Copied, Settings } from "../lib/settings";
 import { nativeInvoke } from "../test/nativeInvoke";
 import { mountForInteraction, renderToHtml } from "../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 /**
  * Covers the backend switch end to end through `invoke` rather than stubbing
@@ -29,6 +30,8 @@ function defaultSettings(): Settings {
     defaultAgentName: "Claude",
     defaultAgentCommand: "claude --permission-mode auto",
     agentCommandOverriddenByEnv: false,
+    agentHarnesses: null,
+    defaultAgentHarness: null,
     azureDevopsOrgUrl: null,
     jiraBaseUrl: null,
     jiraEmail: null,
@@ -36,8 +39,15 @@ function defaultSettings(): Settings {
     telegramOtpWindowMinutes: null,
     defaultTelegramOtpWindowMinutes: 120,
     secretBackend: null,
+    configuredSecretBackend: null,
     onePasswordVault: null,
     onePasswordItem: null,
+    colorTheme: null,
+    terminalFontSize: null,
+    attentionAnimation: null,
+    allowedSlashCommands: null,
+    defaultAllowedSlashCommands: ["compact"],
+    channelMessaging: null,
   };
 }
 
@@ -65,10 +75,10 @@ mock.module("@tauri-apps/api/core", () => ({
   },
 }));
 
-mock.module("../lib/api", () => ({
-  getHealth: async () => ({ ready: true, uptimeMs: 1000 }),
+stubSidecarApi({
+  getHealth: async () => ({ status: "ok", service: "sidecar", ready: true, uptimeMs: 1000 }),
   waitForSidecarReady: async () => {},
-}));
+});
 
 const SecretBackendSection = (await import("./SecretBackendSection")).default;
 
@@ -220,4 +230,49 @@ describe("SecretBackendSection", () => {
     });
     expect(host.textContent).toContain("In use: macOS Keychain");
   });
+
+  describe("when server.toml sets the backend", () => {
+    it("names the server's vault and offers no switch", async () => {
+      stored = { ...defaultSettings(), configuredSecretBackend: "vault" };
+      const host = await mount();
+
+      expect(host.textContent).toContain("In use: Server vault");
+      expect(host.textContent).toContain("server.toml");
+      expect(host.querySelector('input[type="radio"]')).toBeNull();
+      expect(host.querySelector("button")).toBeNull();
+    });
+
+    it("names the pinned store, not the one settings.json saved", async () => {
+      stored = {
+        ...defaultSettings(),
+        secretBackend: "onepassword",
+        configuredSecretBackend: "keychain",
+      };
+      const html = await renderToHtml(createElement(SecretBackendSection));
+      expect(html).toContain("In use: macOS Keychain");
+      expect(html).not.toContain("op-vault");
+    });
+
+    // The server still lets a pinned 1Password move to another item.
+    it("still saves a new item for a pinned 1Password", async () => {
+      stored = {
+        ...defaultSettings(),
+        configuredSecretBackend: "onepassword",
+        onePasswordVault: "Private",
+        onePasswordItem: "Yarvis Secrets",
+      };
+      const host = await mount();
+      expect(host.querySelector('input[type="radio"]')).toBeNull();
+      expect(host.textContent).toContain("In use: 1Password");
+      type(host, "op-item", "Other Item");
+      await clickSave(host);
+
+      expect(invoked).toContainEqual({
+        command: "set_secret_backend",
+        args: { backend: "onepassword", vault: "Private", item: "Other Item" },
+      });
+    });
+  });
 });
+
+afterAll(resetSidecarApi);

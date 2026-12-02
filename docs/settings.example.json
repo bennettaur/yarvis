@@ -18,6 +18,13 @@
     "medium": null,
     "max": null
   },
+  "decisionModel": {
+    "model": null,
+    "autoApproveTools": false,
+    "autoApproveHeadsDown": false,
+    "routeComplexity": false,
+    "pickSpecialists": false
+  },
   "githubPrConfig": {
     "reviewQuery": "is:open is:pr review-requested:@me",
     "reviewingLookbackDays": 30
@@ -26,10 +33,18 @@
     "guide": null,
     "ask": null
   },
+  "prVerification": {
+    "maxBudgetUsd": 2,
+    "sections": {
+      "risk": { "model": "sonnet" },
+      "comments": { "effort": "medium" }
+    }
+  },
   "wipConfig": {
     "sources": {
       "myPrs": true,
       "starredPrs": true,
+      "reviews": true,
       "issues": true,
       "tasks": true,
       "workspaces": true
@@ -39,6 +54,17 @@
   "jobConfig": {
     "ccDigestEnabled": false,
     "ccDigestProjectDirs": []
+  },
+  "headsDown": {
+    "minSleepMinutes": 5,
+    "maxSleepMinutes": 120,
+    "idleSleepMinutes": 60,
+    "workingHours": { "days": [1, 2, 3, 4, 5], "start": "09:00", "end": "17:00" },
+    "userAwayAfterMinutes": 120,
+    "provider": null,
+    "model": null,
+    "guidance": null,
+    "maxRoutinesPerPass": 2
   },
   "voiceConfig": {
     "sttProvider": "",
@@ -50,6 +76,12 @@
     "ttsRefAudio": "",
     "ttsExtras": {},
     "speakReplies": true,
-    "handsFree": false
+    "continuous": false,
+    "activeVoiceId": "",
+    "translationProvider": "",
+    "translationModel": ""
+  },
+  "speechServer": {
+    "port": 8000
   }
 }

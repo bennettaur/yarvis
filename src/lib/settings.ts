@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { withFreshCode } from "./auth";
+import { core } from "./core";
 
 /**
  * Client for the settings the Rust core owns (`src-tauri/src/settings.rs`),
@@ -26,6 +27,11 @@ export interface Settings {
   defaultAgentCommand: string;
   /** True while `YARVIS_CLAUDE_COMMAND` is set, which outranks `agentCommand`. */
   agentCommandOverriddenByEnv: boolean;
+  /** Agent harnesses beyond the built-in one; null means none added. */
+  agentHarnesses: AgentHarness[] | null;
+  /** Id of the harness a launch gets when it names none; null means the
+   *  built-in one (`BUILTIN_HARNESS_ID`). */
+  defaultAgentHarness: string | null;
   /** Azure DevOps organization base URL for the PR dashboard. */
   azureDevopsOrgUrl: string | null;
   /** Atlassian Cloud site base URL for the Issues dashboard. */
@@ -41,30 +47,147 @@ export interface Settings {
   telegramOtpWindowMinutes: number | null;
   /** The window that applies while `telegramOtpWindowMinutes` is null. */
   defaultTelegramOtpWindowMinutes: number;
-  /** Which store holds the secrets blob; null means the macOS Keychain. */
+  /** Which store holds the secrets blob; null means the macOS Keychain.
+   *  `configuredSecretBackend` outranks it when set. */
   secretBackend: SecretBackend | null;
+  /** The store server.toml's `[secrets] backend` pins, or null when
+   *  `secretBackend` decides. While set, the server refuses a switch to any
+   *  other store. */
+  configuredSecretBackend: ActiveSecretBackend | null;
   /** 1Password vault holding the secrets item. Kept even while the Keychain is
    *  selected, so switching back doesn't mean retyping it. */
   onePasswordVault: string | null;
   /** Title of the 1Password item holding the secrets blob. */
   onePasswordItem: string | null;
+  /** The colour theme's key (`lib/theme`); null means the default theme. */
+  colorTheme: string | null;
+  /** Font size every terminal renders at (`lib/terminalFont`); null means the
+   *  default size. */
+  terminalFontSize: number | null;
+  /** Whether the top bar's sweep and the bell's shake run while the bell has
+   *  something pending (`lib/attentionAnimation`); null means on. */
+  attentionAnimation: boolean | null;
+  /** Slash commands, beyond the defaults, that Yarvis may send to a workspace's
+   *  agent session. Names without the `/`; null means none added. */
+  allowedSlashCommands: string[] | null;
+  /** Slash commands always allowed, whatever `allowedSlashCommands` holds. */
+  defaultAllowedSlashCommands: string[];
+  /** Experimental: whether the assistant may message workspace sessions over a
+   *  Claude Code channel and read their replies; null means off. */
+  channelMessaging: boolean | null;
 }
+
+/** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
+ *  `claude-code` is the only kind that takes `--resume` and Remote Control. */
+export type HarnessKind = "claude-code" | "pi" | "opencode" | "custom";
+
+/** Id of the harness built from `agentName`/`agentCommand`. */
+export const BUILTIN_HARNESS_ID = "claude";
+
+/** One configured harness, as the core stores it (`src-tauri/src/harness.rs`). */
+export interface AgentHarness {
+  /** Lower-case letters, digits and dashes. */
+  id: string;
+  name: string;
+  kind: HarnessKind;
+  /** Typed into a shell at the workspace root, like `agentCommand`. */
+  command: string;
+  /** How an instruction is passed, with `{prompt}` where it goes, e.g.
+   *  `--prompt {prompt}`. Null or blank means the kind's default. */
+  promptArgs: string | null;
+  /** Plain environment variables, stored in `settings.json`. */
+  env: Record<string, string>;
+  /** Names of variables whose values are kept in the secret store. */
+  secretEnv: string[];
+  /** Whether the assistant may start this harness by name. The core refuses
+   *  one it names otherwise, unless it is the default. */
+  assistantMayUse: boolean;
+}
+
+/** Whether one declared secret variable has a value stored. */
+export interface HarnessSecretStatus {
+  harnessId: string;
+  key: string;
+  present: boolean;
+}
+
+/** Replaces the configured harnesses and the default. Rejected as a whole when
+ * any entry is invalid. Takes effect on the next session started. */
+export const setAgentHarnesses = (harnesses: AgentHarness[], defaultHarness: string | null) =>
+  core<Settings>("set_agent_harnesses", { harnesses, defaultHarness });
+
+/** Which declared harness secrets have a stored value. Never returns values. */
+export const listAgentHarnessSecretStatus = () =>
+  core<HarnessSecretStatus[]>("list_agent_harness_secret_status");
+
+/** Stores one harness secret, or removes it with `null`. Only a variable the
+ * saved harness declares in `secretEnv` can be written. */
+export const setAgentHarnessSecret = (harnessId: string, key: string, value: string | null) =>
+  core<void>("set_agent_harness_secret", { harnessId, key, value });
 
 /** Stores the secrets blob can live in; mirrors `secret_store.rs`. */
 export type SecretBackend = "keychain" | "onepassword";
 
-export const getSettings = () => invoke<Settings>("get_settings");
+/** Every store the server can read the secrets blob from. Only server.toml
+ *  can choose the server's own vault. */
+export type ActiveSecretBackend = SecretBackend | "vault";
+
+/** The store the server is really using: server.toml's choice, else the saved
+ *  one, else the Keychain. */
+export function activeSecretBackend(settings: Settings): ActiveSecretBackend {
+  return settings.configuredSecretBackend ?? settings.secretBackend ?? "keychain";
+}
+
+export function secretStoreName(backend: ActiveSecretBackend): string {
+  switch (backend) {
+    case "onepassword":
+      return "1Password";
+    case "vault":
+      return "Server vault";
+    case "keychain":
+      return "macOS Keychain";
+  }
+}
+
+export const getSettings = () => core<Settings>("get_settings");
 
 /** Sets the live-terminal cap, or clears it back to the default with `null`.
  * Takes effect on the next terminal opened — no restart. Rejects zero. */
 export const setMaxPtySessions = (value: number | null) =>
-  invoke<Settings>("set_max_pty_sessions", { value });
+  core<Settings>("set_max_pty_sessions", { value });
 
 /** Sets the agent's tab title and launch command, clearing either back to its
  * default with `null` or a blank string. Takes effect on the next agent session
  * started — no restart. Rejects a value spanning more than one line. */
 export const setAgent = (name: string | null, command: string | null) =>
-  invoke<Settings>("set_agent", { name, command });
+  core<Settings>("set_agent", { name, command });
+
+/** Replaces the extra slash commands Yarvis may send to workspace sessions; an
+ * empty list clears them. Takes effect on the next send. Rejects a name with
+ * spaces or punctuation, since arguments are never part of the allowlist. */
+export const setAllowedSlashCommands = (commands: string[]) =>
+  core<Settings>("set_allowed_slash_commands", { commands });
+
+/** Turns channel messaging to workspace sessions on or off. The sidecar reads it
+ * on each send, each relay start and each workspace provision, so no restart is
+ * needed. */
+export const setChannelMessaging = (enabled: boolean) =>
+  core<Settings>("set_channel_messaging", { enabled });
+
+/** Stores the colour theme; `null` clears it back to the default. The webview
+ * applies a theme as it is chosen, so this only makes it survive a restart. */
+export const saveColorTheme = (value: string | null) =>
+  core<Settings>("set_color_theme", { value });
+
+/** Stores the terminal font size; `null` clears it back to the default. Like
+ * the theme, it is already applied by the time this is called. */
+export const saveTerminalFontSize = (value: number | null) =>
+  core<Settings>("set_terminal_font_size", { value });
+
+/** Stores whether the top bar's attention animation runs; `null` clears it back to
+ * the default (on). Like the theme, it is already applied when this is called. */
+export const saveAttentionAnimation = (value: boolean | null) =>
+  core<Settings>("set_attention_animation", { value });
 
 /**
  * The settings below are injected into the sidecar's environment at spawn
@@ -74,19 +197,19 @@ export const setAgent = (name: string | null, command: string | null) =>
  */
 
 export const setAzureDevopsOrgUrl = (value: string | null) =>
-  invoke<Settings>("set_azure_devops_org_url", { value });
+  core<Settings>("set_azure_devops_org_url", { value });
 
 export const setJiraBaseUrl = (value: string | null) =>
-  invoke<Settings>("set_jira_base_url", { value });
+  core<Settings>("set_jira_base_url", { value });
 
-export const setJiraEmail = (value: string | null) => invoke<Settings>("set_jira_email", { value });
+export const setJiraEmail = (value: string | null) => core<Settings>("set_jira_email", { value });
 
 export const setGoogleClientId = (value: string | null) =>
-  invoke<Settings>("set_google_client_id", { value });
+  core<Settings>("set_google_client_id", { value });
 
 /** Rejects zero; `null` clears back to `defaultTelegramOtpWindowMinutes`. */
 export const setTelegramOtpWindowMinutes = (value: number | null) =>
-  invoke<Settings>("set_telegram_otp_window_minutes", { value });
+  core<Settings>("set_telegram_otp_window_minutes", { value });
 
 /** What became of the secrets during a backend switch. */
 export type Copied =
@@ -112,9 +235,10 @@ export interface BackendSwitch {
  * copy is left behind untouched.
  *
  * `vault` and `item` are required for `"onepassword"` and ignored otherwise.
+ * The server asks for a recent code first, which this asks the user for.
  */
 export const setSecretBackend = (
   backend: SecretBackend,
   vault: string | null,
   item: string | null,
-) => invoke<BackendSwitch>("set_secret_backend", { backend, vault, item });
+) => withFreshCode(() => core<BackendSwitch>("set_secret_backend", { backend, vault, item }));

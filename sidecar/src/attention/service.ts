@@ -1,6 +1,12 @@
-import { and, desc, eq, ne, or, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, type SQL, sql } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
-import { type AttentionItemRow, type AttentionNavTarget, attentionItems } from "../db/schema.ts";
+import {
+  type AttentionCategory,
+  type AttentionItemRow,
+  type AttentionNavTarget,
+  attentionItems,
+  type RiskLevel,
+} from "../db/schema.ts";
 
 /**
  * The attention stream service. Producers (a Claude Code hook via the ingest
@@ -10,7 +16,15 @@ import { type AttentionItemRow, type AttentionNavTarget, attentionItems } from "
  */
 
 export type AttentionSource = "claude-hook" | "chat-agent" | "system";
-export type AttentionKind = "permission" | "idle" | "completed" | "error" | "info";
+export type AttentionKind =
+  | "permission"
+  | "idle"
+  | "completed"
+  | "error"
+  | "info"
+  | "question"
+  | "action"
+  | "message";
 export type AttentionStatus = "pending" | "read" | "resolved" | "dismissed";
 
 export interface CreateAttentionInput {
@@ -19,9 +33,11 @@ export interface CreateAttentionInput {
   sessionKey?: string | null;
   workspaceId?: string | null;
   kind: AttentionKind;
+  category: AttentionCategory;
   title: string;
   body?: string | null;
   navTarget?: AttentionNavTarget | null;
+  risk?: RiskLevel | null;
   payload?: unknown;
 }
 
@@ -61,9 +77,11 @@ export async function createAttention(
         sessionKey,
         workspaceId: input.workspaceId ?? null,
         kind: input.kind,
+        category: input.category,
         title: input.title,
         body: input.body ?? null,
         navTarget: input.navTarget ?? null,
+        risk: input.risk ?? null,
         payload: (input.payload ?? null) as AttentionItemRow["payload"],
       })
       // Coalesce onto the live pending row for this (sessionKey, kind). The
@@ -73,9 +91,11 @@ export async function createAttention(
         target: [attentionItems.sessionKey, attentionItems.kind],
         targetWhere: sql`${attentionItems.status} = 'pending'`,
         set: {
+          category: input.category,
           title: input.title,
           body: input.body ?? null,
           navTarget: input.navTarget ?? null,
+          risk: input.risk ?? null,
           payload: (input.payload ?? null) as AttentionItemRow["payload"],
           updatedAt: new Date(),
         },
@@ -87,6 +107,8 @@ export async function createAttention(
 
 export interface ListAttentionOptions {
   status?: AttentionStatus;
+  /** Only items one workspace raised. */
+  workspaceId?: string;
   limit?: number;
 }
 
@@ -103,7 +125,12 @@ export async function listAttention(
   return db
     .select()
     .from(attentionItems)
-    .where(options.status ? eq(attentionItems.status, options.status) : undefined)
+    .where(
+      and(
+        options.status ? eq(attentionItems.status, options.status) : undefined,
+        options.workspaceId ? eq(attentionItems.workspaceId, options.workspaceId) : undefined,
+      ),
+    )
     .orderBy(desc(attentionItems.seq))
     .limit(limit);
 }
@@ -125,7 +152,8 @@ export interface AttentionScope {
  * them; an empty scope matches nothing rather than clearing the whole stream.
  *
  * Both fields set matches their *union*, not their intersection — the route
- * rejects that combination rather than leaving the reading ambiguous.
+ * rejects that combination rather than leaving the reading ambiguous. Marking a
+ * scope read leaves its `question` items pending.
  */
 export async function clearAttentionScope(
   db: Db,
@@ -146,7 +174,39 @@ export async function clearAttentionScope(
       ...(status === "read" ? { readAt: now } : {}),
       ...(status === "resolved" || status === "dismissed" ? { resolvedAt: now } : {}),
     })
-    .where(and(eq(attentionItems.status, "pending"), or(...filters)))
+    .where(
+      and(
+        eq(attentionItems.status, "pending"),
+        or(...filters),
+        // Seeing the session doesn't answer its question; only a reply or an
+        // explicit dismiss takes a question off the stream.
+        status === "read" ? ne(attentionItems.kind, "question") : undefined,
+      ),
+    )
+    .returning();
+}
+
+/**
+ * Resolves a session's pending permission item once none of its prompts is
+ * waiting any more, along with its idle item. Claude Code raises that one when
+ * a prompt sits unanswered for a while, and the session is no longer idle once
+ * the prompt is answered. Returns the updated rows so the caller can publish them.
+ */
+export async function resolveAnsweredPromptItems(
+  db: Db,
+  sessionKey: string,
+): Promise<AttentionItemRow[]> {
+  const now = new Date();
+  return db
+    .update(attentionItems)
+    .set({ status: "resolved", resolvedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(attentionItems.sessionKey, sessionKey),
+        inArray(attentionItems.kind, ["permission", "idle"]),
+        eq(attentionItems.status, "pending"),
+      ),
+    )
     .returning();
 }
 

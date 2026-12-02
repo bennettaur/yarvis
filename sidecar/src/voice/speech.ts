@@ -1,5 +1,5 @@
 import type { CustomProviderSecrets } from "../config.ts";
-import { assertResolvableOutbound } from "../lib/urlSafety.ts";
+import { type GuardedFetchOptions, guardedFetch } from "../lib/guardedFetch.ts";
 import { redactSecrets } from "../llm/errors.ts";
 
 /**
@@ -38,9 +38,6 @@ const TRANSCRIBE_TIMEOUT_MS = 60_000;
  */
 const SYNTHESIZE_TIMEOUT_MS = 30_000;
 
-/** Redirect hops followed before giving up, matching `memory/ingest.ts`. */
-const MAX_REDIRECTS = 5;
-
 export interface TranscribeInput {
   audio: Uint8Array;
   /** MIME type of `audio`, as recorded by the browser (e.g. `audio/webm`). */
@@ -70,9 +67,10 @@ export interface SynthesizeInput {
   /** Provider-specific voice id. Ignored by voice-cloning models and by HF. */
   voice?: string;
   /**
-   * Reference clip for voice cloning, as a `data:audio/…;base64,…` URI. Sent as
-   * `ref_audio`, which is the field vLLM-Omni's OpenAI-compatible TTS route
-   * expects.
+   * Reference clip for voice cloning, sent as `ref_audio`. vLLM-Omni's
+   * OpenAI-compatible TTS route expects a `data:audio/…;base64,…` URI;
+   * mlx-audio expects a path on its own disk, which only a saved voice
+   * (`voice/profiles.ts`) supplies.
    */
   refAudio?: string;
   /** Merged into the request body last, so it can override `voice` etc. */
@@ -195,56 +193,6 @@ function readTranscript(payload: unknown): string {
   return text.trim();
 }
 
-interface GuardedFetchOptions {
-  fetchImpl: typeof fetch;
-  timeoutMs: number;
-  allowLoopback: boolean;
-}
-
-/**
- * Fetches with the SSRF guard applied to every hop, not just the first.
- *
- * `redirect: "manual"` is what makes that possible: under the default
- * `"follow"`, a 302 from the configured host to a private address is followed
- * before anything can re-check it, and `fetch` strips only `Authorization` on a
- * cross-origin redirect — a custom provider's own auth headers would ride
- * along to wherever the redirect pointed. The deadline covers the whole chain,
- * since these calls sit directly in the user's latency path.
- */
-async function guardedFetch(
-  url: string,
-  init: RequestInit,
-  { fetchImpl, timeoutMs, allowLoopback }: GuardedFetchOptions,
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    await assertResolvableOutbound(url, { allowLoopback });
-    let current = url;
-    let res = await fetchImpl(current, {
-      ...init,
-      redirect: "manual",
-      signal: controller.signal,
-    });
-    let hops = 0;
-    while (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get("location");
-      if (!location) break;
-      if (hops++ >= MAX_REDIRECTS) throw new Error("too many redirects");
-      current = new URL(location, current).toString();
-      await assertResolvableOutbound(current, { allowLoopback });
-      res = await fetchImpl(current, {
-        ...init,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-    }
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Hugging Face Inference. ASR takes the raw audio bytes as the request body and
  * answers `{ text }`; TTS takes `{ inputs }` and answers audio bytes. A cold
@@ -255,7 +203,7 @@ export class HuggingFaceSpeech implements SpeechClient {
   constructor(
     private readonly apiKey: string,
     private readonly baseUrl: string = HUGGINGFACE_BASE_URL,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl?: typeof fetch,
   ) {}
 
   private modelUrl(model: string): string {
@@ -263,7 +211,7 @@ export class HuggingFaceSpeech implements SpeechClient {
   }
 
   async transcribe({ audio, contentType, model }: TranscribeInput): Promise<string> {
-    const res = await guardedFetch(
+    const { response: res } = await guardedFetch(
       this.modelUrl(model),
       {
         method: "POST",
@@ -281,7 +229,7 @@ export class HuggingFaceSpeech implements SpeechClient {
   }
 
   async synthesize({ text, model }: SynthesizeInput): Promise<SpeechAudio> {
-    const res = await guardedFetch(
+    const { response: res } = await guardedFetch(
       this.modelUrl(model),
       {
         method: "POST",
@@ -396,7 +344,7 @@ export class GeminiSpeech implements SpeechClient {
   constructor(
     private readonly apiKey: string,
     private readonly baseUrl: string = GEMINI_BASE_URL,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl?: typeof fetch,
   ) {}
 
   private modelUrl(model: string): string {
@@ -404,7 +352,7 @@ export class GeminiSpeech implements SpeechClient {
   }
 
   private async call(model: string, body: unknown, what: string, timeoutMs: number) {
-    const res = await guardedFetch(
+    const { response: res } = await guardedFetch(
       this.modelUrl(model),
       {
         method: "POST",
@@ -537,13 +485,13 @@ export class OpenAICompatibleSpeech implements SpeechClient {
   private readonly baseUrl: string;
   private readonly secrets: CustomProviderSecrets;
   private readonly allowLoopback: boolean;
-  private readonly fetchImpl: typeof fetch;
+  private readonly fetchImpl?: typeof fetch;
 
   constructor(options: OpenAISpeechOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.secrets = options.secrets ?? { headers: {} };
     this.allowLoopback = options.allowLoopback ?? false;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl;
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -567,7 +515,7 @@ export class OpenAICompatibleSpeech implements SpeechClient {
     form.set("response_format", "json");
     if (language) form.set("language", language);
 
-    const res = await guardedFetch(
+    const { response: res } = await guardedFetch(
       `${this.baseUrl}/audio/transcriptions`,
       {
         method: "POST",
@@ -607,7 +555,7 @@ export class OpenAICompatibleSpeech implements SpeechClient {
       body[key] = value;
     }
 
-    const res = await guardedFetch(
+    const { response: res } = await guardedFetch(
       `${this.baseUrl}/audio/speech`,
       {
         method: "POST",

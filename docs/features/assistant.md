@@ -6,14 +6,15 @@ actually did. It can start work in a workspace and hand follow-ups to the
 Claude Code sessions running there. Tell it what matters this week, then keep
 asking it where you are and what's next.
 
-You can talk to it from four places, and they all reach the same agent and the
+You can talk to it from five places, and they all reach the same agent and the
 same memory:
 
 - the **Chat** tab (Cmd+1),
 - **Omni Chat**, the overlay you summon from anywhere with Control+Shift+Space
   (see [Chat and Omni Chat](quick-chat.md)),
 - your voice (see [Voice](voice.md)),
-- Telegram (see [Telegram](telegram.md)).
+- Telegram (see [Telegram](telegram.md)),
+- Chrome's side panel, beside the page you're on (see [Browser](browser.md)).
 
 ## Set up
 
@@ -22,7 +23,7 @@ The assistant works as soon as you have a database and an LLM provider (see
 
 1. **A GitHub token** (Settings → Credentials). It powers PR lists, review
    requests and "what's waiting on me".
-2. **Your repos** under Settings → Repositories, so it can start workspaces.
+2. **Your repos** under Settings → Repositories, so it can start workspaces. The assistant can also add a repo for you when you name one it does not know. Each repo can also carry [playbooks](workspaces.md#repo-playbooks), your own instructions for shipping a PR, from CI and review to deploying and reverting, which the assistant follows.
 3. **JIRA**, if your tickets live there (see
    [Issues and tasks](issues-and-tasks.md)).
 4. **Google Calendar**, so it can plan around your meetings (see
@@ -69,6 +70,15 @@ Ask it to start something, and it sets up a workspace and puts an agent on it:
 
 > Start work on PROJ-412 in the billing-api repo.
 
+It can also start work in a repo that is not in Yarvis yet:
+
+> Start a workspace for `acme/billing-api`.
+
+The assistant checks that the repo exists, adds it to Settings → Repositories,
+and then creates the workspace. The `owner/repo` form uses SSH. To use HTTPS,
+paste the HTTPS URL. Set the repo's setup and run scripts in Settings yourself.
+The assistant cannot set them.
+
 The assistant creates a [workspace](workspaces.md) with a fresh worktree and
 writes the ticket into `.yarvis/brief.md`. Then it launches a Claude Code
 session told to read the brief and make a first pass. For JIRA and GitHub
@@ -85,8 +95,10 @@ These are the questions it is built to answer:
   checks the activity log for anything more recent, and reads its own todos and
   your open tasks.
 - **"What should I work on next?"** It ranks what's waiting on you: reviews
-  you started and never finished, reviews requested of you, live workspaces,
-  your open PRs, overdue tasks and its own todos. It explains why each one is
+  you started and never finished, reviews [review prep](review-workspaces.md#review-prep)
+  got ready that you haven't opened, heads-down questions waiting on your
+  answer, reviews requested of you, live workspaces, your open PRs, overdue
+  tasks and its own todos. It explains why each one is
   on the list. If you've done little reviewing this week, it moves reviews up.
 - **"What's hanging?"** It lists everything left open, across GitHub and your
   workspaces.
@@ -103,6 +115,39 @@ Turn a suggestion down ("not that one this week") and it records the
 dismissal, so the suggestion stops coming back. A dismissal can expire after a
 few days.
 
+### Reminders about stalled work
+
+Some of that list is work you started and then left. Yarvis reminds you about
+it in the attention stream, with how long it has been waiting and a link back
+to where you left off:
+
+- **A review you started is unfinished**: someone else's open PR you opened
+  in Yarvis (on the PRs tab or in a review workspace) and have never
+  commented on, approved or requested changes on. The wait counts from the
+  last time you opened it, and only looks back as far as the reviewing list
+  does (**Settings → PR review**). This needs a GitHub token, and covers GitHub
+  PRs only.
+- **A prepared review is waiting on you**: a PR review prep finished for you
+  (ready, failed, or waiting on your go-ahead for its checks), whose workspace
+  you haven't opened since.
+- **Heads down is still waiting on you**: a heads-down question or approval
+  nobody has answered.
+
+The wait before the first reminder depends on the item's category: 24 hours
+for reviews, 48 for build work, 8 for Slack and 24 for everything else (a
+heads-down question takes its work stream's category). Each later reminder
+waits three times as long as the gap before it, and there are at most three.
+Coming back to the item (opening the PR again, say) settles the reminder and
+starts the wait over. Reminders only go out in your heads-down
+[working hours](heads-down.md) (any time, if you've cleared them), whether or
+not heads-down mode is on.
+
+Dismiss a reminder and that item gets no more. Telling the assistant you're
+not doing it ("drop that review") records a dismissal, which stops the
+reminders and takes it off the "what next" list too. The waits, and turning
+reminders off, are under `stalledWork` in `~/.yarvis/settings.json` (see
+[Configuration](../configuration.md)).
+
 ### Steering running work
 
 The assistant can act on your workspaces in bulk:
@@ -115,11 +160,83 @@ The assistant can act on your workspaces in bulk:
   types that instruction into the workspace's running Claude Code session.
   Yarvis can only confirm the text was delivered, not that the work got done,
   and it says so.
-- **"What's the state of the billing-api workspace?"** It reports the PR,
-  checks and mergeability from the last poll (refreshed every minute).
+- **"Compact the billing-api session."** It runs `/compact` there. Other slash
+  commands and skills run only once you've allowed them in Settings (see
+  [Running a slash command in a session](workspaces.md#running-a-slash-command-in-a-session)).
+- **"Walk me through bennettaur/yarvis#612"** or **"Verify that PR."** It
+  starts a [guided review](pr-review.md#take-a-guided-review) or a
+  [verification report](review-workspaces.md#verification-report) in the
+  background, and the attention bell tells you when it's ready. See
+  [Start a review or report from the assistant](pr-review.md#start-a-review-or-report-from-the-assistant).
+- **"What's the state of the billing-api workspace?"** It reports each repo's
+  main PR, and any others the repo has (stack layers, earlier PRs on the
+  branch, ones linked by number), with checks, mergeability and review verdict
+  from the last poll (refreshed every minute).
+- **"Who's reviewing the billing-api PR, and which check failed?"** It asks
+  GitHub or Azure DevOps for the PR's reviewers (people and teams) and where
+  each stands, and for each check with its result and link.
+- **"Which of my sessions are waiting on me?"** It lists each workspace's
+  pending attention items: a permission prompt, a session idle at its prompt,
+  or one that finished its turn.
+- **"What was I doing in my workspaces?"** For each active workspace, or the
+  one you name, it reports when you last had it open in Yarvis and when its
+  Claude Code session last did anything. It also gives a short recap of what
+  you last asked the session and where it got to. A small model writes the
+  recap from the session's latest prompts and reply, using the low complexity
+  tier, so check the details.
 - **"Archive the billing-api workspace."** It stops the session, removes the
   worktrees, and completes any linked task. If there are uncommitted changes,
-  it asks before throwing them away.
+  it asks before throwing them away. Like the archive dialog, it also closes
+  the workspace's linked issues that aren't done yet. Say which ones to leave
+  open ("archive it but keep WID-12 open") and it skips those.
+
+### Scheduled tasks
+
+The assistant can leave itself a **scheduled task**: a prompt it runs later in
+the same chat. It schedules one on its own when you asked to be told about
+something, or when it fits what you said you're working on. Otherwise it offers
+first. It always tells you what it scheduled and when. It uses them to come
+back to something at a useful time:
+
+- **Checking on progress.** Tell it you're trying to get all your PRs
+  mergeable, and it can look again in an hour and tell you which ones still
+  aren't.
+- **Checking in.** Set your goals on Monday, and it can check in mid-week on
+  how they're going.
+- **Watching something slow.** Ask "let me know when CI on the billing-api PR
+  goes green." It checks right away, and if CI is still running it schedules a
+  task to look again. A run that finds it still running schedules the next one
+  quietly; you hear about it when there is something to say.
+
+When a task runs and has something for you, it posts in the chat it came from
+and rings the attention bell. The item's title names the task, and its text is
+the start of what the assistant found. Click it to open that chat in its tab on the
+Chat tab, or in a new tab, reloading it if it was already open. A task the [heads-down](heads-down.md) loop
+scheduled opens the **Heads down** page instead, since its passes run in chats
+you don't see.
+With always-on, a heads-down pass can schedule a
+[wake-up](heads-down.md#coming-back-later) instead: at that time a full
+heads-down pass runs with the reminder, rather than a read-only turn, and the
+bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
+
+- Task messages show in the chat as **Yarvis · scheduled task**, so you can
+  tell them from what you typed.
+- A task runs with nobody watching, so it only gets tools that read: it can
+  look things up, report and schedule another task. It can't write tasks or
+  memories, start sessions, read your browser tabs, or use MCP tools. If you
+  want something done when it runs, ask once you've read what it found.
+- A task can be up to two weeks out. A chat can have 5 tasks waiting at once.
+  A chain of tasks watching the same thing re-checks at most every 5 minutes
+  and stops after 24 runs. Ask "what
+  have you scheduled?" to list them, or "cancel the CI check" to cancel one.
+- If a task fails to run (for example, the model is unavailable or it times out
+  after 5 minutes), the bell tells you so. It also tells you when a chain stops
+  after 24 runs.
+- Tasks report in the app, not in Telegram, even when you asked for one from
+  Telegram.
+- For a condition that could take days, such as "tell me when Alex merges his
+  PRs", the assistant sets up a [watch](heads-down.md#watches) instead, which
+  heads-down mode checks.
 
 ### Friday: what did I get done?
 
@@ -134,12 +251,92 @@ named. It works well for status updates and brag docs.
 | --- | --- | --- |
 | **Tasks** | What *you* intend to do, scoped to today or this week | Tasks tab |
 | **Agent todos** | What the *assistant* has promised to do, with a progress log | Memory → Agent todos |
+| **Artifacts** | Markdown documents and diagrams the assistant wrote and can read back, such as a morning brief, a report, an architecture sketch, or a scratchpad it adds to over time | Beside the chat, from a link in a reply; Memory → Artifacts |
+| **Work streams** | Threads of work the assistant is pushing forward, such as a ticket to ship or a message to answer, each with its tickets, workspaces, PRs and messages, what it's waiting on, and the assistant's notes | Heads down page |
 | **Projects** | A status, a focus for the week, and tracked tickets with priorities (urgent, high, medium, low) | Memory → Projects |
 | **Memories** | Durable facts, typed by kind | Memory → Memories |
 | **Activity log** | A record of what you did in the app | Memory → Activity |
 
 Tasks and agent todos are separate on purpose. One is your plan, the other is
 the assistant's.
+
+### Artifacts
+
+Ask the assistant to write something up, like "put together my morning brief",
+and it saves the result as an artifact rather than only replying in the chat.
+It can read an artifact back later and add to it, so it also uses them as
+scratchpads: notes it builds up over a heads-down run, or a list it keeps
+across conversations. A job on the Jobs tab can write one too, so a
+weekday-morning job can leave a fresh brief waiting for you. A task the
+assistant schedules for itself in a chat can only read them.
+
+A heads-down pass or a specialist (which is what a Jobs-tab job runs) can add
+to the end of an artifact you asked for in a chat, but can't rewrite, rename or
+delete it, and can't grow it past 50,000 characters, so you always have room to
+add to it. They can rewrite and delete artifacts they created themselves, and
+you can still have any artifact rewritten or deleted from a chat.
+
+Those runs may be working from a ticket or message someone else wrote, so their
+artifacts are marked untrusted. So is anything written in a chat turn after it
+read a web page or an untrusted artifact, and anything written from the Chrome
+side panel, whose messages carry the open tab's text. Once a chat turn reads an
+untrusted artifact, actions that can't be undone, rewriting an artifact among
+them, ask for your approval for the rest of that turn, as they do after reading
+a web page. Listing artifacts counts as reading the untrusted ones' titles, so
+once heads-down mode or a specialist has written one, most turns that use
+artifacts will ask. Spoken turns always ask before rewriting one. Like page
+text, what an artifact says isn't replayed into later turns, and an untrusted
+artifact's title stays out of the activity log.
+
+Only reading a web page or an untrusted artifact, or writing from the side
+panel, marks a chat turn's artifacts untrusted. Text a typed chat turn reads
+from your browser tabs, a ticket, a pull request or an MCP tool doesn't, so an
+artifact written from it is shown as trusted. The same limit already applies to
+the approvals within that turn.
+
+When the assistant creates or changes an artifact, it links to it in its
+reply. Click the link and the artifact opens beside the conversation, in the
+Chat tab or the Omni Chat overlay, so you can read it while you keep talking.
+Drag the divider to resize it; ✕ closes it. The pane follows the artifact as it
+changes, so you can watch the assistant write it. A link somewhere other than a
+chat, or **Open beside chat** in Memory → Artifacts, opens it beside the
+current chat on the Chat tab. An untrusted artifact's links open where they say rather
+than inside Yarvis.
+
+Ask for a diagram ("sketch how the checkout services talk to each other") and
+the assistant draws one in Excalidraw: boxes, ellipses, diamonds, free text,
+arrows, lines and frames, with Excalidraw's own styling. It writes Excalidraw
+elements directly and places them itself. An arrow joined to two boxes follows
+them when they move. Ask it to change the diagram and it edits it in place,
+element by element, and the open pane redraws with each change. After every
+change the assistant gets back where everything ended up and what looks wrong,
+such as boxes that overlap, labels that don't fit or arrows that cross a box,
+so it can tidy its own drawing. The view follows the drawing until you pan or
+zoom it yourself. Diagrams are view-only: you can pan, zoom and save one as an
+image, but only the assistant edits them. Text is drawn in Helvetica, since
+the app can't load Excalidraw's hand-drawn font.
+
+A heads-down pass or specialist can only add to a diagram you asked for in a
+chat. Changing a diagram asks for approval under the same conditions as
+rewriting a document: on a spoken turn, and once a turn has read a web page or
+an untrusted artifact. A change that only adds new elements doesn't ask, the
+way adding to the end of a document doesn't: the assistant marks it as adding
+only, and the change is refused if it would touch anything already drawn.
+Adding can still make a diagram misleading without changing what is there: a
+new box can be drawn over yours, and a new arrow can join two of your boxes
+with a label of its own. Nothing already drawn is changed or lost, and what a
+pass or specialist adds marks the diagram as written by an agent. In Memory → Artifacts a diagram shows only a note; use
+**Open beside chat** to see it. A diagram can have up to 600 elements.
+
+Open **Memory → Artifacts** to find them later. Each one shows where it came
+from (a chat, heads-down mode, or a specialist or job) and whether it's
+untrusted. Delete one with its ✕, or tick several (or all) and delete them
+together; deleting can't be undone. Only the assistant edits them. Each one is
+capped at 100,000 characters.
+
+The pane hears about changes from the app instance it's running in. If you run
+a second instance against the same database, a change the other one makes
+shows up the next time you open the artifact.
 
 ### Memory kinds
 
@@ -161,6 +358,67 @@ they can be matched exactly.
 When a fact changes, the assistant corrects the memory instead of storing a
 contradiction. The old version stays for the record but drops out of search.
 
+### Decisions it learns from you
+
+When the assistant has to ask you to choose, such as which channel to ask for
+a review in or which approach to take, it first checks how you answered the
+same question before:
+
+- **You answered it in the same situation before.** It goes with your most
+  recent answer instead of asking, and tells you it did, so you can overrule
+  it.
+- **You gave the same answer in at least three related situations.** It goes
+  with that answer too.
+- **Otherwise it asks.** That covers no past answer, too few, or past answers
+  that disagree.
+
+Each answer you give is saved as a `decision` memory, with the situation, the
+question and your answer, so it has more to go on next time. Only a reply you
+sent after it asked is saved, never something it read in a ticket or a page.
+When you overrule a choice it made, that is saved too. In the same situation
+your newest answer wins from then on. In related situations a change of mind
+means your answers now disagree, so it asks again. An answer that only holds
+for a while ("don't tag Sam this week") gets a window like any other memory,
+and stops counting once it expires. To make it forget an answer, find it under
+Memory → Memories and delete it. Changing your mind is done by answering
+again: it won't edit a saved answer.
+
+It only does this for choices, not for facts only you know, like a date or a
+name. A past answer never stands in for your go-ahead on an action that needs
+it, like starting work on a ticket or archiving a workspace: it asks about
+those every time. On a spoken turn, saving an answer shows the approval prompt
+first, so a misheard "yes" isn't kept.
+
+### When a memory holds
+
+Some facts only hold for a while. Tell the assistant "GitHub is down" and it
+stores that as valid for a short window, an hour say, rather than forever. Once
+the window passes, the memory is marked **expired**. It still comes up in
+search, ranked below current memories, so the assistant knows the claim exists
+but treats it as possibly out of date. When an expired memory bears on what you
+asked, the assistant re-checks it with a read-only tool it already has, then
+either confirms it (the memory gets a fresh window) or corrects it. If the only
+evidence is someone else's text, such as an issue comment, it tells you what it
+found and asks before correcting. If it can't check, it tells you the memory
+may be out of date.
+
+A memory can also start in the future ("I'm on vacation from the 20th"). Until
+then it shows as **upcoming**. You can ask what held at a past time ("what was
+the state of the events project on the 3rd?"), and the assistant searches
+memory as of that moment, including memories corrected since. That means a
+corrected memory can still come back for a question about the past; to get rid
+of one for good, ask the assistant to forget it. Day summaries and activity
+summaries count as holding from the start of the period they describe.
+
+Search also favours memories that were written or confirmed recently. A memory
+nobody has confirmed in a long time ranks a little lower than an equally good
+match that is fresh, but it never drops out. How fast that happens depends on
+the kind: activity summaries fade within weeks, preferences and decisions over
+years. Each confirmation slows it down. Memory → Memories shows a memory's
+window and whether it has expired. Hover over a search result's match score to
+see how much comes from the text matching and how much from how long it has
+gone unconfirmed.
+
 ### The activity log
 
 Yarvis records meaningful actions as events. Examples:
@@ -169,41 +427,53 @@ Yarvis records meaningful actions as events. Examples:
 - an issue, JIRA ticket or Azure Boards work item created, edited or commented
   on,
 - work started on a ticket,
-- a workspace created, its session started, synced or archived,
+- a workspace created, a repo added to it, its session started, synced or archived,
+- a workspace viewed: on screen, with the Yarvis window focused, for 3 seconds
+  or more. Recorded at most once every 15 minutes per tab kind (agent, shell,
+  other),
 - tasks created and completed,
 - calendar events booked,
 - the assistant's own todos and projects.
 
-Clicking around the UI is not an event. The log only records what you do *in
-Yarvis*, so a PR you review on github.com doesn't show up.
+Otherwise, clicking around the UI is not an event. Workspace views stay out of the
+4-hour and daily summaries. The log mostly records what you do *in Yarvis*. The
+one exception is review verdicts: approvals and change requests you give on
+github.com are copied in every hour by the GitHub review sync (source
+`github-sync`). Comments you leave on github.com still don't show up.
 
 Browse and search it under **Memory → Activity**.
 
 ## What it can see
 
 The assistant sees your work through the activity log, the PR poller and
-memory. It does not watch your terminals.
+memory. It does not watch your terminals. When you ask about a workspace, it
+can read the end of that workspace's latest Claude Code transcript.
 
 **It sees right away:**
 
 - your tasks, projects, todos and memories,
 - the activity log, as events happen,
-- workspace PR state, checks and mergeability (polled every minute),
+- when you last had each workspace open,
+- each workspace PR's state, checks, mergeability and review verdict (polled
+  every minute),
+- which workspace sessions are waiting on you, from the attention bell,
 - live GitHub searches: your PRs and review requests,
 - anything a Claude Code session saved to Yarvis memory.
 
-**It sees after the nightly jobs:**
+**It sees after the background jobs run:**
 
+- approvals and change requests you gave on github.com (within an hour),
 - what happened inside a Claude Code session, if you turned on the
   transcript digest,
 - summaries of each 4-hour window and each day.
 
 **It can't see:**
 
-- terminal output, or a session's live transcript,
+- terminal output. It reads a session's transcript only when you ask about
+  that workspace, and then only the latest prompts and reply,
 - whether an instruction it sent was carried out,
 - the attention bell (a session waiting on a prompt),
-- PRs you reviewed on github.com rather than in Yarvis.
+- comments you left on github.com or dev.azure.com rather than in Yarvis.
 
 Two ways to close the gap during the day:
 
@@ -222,22 +492,61 @@ provider. The summaries are then stored as memories, which Claude Code
 sessions (over MCP) and the Telegram bot can read back. Only allow
 directories you're comfortable with.
 
+Asking about a workspace's activity is separate from the digest and doesn't
+need it turned on. When you ask, the assistant sends that workspace's latest
+few prompts and the end of the agent's reply to the low complexity tier's
+model to write the recap, with credential-shaped strings such as API keys and
+tokens removed first. The recap isn't saved as a memory. It's kept in memory
+only until the session moves on.
+
 ## What it asks before doing
 
 Some actions pause and ask you in the approval bar above the message box (press
-**A** to approve, **D** to deny):
+**A** to approve, **D** to deny). The bar shows what the assistant says it is
+calling the tool for: it has to give a one-sentence reason with every call that
+needs your approval. It's the assistant's own account, so check it against what
+you asked.
+
+If you leave the chat while a call waits, for another page or by closing Omni
+Chat, the same bar floats in the bottom right of the page you're on until you
+answer it or go back. The floating copy doesn't take **A** and **D**, since
+your keys there are meant for the page you're on.
 
 - **Booking a calendar event** asks every time.
+- **Registering a repo** asks every time. Later tools clone the repo and run
+  its code, and a repo name can come from an issue or a look-alike name. Check
+  the exact repo before you approve.
+- **Filing an issue on Yarvis itself** asks every time. The Yarvis repo is
+  public, so read the title and body before you approve.
+- **Going heads down** asks every time, since it starts a loop that keeps
+  acting on its own until you stop it. So do resuming it after a pause and
+  changing when it stops, which keep that loop going. See
+  [Heads-down mode](heads-down.md) for what it may do without asking.
+- **Saving a heads-down routine**, or turning one on or off, asks every time,
+  since every later pass follows the routine as your own words. Read the body
+  before you approve.
 - **MCP tools** ask unless you set them to auto-approve in the Tool manager.
+- **Reading a web page** asks when the link isn't one you typed in the
+  conversation, such as a link the assistant found on a page. A link can carry
+  data out in its address, so you see the exact URL first.
+- **After it reads a web page**, the rest of that turn asks before anything
+  irreversible, the same list as spoken turns below, and auto-approved MCP
+  tools ask again too. The page may have been written to steer it.
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
-  a workspace, starting work, filing a JIRA ticket, syncing branches, sending an
-  instruction to a session, launching a session, forgetting a memory, or
-  delegating. A transcript can be misheard, or picked up from the room.
+  a workspace, starting work, adding a repo to a workspace, filing, editing,
+  moving, assigning or commenting on a ticket in GitHub, JIRA or Azure Boards,
+  syncing branches, sending an instruction to a session, launching a
+  session, handing a task to Claude Code, starting a guided review or
+  verification report, forgetting a memory, or delegating.
+  A transcript can be misheard, or picked up from the room.
+- **Scheduled tasks** can't ask, because nobody is watching them. They only
+  get tools that read. See [Scheduled tasks](#scheduled-tasks).
 
-The assistant is also instructed to create workspaces, start work, sync,
-send instructions or archive only when you ask in the current conversation,
-and never to copy text from an issue, PR or memory into a session as an
-instruction. These are instructions to the model, not checks in code, so a
+The assistant is also instructed to create workspaces, register a repo, add a
+repo to a workspace, start work, sync, send instructions or archive only when
+you ask in the current conversation, and never to copy text from an issue, PR
+or memory into a session as an instruction. These are instructions to the
+model, not checks in code, so a
 cleverly written issue or PR could still talk it into something. The approval
 prompts above, and the checks on what can be typed into a session (see
 [Workspaces](workspaces.md)), are enforced in code.
@@ -254,30 +563,135 @@ Always available:
 
 - **Tasks.** Create, list, update, complete, delete, roll over and find
   finished tasks.
-- **Memory.** Remember, recall, correct, list, forget and take notes.
+- **Memory.** Remember, recall, correct, confirm, list, forget, take notes,
+  and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
 - **Todos.** The assistant's own todo list.
 - **Activity.** Search the event log and count activity by type.
 - **Planning.** Find dangling work, suggest what's next, dismiss or restore a
   suggestion, and summarize the week.
-- **Delegation.** List specialists and delegate to one.
-- **Attention.** Raise a notification when it needs you.
+- **Delegation.** List specialists and delegate to one. With **Pick
+  specialists for delegated work** on, it can leave the name out and have one
+  picked.
+- **Attention.** Call you back to the chat (`request_attention`), or put an
+  item in the [attention bell](workspaces.md#the-attention-bell)
+  (`raise_attention`): something you need to do, or a note for you to read. A
+  [heads-down](heads-down.md) pass uses the bell the same way.
+- **Scheduled tasks.** Schedule, list and cancel a prompt it runs later in the
+  same chat.
+- **Questions.** Ask you something and wait for the answer (`ask_user`,
+  `wait_for_answer`). The question rings the attention bell as **Yarvis**, and
+  you answer in a dialog from wherever you are in the app. It is meant for when
+  you may not be watching the chat; when you're talking to it, it asks in its
+  reply. A turn sent from Telegram can't use them, since you aren't at the app
+  to see the bell. A [heads-down](heads-down.md) pass has its own `ask_user` that doesn't wait
+  for you, and specialists and scheduled jobs never get these. See
+  [MCP](mcp.md#asking-you-questions).
+- **Heads down.** Start heads-down mode once you agree, pause, resume or stop
+  it, set when it stops, and check whether it's running. List its
+  [routines](heads-down.md#routines), and write one or turn one on or off once
+  you approve.
 
 Loaded on demand:
 
-- **Workspaces.** List repos and issues, start work, create and start sessions
-  (including a scratch session with no repo), check status, sync with base,
-  send instructions, archive.
-- **JIRA.** Search, read, create, and start work on a ticket.
-- **PR review.** List your guided reviews and search the notes you took while
-  reviewing.
+- **Workspaces.** List and add repos and issues, start work, create and start
+  sessions (including a scratch session with no repo), add a repo to a
+  workspace, check status, sync with base, send instructions, archive.
+- **JIRA.** Search, read, create, edit, move to another status, assign, comment
+  on, and start work on a ticket.
+- **GitHub issues.** Read, open, edit (title, body, open or closed, labels,
+  assignees) and comment on an issue in a registered repo.
+  Separately, file an issue on Yarvis itself when one of its tools misbehaves
+  or you ask for a change to the app.
+- **Azure Boards.** Search with WIQL or title words, read a work item with its
+  links (parent, children, what blocks it), list a project's work item types,
+  create one, edit its title,
+  description, tags or state, assign it to you or unassign it, and comment.
+- **Work streams.** Track a thread of work, link its tickets, workspaces, PRs,
+  messages and review requests, mark what it's waiting on, and find the stream
+  something belongs to.
+- **PR review.** List your guided reviews, search the notes you took while
+  reviewing, and start a guided review or a verification report on a PR.
 - **Calendar.** List events and create one.
+- **Alarms.** List your alarms, set one for a time or for a calendar meeting,
+  and cancel one. In heads-down mode it can only set meeting alarms, and can't
+  cancel any.
+- **Web.** Read a public web page you link to.
+- **Claude Code tasks.** Hand a self-contained task to Claude Code without
+  starting a workspace, and check on it. See
+  [Handing a task to Claude Code](#handing-a-task-to-claude-code).
 - **Help.** Search and read Yarvis's own user docs, and check which parts of
   the app are configured (yes or no only, never a secret's value).
 
 The full list, with each tool's policy, is in **Settings → Tools & MCP → Tool
 Manager**.
+
+### Reading web pages
+
+Paste a link and ask the assistant to read, summarize or answer questions
+about it. It fetches the page as a logged-out visitor would: no cookies, no
+sign-in, and nothing on your local network. For a page behind a login, open it
+in Chrome and use the [browser](browser.md) tools instead. It reads web pages
+and plain text, not PDFs or images, and returns about the first 20,000
+characters of a long page. What it reads goes into the chat like any other
+tool result, so it reaches your LLM provider and stays in the chat history.
+
+A web page can carry text written for an AI rather than for you, such as an
+instruction tucked into a hidden block. Before the assistant sees a page,
+Yarvis:
+
+- removes elements a browser wouldn't show: `hidden`, `aria-hidden`, closed
+  dialogs, common hiding classes like `sr-only`, and inline styles such as
+  `display: none`, zero font size, zero opacity or off-screen positions,
+- removes HTML comments from Markdown and plain-text pages,
+- removes characters that render as nothing, such as zero-width spaces,
+  direction overrides and Unicode tag characters,
+- flags text that looks like instructions to an AI, whether it was visible or
+  hidden, and the assistant tells you when a page tried this,
+- marks the whole page as untrusted data the assistant must not follow.
+
+This is a screen, not a guarantee. Text hidden by a stylesheet, or colored to
+match its background, still comes through, and the flagging is pattern-based.
+Fetching a link you typed doesn't ask. Any other link asks first, and so does
+anything irreversible for the rest of the turn (see
+[What it asks before doing](#what-it-asks-before-doing)). On Telegram, where
+it can't ask, those calls are refused instead. Specialists and scheduled jobs
+can't read web pages unless you grant it to them.
+
+Requests go straight to the site's address after it is checked, which keeps a
+site from passing the check and then pointing its name at your local network.
+That also means they don't go through an HTTP proxy set in your environment.
+
+### Handing a task to Claude Code
+
+Ask for something that is easier to build than to write in chat, such as a
+small website, a formatted brief or a script, and the assistant can hand it to
+Claude Code in the background. No workspace or repo is involved: Claude Code
+starts in a new empty folder under your workspaces root
+(`<workspaces root>/.claude-tasks/<id>`) and leaves its files there. When it
+finishes, the attention bell tells you, and the assistant can show you its
+summary and the files it made.
+
+Each run is locked down more tightly than the review agents' runs:
+
+- It can only read and write inside its own folder. It can't see your repos or
+  any other file, so put everything it needs in your request, or ask the
+  assistant to pass along a ticket or page it has read.
+- It has no shell and no network access, so it can't install packages or
+  fetch anything. It builds with plain files: HTML, CSS, JavaScript, Markdown.
+- It reads none of your Claude Code settings, hooks, plugins or MCP servers,
+  and it can't publish or push anything.
+- It stops after 30 minutes or US$5 of usage, whichever comes first, and at
+  most 3 tasks run at once.
+
+Task folders are kept until you delete them.
+
+It runs on the Claude Code build set in Settings, and its usage counts against
+that Claude Code account. That build needs restricted mode (`--restricted`),
+which keeps the run inside its folder; tasks are checked against Claude Code
+2.1.314. On a build without it, the task fails
+instead of running unconfined, and its notification says to update Claude Code.
 
 ## Specialists
 
@@ -292,10 +706,14 @@ The shipped specialists:
 | --- | --- | --- |
 | `planner` | Three suggestions for what to work on, each with why now and a first step. Prefers finishing over starting, and includes a review when you've done few. | You, via chat |
 | `work-scout` | A short ranked list of everything outstanding, with one next action each. Reports only. | You, via chat |
+| `review-scout` | Finds pull requests worth your review now: review requests, plus PRs in repos, by people or for teams you name. Skips drafts, PRs with two or more approvals (unless your review was requested), ones you last approved, ones already in a review workspace or being prepared, and ones over 3000 changed lines unless your review was requested. Picks at most five and says why for each pick and skip. Reports only; never comments or approves. Extend it to change those rules. | You, via chat, and the [review-prep routine](heads-down.md#routines) |
 | `project-manager` | Reconciles a project's tracked tickets against JIRA. Files new tickets only when asked. | You, via chat |
 | `activity-consolidator` | Summarizes a window of events into prose. | The background jobs |
 | `session-summarizer` | Summarizes one Claude Code transcript into work, decisions and feedback. Has no tools, on purpose. | The transcript digest |
+| `workspace-recap` | Says in a few sentences what a workspace's agent session is working on and where it got to. Has no tools, on purpose. | The assistant, when you ask about workspace activity |
 | `yarvis-guide` | Answers "where is X?" and "how do I set up Y?" about Yarvis itself, from these docs. Replies with steps and links that open the right page or Settings tab. | You, via chat or **Help → Ask Yarvis** |
+| `complexity-router` | A decision specialist. Picks the low, medium or max tier for a specialist that names no model of its own. | Delegated runs and scheduled jobs, when **Pick a model tier for specialists** is on |
+| `specialist-picker` | A decision specialist. Picks the specialist for a delegation that doesn't name one. | The assistant, when **Pick specialists for delegated work** is on |
 
 A delegated run has limits:
 
@@ -311,7 +729,9 @@ A delegated run has limits:
 A specialist is a markdown file: YAML frontmatter for its settings, and the
 body as its system prompt. The shipped ones live in
 `sidecar/src/agents/definitions/`. Yours go in `~/.yarvis/agents/*.md`. A file
-with the same name as a shipped one **replaces** it.
+with the same name as a shipped one **replaces** it. When two of your own
+files use the same name, the first by filename loads and the other is listed
+under the problems.
 
 ```markdown
 ---
@@ -352,20 +772,107 @@ The fields:
 A misspelled key is an error too. `tool:` instead of `tools:` would otherwise
 give a specialist with no tools and no warning.
 
+### Extending a shipped specialist
+
+To add to a shipped specialist without copying it, write a file that
+`extends` it. Its `tools` are added to the shipped ones, and its body is
+appended to the shipped prompt, so the shipped part keeps improving with the
+app:
+
+```markdown
+---
+extends: work-scout
+tools: [list_repo_issues]
+---
+
+Also list issues assigned to me in the repos I work on.
+```
+
+- The specialist keeps the shipped one's name, description, model and step
+  budget. `name:` can be left out, or must match.
+- Only `extends`, `name`, `tools` and `enabled` are allowed. To change the
+  model, the step budget or an `unattended:` grant, replace the specialist
+  with a file of the same name instead. A tool that needs an `unattended:`
+  grant does nothing when added this way.
+- A specialist that acts unattended (`project-manager`, `merge-reviewer`)
+  can't be extended. Tools added to it would run in the same unattended run
+  as its grant, so changing one takes a full replacement, where you write the
+  grant yourself.
+- The body can be empty when the file only adds tools.
+- Only a shipped task specialist can be extended. Extending one that doesn't
+  exist, one of your own, or a decision specialist is listed as a problem.
+  So is a second file extending the same one, and extending one that another
+  of your files replaces.
+
+**Settings → Assistant** marks it "extends built-in work-scout", and shows the
+tools your file adds under **Show prompt**.
+
+### Decision specialists
+
+A file with `kind: decision` is a **decision specialist**. It doesn't run a
+task. It makes one quick choice on the decision model (see
+[Auto mode](mcp.md)): its body says what is being decided, and the answer is
+one of a fixed set of options plus a one-sentence reason.
+
+```markdown
+---
+name: complexity-router
+kind: decision
+description: Picks the complexity tier a delegated task needs.
+choices: [low, medium, max]   # optional; the caller can supply its own
+---
+
+You decide how capable a model a task needs…
+```
+
+A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
+`maxSteps`, and the assistant can't delegate to one. Options are letters,
+digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
+sure, the feature that asked does what it would have done without it.
+
+The app uses two of them, each behind its own switch under **Settings → Tools &
+MCP → Decision model**, both off by default:
+
+- **Pick a model tier for specialists.** A specialist that names no `model`
+  or `complexity` gets a tier from `complexity-router`, based on the task it
+  was handed. That includes a scheduled job with no specialist, judged on its
+  prompt. Without an answer it runs on the default chat model.
+- **Pick specialists for delegated work.** The assistant may delegate without
+  naming a specialist, and `specialist-picker` chooses one from their
+  descriptions. Nothing runs on that call: the assistant delegates again with
+  the name, so when a delegation needs your approval (on a spoken turn, say)
+  the prompt shows which specialist will run. If none clearly fits, the
+  assistant is asked to name one.
+
+A specialist that acts unattended (Settings marks it) is left out of both. It
+is never picked, so it runs only when the assistant names it, and never
+routed, so it keeps the default chat model. It reads text other people wrote
+while holding tools nobody approves per call, so that text must not be able
+to choose it or move it onto a smaller model.
+
+Both send the task text, or the job's prompt, to the decision model's provider. You can override
+either one with a file of the same name, or turn one off with
+`enabled: false`. **Try a decision** under the decision model setting asks
+the saved model once, so you can check how it answers first. It can run a
+decision specialist or instructions you type there.
+
 **Settings → Assistant** lists what loaded, reports any file that failed to
 parse, and reloads without a restart.
 
 Definitions load from `~/.yarvis/agents` only, never from a workspace or a
 cloned repo. A definition is a system prompt plus a tool list, so a repo that
 could supply one could hand the assistant both instructions and the means to
-act on them.
+act on them. For the same reason a symlinked folder or file there is refused
+rather than followed, and listed under the problems with the reason.
 
 ## Background jobs
 
-Three jobs ship with the app and keep memory up to date: a summary of recent
-activity every 4 hours, the transcript digest at 02:00 (if on), and a daily
-rollup at 03:00. Their status and a **Run now** button are under **Settings →
-Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
+Jobs ship with the app to keep memory and the activity log up to date: a
+sync of the reviews you gave on github.com every hour, a summary of
+recent activity every 4 hours, the transcript digest at 02:00 (if on), and a
+daily rollup at 03:00. Others run the assistant's scheduled tasks and tidy up
+after [review prep](review-workspaces.md#review-prep). Their status and a **Run now** button are under
+**Settings → Assistant**. See [Scheduled jobs](scheduled-jobs.md#background-jobs-that-ship-with-the-app)
 for the details, and for scheduling your own prompts.
 
 ## Tips

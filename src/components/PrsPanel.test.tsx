@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import type { PrsPlace } from "../lib/pr/panelState";
 import { firstPaintOf, mountForInteraction, renderToHtml } from "../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrsPanel from "./PrsPanel";
 
 const STORAGE_KEY = "yarvis.prs.place";
@@ -45,50 +46,15 @@ let recordedEvents: string[] = [];
  */
 let holdResponses: Promise<void> | null = null;
 
+/** What GitHub's viewer probe answers with; null is a working token. */
+let githubViewerReply: { status: number; body: Record<string, string> } | null = null;
+
 /** The body Azure's viewer probe answers with (always a 401). */
 let azureViewerBody: Record<string, string> = { error: "no pat" };
 
 // GitHub is the configured provider throughout; Azure is not, which is what
 // lets the last test exercise a remembered Azure place going stale.
-mock.module("../lib/api", () => ({
-  sidecarInfo: async () => ({ port: 0, token: "test-token" }),
-  // Faithful copy of the real implementation: a naive stub here would leak
-  // into any other test file that runs in the same process (`mock.module` is
-  // process-global, not file-scoped) and break its assertions about the
-  // actual error-detail-extraction behavior.
-  ensureOk: async (res: Response, context: string) => {
-    if (res.ok) return;
-    let raw = "";
-    try {
-      raw = (await res.text()).trim();
-    } catch {
-      // no body to read
-    }
-    let detail: string | null = null;
-    if (raw) {
-      try {
-        const body = JSON.parse(raw) as { error?: unknown };
-        const err = body?.error;
-        if (typeof err === "string") {
-          detail = err;
-        } else if (err && typeof err === "object") {
-          const flat = err as { formErrors?: string[]; fieldErrors?: Record<string, string[]> };
-          const parts: string[] = [];
-          if (Array.isArray(flat.formErrors)) parts.push(...flat.formErrors);
-          for (const [field, msgs] of Object.entries(flat.fieldErrors ?? {})) {
-            if (Array.isArray(msgs) && msgs.length) parts.push(`${field}: ${msgs.join(", ")}`);
-          }
-          if (parts.length) detail = parts.join("; ");
-        }
-        if (detail === null) detail = raw;
-      } catch {
-        detail = raw;
-      }
-    }
-    throw new Error(
-      detail ? `${context} failed (${res.status}): ${detail}` : `${context} failed: ${res.status}`,
-    );
-  },
+stubSidecarApi({
   getHealth: async () => ({
     status: "ok",
     service: "sidecar",
@@ -109,7 +75,11 @@ mock.module("../lib/api", () => ({
       recordedEvents.push(JSON.parse(String(init?.body)).type);
       return json({ ok: true });
     }
-    if (path === "/api/github/viewer") return json({ login: "octo" });
+    if (path === "/api/github/viewer") {
+      return githubViewerReply
+        ? json(githubViewerReply.body, githubViewerReply.status)
+        : json({ login: "octo" });
+    }
     if (path === "/api/github/stars")
       return json([
         {
@@ -176,7 +146,7 @@ mock.module("../lib/api", () => ({
     return json([]);
   },
   streamSSE: async function* () {},
-}));
+});
 
 function storePlace(place: PrsPlace): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(place));
@@ -193,6 +163,7 @@ describe("PrsPanel place", () => {
     recordedEvents = [];
     holdResponses = null;
     azureViewerBody = { error: "no pat" };
+    githubViewerReply = null;
   });
 
   it("paints the lists from the cache when the tab is revisited", async () => {
@@ -323,6 +294,30 @@ describe("PrsPanel place", () => {
     expect(html).toContain(MY_PR.title);
   });
 
+  it("says why GitHub is missing when GitHub rejects the saved token", async () => {
+    githubViewerReply = {
+      status: 401,
+      body: { error: "GitHub rejected the token. It has expired.", reason: "unauthorized" },
+    };
+
+    const html = await renderToHtml(<PrsPanel />);
+
+    expect(html).toContain("GitHub: GitHub rejected the token. It has expired.");
+    expect(html).not.toContain(MY_PR.title);
+  });
+
+  it("says nothing about GitHub when no GitHub token is saved", async () => {
+    githubViewerReply = {
+      status: 400,
+      body: { error: "github token not configured", reason: "missing_token" },
+    };
+
+    const html = await renderToHtml(<PrsPanel />);
+
+    expect(html).not.toContain("GitHub: ");
+    expect(html).toContain("No PR provider configured");
+  });
+
   it("says nothing about Azure when no Azure token is saved", async () => {
     azureViewerBody = { error: "azure devops not configured", reason: "missing_token" };
 
@@ -361,3 +356,5 @@ describe("PrsPanel place", () => {
     expect(html).toContain("no organization URL is set");
   });
 });
+
+afterAll(resetSidecarApi);

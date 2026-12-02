@@ -11,6 +11,8 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/client.ts";
 import {
+  type ReviewCommentSource,
+  repos,
   type WorkspaceReviewComment,
   workspaceRepos,
   workspaceReviewComments,
@@ -24,6 +26,8 @@ export interface CreateReviewCommentInput {
   startLine: number;
   endLine: number;
   body: string;
+  /** `user` when left out. */
+  source?: ReviewCommentSource;
 }
 
 export interface UpdateReviewCommentInput {
@@ -57,12 +61,45 @@ export async function listReviewComments(
     .orderBy(asc(workspaceReviewComments.createdAt));
 }
 
+/** A review comment with the repo and worktree it was left in. */
+export interface LocatedReviewComment extends WorkspaceReviewComment {
+  repoName: string;
+  worktreePath: string;
+}
+
+/**
+ * Every review comment in a workspace with where its file lives, oldest first.
+ * A comment's `path` is relative to its worktree, so an agent working from the
+ * workspace root needs the worktree to open the file.
+ */
+export async function listLocatedReviewComments(
+  db: Db,
+  workspaceId: string,
+): Promise<LocatedReviewComment[]> {
+  const rows = await db
+    .select({
+      comment: workspaceReviewComments,
+      repoName: repos.name,
+      worktreePath: workspaceRepos.worktreePath,
+    })
+    .from(workspaceReviewComments)
+    .innerJoin(workspaceRepos, eq(workspaceRepos.id, workspaceReviewComments.workspaceRepoId))
+    .innerJoin(repos, eq(repos.id, workspaceRepos.repoId))
+    .where(eq(workspaceRepos.workspaceId, workspaceId))
+    .orderBy(asc(workspaceReviewComments.createdAt));
+  return rows.map((r) => ({ ...r.comment, repoName: r.repoName, worktreePath: r.worktreePath }));
+}
+
 /**
  * Records a comment against a file's line range and the worktree's current
  * HEAD. Returns null when the repo isn't part of this workspace, so a caller
  * can't reach another workspace's worktree by guessing an id. The range is
  * taken as given — the route schema is what rejects a backwards one, so there
  * is one answer to that input rather than two.
+ *
+ * A `user` body is the user's own words, which the MCP endpoint hands to an
+ * agent unfenced. Anything else (a report finding) is fenced there, and stays
+ * out of the event log, which feeds memory.
  */
 export async function createReviewComment(
   db: Db,
@@ -95,9 +132,10 @@ export async function createReviewComment(
       endLine: input.endLine,
       commitSha,
       body: input.body,
+      source: input.source ?? "user",
     })
     .returning();
-  if (row) {
+  if (row && row.source === "user") {
     // The body is the reviewer's own words about their in-flight work, so unlike
     // a session instruction it is safe to keep — it is what makes "what was I
     // worried about in this workspace" answerable later.

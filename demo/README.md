@@ -15,21 +15,25 @@ bun run demo:site            # turn the last run into a static site in demo/site
 
 The `Demo site` workflow (`.github/workflows/demo-pages.yml`) records every
 flow each morning (Toronto time) and publishes the result, with the showcase
-deck and the showcase video's player (`video/`, see `video/README.md`), to
+deck, the PR verification explainers (`docs/*-explainer.html`, under
+`verification/`) and the showcase video's player (`video/`, see `video/README.md`), to
 GitHub Pages at https://bennettaur.github.io/yarvis/. Run it from the
 Actions tab to publish straight away; only runs on `main` publish. It needs
 the repo's Pages source set to GitHub Actions (Settings → Pages), which it is.
 A run where any flow fails publishes nothing, so the site keeps the last good
 recording, and the failed flows' Playwright traces are kept for a week as the
-`demo-failures` artifact. Screenshots from CI use Linux's fonts, so they
-differ a little from a run on a Mac.
+`demo-failures` artifact. A pull request that changes anything under `demo/`
+records the flows without publishing; other pull requests don't run it.
+Screenshots from CI use Linux's fonts, so they differ a little from a run on a
+Mac.
 
 The flows in `demo/flows/` cover the Chat tab (including a tool call that
 creates a task), Omni Chat, the Omni layout builder, GitHub PRs and issues,
 asking about a PR's lines and posting the answer, JIRA tickets, the Calendar,
 the Terminal tab with its split panes and tabs, the clipboard palette, a
 workspace's Claude Code session, local review comments pasted into it, a
-spoken chat turn, a scheduled job, and a short tour.
+spoken chat turn, a scheduled job, artifacts (a diagram and a document) opened
+beside the chat, and a short tour.
 
 Output lands in `demo/output/<flow-title>/`, with the test's title lowercased
 and hyphenated ("Memory library" becomes `memory-library/`). It holds numbered
@@ -167,7 +171,7 @@ target, and ripples on click. Typing goes one key at a time.
 | `diffLine(text)` | The diff row holding `text`, in a PR review or a workspace diff. |
 | `pause(ms)` | Holds still so a viewer can take in the screen. |
 | `shot(name, { target, cursor })` | Saves the next numbered PNG. Pass `target` to capture one element. The cursor is hidden unless `cursor: true`. |
-| `fireAlarm(alarm)` | Rings an alarm, as the core's scheduler would. |
+| `fireAlarm(alarm)` | Rings an alarm: writes it to the demo database as fired, then sends the event the core would. |
 | `emit(event, payload)` | Fires any other native event the UI listens for. |
 
 To type into a terminal, click it (`demo.click(page.locator(".xterm").first())`),

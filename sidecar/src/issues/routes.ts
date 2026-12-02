@@ -5,7 +5,7 @@ import type { Config } from "../config.ts";
 import { getDb } from "../db/client.ts";
 import { emitEvent } from "../events/service.ts";
 import { createGitHubClient } from "../github/client.ts";
-import { noTraversal } from "../pr/codeTools.ts";
+import { githubErrorResponse, missingTokenResponse } from "../github/errors.ts";
 import { createWorkspace, startKickOff } from "../workspaces/service.ts";
 import {
   addStar,
@@ -19,35 +19,13 @@ import {
   listIssueRepos,
   listLinks,
   listStars,
-  mergeIssues,
+  mergeRepoIssues,
   removeStar,
   upsertLink,
 } from "./service.ts";
 import type { IssueProvider } from "./types.ts";
+import { ownerName, repoName } from "./validation.ts";
 
-/**
- * Same owner/repo validation the PR routes use — these params are interpolated
- * into `${owner}/${repo}/...` GitHub API paths, so they must not smuggle extra
- * path segments.
- */
-const ownerName = z
-  .string()
-  .min(1)
-  .max(39)
-  .regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, "invalid github owner");
-// `.` and `..` are legal GitHub repo characters, so the charset regex admits a
-// whole dot segment. Nothing can deliver one over HTTP today — URL parsing
-// collapses it before the router matches, and the request 404s — but this value
-// is interpolated into a GitHub API path, where a surviving `..` would resolve
-// to a different endpoint with the user's token attached. The guard sits with
-// the other validation rather than resting on a normalization step happening
-// somewhere else, which is the boundary codeTools.ts draws for the same reason.
-const repoName = z
-  .string()
-  .min(1)
-  .max(100)
-  .regex(/^[A-Za-z0-9._-]+$/, "invalid github repo")
-  .refine(noTraversal, "invalid github repo");
 const ownerRepoParams = z.object({ owner: ownerName, repo: repoName });
 
 const filterSchema = z.object({
@@ -175,7 +153,7 @@ export function createIssueRoutes(config: Config): Hono {
   // Open issues assigned to the authenticated user, across configured repos.
   router.get("/:provider/assigned", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     try {
       const repos = await listIssueRepos(db());
       if (repos.length === 0) return c.json([]);
@@ -183,38 +161,38 @@ export function createIssueRoutes(config: Config): Hono {
       const results = await Promise.allSettled(
         repos.map((r) => gh.listRepoIssues(r.owner, r.repo, { assignee: login })),
       );
-      return c.json(mergeIssues(results));
+      return c.json(mergeRepoIssues(repos, results));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
   // All open issues across configured repos.
   router.get("/:provider/all", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     try {
       const repos = await listIssueRepos(db());
       if (repos.length === 0) return c.json([]);
       const results = await Promise.allSettled(
         repos.map((r) => gh.listRepoIssues(r.owner, r.repo)),
       );
-      return c.json(mergeIssues(results));
+      return c.json(mergeRepoIssues(repos, results));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
   // Free-text search (GitHub search syntax), for saved filters.
   router.get("/:provider/search", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const q = c.req.query("q");
     if (!q) return c.json({ error: "missing q" }, 400);
     try {
       return c.json(await gh.searchIssues(q));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
@@ -233,7 +211,7 @@ export function createIssueRoutes(config: Config): Hono {
   // Rich detail (body + comments) for the issue detail view.
   router.get("/:provider/detail/:owner/:repo/:number", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const params = parseIssueParams(
       c.req.param("owner"),
       c.req.param("repo"),
@@ -243,7 +221,7 @@ export function createIssueRoutes(config: Config): Hono {
     try {
       return c.json(await gh.issueDetail(params.owner, params.repo, params.number));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
@@ -257,7 +235,7 @@ export function createIssueRoutes(config: Config): Hono {
    */
   router.post("/:provider/create/:owner/:repo", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const target = ownerRepoParams.safeParse({
       owner: c.req.param("owner"),
       repo: c.req.param("repo"),
@@ -279,7 +257,7 @@ export function createIssueRoutes(config: Config): Hono {
       });
       return c.json(created, 201);
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
@@ -295,7 +273,7 @@ export function createIssueRoutes(config: Config): Hono {
    */
   router.patch("/:provider/detail/:owner/:repo/:number", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const params = parseIssueParams(
       c.req.param("owner"),
       c.req.param("repo"),
@@ -308,7 +286,7 @@ export function createIssueRoutes(config: Config): Hono {
       await gh.updateIssue(params.owner, params.repo, params.number, parsed.data);
       return c.json(await gh.issueDetail(params.owner, params.repo, params.number));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
@@ -325,7 +303,7 @@ export function createIssueRoutes(config: Config): Hono {
    */
   router.post("/:provider/detail/:owner/:repo/:number/comments", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const params = parseIssueParams(
       c.req.param("owner"),
       c.req.param("repo"),
@@ -343,7 +321,7 @@ export function createIssueRoutes(config: Config): Hono {
       });
       return c.json(await gh.issueDetail(params.owner, params.repo, params.number), 201);
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 
@@ -353,7 +331,7 @@ export function createIssueRoutes(config: Config): Hono {
    */
   router.get("/:provider/repo-meta/:owner/:repo", async (c) => {
     const gh = github();
-    if (!gh) return c.json({ error: "github token not configured" }, 400);
+    if (!gh) return missingTokenResponse(c);
     const target = ownerRepoParams.safeParse({
       owner: c.req.param("owner"),
       repo: c.req.param("repo"),
@@ -362,7 +340,7 @@ export function createIssueRoutes(config: Config): Hono {
     try {
       return c.json(await gh.repoIssueMeta(target.data.owner, target.data.repo));
     } catch (e) {
-      return c.json({ error: String(e) }, 502);
+      return githubErrorResponse(c, e);
     }
   });
 

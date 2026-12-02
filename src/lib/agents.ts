@@ -10,7 +10,11 @@ import { sidecarFetch } from "./api";
 export interface Specialist {
   name: string;
   description: string;
+  /** "decision" picks one of a set of options on the decision model, with no tools. */
+  kind: "task" | "decision";
   prompt: string;
+  /** A decision specialist's fixed options. */
+  choices: string[];
   /** Bare built-in tool names, as the file lists them. */
   tools: string[];
   /** Tools it may use without the user approving each call. */
@@ -24,6 +28,10 @@ export interface Specialist {
   /** "builtin" ships with the app; "user" comes from the agents directory. */
   source: "builtin" | "user";
   path: string;
+  /** The built-in this user file extends, adding tools and instructions to it. */
+  extends: string | null;
+  /** The tools an extending file added to the built-in's. */
+  addedTools: string[];
 }
 
 /** A definition file that failed to parse, reported rather than skipped. */

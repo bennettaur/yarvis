@@ -35,8 +35,24 @@ let running = false;
 // shouldn't replay a backlog as fresh alerts.
 let primed = false;
 
+// Listeners for items raised live, so the app can react to an arrival without
+// diffing snapshots.
+const arrivalListeners = new Set<(item: AttentionItem) => void>();
+
 function emit(): void {
   for (const listener of listeners) listener();
+}
+
+/**
+ * Calls `listener` with each pending item that arrives over the live stream
+ * after the first hydrate. Backlog and refreshes of an item already pending
+ * don't count. Returns an unsubscribe function.
+ */
+export function onAttentionArrived(listener: (item: AttentionItem) => void): () => void {
+  arrivalListeners.add(listener);
+  return () => {
+    arrivalListeners.delete(listener);
+  };
 }
 
 const bySeqDesc = (a: AttentionItem, b: AttentionItem) => b.seq - a.seq;
@@ -92,8 +108,9 @@ function hydrateFrom(items: AttentionItem[]): void {
 
 /**
  * Applies one streamed item to the live snapshot, notifying on genuinely-new
- * items. An item whose origin is already on screen doesn't notify — the user is
- * looking straight at it, and the auto-clear pass is about to drop it anyway.
+ * items and passing them to arrival listeners. An item whose origin is already
+ * on screen doesn't notify — the user is looking straight at it, and the
+ * auto-clear pass is about to drop it anyway.
  */
 function applyItem(item: AttentionItem): void {
   const { list, added, changed } = applyAttentionItem(snapshot, item);
@@ -102,8 +119,17 @@ function applyItem(item: AttentionItem): void {
   // Streamed while the app was watching, so it is no longer backlog.
   backlog.delete(item.id);
   emit();
-  if (added && primed && !isInView(getViewedScope(), item)) {
+  if (!added || !primed) return;
+  if (!isInView(getViewedScope(), item)) {
     void notify(item.title, item.body ?? "Wants your attention");
+  }
+  for (const listener of arrivalListeners) {
+    // Caught here so one failing listener can't skip the rest or drop the stream.
+    try {
+      listener(item);
+    } catch (e) {
+      console.error("[attention] arrival listener failed:", e);
+    }
   }
 }
 
@@ -157,6 +183,11 @@ function subscribe(listener: () => void): () => void {
     listeners.delete(listener);
     if (listeners.size === 0) stop();
   };
+}
+
+/** The pending items as they stand now, newest-first, for reading outside React. */
+export function getAttentionSnapshot(): AttentionItem[] {
+  return snapshot;
 }
 
 /** The live list of pending attention items, newest-first. */
@@ -217,17 +248,21 @@ export async function markAttention(
 
 /**
  * Marks every pending item in a scope — a whole workspace, or one terminal
- * session — in a single request. Optimistic like `markAttention`.
+ * session — in a single request. Optimistic like `markAttention`. Marking read
+ * leaves questions pending, matching the server: seeing a question doesn't
+ * answer it.
  */
 export async function markAttentionScope(
   scope: AttentionScope,
   status: Exclude<AttentionStatus, "pending">,
 ): Promise<void> {
-  const next = snapshot.filter(
-    (i) =>
-      !(scope.workspaceId && i.workspaceId === scope.workspaceId) &&
-      !(scope.sessionKey && i.sessionKey === scope.sessionKey),
-  );
+  const next = snapshot.filter((i) => {
+    const inScope =
+      (scope.workspaceId && i.workspaceId === scope.workspaceId) ||
+      (scope.sessionKey && i.sessionKey === scope.sessionKey);
+    const staysPending = status === "read" && i.kind === "question";
+    return staysPending || !inScope;
+  });
   if (next.length !== snapshot.length) {
     snapshot = next;
     emit();
@@ -265,9 +300,19 @@ export function clearTargetsFor(
 ): ClearTargets {
   const sessionKeys = new Set<string>();
   const itemIds: string[] = [];
+  // A permission item stays until the prompt is answered. The terminal may not
+  // show the prompt while Yarvis holds it, so looking at the session is no sign
+  // it was handled, and the bell is how the user reaches it. The rest of that
+  // session's items clear one by one, since a session-wide clear would take it too.
+  const holdsPrompt = new Set(
+    items.filter((i) => i.kind === "permission" && i.sessionKey).map((i) => i.sessionKey),
+  );
   for (const item of items) {
+    // A question stays up until it is answered, even with its session on screen.
+    if (item.kind === "question") continue;
     if (isBacklogged(item.id) || !isInView(scope, item)) continue;
-    if (item.sessionKey) sessionKeys.add(item.sessionKey);
+    if (item.kind === "permission") continue;
+    if (item.sessionKey && !holdsPrompt.has(item.sessionKey)) sessionKeys.add(item.sessionKey);
     else itemIds.push(item.id);
   }
   return { sessionKeys: [...sessionKeys], itemIds };

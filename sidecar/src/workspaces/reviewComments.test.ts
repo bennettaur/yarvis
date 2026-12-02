@@ -7,7 +7,7 @@ import { createApp } from "../app.ts";
 import type { Config } from "../config.ts";
 import { getDb } from "../db/client.ts";
 import type { GitRunner } from "./git.ts";
-import { createReviewComment } from "./reviewComments.ts";
+import { createReviewComment, listLocatedReviewComments } from "./reviewComments.ts";
 import { archiveWorkspace, createWorkspace, getWorkspace, provisionWorkspace } from "./service.ts";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://localhost:5432/yarvis_test";
@@ -36,18 +36,24 @@ const jsonAuth = { ...auth, "Content-Type": "application/json" };
 
 /** A no-op git runner that answers the reads this feature makes. */
 const fakeGit: GitRunner = async (args) => {
-  if (args[0] === "symbolic-ref") return { stdout: "origin/main\n", stderr: "", exitCode: 0 };
+  if (args[0] === "ls-remote")
+    return { stdout: "ref: refs/heads/main\tHEAD\n", stderr: "", exitCode: 0 };
   if (args[0] === "show-ref") return { stdout: "", stderr: "", exitCode: 1 };
   if (args[0] === "rev-parse") return { stdout: "cafebabe1234567\n", stderr: "", exitCode: 0 };
   if (args[0] === "worktree" && args[1] === "add") {
     const path = args[2] === "-b" ? args[4] : args[2];
     if (path) mkdirSync(path, { recursive: true });
   }
+  // Removing deletes the folder, as real git does.
+  if (args[0] === "worktree" && args[1] === "remove") {
+    const path = args[args.length - 1];
+    if (path) rmSync(path, { recursive: true, force: true });
+  }
   return { stdout: "", stderr: "", exitCode: 0 };
 };
 
 beforeEach(async () => {
-  await sql`TRUNCATE repos, workspaces, workspace_repos, workspace_review_comments, tasks, issue_links RESTART IDENTITY CASCADE`;
+  await sql`TRUNCATE repos, workspaces, workspace_repos, workspace_review_comments, tasks, issue_links, events RESTART IDENTITY CASCADE`;
 });
 
 afterAll(async () => {
@@ -63,6 +69,7 @@ interface Comment {
   endLine: number;
   commitSha: string | null;
   body: string;
+  source: string;
   resolvedAt: string | null;
 }
 
@@ -77,7 +84,7 @@ async function addRepo(name: string): Promise<string> {
   return ((await res.json()) as { id: string }).id;
 }
 
-/** A provisioned workspace, plus the ids of its worktree rows in order. */
+/** A provisioned workspace, plus the ids of its worktree rows in the order the repos are named. */
 async function workspaceWithRepos(
   name: string,
   repoNames: string[],
@@ -87,7 +94,10 @@ async function workspaceWithRepos(
   const ws = await createWorkspace(db, config, { name, repoIds });
   await provisionWorkspace(db, ws.id, () => {}, { runner: fakeGit });
   const detail = await getWorkspace(db, ws.id);
-  return { id: ws.id, repoIds: (detail?.repos ?? []).map((r) => r.id) };
+  // Looked up by name: the rows are inserted together, so they share a
+  // created_at and come back from getWorkspace in no fixed order.
+  const idOf = new Map((detail?.repos ?? []).map((r) => [r.repo.name, r.id]));
+  return { id: ws.id, repoIds: repoNames.map((repoName) => idOf.get(repoName) ?? "") };
 }
 
 /** The common case: one repo, and its worktree row id to file comments against. */
@@ -150,6 +160,45 @@ describe("review comment routes", () => {
       fakeGit,
     );
     expect(comment?.commitSha).toBe("cafebabe1234567");
+  });
+
+  it("stores the source a request names, takes the user's by default, and refuses others", async () => {
+    const ws = await workspaceWithRepo();
+    const at = { workspaceRepoId: ws.repoId, path: "src/a.ts", startLine: 1, endLine: 1 };
+    const finding = await post(ws.id, { ...at, body: "From the report", source: "verification" });
+    expect(finding.status).toBe(201);
+    const own = await post(ws.id, { ...at, body: "Mine" });
+    expect((await post(ws.id, { ...at, body: "x", source: "bogus" })).status).toBe(400);
+    expect(((await finding.json()) as Comment).source).toBe("verification");
+    expect(((await own.json()) as Comment).source).toBe("user");
+    // What the MCP tool reads, which fences by this field.
+    const located = await listLocatedReviewComments(db, ws.id);
+    expect(located.map((c) => [c.body, c.source])).toEqual([
+      ["From the report", "verification"],
+      ["Mine", "user"],
+    ]);
+  });
+
+  it("keeps a report finding's body out of the event log", async () => {
+    const ws = await workspaceWithRepo();
+    const at = { workspaceRepoId: ws.repoId, path: "src/a.ts", startLine: 1, endLine: 1 };
+    const finding = await createReviewComment(
+      db,
+      ws.id,
+      { ...at, body: "Model-written finding", source: "verification" },
+      fakeGit,
+    );
+    expect(finding?.source).toBe("verification");
+    await createReviewComment(db, ws.id, { ...at, body: "My own note" }, fakeGit);
+
+    const logged = async () =>
+      (
+        await sql<{ body: string }[]>`
+          SELECT payload->>'body' AS body FROM events
+          WHERE type = 'workspace.comment_added' AND payload->>'workspaceId' = ${ws.id}`
+      ).map((r) => r.body);
+    for (let i = 0; i < 50 && (await logged()).length === 0; i++) await Bun.sleep(10);
+    expect(await logged()).toEqual(["My own note"]);
   });
 
   it("records a comment even when the branch has no commits to name", async () => {
@@ -219,6 +268,25 @@ describe("review comment routes", () => {
     const comments = await list(ws.id);
     expect(comments.map((c) => c.body)).toEqual(["In the first repo.", "In the second repo."]);
     expect(new Set(comments.map((c) => c.workspaceRepoId))).toEqual(new Set(ws.repoIds));
+  });
+
+  it("names each comment's repo and worktree for an agent working from the root", async () => {
+    const mine = await workspaceWithRepos("located", ["web", "api"]);
+    const theirs = await workspaceWithRepo("elsewhere");
+    const base = { path: "src/a.ts", startLine: 1, endLine: 1 };
+    await post(mine.id, { ...base, workspaceRepoId: mine.repoIds[0], body: "In web." });
+    await post(mine.id, { ...base, workspaceRepoId: mine.repoIds[1], body: "In api." });
+    await post(theirs.id, { ...base, workspaceRepoId: theirs.repoId, body: "Elsewhere." });
+
+    const detail = await getWorkspace(db, mine.id);
+    const worktreeOf = new Map<string, string>(
+      (detail?.repos ?? []).map((r) => [r.id, r.worktreePath]),
+    );
+    const comments = await listLocatedReviewComments(db, mine.id);
+    expect(comments.map((c) => [c.body, c.repoName, c.worktreePath])).toEqual([
+      ["In web.", "web", worktreeOf.get(mine.repoIds[0] ?? "") ?? ""],
+      ["In api.", "api", worktreeOf.get(mine.repoIds[1] ?? "") ?? ""],
+    ]);
   });
 
   // The copied text numbers entries in list order, so the order is a contract.
@@ -362,10 +430,18 @@ describe("review comment routes", () => {
       body: "Still needed — this archive did not finish.",
     });
 
-    const dirtyGit: GitRunner = async (args, opts) =>
-      args[0] === "worktree" && args[1] === "remove" && !args.includes("--force")
-        ? { stdout: "", stderr: "worktree contains modified files", exitCode: 1 }
-        : fakeGit(args, opts);
+    // The refused worktree stays listed, since git still has it registered.
+    let refused = "";
+    const dirtyGit: GitRunner = async (args, opts) => {
+      if (args[0] === "worktree" && args[1] === "remove" && !args.includes("--force")) {
+        refused = args[2] ?? "";
+        return { stdout: "", stderr: "worktree contains modified files", exitCode: 1 };
+      }
+      if (args[0] === "worktree" && args[1] === "list") {
+        return { stdout: `worktree ${refused}\0\0`, stderr: "", exitCode: 0 };
+      }
+      return fakeGit(args, opts);
+    };
 
     const result = await archiveWorkspace(db, ws.id, {}, dirtyGit);
     expect(result.status).toBe("archiving");

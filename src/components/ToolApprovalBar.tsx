@@ -1,5 +1,8 @@
+import { CheckIcon, ShieldAlertIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { PendingApproval } from "../lib/chat";
+import { AUTO_OPEN_ARMING_MS } from "./attention/PermissionRequestModal";
+import { Button } from "./ui/button";
 
 /** How long a newly promoted call is immune to the keyboard shortcuts (ms). */
 const ARMING_MS = 400;
@@ -24,6 +27,7 @@ export default function ToolApprovalBar({
   onRespond,
   onAlwaysAllow,
   visible = true,
+  shortcuts = true,
 }: {
   approvals: PendingApproval[];
   onRespond: (id: string, approved: boolean) => void;
@@ -34,30 +38,40 @@ export default function ToolApprovalBar({
    * Omni Chat or Chat tab keeps streaming, and its shortcuts must not answer for it.
    */
   visible?: boolean;
+  /**
+   * False for a copy floating over other pages, where the user's focus is on
+   * something else and a stray `A` must not approve a call.
+   */
+  shortcuts?: boolean;
 }) {
   const [showArgs, setShowArgs] = useState(false);
   const [armed, setArmed] = useState(false);
   const current = approvals[0];
+  const shortcutsLive = visible && shortcuts;
 
   // Also re-arms on coming back into view: a call that arrived while the host
   // was hidden would otherwise be answerable the instant it first appears.
+  // A floating copy appears on its own, wherever the pointer is, so it waits
+  // as long as the other prompts that open unasked.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-arm per call
   useEffect(() => {
     setArmed(false);
     if (!visible) return;
-    const timer = setTimeout(() => setArmed(true), ARMING_MS);
+    const timer = setTimeout(() => setArmed(true), shortcuts ? ARMING_MS : AUTO_OPEN_ARMING_MS);
     return () => clearTimeout(timer);
-  }, [current?.id, visible]);
+  }, [current?.id, visible, shortcuts]);
 
   // Answer without leaving the composer. Ignored while the user is typing, so
   // an "a" in a sentence never approves anything.
   useEffect(() => {
-    if (!current || !visible || !armed) return;
+    if (!current || !shortcutsLive || !armed) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const typing =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
+        // Selects jump to an option by its first letter.
+        target?.tagName === "SELECT" ||
         target?.isContentEditable === true;
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
@@ -67,20 +81,37 @@ export default function ToolApprovalBar({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [current, onRespond, visible, armed]);
+  }, [current, onRespond, shortcutsLive, armed]);
 
   // Each decision brings the next call forward; its arguments are its own to open.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: collapse per call
-  useEffect(() => setShowArgs(false), [current?.id]);
+  // A call that comes with a reason opens them: a convincing story shouldn't
+  // be what the user approves on, without seeing what the call does.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset per call
+  useEffect(() => setShowArgs(Boolean(current?.reason)), [current?.id]);
 
   if (!current) return null;
   const canRemember = onAlwaysAllow && current.toolId?.startsWith("mcp:");
+  // A URL is the part of a fetch worth judging, since its query string can carry
+  // data out, so it is shown in full rather than behind the arguments toggle.
+  const url = (current.args as { url?: unknown } | null | undefined)?.url;
+  // A heads-down routine's body reaches every later pass as the user's own
+  // words, so it is shown as text to read, not left in a JSON blob. A built-in's
+  // id is its bare name; an MCP tool's always has a server prefix.
+  const routine = current.toolId === "save_heads_down_routine" ? asRoutineArgs(current.args) : null;
 
   return (
-    <div className="rounded-lg border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm">
+    <div
+      // Only the floating copy ignores clicks until armed; in the chat the user
+      // is already looking at the bar.
+      inert={!shortcuts && !armed}
+      aria-busy={!shortcuts && !armed}
+      className="rounded-xl border border-amber-700/60 bg-amber-950/40 px-3 py-2 text-sm shadow-sm"
+    >
       <div className="flex flex-wrap items-center gap-2">
+        <ShieldAlertIcon aria-hidden="true" className="size-4 text-amber-400" />
         <span className="text-xs uppercase tracking-wide text-amber-400">Approve?</span>
-        <span className="min-w-0 truncate text-zinc-100">
+        {/* The floating copy is narrow and has no chat around it, so it shows the whole name. */}
+        <span className={`min-w-0 text-zinc-100 ${shortcuts ? "truncate" : "break-all"}`}>
           <span className="font-medium">{current.name}</span>
           {current.server && <span className="text-zinc-400"> on {current.server}</span>}
         </span>
@@ -88,50 +119,114 @@ export default function ToolApprovalBar({
           <span className="text-xs text-zinc-400">+{approvals.length - 1} waiting</span>
         )}
         {current.args !== undefined && current.args !== null && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={() => setShowArgs((v) => !v)}
             aria-expanded={showArgs}
             title="Show or hide the arguments this call will run with."
-            className="rounded border border-zinc-700 px-1.5 py-0.5 text-xs text-zinc-400 hover:bg-zinc-800"
           >
             {showArgs ? "Hide arguments" : "Arguments"}
-          </button>
+          </Button>
         )}
         <div className="ml-auto flex items-center gap-2">
           {canRemember && (
-            <button
-              type="button"
+            <Button
+              variant="outline"
+              size="xs"
               onClick={() => onAlwaysAllow?.(current)}
               title="Approve this call and skip the prompt for this tool on future typed turns (not spoken ones)."
-              className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
             >
               Always allow
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            size="xs"
             onClick={() => onRespond(current.id, true)}
-            title="Approve this call (press A when not typing in a field)."
-            className="rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium hover:bg-indigo-500"
+            title={
+              shortcuts
+                ? "Approve this call (press A when not typing in a field)."
+                : "Approve this call."
+            }
           >
-            Approve <span className="text-indigo-200">A</span>
-          </button>
-          <button
-            type="button"
+            <CheckIcon />
+            Approve {shortcuts && <kbd className="font-sans text-indigo-200">A</kbd>}
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
             onClick={() => onRespond(current.id, false)}
-            title="Deny this call (press D when not typing in a field)."
-            className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+            title={
+              shortcuts ? "Deny this call (press D when not typing in a field)." : "Deny this call."
+            }
           >
-            Deny <span className="text-zinc-500">D</span>
-          </button>
+            <XIcon />
+            Deny {shortcuts && <kbd className="font-sans text-zinc-500">D</kbd>}
+          </Button>
         </div>
       </div>
+      {typeof url === "string" && (
+        <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
+      )}
+      {routine && <RoutinePreview routine={routine} />}
+      {current.reason && (
+        <p className="mt-1 text-xs text-zinc-300">
+          <span className="text-zinc-500">The assistant says: </span>
+          {current.reason}
+        </p>
+      )}
       {showArgs && (
-        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-zinc-950/70 p-2 text-xs text-zinc-400">
+        <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-zinc-950/70 p-2 text-xs text-zinc-400">
           {JSON.stringify(current.args, null, 2)}
         </pre>
       )}
+    </div>
+  );
+}
+
+interface RoutineArgs {
+  name?: string;
+  description?: string;
+  every?: string;
+  once?: boolean;
+  replace?: boolean;
+  tools?: string[];
+  config?: Record<string, string | string[]>;
+  body?: string;
+}
+
+function asRoutineArgs(args: unknown): RoutineArgs | null {
+  return args && typeof args === "object" ? (args as RoutineArgs) : null;
+}
+
+/** The routine a save would write, laid out to be read before approving. */
+function RoutinePreview({ routine }: { routine: RoutineArgs }) {
+  const config = Object.entries(routine.config ?? {});
+  return (
+    <div className="mt-2 space-y-1 rounded-md bg-zinc-950/70 p-2 text-xs text-zinc-300">
+      <p>
+        <span className="font-mono text-zinc-100">{routine.name}</span>
+        {routine.replace && (
+          <span className="text-amber-300"> replaces the routine of this name</span>
+        )}
+        <span className="text-zinc-500"> · {routine.once ? "once" : `every ${routine.every}`}</span>
+      </p>
+      {routine.description && <p className="text-zinc-400">{routine.description}</p>}
+      {routine.tools && routine.tools.length > 0 && (
+        <p className="text-zinc-500">
+          Tools: <span className="font-mono text-zinc-300">{routine.tools.join(", ")}</span>
+        </p>
+      )}
+      {config.map(([key, value]) => (
+        <p key={key} className="text-zinc-500">
+          <span className="font-mono">{key}</span>:{" "}
+          <span className="text-zinc-300">{Array.isArray(value) ? value.join(", ") : value}</span>
+        </p>
+      ))}
+      <p className="text-zinc-500">Every pass that runs it is told:</p>
+      <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-sans text-zinc-200">
+        {routine.body}
+      </pre>
     </div>
   );
 }

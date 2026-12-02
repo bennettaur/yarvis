@@ -1,4 +1,9 @@
 import type { Db } from "../db/client.ts";
+import { stalledWorkJob } from "../digest/stalled.ts";
+import { revertInvestigationJob } from "../revertInvestigation/job.ts";
+import { reviewPrepJob } from "../reviewPrep/archive.ts";
+import { prUpdatesJob } from "../reviewPrep/updates.ts";
+import { scheduledTasksJob } from "../scheduledTasks/job.ts";
 import {
   getAgentJob,
   jobIdFromSchedulerName,
@@ -7,16 +12,27 @@ import {
 } from "./agentJobs.ts";
 import { ccSessionDigestJob } from "./ccSessions.ts";
 import { consolidationJobs } from "./consolidate.ts";
+import { githubReviewSyncJob } from "./githubReviewSync.ts";
 import type { JobDefinition } from "./scheduler.ts";
 
 /**
  * Every background job, in the order a tick considers them. Order matters where
  * one job's output is another's input: the session digests are written before the
  * day rollup that folds them in, and both are cheap enough that running them in
- * one tick is fine.
+ * one tick is fine. The GitHub review sync goes first so the reviews it logs are
+ * in the log before consolidation reads it.
  */
 export function allJobs(): JobDefinition[] {
-  return [ccSessionDigestJob, ...consolidationJobs];
+  return [
+    githubReviewSyncJob,
+    revertInvestigationJob,
+    ccSessionDigestJob,
+    ...consolidationJobs,
+    scheduledTasksJob(),
+    reviewPrepJob,
+    prUpdatesJob,
+    stalledWorkJob,
+  ];
 }
 
 export function findJob(name: string): JobDefinition | undefined {

@@ -1,10 +1,13 @@
 /**
  * Stands in for the Rust core so the real frontend runs in a plain browser.
  *
- * Every `invoke` the UI makes is answered here, and `listen` is backed by
- * Tauri's own event mock so a demo can fire native events (an alarm going
- * off, the Quick Chat hotkey) with `window.__yarvisDemoControls.emit`. Data
- * still comes from a real sidecar; only the native layer is faked.
+ * Every core command the UI sends is answered here, whether it arrives as an
+ * `invoke` (the desktop app's machine-local commands) or as a request to the
+ * server's `/api/core` (see `serverMock.ts`). `listen` is backed by Tauri's own
+ * event mock so a demo can fire native events (the Quick Chat hotkey) with
+ * `window.__yarvisDemoControls.emit`, and server events (an alarm going off)
+ * with `emitServerEvent`. Data still comes from a real sidecar; only the
+ * native layer and the server are faked.
  *
  * The sidecar's port and token arrive on `window.__YARVIS_DEMO_CONFIG__`,
  * which the Playwright fixture sets before any page script runs.
@@ -12,19 +15,19 @@
 
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type { Alarm } from "../src/lib/alarms";
 import type { ClipboardHistoryItem } from "../src/lib/clipboard";
 import type { Settings } from "../src/lib/settings";
 import { type DemoConfig, UNMOCKED_COMMAND_WARNING } from "./demoConfig";
 import { SITE_URL as JIRA_SITE_URL, VIEWER as JIRA_VIEWER } from "./fakeJira/data";
 import { FakeTerminals } from "./fakeShell";
+import { installServerMock } from "./serverMock";
 
 declare global {
   interface Window {
     __YARVIS_DEMO_CONFIG__?: DemoConfig;
     __yarvisDemoControls?: {
       emit: typeof emit;
-      fireAlarm: (alarm: Omit<Alarm, "status">) => Promise<void>;
+      emitServerEvent: (kind: string, data: unknown) => void;
       /** What the app last put on the clipboard, for a flow to paste. */
       clipboardText: () => string;
     };
@@ -70,6 +73,8 @@ let settings: Settings = {
   defaultAgentName: "Claude",
   defaultAgentCommand: "claude --permission-mode auto",
   agentCommandOverriddenByEnv: false,
+  agentHarnesses: null,
+  defaultAgentHarness: null,
   azureDevopsOrgUrl: null,
   // What the sidecar was started with (demo/stack.ts), so Settings agrees.
   jiraBaseUrl: JIRA_SITE_URL,
@@ -78,12 +83,18 @@ let settings: Settings = {
   telegramOtpWindowMinutes: null,
   defaultTelegramOtpWindowMinutes: 120,
   secretBackend: null,
+  configuredSecretBackend: null,
   onePasswordVault: null,
   onePasswordItem: null,
+  colorTheme: null,
+  terminalFontSize: null,
+  attentionAnimation: null,
+  allowedSlashCommands: null,
+  defaultAllowedSlashCommands: ["compact"],
+  channelMessaging: null,
 };
 
 const presentSecrets = new Set(config.presentSecrets);
-let alarms: Alarm[] = [];
 // What the core's clipboard poller would have recorded, newest first.
 let clipboardHistory: ClipboardHistoryItem[] = [
   { text: "bun test tests/checkout", minutesAgo: 3 },
@@ -98,49 +109,77 @@ let clipboardHistory: ClipboardHistoryItem[] = [
 
 type CommandArgs = Record<string, unknown>;
 
-// The core's PTYs, played by scripted shells.
-const terminals = new FakeTerminals((id, chunk) => void emit(`pty-output:${id}`, chunk));
+const server = installServerMock({
+  handleCommand: (cmd, args) => handleCommand(cmd, args),
+  terminals: () => terminals,
+  sidecarPort: config.sidecarPort,
+  sidecarToken: config.sidecarToken,
+});
+
+// The server's PTYs, played by scripted shells.
+const terminals = new FakeTerminals((id, chunk) => server.emitPtyOutput(id, chunk));
 
 function updateSettings(patch: Partial<Settings>): Settings {
   settings = { ...settings, ...patch };
   return settings;
 }
 
-function updateAlarm(id: string, patch: Partial<Alarm>): void {
-  alarms = alarms.map((a) => (a.id === id ? { ...a, ...patch } : a));
-}
-
-/**
- * Fires an alarm the way the core's scheduler does: the alarm is marked fired
- * in the list first, because the app re-reads that list as soon as the event
- * lands and drops anything it doesn't find there.
- */
-async function fireAlarm(alarm: Omit<Alarm, "status">): Promise<void> {
-  const fired: Alarm = { ...alarm, status: "fired" };
-  alarms = [...alarms.filter((a) => a.id !== alarm.id), fired];
-  await emit("alarm-fired", fired);
-}
-
 function handleCommand(cmd: string, args: CommandArgs): unknown {
   switch (cmd) {
-    case "get_sidecar_info":
-      return { port: config.sidecarPort, token: config.sidecarToken };
-    case "get_sidecar_log_path":
-      return "~/Library/Logs/Yarvis/sidecar.log";
+    case "get_server_connection":
+      return { token: "demo-device-token" };
     case "restart_sidecar":
     case "focus_main_window":
       return null;
 
+    case "get_database_info":
+      return { url: "postgres://localhost:5432/yarvis", source: "default" };
     case "get_settings":
       return settings;
     case "set_max_pty_sessions":
       return updateSettings({ maxPtySessions: args.value as number | null });
+    case "set_color_theme":
+      return updateSettings({ colorTheme: (args.value as string | null) || null });
+    case "set_terminal_font_size":
+      return updateSettings({ terminalFontSize: args.value as number | null });
+    case "set_attention_animation":
+      return updateSettings({ attentionAnimation: args.value as boolean | null });
+    case "set_channel_messaging":
+      return updateSettings({ channelMessaging: args.enabled as boolean });
     case "set_agent":
       // The core stores a blank field as unset.
       return updateSettings({
         agentName: (args.name as string | null) || null,
         agentCommand: (args.command as string | null) || null,
       });
+    case "set_agent_harnesses": {
+      const harnesses = args.harnesses as Settings["agentHarnesses"];
+      const defaultHarness = args.defaultHarness as string | null;
+      return updateSettings({
+        agentHarnesses: harnesses?.length ? harnesses : null,
+        defaultAgentHarness: defaultHarness && defaultHarness !== "claude" ? defaultHarness : null,
+      });
+    }
+    // The demo stores no secrets, so no harness has one set.
+    case "list_agent_harness_secret_status":
+      return [];
+    case "set_agent_harness_secret":
+      return null;
+    case "set_allowed_slash_commands": {
+      // Stored the way the core stores them: no leading '/', lower-case, deduped.
+      const names = [
+        ...new Set(
+          (args.commands as string[])
+            .map((c) => c.trim().replace(/^\//, "").toLowerCase())
+            .filter(Boolean),
+        ),
+      ];
+      const refused = names.find((n) => ["permissions", "hooks", "mcp", "login"].includes(n));
+      if (refused) {
+        throw new Error(`/${refused} changes what the session may do, so it can't be allowed`);
+      }
+      return updateSettings({ allowedSlashCommands: names.length > 0 ? names : null });
+    }
     case "set_azure_devops_org_url":
       return updateSettings({ azureDevopsOrgUrl: args.value as string | null });
     case "set_jira_base_url":
@@ -184,31 +223,9 @@ function handleCommand(cmd: string, args: CommandArgs): unknown {
     case "delete_embeddings_secret":
       return null;
 
-    case "list_alarms":
-      return alarms;
-    case "create_alarm": {
-      const alarm: Alarm = {
-        id: crypto.randomUUID(),
-        label: args.label as string,
-        fireAtMs: args.fireAtMs as number,
-        sound: args.sound as boolean,
-        meetLink: (args.meetLink as string | null) ?? null,
-        status: "scheduled",
-      };
-      alarms = [...alarms, alarm];
-      return alarm;
-    }
-    case "cancel_alarm":
-      updateAlarm(args.id as string, { status: "cancelled" });
-      return null;
-    case "acknowledge_alarm":
-      updateAlarm(args.id as string, { status: "acknowledged" });
-      return null;
-    case "snooze_alarm":
-      updateAlarm(args.id as string, {
-        status: "scheduled",
-        fireAtMs: Date.now() + (args.minutes as number) * 60_000,
-      });
+    // The sidecar keeps the alarms; the app only rings one and stops it.
+    case "fire_alarm":
+    case "release_alarm":
       return null;
 
     case "clipboard_history":
@@ -228,14 +245,23 @@ function handleCommand(cmd: string, args: CommandArgs): unknown {
       return {
         name: settings.agentName ?? settings.defaultAgentName,
         command: settings.agentCommand ?? settings.defaultAgentCommand,
+        harnesses: [
+          {
+            id: "claude",
+            name: settings.agentName ?? settings.defaultAgentName,
+            kind: "claude-code",
+            command: settings.agentCommand ?? settings.defaultAgentCommand,
+          },
+        ],
+        defaultHarness: "claude",
       };
+    case "pty_session_harness":
+      return null;
     case "pty_exists":
       return terminals.exists(args.id as string);
     // Never busy, so closing a tab doesn't stop the recording on a confirm dialog.
     case "pty_is_busy":
       return false;
-    case "pty_attach":
-      return terminals.attach(args.id as string);
     case "pty_write":
       terminals.write(args.id as string, args.data as string);
       return null;
@@ -269,6 +295,6 @@ mockIPC((cmd, payload) => handleCommand(cmd, (payload ?? {}) as CommandArgs), {
 });
 window.__yarvisDemoControls = {
   emit,
-  fireAlarm,
+  emitServerEvent: server.emitServerEvent,
   clipboardText: () => clipboardHistory[0]?.text ?? "",
 };

@@ -31,7 +31,8 @@ Status of the build against the original vision. The full V1 plan lives at
 - **The assistant loop** — the event log covers the working day (review verdicts,
   comments and merges on both providers, issue/JIRA writes, every workspace
   lifecycle step) and is searchable and paginated, from the UI (Memory →
-  Activity) and from the agent. Background jobs consolidate it: four-hourly
+  Activity) and from the agent. Background jobs keep it current and consolidate
+  it: a 30-minute sync of the review verdicts given on github.com, four-hourly
   windows into `activity-summary` memories, an overnight rollup into a
   `day-summary`. Memory is typed by `kind`, and a fact that changed is superseded
   rather than contradicted. Projects hold status, weekly focus and tracked
@@ -55,15 +56,16 @@ Status of the build against the original vision. The full V1 plan lives at
   Azure DevOps, which share one provider-agnostic UI (PRs tab).
 - **Voice** — speak to the chat agent and hear it answer, from the Chat tab and
   Omni Chat rather than a tab of its own: each carries a mic button plus
-  speak-replies and hands-free toggles, and a spoken turn uses that chat's own
+  speak-replies and continuous toggles, and a spoken turn uses that chat's own
   model and session. Speech to text and text to speech run on Hugging Face
   Inference or any OpenAI-audio endpoint (a local whisper/Kokoro server reuses
   its custom-provider entry), configured once under Settings → Voice and stored
   in Postgres so every surface — including the Telegram bot, once it grows voice
   notes (#226) — shares one setup. Replies are synthesized a sentence at a time
   as they stream, so speech starts a sentence behind the model rather than a
-  whole answer behind it. Push-to-talk by default, with an opt-in hands-free
-  mode that ends a turn on silence and re-opens the mic after the reply. Because
+  whole answer behind it. Push-to-talk by default, with an opt-in continuous
+  mode: the mic stays open, a local Silero VAD + Smart Turn detector ends each
+  turn, turns finished mid-reply are queued, and talking stops the reply. Because
   a transcript is never proof-read, the agent's irreversible tools ask for
   confirmation on a spoken turn.
 - **Alarms** — full-screen takeover + escalating sound/notification, with
@@ -184,7 +186,9 @@ Status of the build against the original vision. The full V1 plan lives at
   store), and a management UI to search/delete (Memory tab). Reuses the
   `memories` table, typed by a `kind` column (fact, preference, note, doc, the
   three summary kinds, agent-feedback, project, decision) with corrections that
-  supersede rather than contradict.
+  supersede rather than contradict. Memories carry validity windows (expired
+  ones are flagged for re-checking, and recall can ask `asOf` a past time), and
+  recall ranks by similarity scaled by how long a memory has gone unconfirmed.
 - **Google Calendar** — desktop OAuth (`calendar.events`: read plus create, with
   no update or delete anywhere in the client or the tools) + a date-range events
   fetch backing a
@@ -336,10 +340,20 @@ The integration is built but unexercised.
 
 ### 3. Memory & knowledge follow-ups
 The core is shipped; optional extensions remain.
-- **OpenMemory backend:** `openmemory-js` was deferred because it boots its own
-  server on import and is mid-rewrite; if its graph/temporal features become
-  worth it, run it as a standalone server and add an HTTP-backed `MemoryService`
-  (the interface already supports swapping).
+- **OpenMemory / LongMemory backend: decided against.** `openmemory-js` was
+  deferred because it booted its own server on import. Its successor,
+  LongMemory 1.0 (evaluated Oct 2026), is SQLite-only, has no delete, list or
+  kind filter, keeps the whole graph in process memory (so instances sharing a
+  database wouldn't see each other's writes), and shipped without a test suite.
+  Instead, the ideas worth having are built into the pgvector store: validity
+  windows with revalidation, `asOf` recall, and decay-weighted ranking.
+- **Recall follow-ups:** hybrid lexical + semantic ranking (Postgres full-text
+  beside the cosine search), dedup on write (restating a fact should confirm the
+  existing memory rather than add a copy), and `correct_memory` /
+  `confirm_memory` over the MCP endpoint so a coding session can revalidate an
+  expired memory too. A future-dated correction supersedes the old memory
+  straight away, so plain recall loses what holds until the change starts. The decay half-lives and floor in `memory/ranking.ts` are
+  first guesses and want tuning against real recall.
 - **Needs from you:** an embeddings provider for good-quality semantic recall —
   either a local Ollama server (no key) or a proxy/Gemini key, configured in
   Settings → Embeddings. Works offline via the hash embedder at lower quality
@@ -348,12 +362,13 @@ The core is shipped; optional extensions remain.
 
 ### 4. Event reconciliation follow-ups
 The reconciliation pass itself is shipped — four-hourly window summaries, an
-overnight day rollup, and the nightly transcript digest, all under
-`sidecar/src/jobs/`. What remains is around the edges:
-- **A PR created/reviewed poller that emits events.** Today an event is recorded
-  when the user acts *in the app*; a PR reviewed on github.com leaves no trace,
-  so the activity log undercounts. The workspace poller already walks the
-  provider on a timer and is the natural place for it.
+overnight day rollup, the nightly transcript digest, and the GitHub review
+sync, all under `sidecar/src/jobs/`. What remains is around the edges:
+- **More activity from outside the app.** Approvals and change requests given
+  on github.com are synced into the activity log every hour
+  (`github-review-sync`, deduped on `events.external_id`). Still missing:
+  comments left on github.com, PRs opened outside Yarvis, and anything done on
+  dev.azure.com.
 - **Per-job model selection.** Each specialist can name a provider/model and
   otherwise falls back to the default chat model, so a cheap model for the
   summarizers is configuration rather than code — but there is no UI for
@@ -361,10 +376,9 @@ overnight day rollup, and the nightly transcript digest, all under
 
 ## Cross-cutting / polish / tech debt
 
-- **Packaging & distribution:** compile the Bun sidecar to a single binary
-  (`bun build --compile`) and wire the production spawn path in `sidecar.rs`
-  (`externalBin` + `extractFromBunfs` for the Agent SDK's bundled CLI); app
-  bundle + code signing.
+- **Packaging & distribution:** notarize the release bundle. `bun run
+  tauri:build` already bundles the compiled sidecar, but the nightly is only
+  ad-hoc signed.
 - **Live verification:** exercise the credential-gated paths once keys are
   entered — chat streaming + task tool-calls, GitHub queries, Gemini embeddings.
 - **Tray + autostart:** the plugins are installed but not yet wired to behaviors

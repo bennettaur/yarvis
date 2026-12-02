@@ -1,34 +1,38 @@
-import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import type { Alarm } from "../../lib/alarms";
-import {
-  alarmInvoke,
-  alarmListen,
-  resetCoreAlarms,
-  setCoreAlarms,
-  UNHANDLED,
-} from "../../test/alarmFixture";
-import { nativeInvoke } from "../../test/nativeInvoke";
-import { mountForInteraction } from "../../test/render";
+import type { AttentionItem } from "../../lib/attention";
+import { resetAlarms, setAlarms, stubAlarmsApi } from "../../test/alarmFixture";
+import { mountForInteraction, waitFor } from "../../test/render";
+import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 /**
  * Covers the alarm half of the attention panel (issue #201's "add something to
- * the attention stream"). Alarms live in the Rust core rather than the sidecar's
+ * the attention stream"). Alarms have their own table rather than living in the
  * attention table, so the Ringing section is fed by the alarm store — this pins
  * that it lists every unhandled alarm and dismisses them one at a time.
  */
 
-mock.module("@tauri-apps/api/core", () => ({
-  invoke: async (command: string, args: Record<string, unknown>) => {
-    const result = alarmInvoke(command, args ?? {});
-    return result === UNHANDLED ? nativeInvoke(command) : result;
-  },
-}));
+stubAlarmsApi();
 
-mock.module("@tauri-apps/api/event", () => ({
-  listen: async (event: string, handler: (e: { payload: Alarm }) => void) =>
-    alarmListen(event, handler),
-}));
+let pending: AttentionItem[] = [];
+const patched: { path: string; body: string }[] = [];
+const json = (body: unknown) =>
+  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+
+stubSidecarApi({
+  sidecarFetch: async (path: string, init: RequestInit = {}) => {
+    if (init.method === "PATCH") {
+      patched.push({ path, body: String(init.body) });
+      return json({});
+    }
+    return path.startsWith("/api/attention") ? json(pending) : json([]);
+  },
+  // Open until the store aborts it; these tests hydrate only.
+  streamSSE: async function* (_path: string, init: RequestInit = {}) {
+    await new Promise<void>((resolve) => init.signal?.addEventListener("abort", () => resolve()));
+  },
+});
 
 const AttentionPanel = (await import("./AttentionPanel")).default;
 
@@ -52,7 +56,10 @@ afterEach(() => {
   openedAlarms = 0;
 });
 
-afterAll(resetCoreAlarms);
+afterAll(() => {
+  resetAlarms();
+  resetSidecarApi();
+});
 
 async function mountPanel(): Promise<HTMLElement> {
   const mounted = await mountForInteraction(
@@ -75,7 +82,7 @@ async function mountPanel(): Promise<HTMLElement> {
 
 describe("AttentionPanel ringing alarms", () => {
   it("lists every unhandled alarm and dismisses them one at a time", async () => {
-    setCoreAlarms([fired("att-a", "Morning coffee"), fired("att-b", "Retro")]);
+    setAlarms([fired("att-a", "Morning coffee"), fired("att-b", "Retro")]);
     const host = await mountPanel();
 
     expect(host.innerHTML).toContain("Ringing");
@@ -95,7 +102,7 @@ describe("AttentionPanel ringing alarms", () => {
   });
 
   it("sends the user to the alarms page when a row is clicked", async () => {
-    setCoreAlarms([fired("att-open", "Standup")]);
+    setAlarms([fired("att-open", "Standup")]);
     const host = await mountPanel();
 
     const row = Array.from(host.querySelectorAll("button")).find((b) =>
@@ -109,10 +116,137 @@ describe("AttentionPanel ringing alarms", () => {
   });
 
   it("omits the ringing section entirely when nothing has fired", async () => {
-    setCoreAlarms([{ ...fired("quiet", "Later"), status: "scheduled" }]);
+    setAlarms([{ ...fired("quiet", "Later"), status: "scheduled" }]);
     const host = await mountPanel();
 
     expect(host.innerHTML).not.toContain("Ringing");
     expect(host.innerHTML).toContain("Needs you now");
+  });
+});
+
+const attention = (overrides: Partial<AttentionItem> & { id: string; seq: number }) =>
+  ({
+    source: "system",
+    sessionKey: null,
+    workspaceId: null,
+    kind: "action",
+    category: "general",
+    title: "Something",
+    body: null,
+    status: "pending",
+    navTarget: null,
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    ...overrides,
+  }) as AttentionItem;
+
+describe("AttentionPanel needs-you-now stream", () => {
+  afterEach(() => {
+    pending = [];
+    patched.length = 0;
+    localStorage.removeItem("yarvis.attention.groupByCategory");
+  });
+
+  const text = (host: HTMLElement) => host.textContent ?? "";
+  const button = (host: HTMLElement, label: string): HTMLButtonElement => {
+    const found = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith(label),
+    );
+    if (!found) throw new Error(`no "${label}" button`);
+    return found;
+  };
+
+  it("groups items by category with review first, and filters to one", async () => {
+    pending = [
+      attention({ id: "b", seq: 2, category: "build", title: "CI is red" }),
+      attention({ id: "r", seq: 1, category: "review", title: "Review Sam's PR" }),
+    ];
+    const host = await mountPanel();
+    await waitFor(() => text(host).includes("CI is red"), "the items");
+
+    const t = text(host);
+    expect(t.indexOf("Review Sam's PR")).toBeLessThan(t.indexOf("CI is red"));
+    expect(t).toContain("Build 1");
+
+    button(host, "Build").click();
+    await waitFor(() => !text(host).includes("Review Sam's PR"), "the filter");
+    expect(text(host)).toContain("CI is red");
+  });
+
+  it("labels a prepared PR with its risk, and leads review with the high-risk one", async () => {
+    pending = [
+      attention({
+        id: "low",
+        seq: 2,
+        sessionKey: "raise:system:review-prep:gh:o/r/2",
+        category: "review",
+        title: "Ready for review",
+        body: "r#2",
+        risk: "low",
+      }),
+      attention({
+        id: "high",
+        seq: 1,
+        sessionKey: "raise:system:review-prep:gh:o/r/1",
+        category: "review",
+        title: "Ready for review",
+        body: "r#1",
+        risk: "high",
+      }),
+      attention({ id: "plain", seq: 3, category: "review", title: "Review Sam's PR" }),
+    ];
+    const host = await mountPanel();
+    await waitFor(() => text(host).includes("High risk"), "the risk badge");
+    const t = text(host);
+    expect(t).toContain("Low risk");
+    expect(t.indexOf("High risk")).toBeLessThan(t.indexOf("Low risk"));
+    expect(t.indexOf("Low risk")).toBeLessThan(t.indexOf("Review Sam's PR"));
+    const rows = Array.from(host.querySelectorAll("li"));
+    const highRow = rows.find((li) => li.textContent?.includes("High risk"));
+    expect(highRow?.className).toContain("border-l-red-500");
+    const plainRow = rows.find((li) => li.textContent?.includes("Review Sam's PR"));
+    expect(plainRow?.className).not.toContain("border-l-");
+  });
+
+  it("lists newest first once grouping is off, and remembers that", async () => {
+    pending = [
+      attention({ id: "b", seq: 2, category: "build", title: "CI is red" }),
+      attention({ id: "r", seq: 1, category: "review", title: "Review Sam's PR" }),
+    ];
+    const host = await mountPanel();
+    await waitFor(() => text(host).includes("CI is red"), "the items");
+    const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(toggle?.checked).toBe(true);
+    toggle?.click();
+    await waitFor(
+      () => text(host).indexOf("CI is red") < text(host).indexOf("Review Sam's PR"),
+      "newest-first order",
+    );
+    expect(localStorage.getItem("yarvis.attention.groupByCategory")).toBe("0");
+
+    unmount?.();
+    const again = await mountPanel();
+    await waitFor(() => text(again).includes("CI is red"), "the items after remounting");
+    expect(again.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+  });
+
+  it("shows a message whole and marks it read", async () => {
+    pending = [
+      attention({
+        id: "m1",
+        seq: 1,
+        kind: "message",
+        title: "Staging test passed",
+        body: "All 42 checks passed.\nNothing to do.",
+      }),
+    ];
+    const host = await mountPanel();
+    await waitFor(() => text(host).includes("Staging test passed"), "the message");
+    expect(text(host)).toContain("All 42 checks passed.\nNothing to do.");
+
+    button(host, "Mark read").click();
+    await waitFor(() => patched.length > 0, "the read request");
+    expect(patched[0]).toEqual({ path: "/api/attention/m1", body: '{"status":"read"}' });
+    await waitFor(() => !text(host).includes("Staging test passed"), "the message to clear");
   });
 });
