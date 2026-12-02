@@ -2,28 +2,6 @@ import Foundation
 import Testing
 @testable import YarvisClient
 
-@Suite struct TerminalFeedSliceTests {
-    @Test func nothingToFeedIsNoSlices() {
-        #expect(terminalFeedSlices(count: 0, size: 4).isEmpty)
-    }
-
-    @Test func aSmallFrameIsOneSlice() {
-        #expect(terminalFeedSlices(count: 3, size: 4) == [0..<3])
-        #expect(terminalFeedSlices(count: 4, size: 4) == [0..<4])
-    }
-
-    @Test func aLargeFrameIsCutIntoContiguousSlices() {
-        #expect(terminalFeedSlices(count: 9, size: 4) == [0..<4, 4..<8, 8..<9])
-    }
-
-    @Test func aFullCatchUpFrameStaysUnderTheSliceSize() {
-        let slices = terminalFeedSlices(count: 1024 * 1024)
-        #expect(slices.allSatisfy { $0.count <= terminalFeedSliceBytes })
-        #expect(slices.first?.lowerBound == 0)
-        #expect(slices.last?.upperBound == 1024 * 1024)
-    }
-}
-
 private let interval = Duration.seconds(10)
 private let timeout = Duration.seconds(5)
 
@@ -78,18 +56,20 @@ private final class DeadSocket: WebSocketConnection, @unchecked Sendable {
     }
 }
 
-/// Lets the first `intervals` waits between pings and every pong deadline
-/// pass at once (unless `pongsExpire` is false), then parks the next wait
-/// until the task is cancelled.
+/// Lets the first `intervals` waits between pings pass at once, then parks
+/// the next wait until the task is cancelled. Pong deadlines pass at once
+/// when `pongsExpire`, after running `atDeadline`; otherwise they park too.
 private final class KeepAliveClock: @unchecked Sendable {
     private let lock = NSLock()
     private var intervalsLeft: Int
     private let pongsExpire: Bool
+    private let atDeadline: @Sendable () -> Void
     private var _intervalWaits = 0
 
-    init(intervals: Int, pongsExpire: Bool = true) {
+    init(intervals: Int, pongsExpire: Bool = true, atDeadline: @escaping @Sendable () -> Void = {}) {
         intervalsLeft = intervals
         self.pongsExpire = pongsExpire
+        self.atDeadline = atDeadline
     }
 
     var intervalWaits: Int { lock.withLock { _intervalWaits } }
@@ -97,8 +77,11 @@ private final class KeepAliveClock: @unchecked Sendable {
     var sleeper: Sleeper {
         { [self] d in
             if d == timeout {
-                if pongsExpire { return }
-                try await Task.sleep(for: .seconds(3600))
+                guard pongsExpire else {
+                    try await Task.sleep(for: .seconds(3600))
+                    return
+                }
+                atDeadline()
                 return
             }
             let pass = lock.withLock { () -> Bool in
@@ -114,33 +97,76 @@ private final class KeepAliveClock: @unchecked Sendable {
     var keepAlive: KeepAlive { KeepAlive(interval: interval, timeout: timeout, sleep: sleeper) }
 }
 
+/// Hands out `sockets` in order, any kind of `WebSocketConnection`.
+private final class SequenceOpener: WebSocketOpener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sockets: [any WebSocketConnection]
+
+    init(_ sockets: [any WebSocketConnection]) {
+        self.sockets = sockets
+    }
+
+    func open(_ url: URL) -> any WebSocketConnection {
+        lock.withLock { sockets.isEmpty ? FakeSocket([.close(4400)]) : sockets.removeFirst() }
+    }
+}
+
 @Suite(.timeLimit(.minutes(1))) struct KeepAliveTests {
     @Test func closesASocketWhosePongNeverComes() async {
         let socket = DeadSocket(ping: .hangs)
-        await KeepAliveClock(intervals: 1).keepAlive.watch(socket)
-        #expect(socket.pings == 1)
+        await KeepAliveClock(intervals: 1).keepAlive.watch(socket, activity: SocketActivity())
         #expect(socket.closed)
+        #expect(await until { socket.pings == 1 })
     }
 
     @Test func closesASocketWhosePingFails() async {
         let socket = DeadSocket(ping: .fails)
-        await KeepAliveClock(intervals: 1, pongsExpire: false).keepAlive.watch(socket)
+        await KeepAliveClock(intervals: 1, pongsExpire: false).keepAlive
+            .watch(socket, activity: SocketActivity())
         #expect(socket.closed)
     }
 
-    @Test func keepsPingingWhileTheServerAnswers() async throws {
+    @Test func keepsPingingWhileTheServerAnswers() async {
         let socket = DeadSocket(ping: .answers)
         let clock = KeepAliveClock(intervals: 3, pongsExpire: false)
-        let watch = Task { await clock.keepAlive.watch(socket) }
-        while clock.intervalWaits < 4 { await Task.yield() }
+        let watch = Task { await clock.keepAlive.watch(socket, activity: SocketActivity()) }
+        #expect(await until { clock.intervalWaits == 4 })
         #expect(socket.pings == 3)
-        #expect(!socket.closed)
         watch.cancel()
         await watch.value
         #expect(!socket.closed)
     }
 
-    @Test func aTerminalOnADeadSocketReconnectsAndResumes() async throws {
+    /// The server sends a pong only after the frame it is writing, so a
+    /// socket still delivering output past the deadline is alive.
+    @Test func aBusySocketStaysOpenUntilItGoesQuiet() async {
+        let socket = DeadSocket(ping: .hangs)
+        let activity = SocketActivity()
+        let deadlines = SocketActivity()
+        let clock = KeepAliveClock(intervals: 3) {
+            // A message arrives before the first deadline only.
+            if deadlines.received == 0 { activity.touch() }
+            deadlines.touch()
+        }
+        await clock.keepAlive.watch(socket, activity: activity)
+        #expect(socket.closed)
+        #expect(deadlines.received == 2)
+        #expect(clock.intervalWaits == 2)
+    }
+
+    @Test func stoppingMidPingLeavesTheSocketOpen() async {
+        let socket = DeadSocket(ping: .hangs)
+        let watch = Task {
+            await KeepAliveClock(intervals: 1, pongsExpire: false).keepAlive
+                .watch(socket, activity: SocketActivity())
+        }
+        #expect(await until { socket.pings == 1 })
+        watch.cancel()
+        await watch.value
+        #expect(!socket.closed)
+    }
+
+    @Test func aTerminalOnADeadSocketReconnectsAndResumes() async {
         let dead = DeadSocket(ping: .hangs)
         let next = FakeSocket([
             .message(.text(#"{"type":"attached","clientId":1,"mode":"resume","startOffset":0,"endOffset":2,"lostBytes":0,"cols":80,"rows":24,"owner":1}"#)),
@@ -158,18 +184,19 @@ private final class KeepAliveClock: @unchecked Sendable {
         #expect(updates.contains(.output(Data("hi".utf8))))
         #expect(updates.last == .exit(code: 0))
     }
-}
 
-/// Hands out `sockets` in order, any kind of `WebSocketConnection`.
-private final class SequenceOpener: WebSocketOpener, @unchecked Sendable {
-    private let lock = NSLock()
-    private var sockets: [any WebSocketConnection]
+    @Test func theEventStreamOnADeadSocketReconnectsAndResumes() async {
+        let dead = DeadSocket(ping: .hangs)
+        let next = FakeSocket([.message(eventText(seq: 1)), .close(4400)])
+        let stream = EventStream(baseURL: base, token: "t", opener: SequenceOpener([dead, next]),
+                                 sleep: RecordingSleeper().sleeper,
+                                 keepAlive: KeepAliveClock(intervals: 1).keepAlive)
+        await stream.start()
+        let updates = await collect(stream.updates)
 
-    init(_ sockets: [any WebSocketConnection]) {
-        self.sockets = sockets
-    }
-
-    func open(_ url: URL) -> any WebSocketConnection {
-        lock.withLock { sockets.isEmpty ? FakeSocket([.close(4400)]) : sockets.removeFirst() }
+        #expect(dead.closed)
+        #expect(updates.first == .disconnected(retryIn: .seconds(1)))
+        #expect(updates.contains { if case .event(let e) = $0 { e.seq == 1 } else { false } })
+        #expect(updates.last == .refused(code: 4400))
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum WebSocketMessage: Sendable, Equatable {
     case text(String)
@@ -29,11 +30,6 @@ public protocol WebSocketConnection: Sendable {
     /// puts a deadline on it.
     func ping() async throws
     func close()
-}
-
-extension WebSocketConnection {
-    /// Scripted test sockets always answer.
-    public func ping() async throws {}
 }
 
 public protocol WebSocketOpener: Sendable {
@@ -109,7 +105,15 @@ final class URLSessionSocket: WebSocketConnection, @unchecked Sendable {
 
     func ping() async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            // URLSession doesn't promise to call the handler only once, and a
+            // second resume would crash.
+            let resumed = OSAllocatedUnfairLock(initialState: false)
             task.sendPing { error in
+                let first = resumed.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                guard first else { return }
                 if let error { c.resume(throwing: error) } else { c.resume() }
             }
         }

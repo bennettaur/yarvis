@@ -237,12 +237,15 @@ public actor PtyConnection {
         connecting: while !Task.isCancelled {
             let socket = opener.open(url)
             self.socket = socket
-            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket) }
+            let activity = SocketActivity()
+            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket, activity: activity) }
             defer { watchdog.cancel() }
             do {
                 try await socket.send(.text(hello()))
                 while true {
-                    switch try await socket.receive() {
+                    let message = try await socket.receive()
+                    activity.touch()
+                    switch message {
                     case .data(let data):
                         guard let frame = PtyFrame(data) else { continue }
                         let (reset, bytes) = state.accept(frame)

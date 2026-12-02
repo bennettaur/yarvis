@@ -115,11 +115,12 @@ arrive as `closeCode`; don't retry after them.
 binary frame is an 8-byte big-endian offset then the bytes: feed the bytes to
 `TerminalView.feed(byteArray:)` and keep the offset. On `mode: "snapshot"`,
 reset the terminal before feeding. The catch-up frame after a reconnect can
-hold 1 MiB of scrollback, so it is fed in 32 KiB slices with a run-loop turn
+hold 1 MiB of scrollback, so it is fed in 32 KiB slices with a 1 ms pause
 between them (`terminalFeedSlices`); in one call it would freeze the app for
-seconds. Both sockets are pinged every 10 seconds and closed when no pong
-comes back within 5 (`KeepAlive`), since a connection that died while the
-Mac slept reports nothing on its own. Send keystrokes as binary frames, and
+seconds. The terminal and event sockets are pinged every 10 seconds and
+closed when neither a pong nor any message arrives within 15 (`KeepAlive`),
+since a connection that died while the Mac slept reports nothing on its own.
+Send keystrokes as binary frames, and
 `{"type":"resize"}` from `sizeChanged`. Opening terminals needs the
 `terminal` scope. The list comes from `GET /api/pty`. Read it again on
 each `pty.started` and `pty.exited` event rather than patch it from them,

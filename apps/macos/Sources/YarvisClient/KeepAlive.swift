@@ -15,18 +15,24 @@ public struct KeepAlive: Sendable {
         self.sleep = sleep
     }
 
-    public static let standard = KeepAlive(interval: .seconds(10), timeout: .seconds(5))
+    /// The server writes a pong only after the frame it is sending, and a
+    /// 1 MiB catch-up frame on a slow link can take several seconds, so the
+    /// timeout is generous. Closing a busy socket would only start another
+    /// catch-up.
+    public static let standard = KeepAlive(interval: .seconds(10), timeout: .seconds(15))
 
-    /// Pings `socket` every `interval` and closes it when a pong doesn't
-    /// arrive within `timeout`. Closing makes the pending `receive()` throw,
-    /// which sends the client down its usual reconnect path. Returns when it
-    /// closed the socket or the calling task was cancelled.
-    public func watch(_ socket: any WebSocketConnection) async {
+    /// Pings `socket` every `interval` and closes it when neither a pong nor
+    /// any message (counted in `activity`) arrives within `timeout`. Closing
+    /// makes the pending `receive()` throw, which sends the client down its
+    /// usual reconnect path. Returns when it closed the socket or the calling
+    /// task was cancelled.
+    public func watch(_ socket: any WebSocketConnection, activity: SocketActivity) async {
         while !Task.isCancelled {
             do { try await sleep(interval) } catch { return }
+            let before = activity.received
             let answered = await pingAnswered(socket)
             if Task.isCancelled { return }
-            if !answered {
+            if !answered && activity.received == before {
                 socket.close()
                 return
             }
@@ -59,6 +65,21 @@ public struct KeepAlive: Sendable {
         } onCancel: {
             outcome.resolve(false)
         }
+    }
+}
+
+/// Counts the messages a socket has received, so `KeepAlive` can treat a
+/// socket that is busy delivering output as alive.
+public final class SocketActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    public init() {}
+
+    public var received: Int { lock.withLock { count } }
+
+    public func touch() {
+        lock.withLock { count += 1 }
     }
 }
 

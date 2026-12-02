@@ -75,7 +75,8 @@ public actor EventStream {
         while !Task.isCancelled {
             let socket = opener.open(url)
             self.socket = socket
-            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket) }
+            let activity = SocketActivity()
+            let watchdog = Task { [keepAlive] in await keepAlive.watch(socket, activity: activity) }
             defer { watchdog.cancel() }
             var hello: [String: JSONValue] = [:]
             if let lastSeq { hello["since"] = .number(Double(lastSeq)) }
@@ -83,7 +84,9 @@ public actor EventStream {
             do {
                 try await socket.send(.text(authHello(token: token, hello)))
                 receiving: while true {
-                    guard case .text(let text) = try await socket.receive() else { continue }
+                    let message = try await socket.receive()
+                    activity.touch()
+                    guard case .text(let text) = message else { continue }
                     switch Self.parse(text) {
                     case .event(let event):
                         backoff.reset()

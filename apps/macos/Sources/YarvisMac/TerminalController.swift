@@ -216,13 +216,12 @@ final class FocusReportingView: NSView {
     }
 }
 
-/// Returns on a later pass of the main run loop, after it has handled the
-/// input and drawing waiting for it.
+/// Leaves the main thread idle briefly, so the run loop reaches its wait
+/// phase, where AppKit draws. A block queued on the main queue or run loop
+/// can run before the loop gets that far.
 @MainActor
 private func nextRunLoopTurn() async {
-    await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-        RunLoop.main.perform(inModes: [.common]) { c.resume() }
-    }
+    try? await Task.sleep(for: .milliseconds(1))
 }
 
 /// Returns once the blocks already on the main queue have run.
