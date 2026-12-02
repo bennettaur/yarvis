@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { currentChordStyle } from "../../lib/chords";
 import type { Tab } from "../shell/nav";
 import { formatChord } from "../shell/shortcuts";
 import { tabShortcutDigit } from "../shell/useTabShortcuts";
@@ -23,8 +24,12 @@ function targetOf(step: TourStep): string | undefined {
 }
 
 function chordOf(step: TourStep): string | null {
-  const key = step.shortcutKey ?? (step.tab ? tabShortcutDigit(step.tab) : null);
-  return key ? formatChord(["Mod", key]) : null;
+  const style = currentChordStyle();
+  // A named key (the cheat sheet's ⌘/) is plain Cmd everywhere; a view's digit
+  // moves to Ctrl+Option in a browser.
+  if (step.shortcutKey) return formatChord(["Mod", step.shortcutKey], style);
+  const digit = step.tab ? tabShortcutDigit(step.tab) : null;
+  return digit ? formatChord(["App", digit], style) : null;
 }
 
 function targetRect(target: string | undefined): Rect | null {
