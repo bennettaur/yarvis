@@ -38,3 +38,29 @@ describe("chordKey", () => {
     expect(chordKey({ key: "+", code: "Equal" }, "desktop")).toBe("+");
   });
 });
+
+describe("holdsAppModifier with AltGr", () => {
+  const altGr = (onMacUa: boolean) => {
+    const original = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      value: onMacUa ? "Mozilla/5.0 (Macintosh)" : "Mozilla/5.0 (Windows NT 10.0)",
+      configurable: true,
+    });
+    try {
+      return holdsAppModifier(
+        { ...ev({ ctrlKey: true, altKey: true }), getModifierState: (k) => k === "AltGraph" },
+        "browser",
+      );
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { value: original, configurable: true });
+    }
+  };
+
+  it("leaves AltGr off a Mac to typing, since it types characters like { there", () => {
+    expect(altGr(false)).toBe(false);
+  });
+
+  it("still takes Ctrl+Option on a Mac", () => {
+    expect(altGr(true)).toBe(true);
+  });
+});

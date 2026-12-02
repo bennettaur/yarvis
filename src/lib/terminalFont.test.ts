@@ -123,6 +123,15 @@ describe("resolveFontSizeKey in a browser", () => {
     expect(resolveFontSizeKey(key({ key: "-" }), "browser")).toBeNull();
   });
 
+  it("still leaves plain Ctrl+- to the shell", () => {
+    expect(
+      resolveFontSizeKey(
+        key({ key: "-", code: "Minus", metaKey: false, ctrlKey: true }),
+        "browser",
+      ),
+    ).toBeNull();
+  });
+
   it("steps on Ctrl+Option, read by key position", () => {
     const mods = { metaKey: false, ctrlKey: true, altKey: true };
     expect(resolveFontSizeKey(key({ ...mods, key: "≠", code: "Equal" }), "browser")).toBe(

@@ -7,9 +7,9 @@
 import type { ChordStyle } from "../../lib/chords";
 
 /**
- * A key in a chord. `Mod` is Cmd. `App` is the modifier for the chords a
- * browser keeps for itself: Cmd in the desktop app, Ctrl+Option in a browser
- * (see `lib/chords.ts`). `Ctrl` is the literal Control key, which the
+ * A key in a chord. `Mod` is always Cmd. `App` is for the app's chords whose
+ * Cmd form a browser keeps for itself: Cmd in the desktop app, Ctrl+Option in
+ * a browser (see `lib/chords.ts`). `Ctrl` is the literal Control key, which the
  * machine-wide hotkeys use so they stay clear of the app's own Cmd combos.
  */
 export type KeyToken = string;
@@ -110,9 +110,10 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
 export function shortcutGroupsFor(style: ChordStyle): ShortcutGroup[] {
   return SHORTCUT_GROUPS.map((group) => ({
     ...group,
-    shortcuts: group.shortcuts.flatMap((s) => {
-      if (style === "desktop" || s.browserKeys === undefined) return [s];
-      return s.browserKeys === null ? [] : [{ ...s, keys: s.browserKeys }];
+    shortcuts: group.shortcuts.flatMap((shortcut) => {
+      if (style === "desktop" || shortcut.browserKeys === undefined) return [shortcut];
+      if (shortcut.browserKeys === null) return [];
+      return [{ ...shortcut, keys: shortcut.browserKeys }];
     }),
   })).filter((group) => group.shortcuts.length > 0);
 }

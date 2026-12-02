@@ -30,17 +30,19 @@ export function isTextEntry(target: EventTarget | null): boolean {
  * Option+J / K, read from `code` because Option turns the letter into a symbol
  * on a Mac keyboard.
  *
- * In a browser Chrome keeps Ctrl+Tab and Cmd+W, and Cmd+Option+arrows switch
- * its tabs, so there tabs cycle on Ctrl+Option+arrows and close on
- * Ctrl+Option+W.
+ * In a browser Chrome never hands Ctrl+Tab or Cmd+W to the page, and
+ * Cmd+Option+arrows switch its tabs, so there tabs cycle on Ctrl+Option+arrows
+ * and close on Ctrl+Option+W.
  */
 export function resolveReviewShortcut(e: ShortcutEvent, style: ChordStyle): ReviewShortcut | null {
   const mod = e.metaKey || e.ctrlKey;
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
     return e.shiftKey ? "prev-tab" : "next-tab";
   }
-  const cycleMod = style === "desktop" ? mod : e.ctrlKey && !e.metaKey;
-  if (cycleMod && e.altKey && !e.shiftKey) {
+  // The desktop app takes Cmd or Ctrl with Option; a browser only Ctrl, since
+  // Cmd+Option+arrows are Chrome's.
+  const holdsCycleModifier = style === "desktop" ? mod : e.ctrlKey && !e.metaKey;
+  if (holdsCycleModifier && e.altKey && !e.shiftKey) {
     if (e.key === "ArrowRight") return "next-tab";
     if (e.key === "ArrowLeft") return "prev-tab";
   }
@@ -51,7 +53,6 @@ export function resolveReviewShortcut(e: ShortcutEvent, style: ChordStyle): Revi
     if (e.key === "\\") return "other-group";
     return null;
   }
-  if (mod && e.altKey) return null;
   if (e.altKey && !mod && !e.shiftKey) {
     if (e.code === "KeyJ") return "next-file";
     if (e.code === "KeyK") return "prev-file";

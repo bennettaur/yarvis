@@ -34,9 +34,11 @@ export interface ShortcutEvent {
  * Ctrl+Option instead. Pure so the index math is unit-testable without a DOM.
  */
 export function resolveTabShortcut(e: ShortcutEvent, current: Tab, style: ChordStyle): Tab | null {
-  const mod =
+  // The desktop app also takes Ctrl+digit here, which holdsAppModifier's
+  // Cmd-only rule would refuse.
+  const holdsTabModifier =
     style === "desktop" ? (e.metaKey || e.ctrlKey) && !e.altKey : holdsAppModifier(e, style);
-  if (!mod) return null;
+  if (!holdsTabModifier) return null;
   const key = chordKey(e, style);
 
   if (e.shiftKey) {
@@ -68,6 +70,9 @@ export function useTabShortcuts(current: Tab, setTab: (tab: Tab) => void): void 
       const target = resolveTabShortcut(e, current, currentChordStyle());
       if (target) {
         e.preventDefault();
+        // xterm ignores the desktop's Cmd chords but would type the browser's
+        // Ctrl+Option ones into the shell.
+        e.stopPropagation();
         setTab(target);
       }
     };
