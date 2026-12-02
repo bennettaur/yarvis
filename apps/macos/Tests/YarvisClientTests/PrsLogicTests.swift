@@ -29,6 +29,17 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(groups[1].prs.map(\.ref.number) == [3, 1])
     }
 
+    @Test func anUnparsableDateSortsLastAndTiesKeepListOrder() {
+        let groups = groupPrsByRepo([
+            pr(1, repo: "a", created: "not a date"),
+            pr(2, repo: "a", created: "2026-11-01T00:00:00Z"),
+            pr(3, repo: "b", created: "2026-11-01T00:00:00Z"),
+            pr(4, repo: "a", created: "2026-11-01T00:00:00Z"),
+        ])
+        #expect(groups.map(\.repo) == ["o/a", "o/b"])
+        #expect(groups[0].prs.map(\.ref.number) == [2, 4, 1])
+    }
+
     @Test func aStackNestsUnderItsBottomInStackingOrder() {
         let bottom = pr(1, created: "2026-11-01T00:00:00Z", base: "main", head: "one")
         let middle = pr(2, created: "2026-11-02T00:00:00Z", base: "one", head: "two")
@@ -60,6 +71,9 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(prRowBadge(status(0, 0, 3, mergeable: false))?.text == "conflicts")
         #expect(prRowBadge(status(0, 0, 3))?.text == "CI passing")
         #expect(prRowBadge(status(0, 0, 0)) == nil)
+        #expect(prRowBadge(status(0, 0, 0, mergeable: false))?.text == "conflicts")
+        #expect(prRowBadge(status(0, 0, 3, mergeable: nil))?.text == "CI passing")
+        #expect(prRowBadge(status(1, 0, 3, mergeable: false))?.tone == .failing)
     }
 
     @Test func aReviewingNoteSaysWhyItIsDoneOrWhatYouSaid() {
@@ -156,6 +170,23 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
     @Test func filesFollowTheTreesOrder() {
         let files = ["z.ts", "src/b.ts", "src/a.ts"].map { PrFile(filename: $0, status: "modified", additions: 0, deletions: 0) }
         #expect(prFileOrder(files) == ["src/a.ts", "src/b.ts", "z.ts"])
+    }
+
+    @Test func fileStatusLettersFallBackToADot() {
+        #expect(["added", "removed", "modified", "renamed", "copied", ""].map(prFileStatusLetter)
+            == ["A", "D", "M", "R", "•", "•"])
+    }
+
+    @Test func aMergePinsTheDiffsHeadOnlyWhenEveryFileIsListed() throws {
+        func files(_ incomplete: Bool) throws -> PrFileSet {
+            try JSONDecoder().decode(PrFileSet.self, from: Data(#"{"headSha":"abc","files":[],"incomplete":\#(incomplete)}"#.utf8))
+        }
+        let whole = prsMergePin(try files(false))
+        #expect(whole.head == "abc" && whole.refusal == nil)
+        let partial = prsMergePin(try files(true))
+        #expect(partial.head == nil && partial.refusal == tooManyFilesToMerge)
+        let none = prsMergePin(nil)
+        #expect(none.head == nil && none.refusal == nil)
     }
 
     @Test func fileLinksComeFromThePrsOwnLink() {

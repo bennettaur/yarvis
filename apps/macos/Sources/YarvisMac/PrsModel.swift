@@ -9,8 +9,12 @@ final class PrsModel {
     private unowned let app: AppModel
     private let client: YarvisClient
     private let serverDefaults: ServerDefaults
+    /// Off for an Omni widget, which mustn't move the PRs page's remembered place.
+    private let persistsPlace: Bool
+    /// Set once the page has been on screen; until then a resync has nothing to refresh.
+    private var started = false
 
-    /// Nil until the probe answers. A probe that threw leaves it nil and sets the error.
+    /// Nil until the probe answers. A probe that threw sets the error and keeps the last answer.
     private(set) var githubProbe: GithubProbe?
     private(set) var azureProbe: AzureProbe?
     private(set) var githubProbeError: String?
@@ -41,7 +45,11 @@ final class PrsModel {
     private(set) var filterResults: [PrSummary]?
     /// A load running behind lists already on screen, or the first one.
     private(set) var refreshing = 0
-    private(set) var error: String?
+    /// Why the lists didn't load.
+    private(set) var listsError: String?
+    private(set) var reviewingError: String?
+    /// A star or filter action that failed.
+    private(set) var actionError: String?
 
     /// The cheap per-row status, GitHub only, keyed by `PrRef.key`.
     private(set) var rowStatus: [String: PrStatus] = [:]
@@ -57,14 +65,16 @@ final class PrsModel {
 
     private var generation = 0
 
-    init(app: AppModel, client: YarvisClient) {
+    init(app: AppModel, client: YarvisClient, persistsPlace: Bool = true) {
         self.app = app
         self.client = client
+        self.persistsPlace = persistsPlace
         serverDefaults = ServerDefaults(server: client.baseURL)
-        let place = PrsPlace.restored(from: serverDefaults.data("prs.place"))
+        let place = persistsPlace ? PrsPlace.restored(from: serverDefaults.data("prs.place")) : PrsPlace()
         provider = place.provider
         tab = place.tab
-        collapsedRepos = Set(UserDefaults.standard.stringArray(forKey: Self.collapsedKey) ?? [])
+        let collapsed = serverDefaults.data(Self.collapsedKey).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
+        collapsedRepos = Set(collapsed ?? [])
         if let selected = place.selected {
             restoredSelection = selected
             detail = PrsDetailModel(client: client, server: client.baseURL, app: app, summary: selected)
@@ -81,11 +91,15 @@ final class PrsModel {
     }
 
     /// The sidecar restarted or events were missed: ask everything again.
+    /// The last probe answers stay until new ones arrive, so a re-probe that
+    /// fails doesn't turn a working provider into "none configured".
     func resync() {
-        githubProbe = nil
-        azureProbe = nil
+        guard started else { return }
         rowStatusAsked = []
-        appeared()
+        if !githubProbing { probeGithub() }
+        if !azureProbing { probeAzure() }
+        reloadLists()
+        if tab == .reviewing { loadReviewing() }
     }
 
     // MARK: Providers
@@ -107,6 +121,7 @@ final class PrsModel {
 
     /// The page came on screen: probe what hasn't answered, then reload the lists behind what is shown.
     func appeared() {
+        started = true
         if githubProbe == nil && !githubProbing { probeGithub() }
         if azureProbe == nil && !azureProbing { probeAzure() }
         reloadLists()
@@ -144,7 +159,10 @@ final class PrsModel {
     /// Loads the lists once the showing provider's probe passes, and once
     /// both are in, moves off a provider that turned out not to work.
     private func probeSettled(_ probed: PrProvider) {
-        if probed == provider && available.contains(provider) { reloadLists() }
+        if probed == provider && available.contains(provider) {
+            reloadLists()
+            if tab == .reviewing { loadReviewing() }
+        }
         guard probeComplete, let next = fallbackProvider(current: provider, available: available) else { return }
         provider = next
         // A restored PR the new provider can't read would sit on a detail that only errors.
@@ -159,6 +177,7 @@ final class PrsModel {
         guard next != provider else { return }
         provider = next
         filterResults = nil
+        listsError = nil
         closeDetail()
         if !tabs.contains(tab) { tab = .mine }
         savePlace()
@@ -194,10 +213,10 @@ final class PrsModel {
                 }
                 guard generation == self.generation else { return }
                 if lists[provider] != loaded { lists[provider] = loaded }
-                if provider == self.provider { error = nil }
+                if provider == self.provider { listsError = nil }
             } catch {
                 guard generation == self.generation, provider == self.provider else { return }
-                self.error = error.localizedDescription
+                listsError = error.localizedDescription
             }
         }
         loadStars(provider)
@@ -209,7 +228,7 @@ final class PrsModel {
                 let keys = Set(try await client.prStars(provider).map(\.ref.key))
                 if stars[provider] != keys { stars[provider] = keys }
             } catch {
-                if provider == self.provider { self.error = error.localizedDescription }
+                if provider == self.provider { actionError = error.localizedDescription }
             }
         }
     }
@@ -218,14 +237,17 @@ final class PrsModel {
     func loadReviewing() {
         guard provider == .github, available.contains(.github), !reviewingLoading else { return }
         reviewingLoading = true
+        let generation = generation
         Task { [client] in
             defer { reviewingLoading = false }
             do {
                 let list = try await client.githubReviewing()
+                guard generation == self.generation else { return }
                 if reviewing != list { reviewing = list }
-                error = nil
+                reviewingError = nil
             } catch {
-                self.error = error.localizedDescription
+                guard generation == self.generation else { return }
+                reviewingError = error.localizedDescription
             }
         }
     }
@@ -244,7 +266,7 @@ final class PrsModel {
 
     func toggleCollapsed(_ repo: String) {
         if collapsedRepos.remove(repo) == nil { collapsedRepos.insert(repo) }
-        UserDefaults.standard.set(collapsedRepos.sorted(), forKey: Self.collapsedKey)
+        serverDefaults.set(try? JSONEncoder().encode(collapsedRepos.sorted()), Self.collapsedKey)
     }
 
     // MARK: Stars
@@ -264,7 +286,12 @@ final class PrsModel {
     /// A star from a list row, whose failure shows under the lists.
     func toggleStarFromList(_ pr: PrSummary) {
         Task {
-            do { try await toggleStar(pr) } catch { self.error = error.localizedDescription }
+            do {
+                try await toggleStar(pr)
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
         }
     }
 
@@ -280,8 +307,9 @@ final class PrsModel {
         Task { [client] in
             do {
                 filterResults = try await read(client)
+                actionError = nil
             } catch {
-                self.error = error.localizedDescription
+                actionError = error.localizedDescription
             }
         }
     }
@@ -305,9 +333,10 @@ final class PrsModel {
                 try await client.createGithubFilter(name: name, query: query)
                 newGithubFilterName = ""
                 newGithubFilterQuery = ""
+                actionError = nil
                 reloadLists()
             } catch {
-                self.error = error.localizedDescription
+                actionError = error.localizedDescription
             }
         }
     }
@@ -323,9 +352,10 @@ final class PrsModel {
                 newAzureFilterName = ""
                 newAzureFilterScope = .mine
                 newAzureFilterProject = ""
+                actionError = nil
                 reloadLists()
             } catch {
-                self.error = error.localizedDescription
+                actionError = error.localizedDescription
             }
         }
     }
@@ -348,6 +378,9 @@ final class PrsModel {
         // it only to a provider that works.
         if pr.ref.prProvider != provider, available.contains(pr.ref.prProvider) {
             provider = pr.ref.prProvider
+            filterResults = nil
+            listsError = nil
+            if !tabs.contains(tab) { tab = .mine }
             reloadLists()
         }
         restoredSelection = nil
@@ -377,6 +410,7 @@ final class PrsModel {
     }
 
     private func savePlace() {
+        guard persistsPlace else { return }
         let place = PrsPlace(provider: provider, tab: tab, selected: detail?.summary)
         serverDefaults.set(try? JSONEncoder().encode(place), "prs.place")
     }

@@ -178,15 +178,6 @@ public func involvementNotes(_ items: [PrInvolvement]) -> [String: String] {
     return out
 }
 
-/// "3 days ago", as the web's `formatRelativeTime` words it; "" when the date doesn't parse.
-public func relativeTime(_ iso: String?, now: Date = Date()) -> String {
-    guard let iso, let date = parseISODate(iso) else { return "" }
-    let f = RelativeDateTimeFormatter()
-    f.dateTimeStyle = .named
-    f.unitsStyle = .full
-    return f.localizedString(for: date, relativeTo: now)
-}
-
 // MARK: The detail's section summaries
 
 /// "2 passing · 1 failing", for the folded Checks header.
@@ -317,6 +308,13 @@ public let prFilesOpenAtStart = 4
 /// Why a merge is refused when GitHub stopped listing files short of the last.
 public let tooManyFilesToMerge = "GitHub lists only the first 3,000 changed files, so not all of this PR is shown "
     + "here. Merge it on GitHub."
+
+/// The commit a merge from the PRs page is pinned to: the diff's, and only
+/// when the diff holds every file. Otherwise why there is none.
+public func prsMergePin(_ files: PrFileSet?) -> (head: String?, refusal: String?) {
+    if files?.incomplete == true { return (nil, tooManyFilesToMerge) }
+    return (files?.headSha, nil)
+}
 
 // MARK: Where the user was
 

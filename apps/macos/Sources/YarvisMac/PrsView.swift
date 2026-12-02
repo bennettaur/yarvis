@@ -65,13 +65,19 @@ struct PrsView: View {
                 }
                 tabBar
                 tabContent
-                if let error = model.error {
+                ForEach(errors, id: \.self) { error in
                     Text(error).foregroundStyle(.red).textSelection(.enabled)
                 }
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    /// The Reviewing tab's own failure shows only on that tab.
+    private var errors: [String] {
+        let load = model.tab == .reviewing ? model.reviewingError : model.listsError
+        return [load, model.actionError].compactMap { $0 }
     }
 
     private var tabBar: some View {
@@ -120,6 +126,23 @@ struct PrsView: View {
             }
         case .filters:
             PrFiltersTab(model: model)
+        }
+    }
+}
+
+/// The Omni PullRequests widget: the PRs page with a model of its own, so
+/// browsing in the widget doesn't move the page's provider, tab or open PR.
+struct OmniPrsWidget: View {
+    @Environment(AppModel.self) private var app
+    @State private var model: PrsModel?
+
+    var body: some View {
+        Group {
+            if let model { PrsView(model: model) }
+        }
+        .onAppear {
+            guard model == nil, let client = app.client else { return }
+            model = PrsModel(app: app, client: client, persistsPlace: false)
         }
     }
 }

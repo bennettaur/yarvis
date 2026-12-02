@@ -28,6 +28,7 @@ final class PrsDetailModel: PrProviderSource {
             fileOrder = prFileOrder(list)
             filesByPath = Dictionary(list.map { ($0.filename, $0) }, uniquingKeysWith: { a, _ in a })
             fileDiffs = [:]
+            diffGeneration += 1
             openFiles = nil
             seedOpenFiles()
         }
@@ -35,6 +36,8 @@ final class PrsDetailModel: PrProviderSource {
     private(set) var reviewMark = Loaded<ProviderReviewMark>()
     /// Azure's patches, read as each file opens.
     private(set) var fileDiffs: [String: Loaded<PrFile>] = [:]
+    /// Bumped when `fileDiffs` is emptied, so a patch read for the old file list is dropped.
+    private var diffGeneration = 0
 
     private(set) var fileTree: [FileTreeNode] = []
     private(set) var fileOrder: [String] = []
@@ -48,6 +51,7 @@ final class PrsDetailModel: PrProviderSource {
     /// The stack drawn while this layer's own read of it loads, so clicking
     /// through a stack doesn't make the section vanish and come back.
     private let heldStack: PrStack?
+    private var viewRecorded = false
 
     init(client: YarvisClient, server: URL, app: AppModel, summary: PrSummary, heldStack: PrStack? = nil) {
         self.client = client
@@ -81,10 +85,7 @@ final class PrsDetailModel: PrProviderSource {
     var seen: SeenCommits { SeenCommits(headSha: files.value?.headSha ?? detail.value?.headSha) }
 
     /// Merge takes only the diff's commit, and only when the diff holds every file.
-    var mergePin: (head: String?, refusal: String?) {
-        if files.value?.incomplete == true { return (nil, tooManyFilesToMerge) }
-        return (files.value?.headSha, nil)
-    }
+    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value) }
 
     func loadDetail(force: Bool = false) {
         let ref = ref
@@ -123,7 +124,9 @@ final class PrsDetailModel: PrProviderSource {
         loadFiles()
         loadViewed()
         bar.lookUpWorkspace()
-        guard recordView else { return }
+        // The detail appears again on every switch back to the page, which isn't a new view.
+        guard recordView, !viewRecorded else { return }
+        viewRecorded = true
         let summary = summary
         Task { [client] in try? await client.recordPrViewed(summary) }
     }
@@ -178,9 +181,11 @@ final class PrsDetailModel: PrProviderSource {
 
     func loadDiff(_ path: String) {
         guard case .azure = ref, let file = filesByPath[path], fileDiffs[path] == nil else { return }
-        fileDiffs[path] = Loaded(loading: true)
+        var pending = Loaded<PrFile>()
+        pending.loading = true
+        fileDiffs[path] = pending
         let ref = ref
-        let generation = files.generation
+        let generation = diffGeneration
         Task { [client] in
             var next = Loaded<PrFile>()
             do {
@@ -188,7 +193,7 @@ final class PrsDetailModel: PrProviderSource {
             } catch {
                 next.error = error.localizedDescription
             }
-            guard files.generation == generation else { return }
+            guard diffGeneration == generation else { return }
             fileDiffs[path] = next
         }
     }

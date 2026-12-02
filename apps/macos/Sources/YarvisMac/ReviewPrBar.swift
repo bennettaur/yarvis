@@ -232,7 +232,7 @@ struct ReviewConflictBanner: View {
                     Button("Cancel") { bar.cancelConflictStep() }
                 case .done(let handOff):
                     Text(handOffMessage(handOff)).font(.caption)
-                    Button("Open workspace") { bar.app.openWorkspace(id: handOff.workspaceId) }
+                    Button("Open workspace") { bar.openHandOffWorkspace(handOff) }
                     Button("Send again") { bar.askSendAgain() }
                 case .confirmAgain:
                     Text("Send the instructions again?").font(.caption)

@@ -13,7 +13,7 @@ final class ReviewPrBarModel {
     private weak var detached: (any PrProviderSource)?
     private let client: YarvisClient
     private let workspaceId: String
-    unowned let app: AppModel
+    private unowned let app: AppModel
     let prId: String
     private var stopped = false
 
@@ -221,6 +221,10 @@ final class ReviewPrBarModel {
 
     func askSendAgain() {
         if case .done(let handOff) = conflictStep { conflictStep = .confirmAgain(handOff) }
+    }
+
+    func openHandOffWorkspace(_ handOff: AgentHandOff) {
+        app.openWorkspace(id: handOff.workspaceId)
     }
 
     func cancelConflictStep() {

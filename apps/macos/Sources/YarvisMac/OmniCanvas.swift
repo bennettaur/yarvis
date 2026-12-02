@@ -171,7 +171,7 @@ private struct OmniWidget: View {
         case "Memory":
             if let memory = app.memory { MemoryView(model: memory) }
         case "PullRequests":
-            if let prs = app.prs { PrsView(model: prs) }
+            OmniPrsWidget()
         case "Sessions":
             if let sessions = app.sessions { SessionsView(model: sessions) }
         // The web's Settings widget is the Dashboard's system status, not the Settings page.
@@ -193,7 +193,7 @@ private struct OmniWidget: View {
             if let client = app.client {
                 OmniWorkspace(client: client, workspaceId: element.string("workspaceId") ?? "")
             }
-        case "PullRequests", "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Terminal":
+        case "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Terminal":
             OmniWebOnlyWidget(type: element.type)
         default:
             EmptyView()

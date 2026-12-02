@@ -11,11 +11,11 @@ struct Loaded<Value> {
     var loading = false
     var error: String?
     /// Bumped per read, so an older answer that lands last is dropped.
-    var generation = 0
+    fileprivate var generation = 0
 
     /// Forgets the value. The generation keeps counting, so a read started
     /// before the reset can't land after it.
-    mutating func reset() {
+    fileprivate mutating func reset() {
         value = nil
         loading = false
         error = nil
