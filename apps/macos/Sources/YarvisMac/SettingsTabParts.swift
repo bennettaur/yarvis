@@ -300,7 +300,8 @@ struct SecretField: View {
     /// Off for a value that isn't a credential, such as the Telegram allowlist.
     var masked = true
     let busy: Bool
-    let onSave: (String) -> Void
+    /// Answers whether the value was stored; the field keeps it after a failure so it can be retried.
+    let onSave: (String) async -> Bool
     let onClear: () -> Void
     @State private var value = ""
 
@@ -327,8 +328,11 @@ struct SecretField: View {
                 Button("Save") {
                     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
-                    value = ""
-                    onSave(trimmed)
+                    Task {
+                        if await onSave(trimmed), value.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                            value = ""
+                        }
+                    }
                 }
                 .disabled(busy || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Clear", action: onClear).disabled(busy || !present)
@@ -340,20 +344,30 @@ struct SecretField: View {
 }
 
 extension View {
-    /// Runs `action` when the field loses focus, the way the web saves on blur.
-    func onSubmitOrBlur(_ action: @escaping () -> Void) -> some View {
-        modifier(BlurAction(action: action))
+    /// Runs `action` on Return or when the field loses focus, the way the web
+    /// saves on blur. `value` is the field's text: leaving the field right
+    /// after Return, with nothing typed since, doesn't run `action` again.
+    func onSubmitOrBlur<Value: Equatable>(_ value: Value, _ action: @escaping () -> Void) -> some View {
+        modifier(BlurAction(value: value, action: action))
     }
 }
 
-private struct BlurAction: ViewModifier {
+private struct BlurAction<Value: Equatable>: ViewModifier {
+    let value: Value
     let action: () -> Void
     @FocusState private var focused: Bool
+    @State private var submitted: Value?
 
     func body(content: Content) -> some View {
         content
             .focused($focused)
-            .onSubmit(action)
-            .onChange(of: focused) { was, now in if was && !now { action() } }
+            .onSubmit {
+                submitted = value
+                action()
+            }
+            .onChange(of: focused) { was, now in
+                if was && !now && submitted != value { action() }
+                submitted = nil
+            }
     }
 }

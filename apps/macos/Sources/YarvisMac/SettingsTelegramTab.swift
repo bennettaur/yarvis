@@ -21,12 +21,12 @@ struct SettingsTelegramTab: View {
             SecretField(label: "Bot token", helper: "The HTTP API token @BotFather gives you (e.g. 123456:ABC-DEF...).",
                         present: isPresent(TelegramSettings.botTokenKey), placeholder: "123456:ABC-DEF1234ghIkl...",
                         busy: busy,
-                        onSave: { v in Task { await save(TelegramSettings.botTokenKey, v) } },
+                        onSave: { v in await save(TelegramSettings.botTokenKey, v) },
                         onClear: { Task { await clear(TelegramSettings.botTokenKey) } })
             SecretField(label: "Allowed chat ids", helper: "Comma-separated Telegram chat ids allowed to use the bot. Until one is set, the bot replies only to /whoami so you can discover yours.",
                         present: isPresent(TelegramSettings.allowedChatIdsKey), placeholder: "123456789, 987654321",
                         masked: false, busy: busy,
-                        onSave: { v in Task { await save(TelegramSettings.allowedChatIdsKey, v) } },
+                        onSave: { v in await save(TelegramSettings.allowedChatIdsKey, v) },
                         onClear: { Task { await clear(TelegramSettings.allowedChatIdsKey) } })
             otp
             ErrorLine(text: error)
@@ -99,7 +99,9 @@ struct SettingsTelegramTab: View {
     }
 
     /// Runs one change, restarts the sidecar so the bot sees it, and reloads.
-    private func change(_ action: () async throws -> Void) async {
+    /// Answers whether the change was stored and the sidecar restarted.
+    @discardableResult
+    private func change(_ action: () async throws -> Void) async -> Bool {
         busy = true
         error = nil
         defer { busy = false }
@@ -108,12 +110,14 @@ struct SettingsTelegramTab: View {
             try await client.restartSidecarAndWait()
             settings.sidecarRestarted()
             await refresh()
+            return true
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
 
-    private func save(_ key: String, _ value: String) async {
+    private func save(_ key: String, _ value: String) async -> Bool {
         await change { try await client.setSecret(key, value: value) }
     }
 

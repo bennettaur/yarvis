@@ -172,6 +172,39 @@ public enum PrSettingsRules {
 }
 
 /// A model and effort for one verification check; nil means its default.
+/// A change to the verification run settings: only the fields set are sent.
+public struct VerificationRunConfigPatch: Sendable, Equatable {
+    public var maxBudgetUsd: Double?
+    public var sections: [String: RunChoice]?
+    /// `.some(nil)` goes back to the built-in agent.
+    public var harness: String??
+    /// A nil tier map clears that harness's.
+    public var harnessModels: [String: [String: String]?]?
+
+    public init(maxBudgetUsd: Double? = nil, sections: [String: RunChoice]? = nil, harness: String?? = nil,
+                harnessModels: [String: [String: String]?]? = nil) {
+        self.maxBudgetUsd = maxBudgetUsd
+        self.sections = sections
+        self.harness = harness
+        self.harnessModels = harnessModels
+    }
+
+    /// `config` with this change made, to show before the save returns, so a
+    /// second change made meanwhile builds on it rather than undoing it.
+    public func applied(to config: VerificationRunConfig) -> VerificationRunConfig {
+        var next = config
+        if let maxBudgetUsd { next.maxBudgetUsd = maxBudgetUsd }
+        if let sections { next.sections = (config.sections ?? [:]).merging(sections) { _, new in new } }
+        if let harness { next.harness = harness }
+        if let harnessModels {
+            var models = config.harnessModels ?? [:]
+            for (id, tiers) in harnessModels { models[id] = tiers }
+            next.harnessModels = models
+        }
+        return next
+    }
+}
+
 public struct RunChoice: Codable, Sendable, Equatable, Hashable {
     public var model: String?
     public var effort: String?
@@ -221,11 +254,16 @@ extension YarvisClient {
                                           harness: String?? = nil,
                                           harnessModels: [String: [String: String]?]? = nil)
         async throws -> VerificationRunConfig {
+        try await saveVerificationRunConfig(VerificationRunConfigPatch(
+            maxBudgetUsd: maxBudgetUsd, sections: sections, harness: harness, harnessModels: harnessModels))
+    }
+
+    public func saveVerificationRunConfig(_ patch: VerificationRunConfigPatch) async throws -> VerificationRunConfig {
         var body: [String: JSONValue] = [:]
-        if let maxBudgetUsd { body["maxBudgetUsd"] = .number(maxBudgetUsd) }
-        if let sections { body["sections"] = .object(sections.mapValues(\.json)) }
-        if let harness { body["harness"] = harness.map(JSONValue.string) ?? .null }
-        if let harnessModels {
+        if let maxBudgetUsd = patch.maxBudgetUsd { body["maxBudgetUsd"] = .number(maxBudgetUsd) }
+        if let sections = patch.sections { body["sections"] = .object(sections.mapValues(\.json)) }
+        if let harness = patch.harness { body["harness"] = harness.map(JSONValue.string) ?? .null }
+        if let harnessModels = patch.harnessModels {
             body["harnessModels"] = .object(harnessModels.mapValues { tiers in
                 tiers.map { .object($0.mapValues(JSONValue.string)) } ?? .null
             })

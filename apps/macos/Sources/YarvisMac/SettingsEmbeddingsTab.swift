@@ -103,13 +103,13 @@ struct SettingsEmbeddingsTab: View {
     private var secretRows: some View {
         SecretField(label: "API key", helper: "Sent as Authorization: Bearer. Leave unset if your endpoint needs no key.",
                     present: secrets?.apiKeyPresent ?? false, busy: busy != nil,
-                    onSave: { v in Task { await saveSecret("apiKey", v) } },
+                    onSave: { v in await saveSecret("apiKey", v) },
                     onClear: { Task { await clearSecret("apiKey") } })
         ForEach(config?.headerNames ?? [], id: \.self) { name in
             let slot = EmbeddingsRules.headerSlot(name)
             SecretField(label: name, helper: "Custom header value.", present: secrets?.headers[name] ?? false,
                         busy: busy != nil,
-                        onSave: { v in Task { await saveSecret(slot, v) } },
+                        onSave: { v in await saveSecret(slot, v) },
                         onClear: { Task { await clearSecret(slot) } })
         }
     }
@@ -196,7 +196,7 @@ struct SettingsEmbeddingsTab: View {
         }
     }
 
-    private func saveSecret(_ slot: String, _ value: String) async {
+    private func saveSecret(_ slot: String, _ value: String) async -> Bool {
         busy = "secret"
         defer { busy = nil }
         do {
@@ -204,8 +204,10 @@ struct SettingsEmbeddingsTab: View {
             try await client.restartSidecarAndWait()
             settings.sidecarRestarted()
             await refresh()
+            return true
         } catch {
             self.error = error.localizedDescription
+            return false
         }
     }
 

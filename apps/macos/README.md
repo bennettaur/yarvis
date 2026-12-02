@@ -388,7 +388,8 @@ chat.
 
 Web (Show Web UI, Shift-Cmd-U, or the globe button):
 
-- Everything else: first-run setup.
+- First-run setup, and what a native page doesn't build yet (listed under
+  each page above), such as Omni's one-PR and Terminal widgets.
 - The web view signs in on its own, with the same passphrase and a code. The
   app doesn't hand its token to the page, since the page's localStorage would
   then hold a second copy of it. Links off the server's origin open in your

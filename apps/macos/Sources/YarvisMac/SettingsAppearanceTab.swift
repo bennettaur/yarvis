@@ -12,19 +12,29 @@ final class AppearancePrefs {
     /// Whether the bell bounces while something is waiting.
     private(set) var attentionAnimation = true
     private var loadedFrom: ObjectIdentifier?
+    /// Choices made while the load was in flight, which its answer mustn't undo.
+    private var themePicked = false
+    private var animationPicked = false
     /// Saves run one after another, so the server ends on the last choice
     /// even when two are made faster than a save completes.
     private var saving: Task<Void, Error>?
 
-    /// Reads the saved choices once per signed-in client.
+    /// Reads the saved choices once per signed-in client. A failed read is
+    /// tried again on the next call.
     func load(client: YarvisClient) {
         let id = ObjectIdentifier(client)
         guard loadedFrom != id else { return }
         loadedFrom = id
+        themePicked = false
+        animationPicked = false
         Task {
-            guard let saved = try? await client.appearanceSettings() else { return }
-            colorTheme = saved.colorTheme
-            attentionAnimation = saved.attentionAnimation
+            guard let saved = try? await client.appearanceSettings() else {
+                if loadedFrom == id { loadedFrom = nil }
+                return
+            }
+            guard loadedFrom == id else { return }
+            if !themePicked { colorTheme = saved.colorTheme }
+            if !animationPicked { attentionAnimation = saved.attentionAnimation }
         }
     }
 
@@ -33,6 +43,7 @@ final class AppearancePrefs {
     func setColorTheme(_ theme: String, client: YarvisClient) async throws {
         guard theme != colorTheme else { return }
         colorTheme = theme
+        themePicked = true
         TerminalAppearance.shared.setTheme(TerminalTheme.named(theme))
         try await chain { try await client.setColorTheme(theme) }
     }
@@ -40,6 +51,7 @@ final class AppearancePrefs {
     func setAttentionAnimation(_ enabled: Bool, client: YarvisClient) async throws {
         guard enabled != attentionAnimation else { return }
         attentionAnimation = enabled
+        animationPicked = true
         try await chain { try await client.setAttentionAnimation(enabled) }
     }
 

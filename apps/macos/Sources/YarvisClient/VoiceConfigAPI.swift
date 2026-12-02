@@ -31,12 +31,16 @@ public enum VoiceSettingsRules {
 
     /// The reference clip as a data URI, or why it was refused.
     public static func referenceClip(_ data: Data, mimeType: String) -> Result<String, VoiceProblem> {
-        guard data.count <= maxRefAudioBytes else {
-            let kb = Int((Double(data.count) / 1024).rounded())
-            return .failure(VoiceProblem(
-                message: "Reference clip is too large (\(kb) KB). A few seconds of speech is enough."))
-        }
+        if let problem = referenceClipSizeProblem(bytes: data.count) { return .failure(problem) }
         return .success("data:\(mimeType);base64,\(data.base64EncodedString())")
+    }
+
+    /// Why a clip of this size is refused, if it is. Checked against the file's
+    /// size first, so an oversized file is never read into memory.
+    public static func referenceClipSizeProblem(bytes: Int) -> VoiceProblem? {
+        guard bytes > maxRefAudioBytes else { return nil }
+        let kb = Int((Double(bytes) / 1024).rounded())
+        return VoiceProblem(message: "Reference clip is too large (\(kb) KB). A few seconds of speech is enough.")
     }
 
     public static func referenceClipHint(_ refAudio: String) -> String {

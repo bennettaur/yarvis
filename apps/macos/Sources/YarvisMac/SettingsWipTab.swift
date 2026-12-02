@@ -46,7 +46,7 @@ struct SettingsWipTab: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 SettingsSectionHeader(title: "GitHub issue labels", blurb: "Surfaces open GitHub issues assigned to you carrying any of these labels, across your issue-tracked repos. Leave empty to disable.")
-                HStack {
+                WrapLayout(spacing: 8) {
                     if config.issueLabels.isEmpty {
                         Text("No labels configured.").font(.caption).foregroundStyle(.tertiary)
                     }
@@ -62,7 +62,7 @@ struct SettingsWipTab: View {
                 }
                 TextField("Label", text: $labelInput, prompt: Text("Add a label and press Enter (e.g. in-progress)"))
                     .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 420)
-                    .onSubmitOrBlur(addLabel)
+                    .onSubmitOrBlur(labelInput, addLabel)
             }
             HStack {
                 Button(saving ? "Saving…" : "Save") { Task { await save() } }

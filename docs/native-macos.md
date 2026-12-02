@@ -152,7 +152,11 @@ Native:
   save the same sidecar routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode
   and Pi tiers, the extras JSON check, the embeddings draft check, OTP
-  secrets and their `otpauth://` URI) in `YarvisClient` beside the API.
+  secrets and their `otpauth://` URI) in `YarvisClient` beside the API
+  (`PrSettingsAPI.swift`, `VoiceConfigAPI.swift`, `EmbeddingsAPI.swift`,
+  `TelegramSettings.swift`, `WipSettingsAPI.swift`,
+  `AssistantSettingsAPI.swift`, `AppearanceAPI.swift`,
+  `DiagnosticsAPI.swift`).
   A secret change ends with `restartSidecarAndWait`, which, like the
   web's `restartAndWait`, reads the sidecar's uptime first and polls
   `/health` until a process with a lower `uptimeMs` answers ready, so
@@ -167,7 +171,9 @@ Native:
   except questions and permission prompts. New attention items
   post a macOS notification when the app runs as `Yarvis.app`.
 
-In a `WKWebView`: everything else, which is first-run setup.
+In a `WKWebView` of the web UI: first-run setup, and what a native page
+doesn't build yet, such as Omni's one-PR and Terminal widgets
+(`apps/macos/README.md` lists them under each page).
 
 Checked against a real `yarvis-server` with the sidecar off: sign-in with a
 passphrase and TOTP, `/api/devices/me`, signing out with
@@ -248,8 +254,8 @@ without a database, so a failed list leaves the dropdown empty.
   field; the other provider calls don't yet.
 - **The sidecar has no typed schema.** `/api/sidecar/*` is a proxy to a few
   hundred Hono routes. A Swift client hand-writes types for each screen it
-  rebuilds, which is why screens move to native one at a time and the rest
-  stay in `WKWebView`.
+  rebuilds, so a change to a route's response has to be matched in Swift
+  by hand.
 - **`/api/core/{command}` is one route with untyped bodies.** Commands keep
   the Tauri names (`set_secret`, `pty_write`) and the frontend's camelCase
   arguments. That works from Swift but has no schema.

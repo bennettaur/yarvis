@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import YarvisClient
@@ -12,7 +11,7 @@ struct SettingsVoiceTab: View {
     @State private var extrasText = ""
     @State private var status: (ok: Bool, message: String)?
     @State private var testing = false
-    @State private var player: AVAudioPlayer?
+    @State private var player = ClipPlayer()
     @State private var showAdvanced = false
 
     var body: some View {
@@ -72,7 +71,7 @@ struct SettingsVoiceTab: View {
                                         .allowsHitTesting(false)
                                 }
                             }
-                            .onSubmitOrBlur { Task { await saveExtras() } }
+                            .onSubmitOrBlur(extrasText) { Task { await saveExtras() } }
                     }
                 }
                 .padding(.top, 8)
@@ -95,7 +94,7 @@ struct SettingsVoiceTab: View {
             }
         }
         .task { await load() }
-        .onDisappear { player?.stop() }
+        .onDisappear { player.stop() }
     }
 
     private func field<Content: View>(_ label: String, hint: String? = nil,
@@ -136,7 +135,7 @@ struct SettingsVoiceTab: View {
                     config[keyPath: key] = value
                 }), prompt: Text(prompt))
                 .labelsHidden().textFieldStyle(.roundedBorder)
-                .onSubmitOrBlur { Task { await save([name: .string(config[keyPath: key])]) } }
+                .onSubmitOrBlur(config[keyPath: key]) { Task { await save([name: .string(config[keyPath: key])]) } }
             if !suggestions.isEmpty {
                 Menu {
                     ForEach(suggestions, id: \.self) { s in
@@ -183,6 +182,14 @@ struct SettingsVoiceTab: View {
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+            status = (false, "could not read that file")
+            return
+        }
+        if let problem = VoiceSettingsRules.referenceClipSizeProblem(bytes: size) {
+            status = (false, problem.message)
+            return
+        }
         guard let data = try? Data(contentsOf: url) else {
             status = (false, "could not read that file")
             return
@@ -205,9 +212,7 @@ struct SettingsVoiceTab: View {
             let audio = try await client.speak(
                 provider: config.ttsProvider, model: config.ttsModel, text: VoiceSettingsRules.testPhrase,
                 voice: config.ttsVoice, refAudio: config.ttsRefAudio, extras: config.ttsExtras)
-            let player = try AVAudioPlayer(data: audio)
-            self.player = player
-            player.play()
+            try await player.play(audio, key: "test")
             status = (true, "Played the test phrase.")
         } catch {
             status = (false, error.localizedDescription)

@@ -22,6 +22,9 @@ private struct PrReviewSearchSection: View {
     @State private var saving = false
     @State private var saved = false
     @State private var error: String?
+    /// The lookback as typed; parsed on Save so Save sends what is on screen.
+    @State private var days = ""
+    private static let daysLabel = "\"Reviewing\" history"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -34,8 +37,13 @@ private struct PrReviewSearchSection: View {
             }
         }
         .task {
-            do { config = try await client.ghPrConfig() } catch { self.error = error.localizedDescription }
+            do { show(try await client.ghPrConfig()) } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func show(_ next: GhPrConfig) {
+        config = next
+        days = String(next.reviewingLookbackDays)
     }
 
     private func update(_ change: (inout GhPrConfig) -> Void) {
@@ -70,15 +78,19 @@ private struct PrReviewSearchSection: View {
             }
         }
         VStack(alignment: .leading, spacing: 6) {
-            Text("\"Reviewing\" history").font(.headline)
+            Text(Self.daysLabel).font(.headline)
             SettingsHint("How far back to look for PRs you've opened in yarvis, commented on, or reviewed.")
             HStack {
-                TextField("Days", value: Binding(
-                    get: { config.reviewingLookbackDays },
-                    set: { d in update { $0.reviewingLookbackDays = d } }), format: .number)
+                TextField("Days", text: Binding(get: { days }, set: { d in
+                    days = d
+                    saved = false
+                }))
                     .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 70)
-                Stepper("", value: Binding(get: { config.reviewingLookbackDays },
-                                           set: { d in update { $0.reviewingLookbackDays = d } }), in: 1...365)
+                Stepper("", value: Binding(get: { Int(days.trimmingCharacters(in: .whitespaces)) ?? config.reviewingLookbackDays },
+                                           set: { d in
+                                               days = String(d)
+                                               update { $0.reviewingLookbackDays = d }
+                                           }), in: 1...365)
                     .labelsHidden()
                 Text("days")
             }
@@ -92,13 +104,19 @@ private struct PrReviewSearchSection: View {
     }
 
     private func save(_ config: GhPrConfig) async {
+        var trimmed = config
+        trimmed.reviewQuery = config.reviewQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch SettingsNumber.whole(days, label: Self.daysLabel) {
+        case .success(let d): trimmed.reviewingLookbackDays = d
+        case .failure(let problem):
+            error = problem.message
+            return
+        }
         saving = true
         error = nil
         defer { saving = false }
         do {
-            var trimmed = config
-            trimmed.reviewQuery = config.reviewQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.config = try await client.saveGhPrConfig(trimmed)
+            show(try await client.saveGhPrConfig(trimmed))
             saved = true
         } catch {
             self.error = error.localizedDescription
@@ -134,10 +152,10 @@ private struct PrModelSection: View {
                         VStack(alignment: .leading, spacing: 8) {
                             BudgetField(label: "Verification report", saved: verification.maxBudgetUsd,
                                         onError: { error = $0 }) { budget in
-                                Task { await saveVerification { try await $0.saveVerificationRunConfig(maxBudgetUsd: budget) } }
+                                Task { await saveVerification(VerificationRunConfigPatch(maxBudgetUsd: budget)) }
                             }
-                            VerificationChecks(value: verification) { change in
-                                Task { await saveVerification(change) }
+                            VerificationChecks(value: verification) { patch in
+                                Task { await saveVerification(patch) }
                             }
                         }
                     }
@@ -213,9 +231,10 @@ private struct PrModelSection: View {
         }
     }
 
-    private func saveVerification(_ change: @escaping (YarvisClient) async throws -> VerificationRunConfig) async {
+    private func saveVerification(_ patch: VerificationRunConfigPatch) async {
+        verification = verification.map(patch.applied)
         do {
-            verification = try await change(client)
+            verification = try await client.saveVerificationRunConfig(patch)
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -242,16 +261,13 @@ private struct BudgetField: View {
     let onError: (String) -> Void
     let onSave: (Double) -> Void
     @State private var draft = ""
-    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 2) {
             Text("$").foregroundStyle(.secondary)
             TextField("\(label) budget in US dollars", text: $draft)
                 .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 80)
-                .focused($focused)
-                .onSubmit(commit)
-                .onChange(of: focused) { _, now in if !now { commit() } }
+                .onSubmitOrBlur(draft, commit)
         }
         .onAppear { draft = PrSettingsRules.format(saved) }
         .onChange(of: saved) { _, value in draft = PrSettingsRules.format(value) }
@@ -271,7 +287,7 @@ private struct BudgetField: View {
 /// Each verification check's model and effort, and the harness the checks run with.
 private struct VerificationChecks: View {
     let value: VerificationRunConfig
-    let onSave: (@escaping (YarvisClient) async throws -> VerificationRunConfig) -> Void
+    let onSave: (VerificationRunConfigPatch) -> Void
 
     private static let builtin = "claude"
 
@@ -285,7 +301,7 @@ private struct VerificationChecks: View {
                     get: { value.harness ?? Self.builtin },
                     set: { id in
                         let harness: String? = id == Self.builtin ? nil : id
-                        onSave { try await $0.saveVerificationRunConfig(harness: .some(harness)) }
+                        onSave(VerificationRunConfigPatch(harness: .some(harness)))
                     })) {
                     ForEach(value.harnesses, id: \.id) { Text($0.name).tag($0.id) }
                     if let missing { Text("\(missing) (no longer saved; checks fail)").tag(missing) }
@@ -329,7 +345,7 @@ private struct VerificationChecks: View {
     }
 
     private func save(_ section: String, _ choice: RunChoice) {
-        onSave { try await $0.saveVerificationRunConfig(sections: [section: choice]) }
+        onSave(VerificationRunConfigPatch(sections: [section: choice]))
     }
 }
 
@@ -340,9 +356,11 @@ private struct HarnessTierModels: View {
     let kind: String
     let harness: String
     let models: [String: String]
-    let onSave: (@escaping (YarvisClient) async throws -> VerificationRunConfig) -> Void
+    let onSave: (VerificationRunConfigPatch) -> Void
     @State private var drafts: [String: String] = [:]
     @FocusState private var editing: String?
+    /// The tier and text last saved with Return, so leaving the field after it doesn't save again.
+    @State private var submitted: (tier: String, draft: String)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -361,7 +379,10 @@ private struct HarnessTierModels: View {
                                   prompt: Text("provider/model"))
                             .labelsHidden().textFieldStyle(.roundedBorder)
                             .focused($editing, equals: tier)
-                            .onSubmit { commit(tier) }
+                            .onSubmit {
+                                submitted = (tier, draft)
+                                commit(tier)
+                            }
                     }
                     if !trimmed.isEmpty && !PrSettingsRules.modelFitsHarness(kind: kind, trimmed) {
                         GridRow {
@@ -380,7 +401,10 @@ private struct HarnessTierModels: View {
             if let editing, let typing = drafts[editing] { next[editing] = typing }
             drafts = next
         }
-        .onChange(of: editing) { old, _ in if let old { commit(old) } }
+        .onChange(of: editing) { old, _ in
+            if let old, !(submitted?.tier == old && submitted?.draft == drafts[old]) { commit(old) }
+            submitted = nil
+        }
     }
 
     private func commit(_ tier: String) {
@@ -390,7 +414,7 @@ private struct HarnessTierModels: View {
         var next = models
         next[tier] = draft.isEmpty ? nil : draft
         let harness = harness
-        onSave { try await $0.saveVerificationRunConfig(harnessModels: [harness: next]) }
+        onSave(VerificationRunConfigPatch(harnessModels: [harness: next]))
     }
 }
 
@@ -399,7 +423,6 @@ private struct MutationTestingSection: View {
     @State private var config = MutationTestingConfig.defaults
     @State private var drafts: [PrSettingsRules.MutationNumber: String] = [:]
     @State private var error: String?
-    @FocusState private var focused: PrSettingsRules.MutationNumber?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -411,10 +434,10 @@ private struct MutationTestingSection: View {
                     ForEach(PrSettingsRules.MutationNumber.allCases, id: \.self) { field in
                         GridRow {
                             Text(field.label).font(.callout)
+                            // Numbers save on Return or leaving the field, so a half-typed value isn't sent and refused.
                             TextField(field.label, text: Binding(get: { drafts[field] ?? "" }, set: { drafts[field] = $0 }))
                                 .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
-                                .focused($focused, equals: field)
-                                .onSubmit { commit(field) }
+                                .onSubmitOrBlur(drafts[field] ?? "") { commit(field) }
                         }
                     }
                 }
@@ -430,8 +453,6 @@ private struct MutationTestingSection: View {
                 self.error = error.localizedDescription
             }
         }
-        // Numbers save on leaving the field, so a half-typed value isn't sent and refused.
-        .onChange(of: focused) { old, _ in if let old { commit(old) } }
     }
 
     private func modelRow(_ label: String, current: String?, key: String) -> some View {

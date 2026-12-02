@@ -55,7 +55,12 @@ final class ReviewVerificationModel: ReviewTabModel {
     }
 
     func loadOnce() {
-        if runConfig == nil { run("config") { [self] in runConfig = try? await client.verificationRunConfig() } }
+        // Read on every visit, since Settings may have changed the harnesses since.
+        run("config") { [self] in
+            guard let next = try? await client.verificationRunConfig() else { return }
+            runConfig = next
+            if !harness.isEmpty && !next.harnesses.contains(where: { $0.id == harness }) { harness = "" }
+        }
         if evidence == nil && !evidenceLoading { loadEvidence() }
         if upstack == nil {
             run("upstack") { [self] in upstack = try? await client.verificationUpstack(workspaceId: workspaceId, prId: prId) }

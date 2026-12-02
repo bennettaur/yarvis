@@ -25,6 +25,13 @@ private struct ChatBudgetSection: View {
     @State private var error: String?
     @State private var saving = false
     @State private var saved = false
+    /// The number fields as typed, keyed by label; parsed on Save.
+    @State private var drafts: [String: String] = [:]
+
+    private static let steps = ("Tool-calling steps per turn", \ChatConfig.maxSteps)
+    private static let resultChars = ("Tool result shown in chat", \ChatConfig.toolResultChars)
+    private static let compactAt = ("Summarize the chat past (tokens)", \ChatConfig.compactAtTokens)
+    private static let outputCap = "Output tokens per reply"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -33,30 +40,39 @@ private struct ChatBudgetSection: View {
             if let config { form(config) }
         }
         .task {
-            do { config = try await client.chatConfig() } catch { self.error = error.localizedDescription }
+            do { show(try await client.chatConfig()) } catch { self.error = error.localizedDescription }
         }
     }
 
-    private func binding(_ key: WritableKeyPath<ChatConfig, Int>) -> Binding<Int> {
-        Binding(get: { config?[keyPath: key] ?? 0 }, set: { config?[keyPath: key] = $0 })
+    private func show(_ next: ChatConfig) {
+        config = next
+        var text: [String: String] = [:]
+        for (label, key) in [Self.steps, Self.resultChars, Self.compactAt] { text[label] = String(next[keyPath: key]) }
+        text[Self.outputCap] = next.maxOutputTokens.map(String.init) ?? ""
+        drafts = text
     }
 
-    private func number(_ label: String, _ key: WritableKeyPath<ChatConfig, Int>, hint: String) -> some View {
+    private func draft(_ label: String) -> Binding<String> {
+        Binding(get: { drafts[label] ?? "" }, set: { drafts[label] = $0 })
+    }
+
+    private func number(_ field: (String, WritableKeyPath<ChatConfig, Int>), hint: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label)
+            Text(field.0)
             SettingsHint(hint)
-            TextField(label, value: binding(key), format: .number.grouping(.never))
+            TextField(field.0, text: draft(field.0))
                 .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120)
         }
     }
 
     @ViewBuilder
     private func form(_ config: ChatConfig) -> some View {
-        number("Tool-calling steps per turn", \.maxSteps,
+        number(Self.steps,
                hint: "A turn that runs out of steps stops without a reply, so leave room for multi-step work.")
         VStack(alignment: .leading, spacing: 4) {
             Toggle(isOn: Binding(get: { config.maxOutputTokens != nil }, set: { on in
                 self.config?.maxOutputTokens = on ? ChatConfig.defaultOutputCap : nil
+                drafts[Self.outputCap] = on ? String(ChatConfig.defaultOutputCap) : ""
             })) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Cap the reply length")
@@ -65,14 +81,12 @@ private struct ChatBudgetSection: View {
                 }
             }
             if config.maxOutputTokens != nil {
-                TextField("Output tokens per reply", value: Binding(
-                    get: { self.config?.maxOutputTokens ?? ChatConfig.defaultOutputCap },
-                    set: { self.config?.maxOutputTokens = $0 }), format: .number.grouping(.never))
+                TextField(Self.outputCap, text: draft(Self.outputCap))
                     .labelsHidden().textFieldStyle(.roundedBorder).frame(width: 120).padding(.leading, 22)
             }
         }
-        number("Tool result shown in chat", \.toolResultChars, hint: "Characters of each tool's result kept in the chat's activity list. The model always sees the whole result; raise this to read it back when debugging a tool.")
-        number("Summarize the chat past (tokens)", \.compactAtTokens, hint: "Once a chat's history is estimated to pass this, its older messages are replaced by a summary. A model with its own value under Settings → Models uses that instead; keep this under the smallest context window of any model without one.")
+        number(Self.resultChars, hint: "Characters of each tool's result kept in the chat's activity list. The model always sees the whole result; raise this to read it back when debugging a tool.")
+        number(Self.compactAt, hint: "Once a chat's history is estimated to pass this, its older messages are replaced by a summary. A model with its own value under Settings → Models uses that instead; keep this under the smallest context window of any model without one.")
         HStack {
             Button(saving ? "Saving…" : "Save") { Task { await save() } }
                 .buttonStyle(.borderedProminent).disabled(saving)
@@ -81,12 +95,23 @@ private struct ChatBudgetSection: View {
     }
 
     private func save() async {
-        guard let config else { return }
-        saving = true
+        guard var next = config else { return }
         saved = false
+        do {
+            for (label, key) in [Self.steps, Self.resultChars, Self.compactAt] {
+                next[keyPath: key] = try SettingsNumber.whole(drafts[label] ?? "", label: label).get()
+            }
+            if next.maxOutputTokens != nil {
+                next.maxOutputTokens = try SettingsNumber.whole(drafts[Self.outputCap] ?? "", label: Self.outputCap).get()
+            }
+        } catch {
+            self.error = error.message
+            return
+        }
+        saving = true
         defer { saving = false }
         do {
-            self.config = try await client.saveChatConfig(config)
+            show(try await client.saveChatConfig(next))
             error = nil
             saved = true
         } catch {

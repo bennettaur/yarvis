@@ -23,6 +23,21 @@ public struct ChatConfig: Codable, Sendable, Equatable {
     public static let defaultOutputCap = 8000
 }
 
+/// A whole number typed into a Settings field. The field holds text until
+/// Save, so Save sends what is on screen; the server checks the range.
+public enum SettingsNumber {
+    public struct Problem: Error, Equatable {
+        public var message: String
+    }
+
+    public static func whole(_ raw: String, label: String) -> Result<Int, Problem> {
+        guard let n = Int(raw.trimmingCharacters(in: .whitespaces)) else {
+            return .failure(Problem(message: "\(label) must be a whole number."))
+        }
+        return .success(n)
+    }
+}
+
 /// A file-defined specialist the chat agent delegates to.
 extension Specialist {
     public var badge: String {
