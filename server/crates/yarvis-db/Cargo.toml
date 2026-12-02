@@ -5,11 +5,15 @@ description = "The app's data in Postgres: the connection pool, migrations and a
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+# The per-test schema harness in `testing`, for this crate's tests and the
+# server's.
+testing = ["dep:rand"]
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-rand = "0.9"
+rand = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # Runtime queries only, so builds need no database.
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive", "json", "chrono", "uuid"] }
 sha2 = "0.10"
@@ -18,5 +22,8 @@ tokio = { version = "1", features = ["time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+rand = "0.9"
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 url = "2"
+yarvis-db = { path = ".", features = ["testing"] }

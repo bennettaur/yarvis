@@ -9,6 +9,7 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use sqlx::PgPool;
 use tower::ServiceExt;
+use yarvis_db::Db;
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::Config;
 use yarvis_server::{AppState, app};
@@ -21,12 +22,17 @@ pub struct Api {
 
 impl Api {
     pub async fn new() -> Self {
-        Self::with_config(Config::default()).await
+        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
+        Self::on(store, db).await
     }
 
-    pub async fn with_config(config: Config) -> Self {
-        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
-        let mut state = AppState::new(config, store);
+    /// An app whose database never became ready, as while Postgres is down.
+    pub async fn without_db() -> Self {
+        Self::on(super::test_store().await, Db::unavailable()).await
+    }
+
+    async fn on(store: yarvis_server::store::Store, db: Db) -> Self {
+        let mut state = AppState::new(Config::default(), store);
         state.db = db;
         let (_, token) = create_device(&state.store, "test", "token", &Scope::ALL, None)
             .await

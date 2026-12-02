@@ -85,9 +85,8 @@ pub fn is_uuid(id: &str) -> bool {
 }
 
 /// A field a PATCH body may set, clear (`null`) or leave alone (absent).
-/// Serde can't tell absent from `null` with a plain `Option<Option<T>>`
-/// unless the field is marked `#[serde(default, deserialize_with = ...)]`;
-/// this type does that once.
+/// A plain `Option<Option<T>>` reads both absent and `null` as `None`. Mark
+/// the field `#[serde(default)]` so an absent one stays `Absent`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Patch<T> {
     #[default]
@@ -97,10 +96,6 @@ pub enum Patch<T> {
 }
 
 impl<T> Patch<T> {
-    pub fn is_absent(&self) -> bool {
-        matches!(self, Self::Absent)
-    }
-
     /// `None` when absent, `Some(None)` when cleared.
     pub fn into_option(self) -> Option<Option<T>> {
         match self {

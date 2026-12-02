@@ -5,6 +5,12 @@
 //!
 //! This is the `events` table in the app schema, not the server's own
 //! [`crate::events`] stream that clients subscribe to.
+//!
+//! Some of this has no caller here yet: [`REVIEW_EVENT_TYPES`] and
+//! [`count_events_by_type`] are for the planner, [`last_workspace_views`] for
+//! workspaces, and the `oldest_first`/`without_external_id` filters for the
+//! consolidation and GitHub review sync jobs. They moved with the rest of the
+//! service so those modules find them here.
 
 use std::collections::HashMap;
 
@@ -23,84 +29,110 @@ use super::{QueryPairs, json_body};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 
-/// The types the log accepts. The HTTP route takes only these, so a client
-/// can't fill the log with arbitrary types. Dotted `domain.action` names: the
-/// consolidation job groups by the leading domain, so a new type belongs under
-/// an existing prefix wherever one fits.
-pub const EVENT_TYPES: &[&str] = &[
-    "chat.started",
-    "task.created",
-    "task.completed",
-    "task.rolled_over",
-    "pr.viewed",
-    "pr.guide.generated",
-    "pr.guide.viewed",
-    "pr.insight.created",
-    "pr.insight.viewed",
-    "pr.commented",
-    "pr.approved",
-    "pr.changes_requested",
-    "pr.review_commented",
-    "pr.marked_ready",
-    "pr.merged",
-    "issue.created",
-    "issue.updated",
-    "issue.commented",
-    "issue.work_started",
-    "jira.issue.created",
-    "jira.issue.updated",
-    "jira.issue.commented",
-    "jira.work_started",
-    "azure_boards.item.created",
-    "azure_boards.item.updated",
-    "azure_boards.item.commented",
-    "azure_boards.work_started",
-    "workspace.created",
-    "workspace.repo_added",
-    "workspace.session_started",
-    "workspace.instruction_sent",
-    "workspace.synced",
-    "workspace.comment_added",
-    "workspace.archived",
-    "workspace.viewed",
-    "calendar.event_created",
-    "todo.created",
-    "todo.updated",
-    "todo.closed",
-    "artifact.created",
-    "artifact.updated",
-    "work_stream.created",
-    "work_stream.closed",
-    "project.created",
-    "project.updated",
-    "project.item_added",
-    "memory.consolidated",
-    "cc.session_summarized",
-    "suggestion.dismissed",
-    "alarm.created",
-];
+/// Declares [`EventType`] and [`EVENT_TYPES`] from one list, so the enum and
+/// the names the route accepts can't drift apart.
+macro_rules! event_types {
+    ($($variant:ident = $name:literal,)*) => {
+        /// The types the log accepts. The HTTP route takes only these, so a
+        /// client can't fill the log with arbitrary types, and code can only
+        /// emit one that is listed. Dotted `domain.action` names: the
+        /// consolidation job groups by the leading domain, so a new type
+        /// belongs under an existing prefix wherever one fits.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum EventType {
+            $($variant,)*
+        }
+
+        impl EventType {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            pub fn parse(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+
+        pub const EVENT_TYPES: &[&str] = &[$($name,)*];
+    };
+}
+
+event_types! {
+    ChatStarted = "chat.started",
+    TaskCreated = "task.created",
+    TaskCompleted = "task.completed",
+    TaskRolledOver = "task.rolled_over",
+    PrViewed = "pr.viewed",
+    PrGuideGenerated = "pr.guide.generated",
+    PrGuideViewed = "pr.guide.viewed",
+    PrInsightCreated = "pr.insight.created",
+    PrInsightViewed = "pr.insight.viewed",
+    PrCommented = "pr.commented",
+    PrApproved = "pr.approved",
+    PrChangesRequested = "pr.changes_requested",
+    PrReviewCommented = "pr.review_commented",
+    PrMarkedReady = "pr.marked_ready",
+    PrMerged = "pr.merged",
+    IssueCreated = "issue.created",
+    IssueUpdated = "issue.updated",
+    IssueCommented = "issue.commented",
+    IssueWorkStarted = "issue.work_started",
+    JiraIssueCreated = "jira.issue.created",
+    JiraIssueUpdated = "jira.issue.updated",
+    JiraIssueCommented = "jira.issue.commented",
+    JiraWorkStarted = "jira.work_started",
+    AzureBoardsItemCreated = "azure_boards.item.created",
+    AzureBoardsItemUpdated = "azure_boards.item.updated",
+    AzureBoardsItemCommented = "azure_boards.item.commented",
+    AzureBoardsWorkStarted = "azure_boards.work_started",
+    WorkspaceCreated = "workspace.created",
+    WorkspaceRepoAdded = "workspace.repo_added",
+    WorkspaceSessionStarted = "workspace.session_started",
+    WorkspaceInstructionSent = "workspace.instruction_sent",
+    WorkspaceSynced = "workspace.synced",
+    WorkspaceCommentAdded = "workspace.comment_added",
+    WorkspaceArchived = "workspace.archived",
+    WorkspaceViewed = "workspace.viewed",
+    CalendarEventCreated = "calendar.event_created",
+    TodoCreated = "todo.created",
+    TodoUpdated = "todo.updated",
+    TodoClosed = "todo.closed",
+    ArtifactCreated = "artifact.created",
+    ArtifactUpdated = "artifact.updated",
+    WorkStreamCreated = "work_stream.created",
+    WorkStreamClosed = "work_stream.closed",
+    ProjectCreated = "project.created",
+    ProjectUpdated = "project.updated",
+    ProjectItemAdded = "project.item_added",
+    MemoryConsolidated = "memory.consolidated",
+    CcSessionSummarized = "cc.session_summarized",
+    SuggestionDismissed = "suggestion.dismissed",
+    AlarmCreated = "alarm.created",
+}
 
 /// The types that count as reviewing someone else's code, for the planner's
 /// "little review this week" check.
-pub const REVIEW_EVENT_TYPES: &[&str] = &[
-    "pr.viewed",
-    "pr.commented",
-    "pr.approved",
-    "pr.changes_requested",
-    "pr.review_commented",
-    "pr.guide.generated",
-    "pr.insight.created",
+pub const REVIEW_EVENT_TYPES: &[EventType] = &[
+    EventType::PrViewed,
+    EventType::PrCommented,
+    EventType::PrApproved,
+    EventType::PrChangesRequested,
+    EventType::PrReviewCommented,
+    EventType::PrGuideGenerated,
+    EventType::PrInsightCreated,
 ];
-
-pub fn is_event_type(value: &str) -> bool {
-    EVENT_TYPES.contains(&value)
-}
 
 /// Upper bound on a single list response, so the log can't be read whole.
 const MAX_LIMIT: i64 = 1000;
 const DEFAULT_LIMIT: i64 = 100;
 
-/// Longest free-text filter accepted; a longer one is a paste, not a query.
+/// A longer search is cut to this many characters; anything longer is a
+/// paste, not a query.
 const MAX_SEARCH_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -118,10 +150,9 @@ pub struct EventRow {
     pub external_id: Option<String>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct NewEvent<'a> {
-    /// One of [`EVENT_TYPES`].
-    pub kind: &'a str,
+    pub kind: EventType,
     /// Where it came from, e.g. "chat", "tasks", "github", "alarms".
     pub source: Option<&'a str>,
     pub payload: Option<Value>,
@@ -131,6 +162,18 @@ pub struct NewEvent<'a> {
     pub external_id: Option<&'a str>,
 }
 
+impl NewEvent<'_> {
+    pub fn new(kind: EventType) -> Self {
+        Self {
+            kind,
+            source: None,
+            payload: None,
+            occurred_at: None,
+            external_id: None,
+        }
+    }
+}
+
 /// Inserts an event and returns the row. Fails on an `external_id` the log
 /// already holds; use [`record_event_once`] when that's expected.
 pub async fn record_event(db: &PgPool, event: &NewEvent<'_>) -> sqlx::Result<EventRow> {
@@ -138,7 +181,7 @@ pub async fn record_event(db: &PgPool, event: &NewEvent<'_>) -> sqlx::Result<Eve
         "INSERT INTO events (type, source, payload, occurred_at, external_id)
          VALUES ($1, $2, $3, coalesce($4, now()), $5) RETURNING *",
     )
-    .bind(event.kind)
+    .bind(event.kind.as_str())
     .bind(event.source)
     .bind(&event.payload)
     .bind(event.occurred_at)
@@ -159,7 +202,7 @@ pub async fn record_event_once(
          VALUES ($1, $2, $3, coalesce($4, now()), $5)
          ON CONFLICT (external_id) DO NOTHING RETURNING *",
     )
-    .bind(event.kind)
+    .bind(event.kind.as_str())
     .bind(event.source)
     .bind(&event.payload)
     .bind(event.occurred_at)
@@ -177,19 +220,21 @@ pub async fn emit_event(db: &PgPool, event: NewEvent<'_>) {
         record_event(db, &event).await.map(drop)
     };
     if let Err(e) = result {
-        tracing::error!("[events] failed to record {}: {e}", event.kind);
+        tracing::error!("[events] failed to record {}: {e}", event.kind.as_str());
     }
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct ListEvents {
-    pub types: Vec<String>,
+    pub types: Vec<EventType>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     /// Substring match against the type, source and serialized payload.
     pub search: Option<String>,
     /// Only events not yet folded into memory.
     pub unprocessed_only: bool,
+    /// Only events the app logged itself, with no provider id: the GitHub
+    /// review sync looks for these to give them the id it reads back.
     pub without_external_id: bool,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -199,13 +244,11 @@ pub struct ListEvents {
 
 /// The WHERE clause shared by listing and counting, so a page's total is never
 /// computed over a different filter than its rows.
-fn push_conditions(query: &mut QueryBuilder<Postgres>, options: &ListEvents) {
+fn push_where_clause(query: &mut QueryBuilder<Postgres>, options: &ListEvents) {
     query.push(" WHERE true");
     if !options.types.is_empty() {
-        query
-            .push(" AND type = ANY(")
-            .push_bind(options.types.clone())
-            .push(")");
+        let names: Vec<&str> = options.types.iter().map(|t| t.as_str()).collect();
+        query.push(" AND type = ANY(").push_bind(names).push(")");
     }
     if let Some(since) = options.since {
         query.push(" AND occurred_at >= ").push_bind(since);
@@ -224,7 +267,8 @@ fn push_conditions(query: &mut QueryBuilder<Postgres>, options: &ListEvents) {
     {
         // The payload's shape differs per type, so a free-text browse matches
         // its serialized form. `%` and `_` are escaped so a pasted PR title
-        // can't turn into a wildcard scan.
+        // can't turn into a wildcard scan. One bound parameter, used three
+        // times.
         let mut pattern = String::with_capacity(search.len() + 2);
         pattern.push('%');
         for ch in search.chars() {
@@ -235,19 +279,18 @@ fn push_conditions(query: &mut QueryBuilder<Postgres>, options: &ListEvents) {
         }
         pattern.push('%');
         query
-            .push(" AND (type ILIKE ")
-            .push_bind(pattern.clone())
-            .push(" OR coalesce(source, '') ILIKE ")
-            .push_bind(pattern.clone())
-            .push(" OR coalesce(payload::text, '') ILIKE ")
+            .push(" AND (SELECT bool_or(field ILIKE p) FROM (SELECT ")
             .push_bind(pattern)
-            .push(")");
+            .push(
+                "::text AS p) AS search, \
+                 unnest(ARRAY[type, coalesce(source, ''), coalesce(payload::text, '')]) AS field)",
+            );
     }
 }
 
 pub async fn list_events(db: &PgPool, options: &ListEvents) -> sqlx::Result<Vec<EventRow>> {
     let mut query = QueryBuilder::new("SELECT * FROM events");
-    push_conditions(&mut query, options);
+    push_where_clause(&mut query, options);
     query.push(if options.oldest_first {
         " ORDER BY occurred_at ASC"
     } else {
@@ -263,7 +306,7 @@ pub async fn list_events(db: &PgPool, options: &ListEvents) -> sqlx::Result<Vec<
 
 pub async fn count_events(db: &PgPool, options: &ListEvents) -> sqlx::Result<i64> {
     let mut query = QueryBuilder::new("SELECT count(*) FROM events");
-    push_conditions(&mut query, options);
+    push_where_clause(&mut query, options);
     query.build_query_scalar().fetch_one(db).await
 }
 
@@ -323,7 +366,7 @@ pub async fn count_events_by_type(
     options: &ListEvents,
 ) -> sqlx::Result<Vec<EventTypeCount>> {
     let mut query = QueryBuilder::new("SELECT type, count(*) FROM events");
-    push_conditions(&mut query, options);
+    push_where_clause(&mut query, options);
     query.push(" GROUP BY type ORDER BY count(*) DESC, type ASC");
     let rows: Vec<(String, i64)> = query.build_query_as().fetch_all(db).await?;
     Ok(rows
@@ -359,12 +402,8 @@ async fn post_route(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<EventRow>)> {
     let body: PostBody = json_body(&body)?;
-    if !is_event_type(&body.kind) {
-        return Err(ApiError::bad_request(format!(
-            "unknown event type: {}",
-            body.kind
-        )));
-    }
+    let kind = EventType::parse(&body.kind)
+        .ok_or_else(|| ApiError::bad_request(format!("unknown event type: {}", body.kind)))?;
     if body.source.as_deref() == Some("") {
         return Err(ApiError::bad_request("source can't be empty"));
     }
@@ -378,27 +417,34 @@ async fn post_route(
     let row = record_event(
         state.db.pool()?,
         &NewEvent {
-            kind: &body.kind,
             source: body.source.as_deref(),
             payload: body.payload.map(Value::Object),
             occurred_at,
-            external_id: None,
+            ..NewEvent::new(kind)
         },
     )
     .await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
+#[derive(Serialize)]
+struct ListResponse {
+    #[serde(flatten)]
+    page: EventPage,
+    limit: i64,
+    offset: i64,
+}
+
 /// `?type=` (repeatable), `?since=`/`?until=` (ISO), `?q=`, `?unprocessed=true`,
 /// `?limit=` (clamped) and `?offset=`. Answers with the page and the total.
-async fn list_route(State(state): State<AppState>, query: QueryPairs) -> ApiResult<Json<Value>> {
-    let mut types = Vec::new();
-    for kind in query.all("type") {
-        if !is_event_type(kind) {
-            return Err(ApiError::bad_request("unknown type"));
-        }
-        types.push(kind.to_string());
-    }
+async fn list_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<ListResponse>> {
+    let types = query
+        .all("type")
+        .map(|name| EventType::parse(name).ok_or_else(|| ApiError::bad_request("unknown type")))
+        .collect::<ApiResult<Vec<_>>>()?;
     let limit = match query.get("limit").map(str::parse::<i64>) {
         Some(Ok(n)) if n > 0 => n.min(MAX_LIMIT),
         _ => DEFAULT_LIMIT,
@@ -407,11 +453,11 @@ async fn list_route(State(state): State<AppState>, query: QueryPairs) -> ApiResu
         Some(Ok(n)) if n >= 0 => n,
         _ => 0,
     };
-    let instant = |key| query.get(key).and_then(Timestamp::parse);
+    let timestamp_param = |key| query.get(key).and_then(Timestamp::parse);
     let options = ListEvents {
         types,
-        since: instant("since"),
-        until: instant("until"),
+        since: timestamp_param("since"),
+        until: timestamp_param("until"),
         search: query
             .get("q")
             .map(|q| q.chars().take(MAX_SEARCH_CHARS).collect()),
@@ -421,10 +467,9 @@ async fn list_route(State(state): State<AppState>, query: QueryPairs) -> ApiResu
         ..ListEvents::default()
     };
     let page = page_events(state.db.pool()?, &options).await?;
-    Ok(Json(json!({
-        "items": page.items,
-        "total": page.total,
-        "limit": limit,
-        "offset": offset,
-    })))
+    Ok(Json(ListResponse {
+        page,
+        limit,
+        offset,
+    }))
 }

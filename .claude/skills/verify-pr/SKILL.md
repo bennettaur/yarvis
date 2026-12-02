@@ -288,6 +288,13 @@ listed here.
   again. Standard only when the diff is one block at the end of `entries`
   that appends a whole entry per new migration in this PR, each `tag`
   naming one of them, and touches no earlier entry. Anything else is high.
+- **The yarvis-db migration list** (`MIGRATIONS` in
+  `server/crates/yarvis-db/src/lib.rs`): sqlx checks each applied migration's
+  checksum and runs them in list order. Standard only when the diff adds a new
+  file in `server/crates/yarvis-db/migrations/` and appends one entry for it at
+  the end of `MIGRATIONS`, touching no earlier entry or file. Any edit to an
+  existing migration file, to `legacy_drizzle/` (frozen), or to
+  `0001_baseline.sql`, and any reordering or insertion before the end, is high.
 
 When unsure, rate high: a person looking costs a minute.
 

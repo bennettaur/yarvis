@@ -16,7 +16,7 @@ this file.
 | What | Where |
 | --- | --- |
 | App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
-| LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
+| LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` (not on this branch yet; it comes in its own PR) |
 | A ported module's service and routes (`sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
 | Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |
 
@@ -79,7 +79,8 @@ their tests.
 - **Request bodies.** Take `Bytes` and parse with `features::json_body`, which
   turns a bad body into a 400 the way the sidecar's `safeParse` did. Zod's
   `z.object` ignores unknown keys, so don't use `deny_unknown_fields`. Repeat
-  the zod limits (`min`, `max`, enums) by hand; `.max()` counts UTF-16 units.
+  the zod limits (`min`, `max`, enums) by hand. zod 4's `.max()` counts code
+  points, so compare `chars().count()`, not the byte or UTF-16 length.
   A PATCH field that can be cleared is `features::Patch<T>`, which tells an
   absent field from `null`.
 - **Query strings.** `features::QueryPairs` for keys that repeat
@@ -143,7 +144,7 @@ sandbox, not the code.
 | db (migrations) | done: sqlx baseline, Drizzle catch-up |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
-| llm | in progress (`yarvis-llm`) |
+| llm | not on this branch; `yarvis-llm` comes in its own PR |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -155,4 +156,25 @@ sandbox, not the code.
   slow as modules land, split the big modules (workspaces, review workspaces,
   PR) into crates of their own.
 - `page_events` runs the list and the count as two queries; a
-  `count(*) OVER ()` window would do it in one round trip.
+  `count(*) OVER ()` window would do it in one round trip and one scan. An
+  `OFFSET` past the end then returns no total, so it needs a fallback count.
+- Event search (`?q=`) matches `payload::text` with `ILIKE`, a sequential
+  scan that grows with the log, which has no retention. A `pg_trgm` GIN index
+  or a generated `tsvector` would fix it; a `(type, occurred_at)` index would
+  serve the filtered browse and `last_workspace_views`. Each is a new
+  migration.
+- `update_todo` reads the row, then writes it, then logs the event. One
+  `UPDATE` with `notes = notes || jsonb_build_array(...)` and a `CASE` for
+  `closed_at` would save a round trip and stop two concurrent notes from
+  losing one (the sidecar has the same race).
+- `QueryBuilder` filters produce a different SQL text per combination, each a
+  prepared statement in sqlx's per-connection cache (100 by default). Fine
+  now; watch it as more modules use the pattern.
+- The pools keep no idle connection (`min_connections` 0), so the first query
+  after 10 quiet minutes pays a connect. `.min_connections(1)` would avoid it.
+- `Store` (the server's schema) and `Db` (the app's) repeat the same pool
+  setup and `migrate_with_retry`. The `Store` pool still pings before every
+  acquire; `Db` pings only connections idle over 30 s. Share one helper.
+- `testing::new_schema` drops stale test schemas on every call. A
+  process-wide `OnceCell` would do it once per test binary (the store's
+  harness has the same pattern).

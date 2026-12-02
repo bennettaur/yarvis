@@ -33,12 +33,6 @@ impl Timestamp {
     }
 }
 
-impl From<DateTime<Utc>> for Timestamp {
-    fn from(t: DateTime<Utc>) -> Self {
-        Self(t)
-    }
-}
-
 impl Serialize for Timestamp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.to_js_string())
@@ -63,5 +57,26 @@ mod tests {
             serde_json::to_string(&t).unwrap(),
             "\"2026-09-01T07:00:00.123Z\""
         );
+    }
+
+    #[test]
+    fn a_bare_date_is_midnight_utc_as_javascript_reads_it() {
+        let t = Timestamp::parse("2026-09-01").unwrap();
+        assert_eq!(t.to_js_string(), "2026-09-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn an_offset_is_converted_to_utc() {
+        let t = Timestamp::parse("2026-09-01T09:00:00+02:00").unwrap();
+        assert_eq!(t.to_js_string(), "2026-09-01T07:00:00.000Z");
+    }
+
+    #[test]
+    fn what_isnt_a_timestamp_is_refused() {
+        assert!(Timestamp::parse("tomorrow").is_none());
+        assert!(Timestamp::parse("").is_none());
+        // JavaScript would read this as local time, which a server can't
+        // know for the client, so it is refused rather than guessed at.
+        assert!(Timestamp::parse("2026-09-01T09:00:00").is_none());
     }
 }

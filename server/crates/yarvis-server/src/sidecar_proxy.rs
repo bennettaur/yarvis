@@ -195,18 +195,24 @@ pub async fn proxy(State(state): State<AppState>, request: Request) -> Response 
     }
 }
 
-async fn forward(state: AppState, request: Request) -> Result<Response, ApiError> {
-    let path_and_query = upstream_path(request.uri()).ok_or_else(ApiError::not_found)?;
+/// The sidecar path and query for `uri`, and the decoded path the scope rules
+/// match, or `None` for a path clients may not reach. Shared by the proxy and
+/// [`native_guard`], so a ported route is refused exactly where the proxied
+/// one was.
+fn guarded_path(uri: &Uri) -> Option<(String, String)> {
+    let path_and_query = upstream_path(uri)?;
     // Scopes are matched on the decoded path, since the sidecar's router
     // decodes it before routing: `/api/%77orkspaces` reaches `/api/workspaces`.
     let raw_path = path_and_query.split('?').next().unwrap_or_default();
-    let path = decoded_path(raw_path).ok_or_else(ApiError::not_found)?;
-    if SERVER_ONLY
+    let path = decoded_path(raw_path)?;
+    let server_only = SERVER_ONLY
         .iter()
-        .any(|pattern| path_matches(pattern, &path))
-    {
-        return Err(ApiError::not_found());
-    }
+        .any(|pattern| path_matches(pattern, &path));
+    (!server_only).then_some((path_and_query, path))
+}
+
+async fn forward(state: AppState, request: Request) -> Result<Response, ApiError> {
+    let (path_and_query, path) = guarded_path(request.uri()).ok_or_else(ApiError::not_found)?;
     let (mut parts, body) = request.into_parts();
     if is_websocket_upgrade(&parts.headers) {
         let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &state)
@@ -249,10 +255,11 @@ async fn forward(state: AppState, request: Request) -> Result<Response, ApiError
     Ok(Response::from_parts(parts, Body::from_stream(body)))
 }
 
-/// Guards the routes ported from the sidecar (`crate::features`) exactly as
-/// [`proxy`] guards the ones still in it: same path rules, same scopes, and a
-/// response still streaming ends when its device is revoked. Handlers read the
-/// device from the request's `DeviceContext` extension.
+/// Guards the routes ported from the sidecar (`crate::features`) with the
+/// proxy's path rules and scopes, and ends a response still streaming when
+/// its device is revoked. Handlers read the device from the request's
+/// `DeviceContext` extension. No ported route serves a WebSocket yet; one
+/// that does needs the first-message authentication [`forward`] uses.
 pub async fn native_guard(
     State(state): State<AppState>,
     request: Request,
@@ -265,11 +272,11 @@ pub async fn native_guard(
         .extensions
         .get::<axum::extract::OriginalUri>()
         .map_or_else(|| parts.uri.clone(), |original| original.0.clone());
-    let path =
-        upstream_path(&uri).and_then(|p| decoded_path(p.split('?').next().unwrap_or_default()));
-    let Some(path) = path else {
+    let Some((_, path)) = guarded_path(&uri) else {
         return ApiError::not_found().into_response();
     };
+    // Subscribed before the token is checked, so a revocation that lands in
+    // between still ends the response.
     let revoked = state.auth.subscribe_revocations();
     let scope = required_scope(&parts.method, &path);
     let device = match authorize(&mut parts, &state, scope).await {
@@ -279,6 +286,15 @@ pub async fn native_guard(
     let device_id = device.device_id.clone();
     parts.extensions.insert(device);
     let response = next.run(Request::from_parts(parts, body)).await;
+    // A body of known size was produced in full before `next.run` returned,
+    // so there is nothing left to cut off, and keeping it whole keeps its
+    // `Content-Length`.
+    if axum::body::HttpBody::size_hint(response.body())
+        .exact()
+        .is_some()
+    {
+        return response;
+    }
     let (parts, body) = response.into_parts();
     let body = body
         .into_data_stream()

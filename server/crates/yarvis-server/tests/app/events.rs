@@ -12,16 +12,17 @@ fn at(raw: &str) -> Option<Timestamp> {
     Timestamp::parse(raw)
 }
 
-fn kind(kind: &str) -> NewEvent<'_> {
-    NewEvent {
-        kind,
-        ..NewEvent::default()
-    }
+fn event_type(name: &str) -> EventType {
+    EventType::parse(name).unwrap_or_else(|| panic!("{name} isn't an event type"))
 }
 
-fn types(types: &[&str]) -> ListEvents {
+fn event_of(name: &str) -> NewEvent<'static> {
+    NewEvent::new(event_type(name))
+}
+
+fn types(names: &[&str]) -> ListEvents {
     ListEvents {
-        types: types.iter().map(|t| t.to_string()).collect(),
+        types: names.iter().map(|name| event_type(name)).collect(),
         ..ListEvents::default()
     }
 }
@@ -32,10 +33,9 @@ async fn records_and_lists_an_event() {
     let rec = record_event(
         api.db(),
         &NewEvent {
-            kind: "pr.viewed",
             source: Some("github"),
             payload: Some(json!({ "owner": "a", "repo": "b", "number": 1 })),
-            ..NewEvent::default()
+            ..event_of("pr.viewed")
         },
     )
     .await
@@ -49,8 +49,10 @@ async fn records_and_lists_an_event() {
 #[tokio::test]
 async fn filters_by_type_and_unprocessed_state() {
     let api = Api::new().await;
-    record_event(api.db(), &kind("pr.viewed")).await.unwrap();
-    let processed = record_event(api.db(), &kind("alarm.created"))
+    record_event(api.db(), &event_of("pr.viewed"))
+        .await
+        .unwrap();
+    let processed = record_event(api.db(), &event_of("alarm.created"))
         .await
         .unwrap();
     mark_events_processed(api.db(), &[processed.id])
@@ -78,9 +80,8 @@ async fn filters_by_type_and_unprocessed_state() {
 async fn records_an_action_with_an_external_id_only_once() {
     let api = Api::new().await;
     let event = NewEvent {
-        kind: "pr.approved",
         external_id: Some("github:review:R_1"),
-        ..NewEvent::default()
+        ..event_of("pr.approved")
     };
     let first = record_event_once(api.db(), &event).await.unwrap();
     let again = record_event_once(api.db(), &event).await.unwrap();
@@ -106,12 +107,14 @@ async fn emit_event_swallows_failures() {
         .execute(api.db())
         .await
         .unwrap();
-    emit_event(api.db(), kind("alarm.created")).await;
+    emit_event(api.db(), event_of("alarm.created")).await;
     sqlx::query("ALTER TABLE events DROP CONSTRAINT refuse")
         .execute(api.db())
         .await
         .unwrap();
-    record_event(api.db(), &kind("pr.viewed")).await.unwrap();
+    record_event(api.db(), &event_of("pr.viewed"))
+        .await
+        .unwrap();
     assert_eq!(
         count_events(api.db(), &ListEvents::default())
             .await
@@ -127,7 +130,7 @@ async fn orders_newest_first_by_occurred_at() {
         api.db(),
         &NewEvent {
             occurred_at: at("2020-01-01T00:00:00Z"),
-            ..kind("pr.viewed")
+            ..event_of("pr.viewed")
         },
     )
     .await
@@ -136,7 +139,7 @@ async fn orders_newest_first_by_occurred_at() {
         api.db(),
         &NewEvent {
             occurred_at: at("2024-01-01T00:00:00Z"),
-            ..kind("pr.viewed")
+            ..event_of("pr.viewed")
         },
     )
     .await
@@ -152,9 +155,11 @@ async fn orders_newest_first_by_occurred_at() {
 async fn pages_with_a_total_that_matches_the_filter() {
     let api = Api::new().await;
     for _ in 0..5 {
-        record_event(api.db(), &kind("pr.viewed")).await.unwrap();
+        record_event(api.db(), &event_of("pr.viewed"))
+            .await
+            .unwrap();
     }
-    record_event(api.db(), &kind("alarm.created"))
+    record_event(api.db(), &event_of("alarm.created"))
         .await
         .unwrap();
     let page = page_events(
@@ -185,7 +190,7 @@ async fn matches_a_search_against_type_source_and_payload() {
         &NewEvent {
             source: Some("github"),
             payload: Some(json!({ "title": "Add pgvector index" })),
-            ..kind("pr.approved")
+            ..event_of("pr.approved")
         },
     )
     .await
@@ -194,7 +199,7 @@ async fn matches_a_search_against_type_source_and_payload() {
         api.db(),
         &NewEvent {
             source: Some("alarms"),
-            ..kind("alarm.created")
+            ..event_of("alarm.created")
         },
     )
     .await
@@ -216,7 +221,7 @@ async fn filters_by_several_types_and_reads_oldest_first() {
         api.db(),
         &NewEvent {
             occurred_at: at("2026-01-01T00:00:00Z"),
-            ..kind("pr.approved")
+            ..event_of("pr.approved")
         },
     )
     .await
@@ -225,12 +230,12 @@ async fn filters_by_several_types_and_reads_oldest_first() {
         api.db(),
         &NewEvent {
             occurred_at: at("2026-01-02T00:00:00Z"),
-            ..kind("pr.merged")
+            ..event_of("pr.merged")
         },
     )
     .await
     .unwrap();
-    record_event(api.db(), &kind("alarm.created"))
+    record_event(api.db(), &event_of("alarm.created"))
         .await
         .unwrap();
     let rows = list_events(
@@ -251,8 +256,12 @@ async fn filters_by_several_types_and_reads_oldest_first() {
 #[tokio::test]
 async fn marks_a_batch_processed() {
     let api = Api::new().await;
-    let a = record_event(api.db(), &kind("pr.viewed")).await.unwrap();
-    let b = record_event(api.db(), &kind("pr.merged")).await.unwrap();
+    let a = record_event(api.db(), &event_of("pr.viewed"))
+        .await
+        .unwrap();
+    let b = record_event(api.db(), &event_of("pr.merged"))
+        .await
+        .unwrap();
     assert_eq!(mark_events_processed(api.db(), &[a.id]).await.unwrap(), 1);
     assert_eq!(mark_events_processed(api.db(), &[]).await.unwrap(), 0);
     let unprocessed = list_events(
@@ -274,13 +283,17 @@ async fn counts_by_type_over_a_window() {
         api.db(),
         &NewEvent {
             occurred_at: at("2026-01-01T00:00:00Z"),
-            ..kind("pr.approved")
+            ..event_of("pr.approved")
         },
     )
     .await
     .unwrap();
-    record_event(api.db(), &kind("pr.approved")).await.unwrap();
-    record_event(api.db(), &kind("pr.merged")).await.unwrap();
+    record_event(api.db(), &event_of("pr.approved"))
+        .await
+        .unwrap();
+    record_event(api.db(), &event_of("pr.merged"))
+        .await
+        .unwrap();
     let counts = count_events_by_type(
         api.db(),
         &ListEvents {
@@ -413,4 +426,140 @@ async fn route_requires_authentication_and_the_proxys_scopes() {
         )
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+async fn post_event(api: &Api, body: Value) -> (StatusCode, Value) {
+    api.call("POST", "/api/events", Some(body)).await
+}
+
+#[tokio::test]
+async fn route_refuses_a_malformed_body() {
+    let api = Api::new().await;
+    for body in [
+        json!({ "type": "pr.viewed", "source": "" }),
+        json!({ "type": "pr.viewed", "payload": [1, 2] }),
+        json!({ "type": "pr.viewed", "occurredAt": "nope" }),
+    ] {
+        let (status, _) = post_event(&api, body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (_, page) = api.get("/api/events").await;
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn route_stores_the_time_it_was_given() {
+    let api = Api::new().await;
+    let (status, row) = post_event(
+        &api,
+        json!({ "type": "pr.viewed", "occurredAt": "2026-01-02T03:04:05+02:00" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{row}");
+    assert_eq!(row["occurredAt"], "2026-01-02T01:04:05.000Z");
+    let stored: String = sqlx::query_scalar(
+        "SELECT to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS') FROM events",
+    )
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    assert_eq!(stored, "2026-01-02T01:04:05");
+}
+
+#[tokio::test]
+async fn route_lists_only_unprocessed_events_on_request() {
+    let api = Api::new().await;
+    let (_, done) = post_event(&api, json!({ "type": "pr.viewed" })).await;
+    let (_, pending) = post_event(&api, json!({ "type": "pr.merged" })).await;
+    sqlx::query("UPDATE events SET processed_at = now() WHERE id = $1::uuid")
+        .bind(done["id"].as_str().unwrap())
+        .execute(api.db())
+        .await
+        .unwrap();
+    let (_, page) = api.get("/api/events?unprocessed=true").await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], pending["id"]);
+    let (_, page) = api.get("/api/events").await;
+    assert_eq!(page["total"], 2);
+}
+
+#[tokio::test]
+async fn route_filters_by_a_time_window() {
+    let api = Api::new().await;
+    for day in ["01", "02", "03"] {
+        post_event(
+            &api,
+            json!({ "type": "pr.viewed", "occurredAt": format!("2026-01-{day}T00:00:00Z") }),
+        )
+        .await;
+    }
+    let (_, page) = api
+        .get("/api/events?since=2026-01-01T12:00:00Z&until=2026-01-02T12:00:00Z")
+        .await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["occurredAt"], "2026-01-02T00:00:00.000Z");
+    let (_, page) = api.get("/api/events?since=2026-01-01T12:00:00Z").await;
+    assert_eq!(page["total"], 2);
+    let (_, page) = api.get("/api/events?until=2026-01-01T12:00:00Z").await;
+    assert_eq!(page["total"], 1);
+}
+
+#[tokio::test]
+async fn route_caps_the_page_size() {
+    let api = Api::new().await;
+    let (status, page) = api.get("/api/events?limit=5000").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["limit"], 1000);
+}
+
+#[tokio::test]
+async fn route_filters_by_repeated_types() {
+    let api = Api::new().await;
+    for kind in ["pr.viewed", "pr.merged", "alarm.created"] {
+        post_event(&api, json!({ "type": kind })).await;
+    }
+    let (_, page) = api.get("/api/events?type=pr.viewed&type=pr.merged").await;
+    assert_eq!(page["total"], 2);
+    let mut kinds: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    kinds.sort();
+    assert_eq!(kinds, ["pr.merged", "pr.viewed"]);
+}
+
+#[tokio::test]
+async fn route_refuses_a_revoked_device() {
+    let api = Api::new().await;
+    let (status, _) = api.get("/api/events").await;
+    assert_eq!(status, StatusCode::OK);
+    sqlx::query("UPDATE devices SET revoked_at = $1")
+        .bind(yarvis_db::testing::now_ms())
+        .execute(api.state.store.db().unwrap())
+        .await
+        .unwrap();
+    let (status, _) = api.get("/api/events").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn paths_that_only_look_like_routes_are_not_found() {
+    let api = Api::new().await;
+    for path in ["/api/todos/%2e%2e", "/api/events/a%2Fb"] {
+        let (status, _) = api.get(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn routes_answer_503_while_the_database_isnt_ready() {
+    let api = Api::without_db().await;
+    let (status, body) = api.get("/api/events").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "database_unavailable");
+    let (status, body) = post_event(&api, json!({ "type": "pr.viewed" })).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "database_unavailable");
 }

@@ -29,7 +29,11 @@ the design):
   the URL comes from `YARVIS_DATABASE_URL` or `server.toml`, never Settings),
   secret storage (macOS Keychain, 1Password or its own vault), settings,
   sidecar supervision
-  (port selection, bearer token, secrets injected as env vars), and every PTY
+  (port selection, bearer token, secrets injected as env vars), the app
+  schema (`server/crates/yarvis-db`, which migrates the sidecar's `public`
+  schema with sqlx before the sidecar starts), the sidecar modules ported so
+  far (`src/features/`, served at `/api/sidecar/api/<path>` ahead of the proxy;
+  events and todos so far, see `docs/rust-port.md`), and every PTY
   session: both the Terminal tab's shells and each workspace's agent session
   live in `src/pty/`, independent of the clients that render them, which attach
   over the `/api/pty/{id}` WebSocket (`docs/client-server.md`). The sidecar
@@ -68,8 +72,10 @@ the design):
   Tauri window, the machine-local commands (clipboard history, window focus,
   ringing an alarm) go to the Tauri bridge instead. See
   `docs/client-server.md`.
-- **Bun sidecar** (`sidecar/`) — a Hono HTTP service owning Postgres access
-  (Drizzle ORM), LLM calls, and memory. Also hosts an optional Telegram
+- **Bun sidecar** (`sidecar/`) — a Hono HTTP service for LLM calls, memory and
+  the modules not yet ported to Rust. It still reads and writes most data
+  through Drizzle, but yarvis-server owns the schema and runs the migrations
+  (`docs/rust-port.md`). Also hosts an optional Telegram
   remote-control bot.
 
 Data lives in local **PostgreSQL + pgvector**; small structural settings live
@@ -112,7 +118,9 @@ bun run test                      # frontend tests (src/, happy-dom) + the
 bun run sidecar:test               # sidecar tests — needs a Postgres+pgvector
                                     #   test DB; set TEST_DATABASE_URL (and
                                     #   DATABASE_URL for migrations)
-bun run --cwd sidecar db:migrate   # apply sidecar DB migrations
+bun run --cwd sidecar db:migrate   # Drizzle migrations, for the sidecar's test
+                                    #   database only; yarvis-server migrates
+                                    #   the real one
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -127,10 +135,11 @@ bun run check:write                # same, auto-fixing what it can
 cargo fmt --manifest-path src-tauri/Cargo.toml            # Rust format
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --all-targets   # Rust tests
-cargo test --manifest-path server/Cargo.toml --all-targets      # yarvis-server
-                                #   (fmt and clippy the same way); needs
-                                #   TEST_DATABASE_URL, see
-                                #   docs/client-server.md
+cargo test --manifest-path server/Cargo.toml --all-targets      # the server
+                                #   workspace, yarvis-db included (fmt and
+                                #   clippy the same way); needs
+                                #   TEST_DATABASE_URL, whose role needs
+                                #   CREATEDB, see docs/client-server.md
 (cd src-tauri && cargo audit)   # Rust advisories — run from src-tauri/ so the
                                 #   accepted-advisory list in
                                 #   src-tauri/.cargo/audit.toml applies

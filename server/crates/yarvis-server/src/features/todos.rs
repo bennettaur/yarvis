@@ -18,7 +18,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use super::events::{NewEvent, emit_event};
+use super::events::{EventType, NewEvent, emit_event};
 use super::{Patch, QueryPairs, is_uuid, json_body};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -43,12 +43,19 @@ impl TodoStatus {
     }
 
     fn parse(raw: &str) -> Option<Self> {
-        serde_json::from_value(Value::String(raw.to_string())).ok()
+        match raw {
+            "pending" => Some(Self::Pending),
+            "in_progress" => Some(Self::InProgress),
+            "blocked" => Some(Self::Blocked),
+            "done" => Some(Self::Done),
+            "wont_do" => Some(Self::WontDo),
+            _ => None,
+        }
     }
 }
 
-/// Declared most urgent first, so the enum's order in Postgres sorts by
-/// urgency.
+/// Postgres's `project_item_priority` lists its labels most urgent first, so
+/// `ORDER BY priority` sorts by urgency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "project_item_priority", rename_all = "snake_case")]
@@ -128,12 +135,11 @@ pub async fn create_todo(db: &PgPool, input: NewTodo) -> sqlx::Result<Todo> {
     emit_event(
         db,
         NewEvent {
-            kind: "todo.created",
             source: Some("todos"),
             payload: Some(json!({
                 "todoId": row.id, "title": row.title, "priority": row.priority
             })),
-            ..NewEvent::default()
+            ..NewEvent::new(EventType::TodoCreated)
         },
     )
     .await;
@@ -185,7 +191,7 @@ pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Resul
     let closing = patch.status.is_some_and(TodoStatus::is_closed);
     let reopening = patch.status.is_some() && !closing && existing.status.is_closed();
     let notes = patch.note.filter(|n| !n.is_empty()).map(|text| {
-        let mut notes = existing.notes.0.clone();
+        let mut notes = existing.notes.0;
         notes.push(TodoNote {
             at: now.to_js_string(),
             text,
@@ -233,16 +239,15 @@ pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Resul
         emit_event(
             db,
             NewEvent {
-                kind: if closing {
-                    "todo.closed"
-                } else {
-                    "todo.updated"
-                },
                 source: Some("todos"),
                 payload: Some(json!({
                     "todoId": row.id, "title": row.title, "status": row.status
                 })),
-                ..NewEvent::default()
+                ..NewEvent::new(if closing {
+                    EventType::TodoClosed
+                } else {
+                    EventType::TodoUpdated
+                })
             },
         )
         .await;
@@ -280,11 +285,10 @@ async fn list_route(
         statuses.push(status);
     }
     // An id that isn't a uuid would otherwise reach a uuid column as a 500.
-    let project_id = match query.get("projectId") {
-        None => None,
-        Some(raw) if is_uuid(raw) => Some(parse_uuid(raw)?),
-        Some(_) => return Err(ApiError::bad_request("projectId must be a uuid")),
-    };
+    let project_id = query
+        .get("projectId")
+        .map(|raw| parse_uuid(raw).ok_or_else(|| ApiError::bad_request("projectId must be a uuid")))
+        .transpose()?;
     let options = ListTodos {
         statuses: (!statuses.is_empty()).then_some(statuses),
         project_id,
@@ -299,7 +303,7 @@ struct CreateBody {
     title: String,
     details: Option<String>,
     priority: Option<Priority>,
-    project_id: Option<Uuid>,
+    project_id: Option<String>,
     due_at: Option<String>,
 }
 
@@ -309,14 +313,15 @@ async fn create_route(
 ) -> ApiResult<(StatusCode, Json<Todo>)> {
     let body: CreateBody = json_body(&body)?;
     check_title(&body.title)?;
-    check_len("details", body.details.as_deref(), 4000)?;
+    check_len("details", body.details.as_deref(), MAX_DETAILS_LEN)?;
+    let project_id = body.project_id.as_deref().map(body_uuid).transpose()?;
     let todo = create_todo(
         state.db.pool()?,
         NewTodo {
             title: body.title,
             details: body.details,
             priority: body.priority,
-            project_id: body.project_id,
+            project_id,
             due_at: body.due_at.as_deref().map(parse_due).transpose()?,
         },
     )
@@ -341,7 +346,7 @@ struct PatchBody {
     status: Option<TodoStatus>,
     priority: Option<Priority>,
     #[serde(default)]
-    project_id: Patch<Uuid>,
+    project_id: Patch<String>,
     #[serde(default)]
     due_at: Patch<String>,
     note: Option<String>,
@@ -357,23 +362,24 @@ async fn patch_route(
         check_title(title)?;
     }
     if let Patch::Value(details) = &body.details {
-        check_len("details", Some(details), 4000)?;
+        check_len("details", Some(details), MAX_DETAILS_LEN)?;
     }
-    check_len("note", body.note.as_deref(), 2000)?;
+    check_len("note", body.note.as_deref(), MAX_NOTE_LEN)?;
     let id = existing_id(&id)?;
     let due_at = match body.due_at.into_option() {
-        None => None,
-        // An empty string clears the date, as the sidecar's falsy check did.
-        Some(None) => Some(None),
-        Some(Some(raw)) if raw.is_empty() => Some(None),
         Some(Some(raw)) => Some(Some(parse_due(&raw)?)),
+        cleared_or_absent => cleared_or_absent.map(|_| None),
+    };
+    let project_id = match body.project_id.into_option() {
+        Some(Some(raw)) => Some(Some(body_uuid(&raw)?)),
+        cleared_or_absent => cleared_or_absent.map(|_| None),
     };
     let patch = TodoPatch {
         title: body.title,
         details: body.details.into_option(),
         status: body.status,
         priority: body.priority,
-        project_id: body.project_id.into_option(),
+        project_id,
         due_at,
         note: body.note,
     };
@@ -389,24 +395,31 @@ async fn delete_route(
 ) -> ApiResult<Json<Value>> {
     // The sidecar let a malformed id reach Postgres here and answered 500;
     // nothing can match it, so it is reported as not deleted instead.
-    let deleted = match is_uuid(&id) {
-        true => delete_todo(state.db.pool()?, parse_uuid(&id)?).await?,
-        false => false,
+    let deleted = match parse_uuid(&id) {
+        Some(id) => delete_todo(state.db.pool()?, id).await?,
+        None => false,
     };
     Ok(Json(json!({ "deleted": deleted })))
 }
 
-/// A malformed id names no todo, so it is a 404 rather than a 400.
-fn existing_id(raw: &str) -> ApiResult<Uuid> {
-    if !is_uuid(raw) {
-        return Err(ApiError::not_found());
-    }
-    parse_uuid(raw)
+/// zod's limits from the sidecar's schemas, in code points.
+const MAX_TITLE_LEN: usize = 500;
+const MAX_DETAILS_LEN: usize = 4000;
+const MAX_NOTE_LEN: usize = 2000;
+
+/// The hyphenated form zod's `.uuid()` took; `Uuid::parse_str` alone also
+/// accepts braced and urn forms.
+fn parse_uuid(raw: &str) -> Option<Uuid> {
+    is_uuid(raw).then(|| Uuid::parse_str(raw).ok()).flatten()
 }
 
-/// [`is_uuid`] accepts what Postgres does, which `Uuid::parse_str` also does.
-fn parse_uuid(raw: &str) -> ApiResult<Uuid> {
-    Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
+/// A malformed id names no todo, so it is a 404 rather than a 400.
+fn existing_id(raw: &str) -> ApiResult<Uuid> {
+    parse_uuid(raw).ok_or_else(ApiError::not_found)
+}
+
+fn body_uuid(raw: &str) -> ApiResult<Uuid> {
+    parse_uuid(raw).ok_or_else(|| ApiError::bad_request("projectId must be a uuid"))
 }
 
 fn parse_due(raw: &str) -> ApiResult<Timestamp> {
@@ -417,13 +430,13 @@ fn check_title(title: &str) -> ApiResult<()> {
     if title.is_empty() {
         return Err(ApiError::bad_request("title can't be empty"));
     }
-    check_len("title", Some(title), 500)
+    check_len("title", Some(title), MAX_TITLE_LEN)
 }
 
-/// Lengths count UTF-16 units, as zod's `.max()` did.
+/// Lengths count code points, as zod 4's `.max()` did.
 fn check_len(field: &str, value: Option<&str>, max: usize) -> ApiResult<()> {
     match value {
-        Some(v) if v.encode_utf16().count() > max => Err(ApiError::bad_request(format!(
+        Some(v) if v.chars().count() > max => Err(ApiError::bad_request(format!(
             "{field} is longer than {max} characters"
         ))),
         _ => Ok(()),

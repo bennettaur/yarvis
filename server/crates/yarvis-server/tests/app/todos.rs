@@ -146,11 +146,29 @@ async fn records_creation_and_closing_as_distinct_events() {
     update_todo(api.db(), todo.id, status(TodoStatus::WontDo))
         .await
         .unwrap();
-    let types: Vec<String> = sqlx::query_scalar("SELECT type FROM events ORDER BY occurred_at")
-        .fetch_all(api.db())
-        .await
-        .unwrap();
+    let types: Vec<String> =
+        sqlx::query_scalar("SELECT type FROM events ORDER BY occurred_at, created_at")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
     assert_eq!(types, ["todo.created", "todo.updated", "todo.closed"]);
+}
+
+#[tokio::test]
+async fn puts_the_dated_todo_first_among_equals_whichever_was_made_first() {
+    let api = Api::new().await;
+    create_todo(api.db(), new("undated")).await.unwrap();
+    create_todo(
+        api.db(),
+        NewTodo {
+            due_at: Timestamp::parse("2026-09-01T09:00:00Z"),
+            ..new("dated")
+        },
+    )
+    .await
+    .unwrap();
+    let titles: Vec<_> = open(&api).await.into_iter().map(|t| t.title).collect();
+    assert_eq!(titles, ["dated", "undated"]);
 }
 
 #[tokio::test]
@@ -258,4 +276,171 @@ async fn routes_refuse_bad_input() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, deleted) = api.call("DELETE", "/api/todos/not-a-uuid", None).await;
     assert_eq!(deleted, json!({ "deleted": false }));
+}
+
+async fn make_todo(api: &Api, body: serde_json::Value) -> String {
+    let (status, todo) = api.call("POST", "/api/todos", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{todo}");
+    todo["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn routes_need_chat_to_change_a_todo() {
+    let api = Api::new().await;
+    let id = make_todo(&api, json!({ "title": "x" })).await;
+    let reader = api.token_with(&[yarvis_server::auth::Scope::Read]).await;
+    let path = format!("/api/todos/{id}");
+    let (status, _) = api
+        .call_as(
+            Some(&reader),
+            "PATCH",
+            &path,
+            Some(json!({ "status": "done" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api.call_as(Some(&reader), "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, todo) = api.call_as(Some(&reader), "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(todo["status"], "pending");
+}
+
+#[tokio::test]
+async fn routes_count_text_length_in_code_points() {
+    let api = Api::new().await;
+    let id = make_todo(&api, json!({ "title": "x" })).await;
+    let path = format!("/api/todos/{id}");
+    // One code point but two UTF-16 units: zod 4's `.max()` counts it once.
+    for (field, max) in [("details", 4000), ("note", 2000)] {
+        let fits = "😀".repeat(max);
+        let over = "😀".repeat(max + 1);
+        let (status, _) = api.call("PATCH", &path, Some(json!({ field: fits }))).await;
+        assert_eq!(status, StatusCode::OK, "{field} at {max}");
+        let (status, _) = api.call("PATCH", &path, Some(json!({ field: over }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field} over {max}");
+    }
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/todos",
+            Some(json!({ "title": "x", "details": "a".repeat(4001) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn patch_answers_404_for_a_todo_that_isnt_there() {
+    let api = Api::new().await;
+    for id in ["not-a-uuid", "00000000-0000-0000-0000-000000000000"] {
+        let (status, _) = api
+            .call(
+                "PATCH",
+                &format!("/api/todos/{id}"),
+                Some(json!({ "status": "done" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn patch_refuses_an_empty_due_date() {
+    let api = Api::new().await;
+    let id = make_todo(
+        &api,
+        json!({ "title": "x", "dueAt": "2026-09-01T09:00:00Z" }),
+    )
+    .await;
+    let path = format!("/api/todos/{id}");
+    let (status, _) = api.call("PATCH", &path, Some(json!({ "dueAt": "" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, todo) = api.get(&path).await;
+    assert_eq!(todo["dueAt"], "2026-09-01T09:00:00.000Z");
+}
+
+#[tokio::test]
+async fn list_filters_by_project_and_by_repeated_status() {
+    let api = Api::new().await;
+    let project: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO projects (name) VALUES ('p') RETURNING id")
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    let inside = make_todo(&api, json!({ "title": "in", "projectId": project })).await;
+    make_todo(&api, json!({ "title": "out" })).await;
+    let (_, list) = api.get(&format!("/api/todos?projectId={project}")).await;
+    let ids: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!(inside)]);
+
+    let blocked = make_todo(&api, json!({ "title": "stuck" })).await;
+    api.call(
+        "PATCH",
+        &format!("/api/todos/{blocked}"),
+        Some(json!({ "status": "blocked" })),
+    )
+    .await;
+    let done = make_todo(&api, json!({ "title": "finished" })).await;
+    api.call(
+        "PATCH",
+        &format!("/api/todos/{done}"),
+        Some(json!({ "status": "done" })),
+    )
+    .await;
+    let (_, list) = api.get("/api/todos?status=blocked&status=done").await;
+    let mut titles: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap().to_string())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["finished", "stuck"]);
+}
+
+#[tokio::test]
+async fn an_empty_note_appends_nothing() {
+    let api = Api::new().await;
+    let id = make_todo(&api, json!({ "title": "x" })).await;
+    let (status, todo) = api
+        .call(
+            "PATCH",
+            &format!("/api/todos/{id}"),
+            Some(json!({ "note": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{todo}");
+    assert_eq!(todo["notes"], json!([]));
+}
+
+#[tokio::test]
+async fn a_bare_due_date_is_midnight_utc() {
+    let api = Api::new().await;
+    let (_, todo) = api
+        .call(
+            "POST",
+            "/api/todos",
+            Some(json!({ "title": "x", "dueAt": "2026-09-01" })),
+        )
+        .await;
+    assert_eq!(todo["dueAt"], "2026-09-01T00:00:00.000Z");
+}
+
+#[tokio::test]
+async fn routes_answer_503_while_the_database_isnt_ready() {
+    let api = Api::without_db().await;
+    let (status, body) = api.get("/api/todos").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "database_unavailable");
+    let (status, body) = api
+        .call("POST", "/api/todos", Some(json!({ "title": "x" })))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "database_unavailable");
 }
