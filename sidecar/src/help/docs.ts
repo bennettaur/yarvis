@@ -4,6 +4,7 @@ import assistant from "../../../docs/features/assistant.md" with { type: "text" 
 import browser from "../../../docs/features/browser.md" with { type: "text" };
 import calendarAndAlarms from "../../../docs/features/calendar-and-alarms.md" with { type: "text" };
 import clipboard from "../../../docs/features/clipboard.md" with { type: "text" };
+import devices from "../../../docs/features/devices.md" with { type: "text" };
 import headsDown from "../../../docs/features/heads-down.md" with { type: "text" };
 import issuesAndTasks from "../../../docs/features/issues-and-tasks.md" with { type: "text" };
 import keyboardShortcuts from "../../../docs/features/keyboard-shortcuts.md" with { type: "text" };
@@ -18,6 +19,7 @@ import terminals from "../../../docs/features/terminals.md" with { type: "text" 
 import voice from "../../../docs/features/voice.md" with { type: "text" };
 import workspaces from "../../../docs/features/workspaces.md" with { type: "text" };
 import gettingStarted from "../../../docs/getting-started.md" with { type: "text" };
+import server from "../../../docs/server.md" with { type: "text" };
 import voiceServer from "../../../docs/voice-server.md" with { type: "text" };
 
 /**
@@ -33,12 +35,14 @@ import voiceServer from "../../../docs/voice-server.md" with { type: "text" };
 const DOCS: Record<string, string> = {
   "getting-started": gettingStarted,
   configuration,
+  server,
   "voice-server": voiceServer,
   "features/agent-field": agentField,
   "features/assistant": assistant,
   "features/browser": browser,
   "features/calendar-and-alarms": calendarAndAlarms,
   "features/clipboard": clipboard,
+  "features/devices": devices,
   "features/heads-down": headsDown,
   "features/issues-and-tasks": issuesAndTasks,
   "features/keyboard-shortcuts": keyboardShortcuts,

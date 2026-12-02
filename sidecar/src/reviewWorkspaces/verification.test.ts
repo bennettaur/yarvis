@@ -12,6 +12,7 @@ import {
   buildVerificationMaterial,
   checkOutcome,
   checksCostUsd,
+  combineSectionAnswers,
   DEFAULT_SECTIONS,
   emptyAudit,
   estimateReadBytes,
@@ -23,7 +24,10 @@ import {
   mustReadCap,
   normalizeSections,
   REPORT_SECTIONS,
+  repoVerificationSettingsOf,
   SECTION_RUN_DEFAULTS,
+  sectionAnswerSchema,
+  sectionParts,
   sectionRunChoice,
   similarTitles,
   summaryWordCap,
@@ -66,6 +70,8 @@ function report(overrides: Record<string, unknown> = {}) {
     performance: pass,
     comments: pass,
     observability: pass,
+    bugs: pass,
+    improvements: pass,
     quality: pass,
     approach: { rating: "no-simpler", reason: "Fits.", alternative: "" },
     ...overrides,
@@ -102,8 +108,8 @@ describe("the report schema", () => {
       }),
     );
     expect(parsed.mustRead).toEqual([
-      { path: "src/a.ts", reason: "core", lines: { start: 10, end: 40 }, flags: [] },
-      { path: "src/b.ts", reason: "second", lines: undefined, flags: [] },
+      { path: "src/a.ts", reason: "core", why: "", lines: { start: 10, end: 40 }, flags: [] },
+      { path: "src/b.ts", reason: "second", why: "", lines: undefined, flags: [] },
     ]);
     expect(audit.droppedMustReads).toEqual(["../../etc/passwd"]);
   });
@@ -181,15 +187,69 @@ describe("the report schema", () => {
         risk: {
           level: "high",
           clientImpact: "x".repeat(1000),
-          mitigations: ["a", "b", "c", "d"],
+          mitigations: ["a", "b", "c", "d", "e", "f"].map((text) => ({ text })),
           concerns: [{ title: "t".repeat(500), detail: "d" }],
         },
       }),
     );
     expect(parsed.risk?.clientImpact.length).toBe(240);
     expect(parsed.risk?.clientImpact.endsWith("…")).toBe(true);
-    expect(parsed.risk?.mitigations).toEqual(["a", "b", "c"]);
+    expect(parsed.risk?.mitigations.map((m) => m.text)).toEqual(["a", "b", "c", "d", "e"]);
     expect(parsed.risk?.concerns[0]?.title.length).toBe(100);
+  });
+
+  it("ties each mitigation to the risk it limits, or to none in particular", () => {
+    const parsed = schema.parse(
+      report({
+        risk: {
+          level: "low",
+          clientImpact: "",
+          mitigations: [
+            { text: "Older answer", addresses: null },
+            {
+              text: "Tests cover the retry",
+              addresses: "Retry failed uploads",
+              path: "./src/a.test.ts",
+              line: 12,
+            },
+          ],
+          concerns: [],
+        },
+      }),
+    );
+    expect(parsed.risk?.mitigations).toEqual([
+      { text: "Older answer", addresses: "", path: undefined, line: undefined },
+      {
+        text: "Tests cover the retry",
+        addresses: "Retry failed uploads",
+        path: "src/a.test.ts",
+        line: 12,
+      },
+    ]);
+  });
+
+  it("orders concerns by severity and keeps the fix, reading a concern with neither as medium", () => {
+    const parsed = schema.parse(
+      report({
+        risk: {
+          level: "low",
+          clientImpact: "",
+          mitigations: [],
+          concerns: [
+            { title: "Old shape", detail: "d" },
+            { title: "Minor", detail: "d", severity: "low", fix: null },
+            { title: "Mic stays live", detail: "d", severity: "high", fix: "Stop it on hide." },
+          ],
+        },
+      }),
+    );
+    expect(
+      parsed.risk?.concerns.map((c) => ({ title: c.title, severity: c.severity, fix: c.fix })),
+    ).toEqual([
+      { title: "Mic stays live", severity: "high", fix: "Stop it on hide." },
+      { title: "Old shape", severity: "medium", fix: "" },
+      { title: "Minor", severity: "low", fix: "" },
+    ]);
   });
 
   describe("risk's impact", () => {
@@ -240,6 +300,30 @@ describe("the report schema", () => {
           ).risk?.impact?.changes[0]?.count,
       );
       expect(counts).toEqual([1, 1, 1000]);
+    });
+
+    it("scores what the PR would be with nothing proven beside what its tests leave", () => {
+      const proven = change({
+        reach: "local",
+        evidence: "proven",
+        proof: { text: "Fails without the retry", path: "./src/a.test.ts", line: 9 },
+      });
+      const parsed = schema.parse(report({ risk: { ...report().risk, changes: [proven] } }));
+      // Logic in local code: 3 by the table, 2 once proven, 4 with no proof.
+      expect(parsed.risk?.impact).toMatchObject({ band: 2, potentialBand: 4 });
+      expect(parsed.risk?.impact?.changes[0]?.proof).toEqual({
+        text: "Fails without the retry",
+        path: "src/a.test.ts",
+        line: 9,
+      });
+      expect(parsed.risk?.impact?.changes[0]?.fix).toBe("");
+    });
+
+    it("gives the same potential band as the band when nothing is proven", () => {
+      const parsed = schema.parse(
+        report({ risk: { ...report().risk, changes: [change({ evidence: "unproven" })] } }),
+      );
+      expect(parsed.risk?.impact?.potentialBand).toBe(parsed.risk?.impact?.band);
     });
 
     it("keeps the agent's level when it listed no changes", () => {
@@ -653,6 +737,31 @@ describe("removing duplicate findings across checks", () => {
     ]);
   });
 
+  it("keeps a bug over the same problem in tests, quality or improvements, which can't block", () => {
+    const audit = emptyAudit();
+    const at = (title: string, line: number) => finding(title, { path: "src/a.ts", line });
+    const issues = (title: string, line: number) => ({
+      status: "issues",
+      findings: [at(title, line)],
+    });
+    const parsed = verificationReportSchema(limits, audit).parse(
+      report({
+        bugs: issues("saveFeedback: a second save drops the first", 20),
+        tests: issues("saveFeedback second save has no test", 21),
+        quality: issues("saveFeedback second save is not awaited", 20),
+        improvements: issues("saveFeedback: queue saves so a second save waits", 22),
+      }),
+    );
+    expect(parsed.bugs?.findings.map((f) => f.title)).toEqual([
+      "saveFeedback: a second save drops the first",
+    ]);
+    expect(audit.droppedDuplicates.map((d) => [d.section, d.keptIn])).toEqual([
+      ["tests", "bugs"],
+      ["quality", "bugs"],
+      ["improvements", "bugs"],
+    ]);
+  });
+
   it("tells the same problem from a different one at the same place", () => {
     // Pairs a real run's checks reported within three lines of each other.
     const same: [string, string][] = [
@@ -744,6 +853,44 @@ describe("the change map", () => {
     files: paths.map((path) => ({ path })),
   });
 
+  it("keeps why a theme is risky and the proof against it, and puts no-risk themes last", () => {
+    const parsed = verificationReportSchema({ ...limits, sections: ["changeMap"] }).parse({
+      changeMap: {
+        intent: "Retry failed uploads.",
+        themes: [
+          { ...theme("Docs", "core", ["src/c.ts"]), risk: "none" },
+          { ...theme("Wire the option", "core", ["src/b.ts"]), risk: "low", proofs: null },
+          {
+            ...theme("Retry uploads", "core", ["src/a.ts"]),
+            risk: "high",
+            riskWhy: "A retry that repeats a finished upload stores the file twice.",
+            proofs: [
+              { text: "A retry after success is a no-op", path: "./src/a.test.ts", line: 3 },
+              ...["b", "c", "d", "e"].map((t) => ({ text: t })),
+            ],
+            unmitigated: "Add a test for a retry after a timeout.",
+          },
+        ],
+      },
+    });
+    const themes = parsed.changeMap?.themes ?? [];
+    expect(themes.map((t) => t.risk)).toEqual(["high", "low", "none"]);
+    const [retry, wire] = themes;
+    // At most four proofs; none given reads as an empty list.
+    expect(retry?.proofs).toHaveLength(4);
+    expect(wire?.proofs).toEqual([]);
+    expect(retry).toMatchObject({
+      risk: "high",
+      riskWhy: "A retry that repeats a finished upload stores the file twice.",
+      unmitigated: "Add a test for a retry after a timeout.",
+    });
+    expect(retry?.proofs[0]).toEqual({
+      text: "A retry after success is a no-op",
+      path: "src/a.test.ts",
+      line: 3,
+    });
+  });
+
   it("keeps an outlier that shares a file with the core, orders themes, and asks only outliers", () => {
     const parsed = verificationReportSchema({
       ...limits,
@@ -774,6 +921,9 @@ describe("the change map", () => {
           risk: "medium",
           cohesion: "core",
           question: "",
+          riskWhy: "",
+          proofs: [],
+          unmitigated: "",
           files: [{ path: "src/a.ts", lines: undefined }],
         },
         {
@@ -782,6 +932,9 @@ describe("the change map", () => {
           risk: "medium",
           cohesion: "supporting",
           question: "",
+          riskWhy: "",
+          proofs: [],
+          unmitigated: "",
           files: [{ path: "src/b.ts", lines: undefined }],
         },
         {
@@ -791,6 +944,9 @@ describe("the change map", () => {
           cohesion: "outlier",
           // The agent left it empty; an outlier always gets something to ask.
           question: 'Why is "Bump the timeout" part of this PR?',
+          riskWhy: "",
+          proofs: [],
+          unmitigated: "",
           files: [{ path: "src/a.ts", lines: { start: 40, end: 41 } }],
         },
       ],
@@ -1039,7 +1195,7 @@ function outsideFences(text: string): string {
 describe("building the run's material", () => {
   it("keeps PR-written text out of the prompt, and fenced in the context files", () => {
     const material = buildVerificationMaterial(hostileInput(), "/tmp/ctx");
-    expect(material.prompt).not.toContain(MARK);
+    expect(material.task).not.toContain(MARK);
     for (const text of [material.contextFile, material.indexFile, ...material.groupFiles]) {
       expect(text).toContain(MARK);
       expect(outsideFences(text)).not.toContain(MARK);
@@ -1047,15 +1203,15 @@ describe("building the run's material", () => {
     }
   });
 
-  it("gives the orchestrator only the instructions, the context location and the caps", () => {
-    const { prompt, limits: caps } = buildVerificationMaterial(hostileInput(), "/tmp/ctx");
-    expect(prompt).toContain("yarvis-review:verification-report");
-    expect(prompt).toContain("REVIEW_CONTEXT=/tmp/ctx");
-    expect(prompt).toContain(`SUMMARY_WORDS=${caps.summaryWords}`);
-    expect(prompt).toContain(`MUST_READ_MAX=${caps.mustReadMax}`);
-    expect(prompt).toContain(`MUST_READ_FLAGS_MAX=${MAX_MUST_READ_FLAGS}`);
-    expect(prompt).not.toContain("CI checks (");
-    expect(prompt).not.toContain("Changed files (");
+  it("gives each process only the context location and the caps", () => {
+    const { task, limits: caps } = buildVerificationMaterial(hostileInput(), "/tmp/ctx");
+    expect(task.split("\n")).toEqual([
+      "REVIEW_CONTEXT=/tmp/ctx",
+      `SUMMARY_WORDS=${caps.summaryWords}`,
+      `MUST_READ_MAX=${caps.mustReadMax}`,
+      `MUST_READ_FLAGS_MAX=${MAX_MUST_READ_FLAGS}`,
+      expect.stringMatching(/^READ_BUDGET_KB=\d+$/),
+    ]);
   });
 
   it("puts the CI status and comments in pr.md, and every changed file in index.md", () => {
@@ -1180,9 +1336,9 @@ describe("the size a warning states", () => {
 
   it("never prices the calibration runs below what they cost", () => {
     // The two Haiku runs the constants were fitted to, from their files' line counts.
-    // Those were one run of seven check agents. Each section now pays a
-    // coordinator's overhead of its own, which wasn't measured, so the estimate
-    // charges the whole base to each and lands above what one run cost.
+    // Those were one run of seven check agents. Each section runs on its own,
+    // with overhead of its own that wasn't measured, so the estimate charges
+    // the whole base to each and lands above what one run cost.
     const code = verificationSize(
       [f("src/mod.ts", 600), f("docs/discounts.md", 3), f("zz/core.ts", 15)],
       [],
@@ -1275,11 +1431,226 @@ describe("picking sections", () => {
     expect(normalizeSections()).not.toContain("flow");
   });
 
-  it("tells the run which sections to write", () => {
-    const material = buildVerificationMaterial(
-      { ...hostileInput(), sections: ["tests", "flow"] },
-      "/tmp/ctx",
-    );
-    expect(material.prompt).toContain("SECTIONS=tests,flow");
+  it("runs a grouped section once per reading group, and the others once", () => {
+    const material = { task: "REVIEW_CONTEXT=/tmp/ctx", groups: 3 };
+    const tests = sectionParts("tests", material);
+    expect(tests.map((p) => p.prompt)).toEqual([
+      "REVIEW_CONTEXT=/tmp/ctx\nGROUP=1",
+      "REVIEW_CONTEXT=/tmp/ctx\nGROUP=2",
+      "REVIEW_CONTEXT=/tmp/ctx\nGROUP=3",
+    ]);
+    expect(new Set(tests.map((p) => p.agent))).toEqual(new Set(["yarvis-review:test-reviewer"]));
+    expect(sectionParts("risk", material)).toHaveLength(3);
+    expect(sectionParts("flow", material)).toEqual([
+      expect.objectContaining({ agent: "yarvis-review:flow-diagram", prompt: material.task }),
+    ]);
+    expect(sectionParts("quality", { ...material, groups: 0 })).toEqual([
+      expect.objectContaining({ prompt: material.task }),
+    ]);
+    // A repo or playbook check follows its instructions over the whole PR.
+    expect(sectionParts("repoVerify", material)).toEqual([
+      expect.objectContaining({ agent: "yarvis-review:repo-verifier", prompt: material.task }),
+    ]);
+  });
+
+  it("leaves the repo's own checks out of the defaults until its settings pick them", () => {
+    expect(DEFAULT_SECTIONS).not.toContain("repoVerify");
+    expect(DEFAULT_SECTIONS).not.toContain("playbookVerify");
+    expect(repoVerificationSettingsOf(null)).toEqual({
+      defaultSections: [...DEFAULT_SECTIONS],
+      repoVerify: false,
+      verifyPlaybook: null,
+      defaultBranch: null,
+    });
+    const repo = (verificationChecks: string[] | null, verify?: string) => ({
+      verificationChecks,
+      playbooks: verify === undefined ? {} : { verify },
+      defaultBranch: "main",
+    });
+    expect(repoVerificationSettingsOf(repo(["playbookVerify", "repoVerify", "tests"]))).toEqual({
+      defaultSections: ["tests", "repoVerify"],
+      repoVerify: true,
+      verifyPlaybook: null,
+      defaultBranch: "main",
+    });
+    expect(
+      repoVerificationSettingsOf(repo(["playbookVerify"], "  Check the changelog.  ")),
+    ).toMatchObject({
+      defaultSections: ["playbookVerify"],
+      verifyPlaybook: "Check the changelog.",
+    });
+  });
+});
+
+describe("putting a section's answers together", () => {
+  const limits = {
+    summaryWords: 40,
+    mustReadMax: 5,
+    changedPaths: new Set(["src/a.ts"]),
+    sections: REPORT_SECTIONS,
+  };
+  const finding = (title: string, severity: string) => ({
+    title,
+    detail: "d",
+    severity,
+    path: "src/a.ts",
+  });
+
+  it("keeps a check's five most severe findings across groups, in group order within a severity", () => {
+    const combined = combineSectionAnswers("tests", [
+      { status: "issues", findings: [finding("a-low", "low"), finding("a-high", "high")] },
+      { status: "pass", findings: [] },
+      {
+        status: "issues",
+        findings: ["b1", "b2", "b3", "b4"].map((t) => finding(t, "medium")),
+      },
+    ]);
+    expect(combined).toEqual({
+      tests: {
+        status: "issues",
+        findings: [
+          finding("a-high", "high"),
+          ...["b1", "b2", "b3", "b4"].map((t) => finding(t, "medium")),
+        ],
+      },
+    });
+    expect(combineSectionAnswers("tests", [{ status: "issues", findings: [] }])).toEqual({
+      tests: { status: "pass", findings: [] },
+    });
+  });
+
+  it("keeps a lower group's high concern over the top group's medium ones", () => {
+    const risk = (level: string, concerns: unknown[]) => ({
+      level,
+      clientImpact: "",
+      mitigations: [],
+      concerns,
+      changes: [],
+    });
+    const mediums = ["m1", "m2", "m3", "m4", "m5"].map((title) => ({
+      title,
+      detail: "d",
+      severity: "medium",
+    }));
+    const combined = combineSectionAnswers("risk", [
+      risk("high", mediums),
+      risk("low", [{ title: "Mic stays live", detail: "d", severity: "high" }]),
+    ]);
+    const parsed = verificationReportSchema({ ...limits, sections: ["risk"] }).parse(combined);
+    expect(parsed.risk?.concerns.map((c) => c.title)).toEqual([
+      "Mic stays live",
+      "m1",
+      "m2",
+      "m3",
+      "m4",
+    ]);
+  });
+
+  it("takes risk's level and client impact from its highest group, and every group's changes", () => {
+    const risk = (level: string, n: number) => ({
+      level,
+      clientImpact: `impact ${n}`,
+      mitigations: [`m${n}a`, `m${n}b`],
+      concerns: [{ title: `c${n}`, detail: "d" }],
+      changes: [{ title: `change ${n}`, kind: "logic", reach: "local", evidence: "partial" }],
+    });
+    const { risk: combined } = combineSectionAnswers("risk", [
+      risk("low", 1),
+      risk("high", 2),
+      risk("high", 3),
+    ]) as { risk: Record<string, unknown> };
+    expect(combined).toEqual({
+      level: "high",
+      clientImpact: "impact 2",
+      mitigations: ["m1a", "m1b", "m2a", "m2b", "m3a"],
+      concerns: [
+        { title: "c2", detail: "d" },
+        { title: "c1", detail: "d" },
+        { title: "c3", detail: "d" },
+      ],
+      changes: [1, 2, 3].map((n) => expect.objectContaining({ title: `change ${n}` })),
+    });
+  });
+
+  it("moves a whole-PR section's answer into place", () => {
+    const summary = { summary: "s", mustRead: [] };
+    expect(combineSectionAnswers("summary", [summary])).toEqual(summary);
+    const flow = { title: "t", explanation: "e", mermaid: "flowchart TD" };
+    expect(combineSectionAnswers("flow", [flow])).toEqual({ flow });
+  });
+
+  it("gives each group of a grouped section a fallback its schemas take, and none to a whole-PR run", () => {
+    for (const section of REPORT_SECTIONS) {
+      const parts = sectionParts(section, { task: "", groups: 2 });
+      const fallback = parts[1]?.fallback;
+      if (parts.length === 1) {
+        expect(fallback).toBeUndefined();
+        continue;
+      }
+      expect(sectionAnswerSchema(section, limits).safeParse(fallback).success).toBe(true);
+      const combined = combineSectionAnswers(section, [fallback, fallback], [false, true]);
+      const report = verificationReportSchema({ ...limits, sections: [section] }).parse(combined);
+      expect(JSON.stringify(report)).toContain("did not complete");
+    }
+    expect(sectionParts("tests", { task: "", groups: 0 })[0]?.fallback).toBeUndefined();
+  });
+
+  it("keeps a group's 'did not complete' finding however many findings the others have", () => {
+    const [, failed] = sectionParts("malice", { task: "", groups: 2 });
+    const busy = {
+      status: "issues",
+      findings: ["a", "b", "c", "d", "e", "f"].map((t) => finding(t, "high")),
+    };
+    const { malice } = combineSectionAnswers("malice", [busy, failed?.fallback], [false, true]) as {
+      malice: { findings: { title: string }[] };
+    };
+    expect(malice.findings.map((f) => f.title)).toEqual([
+      "a",
+      "b",
+      "c",
+      "d",
+      "Check did not complete",
+    ]);
+  });
+
+  it("raises risk to medium for a group that fell back, keeping the answered group's impact and changes", () => {
+    const [, failed] = sectionParts("risk", { task: "", groups: 2 });
+    const answered = {
+      level: "low",
+      clientImpact: "None.",
+      mitigations: ["m"],
+      concerns: Array.from({ length: 6 }, (_, i) => ({ title: `c${i}`, detail: "d" })),
+      changes: [{ title: "change", kind: "logic", reach: "local", evidence: "partial" }],
+    };
+    const { risk } = combineSectionAnswers("risk", [answered, failed?.fallback], [false, true]) as {
+      risk: {
+        level: string;
+        clientImpact: string;
+        concerns: { title: string }[];
+        changes: unknown[];
+      };
+    };
+    expect(risk.level).toBe("medium");
+    expect(risk.clientImpact).toBe("None.");
+    expect(risk.concerns.map((c) => c.title)).toEqual([
+      "c0",
+      "c1",
+      "c2",
+      "c3",
+      "Check did not complete",
+    ]);
+    expect(risk.changes).toHaveLength(1);
+  });
+
+  it("passes a single group's risk through, and takes a missing list of changes as none", () => {
+    const one = { level: "high", clientImpact: "i", mitigations: [], concerns: [], changes: null };
+    expect(combineSectionAnswers("risk", [one])).toEqual({ risk: { ...one, changes: [] } });
+  });
+
+  it("asks an approach agent again when it answers unrated", () => {
+    const schema = sectionAnswerSchema("approach", limits);
+    const answer = { rating: "simpler", reason: "r", alternative: "a" };
+    expect(schema.safeParse(answer).success).toBe(true);
+    expect(schema.safeParse({ ...answer, rating: "unrated" }).success).toBe(false);
   });
 });

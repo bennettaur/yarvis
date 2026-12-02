@@ -1,0 +1,292 @@
+# A native macOS client
+
+A first version lives in `apps/macos/` (build and run steps are in its
+[README](../apps/macos/README.md)). This page maps each part of the server's
+API ([client-server.md](client-server.md)) to Swift, says what the app builds
+natively, and lists what in the API gets in its way.
+
+## What's built
+
+`apps/macos` is a Swift package with two targets:
+
+- `YarvisClient`: the networking, with `Codable` models named after the
+  server's and the web client's types, and no UI. It's the module an iOS app,
+  or the Android client's authors, would mirror.
+- `YarvisMac`: the SwiftUI app.
+
+The app is laid out like the web UI: a sidebar with every page in the
+web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
+Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
+Agent Field), Dashboard and Settings at the bottom, and the attention
+bell as a panel.
+`AppModel` routes between pages as the web's `App.tsx` does: an
+attention item, a `yarvis://` link or a workspace mention opens the
+chat thread, workspace, review workspace or terminal pane it names
+(`openReview` is the web's `handleOpenReview`), and a PTY id is
+routed by the surface that owns it (`tab:terminal/…` to Terminal,
+`ws-claude:<id>` and `ws:<id>/…` to Workspaces).
+
+Native:
+
+- Sign-in and sign-out, the code prompt for `reauth_required`, the
+  events socket and the vault unlock screen.
+- Chat: tabs with concurrent turns, queued messages, reasoning, tool
+  cards, edit and resend, the approval bar, artifacts and the MCP
+  connection bar.
+- Omni: the canvas, the Builder and saved layouts. The model's prose and
+  spec patches are split, patched and prompted as `@json-render/core`
+  does (`OmniSpec.swift`), except that an array index more than one past
+  the end drops the patch instead of padding the array. Props resolve
+  `$state`, `$bindState` and `$template` against the spec's state;
+  `visible`, `repeat` and `$cond` aren't supported, and `$item`,
+  `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
+  on the web outside `repeat`. The layout widgets, the four calendar
+  views, Tasks, Memory, PullRequests, Sessions, Alarms, Settings (the
+  Dashboard view), Chat, WorkspaceList and Workspace are native, the
+  page-backed ones reusing the page's view; the one-PR widgets and
+  Terminal point at the web UI.
+- Terminals: tabs and split panes in SwiftTerm, with a layout kept per
+  surface in the web's shape.
+- Workspaces: the list, the detail page with its agent and terminals,
+  provisioning, new workspaces, archiving, changed and all files, diffs
+  with review comments, and the editor.
+- Tasks: the open tasks (`/api/tasks?status=open`) grouped as
+  `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
+  chips (`describeTaskDate`), adding, completing, deleting, and opening
+  the New workspace form for a task. Today is the UTC date, as the web's
+  `todayIso` takes it.
+- PRs: the web's PRs page, read from the provider with no checkout.
+  `GET /api/github/viewer` and `/api/azure/viewer` decide which
+  providers show; a refusal is read from the sidecar's `{ error, reason }`
+  body (`githubProbe`, `azureProbe`), and a rate limit, an upstream
+  error or an unreachable sidecar throws rather than hiding the provider.
+  The lists are `/api/github/search` (My PRs, and Needs review with the
+  query from `/api/github/config`), `/api/github/reviewing` and
+  `/api/azure/search`, with saved filters, stars and the per-row
+  `GET {PR}` status (GitHub only). A PR's detail shares the Review page's
+  action bar, conflict banner, thread views and line-comment blocks
+  through `PrProviderSource`, which both a review workspace's
+  `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
+  diffs are the provider's patches (`{PR}/files`, and `{PR}/file` per
+  file on Azure) drawn as unified rows; the place (provider, list, open
+  PR) is kept per server.
+- Review workspaces: every tab of the web's Review page. Diffs and files
+  are an `NSTableView` with a Myers line diff and a small tokenizer for
+  highlighting instead of Monaco, so code navigation is the sidecar's
+  text search only. The verification Flow diagram is Mermaid in a
+  locked-down `WKWebView` (bundled by `make-app.sh` from
+  `node_modules`); the guide's flow graph is drawn natively. Azure's
+  viewed files are kept on this Mac per server.
+- Issues: the GitHub, JIRA and Azure Boards views, their detail views
+  and Start work, over the shared `/api/issues/:provider` routes,
+  `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
+  answers are the summary's fields plus their own, flat, so each detail
+  type decodes an `IssueSummary` from the same decoder. The list rules
+  (grouping, the default transition, key and id detection in search,
+  the starred lookups) follow the web views in `IssueLogic.swift`. A
+  tracker's `400 … not configured` is read as a state, not an error,
+  as the web's probes do. Lists are kept on the model and read again
+  when the page comes back after a minute, as the web's
+  `PROVIDER_FRESHNESS`.
+- Memory: the web's Memories, Activity, Agent todos, Artifacts and
+  Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
+  model pick. An activity row's payload line lists its keys sorted,
+  since `JSONDecoder` doesn't keep the server's order.
+- Calendar: agenda, week, month and day views, and meeting alarms.
+- Alarms: the list, and a takeover driven by `alarm.fire` and
+  `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
+  is a non-activating panel on every screen.
+- Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
+  the editor, Run now and each job's run history. Run now answers only
+  when the run ends, so its request waits up to 16 minutes, and the 409
+  the sidecar sends for a job already running is read as the `busy`
+  outcome and shown as "Already running."; the web treats that 409 as
+  an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
+  enabled task specialists.
+- Sessions: the read-only `/api/cc` routes, projects and their sessions,
+  a session's transcript, and the plans.
+- Heads-down mode: the run and the model it uses, questions and
+  approvals, then the web's Overview, Routines, History and Settings
+  tabs, and the merge pop-ups. The live pass comes from
+  `/api/heads-down/stream`, which only sends what happens after it
+  connects, so the lists are read again on each connect. Every routine
+  route (`GET`, `POST /routines`, `POST /routines/reload`,
+  `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
+  the whole list, which replaces the one shown. A routine's status
+  label (`routineStatus`), cadence and the summary line follow
+  `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
+  switch in the heads-down settings, not a file write, and the settings
+  form doesn't send those switches. The review stream and the newer
+  settings (always on, night shift, the pass limit, ship watching) are
+  still web only.
+- Voice: the web's Voice page (the local speech server, saved voices
+  and the studio) over the sidecar's `/api/voice/server*`,
+  `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
+  `/api/voice/providers`. Audio bodies are raw bytes, not JSON: a clip
+  goes up as `PUT /voices/:id/clip` with `Content-Type: audio/wav`, and
+  a clip, a test phrase or a take comes back in whatever format the
+  provider sent. Recording is `AVAudioEngine`; `ClipRecording`, the
+  16 kHz mono WAV encoder and the page's rules live in `YarvisClient`,
+  so they're tested without a microphone. Voice in chat (the mic,
+  Speak replies, Continuous and the turn detector socket) is still web
+  only.
+- Agent Field: the visualizer and its chiptune, from the
+  `/api/activity/stream` SSE. `AgentField` in `YarvisClient` is
+  `components/field/engine.ts` ported: the simulation, the step
+  sequencer and a software renderer into a 180-pixel-high buffer the page
+  scales up without smoothing. `ChipSynth` stands in for the Web Audio
+  graph and plays through `AVAudioEngine`; a `tanh` limiter takes the
+  compressor's place. F makes the window full screen rather than only the
+  field.
+- Dashboard: the System card from `/health`, `/api/status` and
+  `/api/db/health`, polled every 5 seconds while it shows.
+- Settings: every web tab, plus devices, pairing tokens and the account.
+  The core commands (`get_settings`, the `set_*` and secret commands,
+  `restart_sidecar`) are typed in `CoreSettingsAPI.swift`, and the
+  sidecar routes the Credentials, LLM Providers, Tools & MCP and
+  Repositories tabs read (model catalogue, custom providers, decision
+  model, GitHub device flow, MCP servers and tools, repos) in
+  `SettingsSidecarAPI.swift`, with the web's wording and form checks in
+  `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
+  Work in progress, Assistant, Appearance and Diagnostics tabs read and
+  save the same sidecar routes and core commands as their web sections,
+  with the rules (number limits, the `provider/model` check for OpenCode
+  and Pi tiers, the extras JSON check, the embeddings draft check, OTP
+  secrets and their `otpauth://` URI) in `YarvisClient` beside the API
+  (`PrSettingsAPI.swift`, `VoiceConfigAPI.swift`, `EmbeddingsAPI.swift`,
+  `TelegramSettings.swift`, `WipSettingsAPI.swift`,
+  `AssistantSettingsAPI.swift`, `AppearanceAPI.swift`,
+  `DiagnosticsAPI.swift`).
+  A secret change ends with `restartSidecarAndWait`, which, like the
+  web's `restartAndWait`, reads the sidecar's uptime first and polls
+  `/health` until a process with a lower `uptimeMs` answers ready, so
+  the old process answering during the restart doesn't count as the new
+  one. MCP OAuth and GitHub sign-in open the default browser; the
+  sidecar takes the callback, and the tab polls for the outcome. The
+  colour theme repaints the terminals through `TerminalAppearance`, and
+  the attention animation drives the toolbar bell.
+- Attention: items grouped by workspace or session, server approvals,
+  answering `ask_user` questions and permission prompts, dismissing an
+  item or a group, and opening. Viewing a workspace marks its items read,
+  except questions and permission prompts. New attention items
+  post a macOS notification when the app runs as `Yarvis.app`.
+
+In a `WKWebView` of the web UI: first-run setup, and what a native page
+doesn't build yet, such as Omni's one-PR and Terminal widgets
+(`apps/macos/README.md` lists them under each page).
+
+Checked against a real `yarvis-server` with the sidecar off: sign-in with a
+passphrase and TOTP, `/api/devices/me`, signing out with
+`DELETE /api/devices/me` (its 4401 close, then a second revoke answered
+`401`), a wrong reverify code (`403`, the device stays signed in),
+`/api/events` with `since`, a shell over `/api/pty/{id}` with its
+`pty.exited` event and its exited row in `GET /api/pty`, and the `4401` and
+`4403` closes. Chat and attention need the sidecar and Postgres, so they're tested
+against stubs of the sidecar's JSON only.
+
+## Each API surface and its Swift counterpart
+
+| API surface | Swift |
+|---|---|
+| Setup, sign-in and `reverify` (`/api/auth/*`) | A SwiftUI form: passphrase, then a code; `URLSession` POSTs |
+| Vault unlock (`/api/vault/unlock`) | A SwiftUI form for the vault passphrase |
+| The device token | Keychain (`kSecClassGenericPassword`), sent as `Authorization: Bearer` |
+| `/api/events` | `URLSessionWebSocketTask` |
+| `/api/pty/{id}` | `URLSessionWebSocketTask` feeding SwiftTerm's `TerminalView` |
+| JSON routes (`/api/core/*`, `/api/devices`, `/api/approvals`, `/api/sidecar/*`) | `URLSession` with `Codable` types; SSE streams through `URLSession.bytes` |
+| Screens not rebuilt natively | `WKWebView` pointed at the server |
+| Alarms, notifications, global shortcuts | Native, driven by `alarm.fire` and `alarm.release` events |
+
+**Sign-in.** The same routes a browser uses: `POST /api/auth/login` with the
+passphrase and a TOTP code (or a backup code) returns the device token, which
+goes in the Keychain. Setup shows the `otpauth://` URI as a QR code (`qrSvg`
+renders in any SVG view, or draw one from `otpauthUri`). Sign-in isn't tied
+to a domain, so a `*.ts.net` name from `tailscale serve` works as it does in
+a browser. Adding passkeys later, as a second way to sign in, would need the
+Associated Domains entitlement and an `apple-app-site-association` route.
+
+When a route answers `403 reauth_required`, ask for a code and send it to
+`POST /api/auth/reverify`, then retry. A `401` means the token is gone: sign
+in again.
+
+**Events.** Open the socket, send `{"type":"auth","token":"…","since":seq}`
+as the first message, and keep the last `seq` seen for the next connect. A
+`{"type":"lagged"}` message means reload and reconnect without `since`. Close
+codes `4401` (sign in again), `4403` (missing scope) and `4400` (bad request)
+arrive as `closeCode`; don't retry after them.
+
+**Terminals.** Send the hello with `cols`, `rows` and the last `offset`. Each
+binary frame is an 8-byte big-endian offset then the bytes: feed the bytes to
+`TerminalView.feed(byteArray:)` and keep the offset. On `mode: "snapshot"`,
+reset the terminal before feeding. The catch-up frame after a reconnect can
+hold 1 MiB of scrollback, so it is fed in 32 KiB slices with a 1 ms pause
+between them (`terminalFeedSlices`); in one call it would freeze the app for
+seconds. The terminal and event sockets are pinged every 10 seconds and
+closed when neither a pong nor any message arrives within 15 (`KeepAlive`),
+since a connection that died while the Mac slept reports nothing on its own.
+Send keystrokes as binary frames, and
+`{"type":"resize"}` from `sizeChanged`. Opening terminals needs the
+`terminal` scope. The list comes from `GET /api/pty`. Read it again on
+each `pty.started` and `pty.exited` event rather than patch it from them,
+since they can arrive in either order.
+
+**WKWebView fallback.** The web view signs in on its own, with the
+passphrase and a code, and becomes a device of its own. The app doesn't
+inject its token into the page's `localStorage`: script on the page can read
+`localStorage`, so the token would sit in a second, weaker place. The cost is
+a second sign-in and a second row on the devices page.
+
+**Chat and attention.** These are sidecar routes behind `/api/sidecar`.
+A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
+`tool_result`, `tool_approval_request`, `error`, `done`), read through
+`URLSession.bytes`; cancelling the request stops the turn. The attention
+stream (`/api/attention/stream`) replays nothing, so the list is reloaded
+each time it reconnects, and every 30 seconds for anything it missed.
+
+**Omni.** `POST /api/omni/generate` takes only the turns and the model
+pick (`messages`, `provider`, `model`); the sidecar adds the system
+prompt and refuses a conversation that doesn't end on the user's turn.
+It answers as SSE (`delta`, `error`, `done`); the client parses the
+deltas itself. Saved layouts are `GET`, `POST`,
+`GET /:id` and `DELETE /:id` under `/api/omni/layouts`, which answer 503
+without a database, so a failed list leaves the dropdown empty.
+
+## What in the API gets in the way
+
+- **A provider's 401 looks like a revoked device.** The sidecar answers a
+  token GitHub or Azure refused with `401`, and the proxy passes it on, so
+  the client's rule that a `401` means signing out would also fire for
+  it. The PRs page's probes tell the two apart by the sidecar's `reason`
+  field; the other provider calls don't yet.
+- **The sidecar has no typed schema.** `/api/sidecar/*` is a proxy to a few
+  hundred Hono routes. A Swift client hand-writes types for each screen it
+  rebuilds, so a change to a route's response has to be matched in Swift
+  by hand.
+- **`/api/core/{command}` is one route with untyped bodies.** Commands keep
+  the Tauri names (`set_secret`, `pty_write`) and the frontend's camelCase
+  arguments. That works from Swift but has no schema.
+- **OAuth on a server reached on loopback only.** There, MCP and Google
+  sign-ins redirect to the sidecar's loopback port, which works only from the
+  server's machine. A server with an `https` origin takes them on its own
+  origin instead (`/api/oauth/*/callback`), which a native client's browser
+  sheet can reach.
+- Nothing else is browser-specific. Auth is a bearer header, never a cookie;
+  WebSockets authenticate with their first message; CSP and frame headers only
+  matter to the web UI.
+
+## An OpenAPI description
+
+Not added. With `utoipa` and `utoipa-axum` it would take:
+
+- `#[derive(ToSchema)]` on the request and response structs (`SignedIn`,
+  `DeviceRow`, `Pending`, the account and vault bodies), and `#[utoipa::path]`
+  on each handler.
+- Building the routers with `OpenApiRouter` so the paths are collected as
+  they're mounted, and serving the document at `/api/openapi.json`.
+- A path per core command, or a `oneOf` per command, since
+  `/api/core/{command}` dispatches on the name. The command bodies are parsed
+  from `serde_json::Value` today, so each needs a named type first.
+
+That covers the server's own routes. It doesn't cover
+the WebSocket protocols, which OpenAPI can't describe (AsyncAPI could), or
+the sidecar, which would need its own description from its Hono routes.

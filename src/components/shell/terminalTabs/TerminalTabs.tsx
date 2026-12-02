@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setViewedSessions } from "../../../lib/attentionScope";
 import { useAttentionSessionKeys } from "../../../lib/attentionStore";
+import { currentChordStyle } from "../../../lib/chords";
 import { fileKey } from "../../../lib/fileDrafts";
 import { isPtyBusy, killPty } from "../../../lib/pty";
 import SplitPane from "../../SplitPane";
@@ -37,6 +38,7 @@ import {
   type TerminalTab,
   uid,
 } from "./surfaceState";
+import { resolveTerminalTabShortcut } from "./terminalTabShortcuts";
 
 /**
  * A single terminal surface with iTerm-style tabs and splittable panes.
@@ -568,25 +570,14 @@ export default function TerminalTabs({
     const onKey = (e: KeyboardEvent) => {
       const root = rootRef.current;
       if (!root?.contains(document.activeElement)) return;
-      // Cmd-only (not Ctrl) — Ctrl+D/T/W are reserved for the shell (EOF,
-      // transpose-chars, kill-word-back) and must reach the terminal.
-      if (!e.metaKey || e.ctrlKey || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === "t" && !e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        openTab();
-      } else if (key === "w" && !e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
+      const action = resolveTerminalTabShortcut(e, currentChordStyle());
+      if (!action) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (action === "new-tab") openTab();
+      else if (action === "close-tab") {
         if (activeTab) void closeTab(activeTab.id);
-      } else if (key === "d") {
-        e.preventDefault();
-        e.stopPropagation();
-        // iTerm semantics: Cmd+D = vertical divider (new pane right),
-        // Cmd+Shift+D = horizontal divider (new pane below).
-        splitFocused(e.shiftKey ? "horizontal" : "vertical");
-      }
+      } else splitFocused(action === "split-below" ? "horizontal" : "vertical");
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);

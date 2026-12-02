@@ -37,6 +37,11 @@ export const ALWAYS_CONFIRM_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   "start_heads_down",
   "resume_heads_down",
   "set_heads_down_stop_time",
+  // A routine's body reaches every later heads-down pass as the user's own
+  // words, with nobody watching, so the user reads what the model wrote first.
+  // Turning one on starts unattended work the same way.
+  "save_heads_down_routine",
+  "set_heads_down_routine_enabled",
   // Its approval lets the repo's CI merge the PR with nobody else reading it.
   // Only the merge-reviewer specialist's grant may skip asking.
   "post_merge_review",
@@ -75,6 +80,7 @@ export const DESTRUCTIVE_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   "create_workspace_session",
   "create_scratch_workspace_session",
   "start_workspace_session",
+  "start_revert_investigation",
   // Clones code that an auto-mode agent will read, and can start a kick-off
   // session a failed provision still owed.
   "add_repo_to_workspace",
@@ -109,6 +115,10 @@ export const DESTRUCTIVE_BUILTIN_TOOLS: ReadonlySet<string> = new Set([
   // the PR's code to disk.
   "start_pr_guided_review",
   "start_pr_verification_report",
+  // Opens a review workspace, which clones the PR's code, and spends a
+  // verification report on it. A heads-down pass runs it without asking
+  // (`decideCall`), since it only reaches registered repos within budget.
+  "prep_pr_review",
 ]);
 
 /** What a turn has read so far that someone else wrote. The tools that read it set it. */

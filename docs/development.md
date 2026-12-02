@@ -7,16 +7,24 @@ an agent (or a person) should follow when changing the code, read
 
 ## Architecture
 
-Three processes, each with a clear owner:
+Four pieces, each with a clear owner:
 
-- **Rust core** (`src-tauri/`). Native OS integration (window, tray,
-  notifications, global hotkeys, alarms), the secret store (Keychain or
-  1Password), and every terminal session. It supervises the sidecar: it picks a
-  free loopback port, generates a bearer token, and passes secrets in as
-  environment variables.
-- **React frontend** (`src/`). Vite, TypeScript and Tailwind. It calls the Rust
-  core through Tauri `invoke` for native features and secrets, and the sidecar
-  over authenticated loopback HTTP for data and AI.
+- **yarvis-server** (`server/`). A Rust (axum) server that owns secrets,
+  settings, every terminal session and the sidecar: it supervises the sidecar,
+  passes it secrets as environment variables and proxies `/api/sidecar/*` to
+  it. It also serves the built web UI. See [client-server.md](client-server.md).
+- **Tauri app** (`src-tauri/`). A thin desktop client: the window, tray,
+  notifications, global hotkeys, clipboard history and alarm takeovers. It
+  starts a local yarvis-server (the default) or connects to one on another
+  machine, keeps its device token in the Keychain, and points its window at the
+  server, which serves the UI.
+- **React frontend** (`src/`). Vite, TypeScript and Tailwind. yarvis-server
+  serves it and is the only thing it talks to, on the page's own origin with a
+  device token. Core commands (settings, secrets, terminal control) go through
+  `core()` to `/api/core`, sidecar calls through `/api/sidecar`, and events and
+  terminals over WebSockets. Inside the Tauri window, the clipboard history,
+  window focus and alarm takeover go to the Tauri bridge instead. See
+  [client-server.md](client-server.md).
 - **Bun sidecar** (`sidecar/`). A Hono HTTP service that owns Postgres (through
   Drizzle), every LLM call, memory, the background jobs and the Telegram bot.
   In development it runs `sidecar/src/main.ts` directly with Bun.
@@ -29,11 +37,11 @@ Data lives in PostgreSQL with pgvector. Non-secret settings live in
 Run these from the repo root.
 
 ```bash
-bun run tauri dev                 # the full app: frontend + Rust core + sidecar
-bun run tauri:preview             # the same on the production frontend build: faster, no hot reload
-bun run tauri:build               # a release bundle with the compiled sidecar (see Nightly builds)
+bun run tauri dev                 # the full app: builds server/, starts Vite, then the Tauri app starts the server
+bun run tauri:build               # a release bundle with the server and compiled sidecar (see Nightly builds)
 bun run dev:instance <name>       # a second copy beside your main one
 bun run sidecar:dev               # the sidecar on its own (YARVIS_LOG_DEV_TOKEN=1 prints its API token)
+bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
 bun run test                      # frontend tests (src/) and dev-script tests (scripts/)
@@ -80,6 +88,12 @@ TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test \
 Tests truncate tables between cases. Never point them at your real `yarvis`
 database.
 
+The server's tests (`cargo test --manifest-path server/Cargo.toml`) also need
+`TEST_DATABASE_URL`, and fail at once without it. Each test makes a schema of
+its own (`yarvis_test_<time>_<random>`) in that database, and a run drops the
+ones older than an hour that earlier runs left. The end-to-end test
+(`bun run e2e`) needs it too, and the `psql` CLI.
+
 Settings kept in `settings.json` (custom providers, voice config and so on)
 aren't in Postgres, so truncating doesn't reset them. The sidecar preload in
 `sidecar/src/test/setup.ts` points `YARVIS_SETTINGS_PATH` at a temp file and
@@ -91,7 +105,14 @@ test that writes settings should still set its own path per test.
 The lockdown on headless agent runs (`sidecar/src/agentRuns/`) is checked
 against the real Claude Code by `bun run sidecar/src/agentRuns/canary.ts`, which
 needs a signed-in `claude` and network access, so no suite runs it. Run it after
-upgrading Claude Code or changing how those runs are started.
+upgrading Claude Code or changing how those runs are started. It covers Claude
+Code only. An OpenCode run's lockdown (`agentRuns/opencode.ts`) is checked by
+the tests against a fake `opencode` and, for the sandbox profile, the real
+`sandbox-exec`; check it against a real OpenCode by hand after upgrading
+OpenCode, with a checkout whose `opencode.json` and `.opencode/plugins` try
+to run code. A Pi run (`agentRuns/pi.ts`) is the same: a fake `pi` in the
+tests, the real `sandbox-exec` running Node under its profile, and a real Pi
+by hand after upgrading it.
 
 Frontend tests use `bun test` with happy-dom. The preload in
 `src/test/setup.ts` registers the DOM, pins the timezone and stubs the Tauri
@@ -111,6 +132,29 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 CI (`.github/workflows/ci.yml`) runs the frontend and sidecar tests (against a
 `pgvector/pgvector:pg16` container), both typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
+
+On a pull request, the frontend and sidecar jobs run only the test files that
+import a changed file, directly or not (`scripts/affected-tests.ts`, built on
+`bun test --changed`). A change Bun can't trace through imports runs the whole
+suite instead: the lockfile, `package.json`, the test preloads and config, the
+sidecar's migrations, or `ci.yml` itself. A few tests that read repo files
+from disk or scan the source tree run every time (`alwaysRun` in the script).
+Pushes to main always run every test.
+To run the same selection locally, against where your branch left
+`origin/main`:
+
+```bash
+bun run test:affected
+bun run sidecar:test:affected     # needs the test database, as above
+```
+
+Cargo has nothing like `--changed`, so the Rust jobs are gated by folder
+instead: the `src-tauri` jobs (fmt, clippy, tests) run on a pull request only
+when it changes `src-tauri/`, and the server job only when it changes
+`server/`. The native macOS and Android app jobs work the same way for
+`apps/macos/` and `apps/android/`, and the nightly workflow builds and tests
+both apps every night. `cargo audit` always runs, since a new advisory doesn't
+need a code change.
 
 ## Verifying a PR for merge
 
@@ -313,18 +357,21 @@ bun run dev:instance migration-test
 ```
 
 The name picks a bundle identifier (`com.mikebennett.yarvis.migration-test`)
-and a pair of Vite ports in the 1430–1489 range. The pair comes from the name,
-so it's the same every launch. If something else holds it, the launcher moves
-to the next free pair. The second port is Vite's HMR socket, used when
-`TAURI_DEV_HOST` is set. `YARVIS_DEV_PORT` pins a port instead, and fails if it
-is taken. Because macOS
-derives the app data directory from the identifier, each instance gets its own
-control socket. The window title shows the name.
+and a pair of Vite ports in the 1430–1489 range, with the local server 6000
+above the first. The pair comes from the name, so it's the same every launch.
+If something else holds one of the three ports, the launcher moves to the next
+free pair. The second Vite port is the HMR socket, used when `TAURI_DEV_HOST`
+is set. `YARVIS_DEV_PORT` pins a port instead, and fails if it is taken.
+Because macOS derives the app data directory from the identifier, each instance
+gets its own `connection.json`, its own `server.toml` and its own Keychain
+device token. Its server keeps its tables in a schema named after the instance
+(`yarvis_server_migration_test`), so it has its own account and devices even on
+the shared database. The window title shows the name.
 
 Use `dev:instance` rather than setting `YARVIS_INSTANCE` on a plain
 `bun run tauri dev`. The variable alone makes the process skip the hotkeys and
 background workers, but it keeps the main bundle identifier, so it shares the
-main instance's control socket.
+main instance's local server config and device token.
 
 ### What the instances share
 
@@ -345,13 +392,10 @@ YARVIS_DATABASE_URL="postgres://localhost:5432/yarvis_dev" \
   bun run dev:instance migration-test
 ```
 
-`YARVIS_DATABASE_URL` replaces only the database URL. Every other secret still
-comes from the shared item. Two cautions:
-
-- The Settings screen reads and writes the **shared** database URL, not the
-  override. Changing it from the isolated instance repoints your main one.
-- A connection string on the command line ends up in your shell history and in
-  `ps` output. Export it or use `.pgpass` if it has a password.
+`YARVIS_DATABASE_URL` is the database for that instance's server and sidecar.
+Every secret still comes from the shared item. A connection string on the
+command line ends up in your shell history and in `ps` output. Export it or use
+`.pgpass` if it has a password.
 
 ### Work only one instance does
 
@@ -383,16 +427,30 @@ Workspaces are shared too: both instances create worktrees under
 
 `.github/workflows/nightly.yml` publishes a `.dmg` to the
 [`nightly` release](https://github.com/bennettaur/yarvis/releases/tag/nightly).
+It also tests and builds the native clients and attaches them: the macOS app
+from `apps/macos/scripts/make-app.sh`, zipped, and a debug APK of the Android
+app.
 
 Build a release locally with `bun run tauri:build`, not `bun run tauri build`.
 It layers `src-tauri/tauri.release.conf.json` over the main config, which
-compiles the sidecar into a single binary (`bun run sidecar:compile`), bundles it
-with `externalBin`, and ships `sidecar/drizzle` as a resource for the migrations.
-Those entries stay out of `tauri.conf.json` because `tauri-build` checks that an
-`externalBin` exists on every cargo build, including `cargo clippy` in the
-pre-commit hook. A release build also runs the sidecar with the `PATH` of your
-login shell (`src-tauri/src/login_path.rs`), since an app opened from Finder
-gets one without Homebrew or mise on it.
+compiles the sidecar into a single binary (`bun run sidecar:compile`), builds
+`server/` in release mode (`bun run server:compile`), bundles both with
+`externalBin`, and ships `sidecar/drizzle` and the built UI (`dist/`) as
+resources. Those entries stay out of `tauri.conf.json` because `tauri-build`
+checks that an `externalBin` exists on every cargo build, including `cargo
+clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
+into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
+server with the `PATH` of your login shell (`src-tauri/src/login_path.rs`),
+since an app opened from Finder gets one without Homebrew or mise on it. The
+server passes that `PATH` on to the sidecar.
+
+`tauri.conf.json`'s `frontendDist` is `src-tauri/connect/`, the app's own
+connect page. A release build's UI is built to `dist/` and served by the
+server. A dev build's window loads the Vite dev server instead, for hot reload,
+and Vite proxies `/api` (WebSockets included) to the local server, which
+listens 6000 ports above Vite (7420 beside the default 1420). The app waits for
+Vite before starting the server, since `tauri dev` starts Vite only after
+`server/` has built.
 
 The nightly is ad-hoc code-signed but not notarized, so macOS blocks the first
 launch:
@@ -462,21 +520,21 @@ src/            React frontend (Vite + TS + Tailwind)
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
-  omni/         json-render component catalog, registry, layout primitives
-src-tauri/      Rust core (Tauri v2)
-  src/keychain.rs       secret commands over the single consolidated item
-  src/secret_store.rs   which store holds that item: Keychain or 1Password
-  src/onepassword.rs    the 1Password store, through the `op` CLI
-  src/settings.rs       non-secret settings in ~/.yarvis/settings.json
+  omni/         json-render registry (typed against sidecar/src/omni/catalog.ts),
+                layout primitives
+src-tauri/      thin desktop client (Tauri v2)
+  connect/              the app's own page: progress and the local/remote choice
+  src/server_link.rs    connects the window to a server, grants its origin the bridge
+  src/local_server.rs   starts, pairs with and supervises the bundled yarvis-server
+  src/connection.rs     connection.json: local or remote, and the remote URL
+  src/device_token.rs   the device token, in the Keychain
   src/instance.rs       which instance this process is, and what it owns
-  src/sidecar.rs        sidecar supervisor
-  src/pty.rs            terminal and workspace agent sessions
-  src/control.rs        fixed-method socket the sidecar drives sessions through
   src/alarms.rs         rings a due alarm: full-screen takeover, notification, sound
   src/clipboard.rs      clipboard read/write and in-memory clip history
 sidecar/        Bun + TS service (Hono)
   src/core/        client for the Rust core's control socket (sessions, saving
-                   OAuth credentials and a signed-in GitHub token, ringing alarms)
+                   OAuth credentials and a signed-in GitHub token, ringing alarms,
+                   reading a harness's environment for a verification run)
   src/db/          Drizzle schema, client, migrations (applied on startup)
   src/chat/        streaming multi-provider chat and tools (agent.ts: the shared turn)
   src/llm/         provider resolution, the model catalog (catalog.ts) and
@@ -492,12 +550,13 @@ sidecar/        Bun + TS service (Hono)
   src/projects/    projects: status, focus, tracked tickets with priorities
   src/todos/       the assistant's own todo list
   src/artifacts/   markdown documents and diagrams the assistant writes and reads back
-  src/workStreams/ threads of work heads-down mode pushes forward, and their links
+  src/workStreams/ threads of work heads-down mode pushes forward, their links, and watches
   src/headsDown/   the heads-down loop: passes, its tool policy, questions, messages and routines
   src/agents/      specialists and bounded delegated runs; decision
                    specialists (decide.ts) and their playground route
-  src/agentRuns/   headless Claude Code runs streamed to the UI, and the
-                   Claude Code plugins shipped to them
+  src/agentRuns/   headless Claude Code, OpenCode and Pi runs streamed to the UI,
+                   the Claude Code plugins shipped to them, and the models.dev
+                   catalog OpenCode runs read
   src/claudeTasks/ tasks the assistant hands to a headless Claude Code run in
                    an empty folder, with no workspace
   src/help/        the user docs, embedded, and the tools the Yarvis guide reads them with
@@ -506,7 +565,8 @@ sidecar/        Bun + TS service (Hono)
   src/scheduledTasks/
                    prompts the assistant schedules for itself in a chat, their
                    tools, and the job that runs them
-  src/digest/      dangling work, next-work ranking, weekly summary, dismissals
+  src/digest/      dangling work, next-work ranking, weekly summary, dismissals,
+                   stalled-work reminders (`stalled.ts`)
   src/github/      GitHub PR dashboard and review, sign-in (device flow), error
                    explanations and rate-limit backoff
   src/azure/       Azure DevOps PR dashboard and review
@@ -517,7 +577,8 @@ sidecar/        Bun + TS service (Hono)
   src/azureBoards/ Azure Boards work item client, routes, HTML to Markdown
   src/google/      Google Calendar OAuth, reads, and create
   src/alarms/      alarms: the list, when each is due, and the agent's alarm tools
-  src/omni/        Omni UI generation and saved layouts
+  src/omni/        Omni UI generation (component catalog, system prompt) and
+                   saved layouts
   src/workspaces/  repo registry, worktree provisioning, base-branch sync,
                    teardown, self-review comments, gh-stack bridge, file editor
   src/reviewWorkspaces/ PRs checked out for review: blobless clones, a detached
@@ -526,6 +587,9 @@ sidecar/        Bun + TS service (Hono)
                    verification checklist: one run per section, the report
                    put together from each section's newest result
                    (`verification.ts`, `checklist.ts`)
+  src/reviewPrep/  review prep: its queue and verification slots, the upkeep
+                   job that archives what it opened, and the alerts for PRs
+                   updated since your review (`updates.ts`)
   src/mcp/         MCP client: connected servers, OAuth, tool registry, approvals
   src/mcpServer/   the MCP endpoint Yarvis serves
   src/attention/   attention stream: hook ingest, SSE, clearing, held

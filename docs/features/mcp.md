@@ -71,6 +71,12 @@ at each app launch, so the registration is redone after a restart. There is
 nothing to configure, but the first Connect after a relaunch may ask you to
 sign in again.
 
+On a server you reach from other machines (its `server.toml` lists an
+`https` origin that isn't `localhost`, such as a `tailscale serve` name), the
+redirect is `https://<that origin>/api/oauth/mcp/callback` instead, so you
+can connect from a browser anywhere. The server forwards it to the same
+callback, which accepts only a sign-in Yarvis itself started.
+
 **Sign out** forgets both the tokens and the registration.
 
 The two methods combine. An OAuth server can still carry extra headers, a
@@ -96,7 +102,9 @@ Whether it needs approval:
 - **Ask** (the default). Each call raises the approval bar above the chat's
   message box. It shows the call at the front of the queue and how many are
   waiting. **Approve** (`A`) and **Deny** (`D`) answer it, and **Arguments**
-  shows what the tool was called with.
+  shows what the tool was called with. If you leave the chat while a call
+  waits, the bar floats in the bottom right of every page until you answer it
+  (with the buttons; the keys only work in the chat itself).
 - **Auto.** Runs without asking. **Always allow** on the approval bar sets
   this for that tool. A button at the top of each open MCP server group
   auto-approves, or asks for, every tool on that server.

@@ -27,7 +27,10 @@ You need your own Google Cloud OAuth client. This is a one-time setup.
 The redirect Yarvis uses is
 `http://127.0.0.1:<sidecar-port>/oauth/google/callback`. The sidecar port
 changes every launch, but Desktop-app clients accept any loopback port, so
-there is nothing to update when it does.
+there is nothing to update when it does. A server you reach from other
+machines redirects to its own origin instead and needs a **Web application**
+client; see
+[Google Calendar on a server you reach remotely](../configuration.md#google-calendar-on-a-server-you-reach-remotely).
 
 Yarvis asks for the `calendar.events` scope. The tokens are stored in Postgres
 and refresh themselves. One Google account is connected at a time.
@@ -104,8 +107,21 @@ Then choose one:
 - **Acknowledge** stops it.
 - **Snooze 5 min** fires it again in five minutes.
 
+The native macOS app covers every screen instead, over other apps and
+full-screen spaces. It catches your keystrokes, so typing meant for another
+app doesn't land somewhere you can't see, and its buttons only work after a
+second.
+
 If several alarms fire together, they queue up, and the screen is released
 once you've handled them all.
+
+In a browser tab, the alarm covers the tab and chimes on the same schedule.
+The tab's title flashes the alarm's label, and a browser notification shows
+if you've allowed notifications for the site. Browsers only let a page play
+sound, or ask to send notifications, after you've clicked or typed in it, so
+the chime starts working, and the browser asks about notifications, on your
+first click in the tab. They also refuse full screen without a
+click, so the tab usually stays its normal size.
 
 ### Other details
 
@@ -113,10 +129,9 @@ once you've handled them all.
   what's **Upcoming** (with Cancel).
 - An alarm whose time passed while Yarvis was closed fires as soon as the app
   starts.
-- Alarms are stored in Postgres, so they need the database. Alarms from older
-  versions, which kept them in `alarms.json` in the app's data folder, are
-  copied over on first start, and the file is renamed to
-  `alarms.json.imported`.
+- Alarms are stored in Postgres, so they need the database. Alarms that
+  versions before October 2026 kept in `alarms.json` in the app's data folder
+  are not copied over.
 - Alarms ring only while the sidecar is running, since it decides when one is
   due. If it can't reach the app's core to ring one, it tries again every few
   seconds.

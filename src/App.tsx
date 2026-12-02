@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AlarmsPanel from "./components/AlarmsPanel";
@@ -12,6 +11,7 @@ import ChatTabs from "./components/ChatTabs";
 import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
 import Dashboard from "./components/Dashboard";
+import FloatingApprovals from "./components/FloatingApprovals";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
@@ -44,6 +44,7 @@ import type { AttentionItem } from "./lib/attention";
 import { getViewedScope, shouldAutoOpen } from "./lib/attentionScope";
 import { markAttention, onAttentionArrived } from "./lib/attentionStore";
 import { onClipboardSummon } from "./lib/clipboard";
+import { core, localFeaturesAvailable } from "./lib/core";
 import type { IssueSummary } from "./lib/issues/types";
 import {
   type NewWorkspaceRequest,
@@ -238,9 +239,11 @@ export default function App() {
   const navigateTo = useCallback(
     (target: WipItem["navTarget"], title?: string) => {
       if (!target) return;
-      void invoke("focus_main_window").catch((e) => {
-        console.error("[app] focus_main_window failed:", e);
-      });
+      if (localFeaturesAvailable()) {
+        void core("focus_main_window").catch((e) => {
+          console.error("[app] focus_main_window failed:", e);
+        });
+      }
       setAttentionPanelOpen(false);
       switch (target.type) {
         case "workspace-claude":
@@ -334,12 +337,15 @@ export default function App() {
         case "heads-down":
           setTab("heads-down");
           break;
+        case "artifact":
+          handleOpenArtifact(target.id);
+          break;
         case "review-workspace":
           handleOpenReview({ workspaceId: target.workspaceId, prId: target.prId, tab: target.tab });
           break;
       }
     },
-    [openOmniChat, handleOpenReview],
+    [openOmniChat, handleOpenReview, handleOpenArtifact],
   );
 
   const openDialog = dialogs.open;
@@ -509,6 +515,14 @@ export default function App() {
       />
 
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
+
+      {/* Shown only while something waits on an answer, from whichever tab is open. */}
+      <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
+        <FloatingApprovals
+          hideHeadsDown={tab === "heads-down"}
+          onOpenHeadsDown={openAttentionItem}
+        />
+      </div>
 
       <AttentionPanel
         open={attentionPanelOpen}

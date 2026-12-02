@@ -1,0 +1,14 @@
+import Testing
+@testable import YarvisClient
+
+@Suite struct PageShortcutsTests {
+    @Test func reviewTakesNoDigit() {
+        #expect(digitShortcutPageIds(["chat", "tasks", "review", "calendar"]) == ["chat", "tasks", "calendar"])
+    }
+
+    @Test func onlyTheFirstNineGetOne() {
+        let ids = (1...11).map { "page\($0)" }
+        #expect(digitShortcutPageIds(ids) == Array(ids.prefix(9)))
+        #expect(digitShortcutPageIds(["review"] + ids).count == 9)
+    }
+}

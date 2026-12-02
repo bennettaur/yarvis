@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { currentChordStyle } from "../../lib/chords";
 import { Icon, type IconName } from "./icons";
 import { NAV_ITEMS, type Tab } from "./nav";
 import { formatChord } from "./shortcuts";
@@ -12,6 +13,7 @@ function RailButton({
   badge = false,
   badgeHint,
   shortcutKey = null,
+  shortcutModifier = "App",
   showHint = false,
   tourId,
   panelOpen,
@@ -25,8 +27,13 @@ function RailButton({
   badge?: boolean;
   /** Appended to the title while {@link badge} shows, so the dot explains itself. */
   badgeHint?: string;
-  /** The key this button answers to with Cmd held, if it has one. */
+  /** The key this button answers to with the app modifier held, if it has one. */
   shortcutKey?: string | null;
+  /**
+   * `App` for the view digits, which move to Ctrl+Option in a browser; `Mod`
+   * for a chord that stays Cmd everywhere.
+   */
+  shortcutModifier?: "App" | "Mod";
   /** Label the button with {@link shortcutKey} — the user is holding Cmd. */
   showHint?: boolean;
   /** Rendered as `data-tour`, which the app tour uses to find and highlight this button. */
@@ -36,7 +43,9 @@ function RailButton({
   panelId?: string;
 }) {
   const lit = active || panelOpen === true;
-  const chord = shortcutKey ? formatChord(["Mod", shortcutKey]) : null;
+  const chord = shortcutKey
+    ? formatChord([shortcutModifier, shortcutKey], currentChordStyle())
+    : null;
   const baseTitle = chord ? `${label} (${chord})` : label;
   const hinted = badge && badgeHint ? `${label} — ${badgeHint}` : label;
 
@@ -204,6 +213,7 @@ export default function NavRail({
           active={false}
           onClick={onOpenShortcuts}
           shortcutKey="/"
+          shortcutModifier="Mod"
           showHint={showHints}
           tourId="shortcuts"
         />

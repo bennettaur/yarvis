@@ -8,10 +8,19 @@ import { chooseEmbedder } from "../memory/embedder.ts";
 import { PgVectorMemoryStore } from "../memory/index.ts";
 import { settleQuestionAttention } from "./attention.ts";
 import {
+  DEFAULT_HEADS_DOWN_CONFIG,
   getHeadsDownConfig,
+  HHMM,
+  isNightShift,
+  isWithinWorkingHours,
   MAX_PASS_TIMEOUT_MINUTES,
   MAX_ROUTINES_PER_PASS,
+  MAX_SHIP_CHECK_MINUTES,
+  MAX_SHIP_MONITOR_WINDOW_MINUTES,
+  MIN_SHIP_CHECK_MINUTES,
+  routineSwitch,
   saveHeadsDownConfig,
+  startOfLocalDay,
 } from "./config.ts";
 import {
   clearHeadsDown,
@@ -24,10 +33,24 @@ import {
   stopHeadsDown,
 } from "./control.ts";
 import { type HeadsDownStreamEvent, publish, subscribe } from "./hub.ts";
-import { type RoutineCatalog, reloadRoutines, routineCatalog } from "./routines.ts";
+import { passModelChoice } from "./pass.ts";
+import {
+  deleteRoutineFile,
+  EVERY_PATTERN,
+  NAME_PATTERN,
+  NIGHT_SHIFT_MODES,
+  type RoutineCatalog,
+  reloadRoutines,
+  routineCatalog,
+  routineSchedules,
+  setRoutineEnabled,
+  withSwitches,
+  writeRoutineFile,
+} from "./routines.ts";
 import {
   addMessage,
   answerQuestion,
+  countPassesSince,
   dismissQuestion,
   getActiveRun,
   getPass,
@@ -38,6 +61,7 @@ import {
   listQuestions,
   listUnattendedTools,
   passCallSummaries,
+  passLimitReached,
   routineHistory,
   setToolUnattended,
 } from "./service.ts";
@@ -50,11 +74,13 @@ import { wakeHeadsDown } from "./wake.ts";
  */
 
 const UUID = /^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/;
-const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** A stalled page can't grow the stream's queue without limit. */
 const MAX_STREAM_QUEUE = 500;
 const HEARTBEAT_MS = 25_000;
+
+/** One pass a minute, all day: past that the loop couldn't start them anyway. */
+const MAX_PASSES_PER_DAY = 24 * 60;
 
 /** A page of rules at most: every pass carries the guidance in its prompt. */
 const MAX_GUIDANCE_CHARS = 4000;
@@ -102,6 +128,31 @@ const configSchema = z
       .nullable()
       .default(null),
     maxRoutinesPerPass: z.number().int().min(0).max(MAX_ROUTINES_PER_PASS).optional(),
+    // Optional, like the two above, so an older client doesn't reset them.
+    alwaysOn: z.boolean().optional(),
+    nightShift: z
+      .object({ start: z.string().regex(HHMM), end: z.string().regex(HHMM) })
+      .nullable()
+      .optional(),
+    nightShiftMinSleepMinutes: z
+      .number()
+      .int()
+      .min(1)
+      .max(24 * 60)
+      .optional(),
+    maxPassesPerDay: z.number().int().min(1).max(MAX_PASSES_PER_DAY).nullable().optional(),
+    shipMonitorWindowMinutes: z
+      .number()
+      .int()
+      .min(0)
+      .max(MAX_SHIP_MONITOR_WINDOW_MINUTES)
+      .optional(),
+    shipCheckEveryMinutes: z
+      .number()
+      .int()
+      .min(MIN_SHIP_CHECK_MINUTES)
+      .max(MAX_SHIP_CHECK_MINUTES)
+      .optional(),
   })
   .refine((c) => c.minSleepMinutes <= c.maxSleepMinutes, "min sleep must not exceed max sleep")
   .refine((c) => c.idleSleepMinutes <= c.maxSleepMinutes, "idle sleep must not exceed max sleep");
@@ -125,6 +176,23 @@ const answerSchema = z
   })
   .refine((a) => a.choice || a.answer, "give a choice or an answer");
 
+/**
+ * A routine the user writes on the page. The file parser checks the rest
+ * (cadence bounds, body length, config shape), so this only shapes the request.
+ */
+const routineInputSchema = z
+  .object({
+    name: z.string().regex(NAME_PATTERN),
+    description: z.string().trim().min(1).max(200),
+    every: z.string().regex(EVERY_PATTERN).optional(),
+    once: z.boolean().optional(),
+    workingHours: z.boolean().optional(),
+    nightShift: z.enum(NIGHT_SHIFT_MODES).optional(),
+    tools: z.array(z.string().min(1).max(200)).max(20).optional(),
+    body: z.string().trim().min(1).max(4000),
+  })
+  .refine((r) => r.once || r.every, "give how often it runs, or make it a one-off");
+
 export function createHeadsDownRoutes(config: Config): Hono {
   const router = new Hono();
 
@@ -137,7 +205,13 @@ export function createHeadsDownRoutes(config: Config): Hono {
   const changed = () => publish({ type: "changed" });
 
   router.get("/", async (c) => {
-    const [run, questions] = await Promise.all([getActiveRun(db()), listQuestions(db())]);
+    const [run, questions, hd, passesToday] = await Promise.all([
+      getActiveRun(db()),
+      listQuestions(db()),
+      // A settings file that won't parse mustn't take the page down with it.
+      getHeadsDownConfig().catch(() => DEFAULT_HEADS_DOWN_CONFIG),
+      countPassesSince(db(), startOfLocalDay(new Date())),
+    ]);
     // This run's last pass: a pass from an earlier run says nothing about when this one looks next.
     const last = run ? await lastFinishedPass(db(), run.id) : null;
     const nextPass =
@@ -147,7 +221,16 @@ export function createHeadsDownRoutes(config: Config): Hono {
     // A pass due after the stop time never runs: the run stops first.
     const nextPassAt =
       nextPass && !(run?.stopAt && run.stopAt <= nextPass) ? nextPass.toISOString() : null;
-    return c.json({ run, lastPass: last, nextPassAt, openQuestionCount: questions.length });
+    const model = await passModelChoice(config, hd).catch(() => null);
+    return c.json({
+      run,
+      lastPass: last,
+      nextPassAt,
+      openQuestionCount: questions.length,
+      passesToday,
+      maxPassesPerDay: hd.maxPassesPerDay,
+      model,
+    });
   });
 
   router.post("/start", async (c) => {
@@ -200,39 +283,111 @@ export function createHeadsDownRoutes(config: Config): Hono {
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
     // A client that doesn't send these keeps what is stored rather than resetting it.
     const stored = await getHeadsDownConfig();
-    return c.json(
-      await saveHeadsDownConfig({
-        ...parsed.data,
-        passTimeoutMinutes: parsed.data.passTimeoutMinutes ?? stored.passTimeoutMinutes,
-        maxRoutinesPerPass: parsed.data.maxRoutinesPerPass ?? stored.maxRoutinesPerPass,
-      }),
-    );
+    const wasHeldByLimit = await passLimitReached(db(), stored);
+    // Null clears night shift and the pass limit, so only a field left out keeps what is stored.
+    const saved = await saveHeadsDownConfig({
+      ...parsed.data,
+      passTimeoutMinutes: parsed.data.passTimeoutMinutes ?? stored.passTimeoutMinutes,
+      maxRoutinesPerPass: parsed.data.maxRoutinesPerPass ?? stored.maxRoutinesPerPass,
+      alwaysOn: parsed.data.alwaysOn ?? stored.alwaysOn,
+      nightShift: parsed.data.nightShift === undefined ? stored.nightShift : parsed.data.nightShift,
+      nightShiftMinSleepMinutes:
+        parsed.data.nightShiftMinSleepMinutes ?? stored.nightShiftMinSleepMinutes,
+      maxPassesPerDay:
+        parsed.data.maxPassesPerDay === undefined
+          ? stored.maxPassesPerDay
+          : parsed.data.maxPassesPerDay,
+      shipMonitorWindowMinutes:
+        parsed.data.shipMonitorWindowMinutes ?? stored.shipMonitorWindowMinutes,
+      shipCheckEveryMinutes: parsed.data.shipCheckEveryMinutes ?? stored.shipCheckEveryMinutes,
+    });
+    changed();
+    // Turning always-on on starts a run now, and lifting a limit that held the loop lets it run.
+    const limitLifted = wasHeldByLimit && !(await passLimitReached(db(), saved));
+    if ((saved.alwaysOn && !stored.alwaysOn) || limitLifted) wakeHeadsDown();
+    return c.json(saved);
   });
 
-  // Read-only, like the specialists: the files are the source of truth, so the
-  // page lists what loaded, names the directory, and shows files that failed.
+  // The files say what each routine does and the switches in the settings
+  // whether it runs: the page lists what loaded, where each stands, names the
+  // directory, and shows files that failed. Writes go through the same file
+  // helpers a pass's approved proposal uses.
   const routinesResponse = async (load: () => Promise<RoutineCatalog>) => {
-    const [{ routines, problems, userDir }, { lastDone }] = await Promise.all([
+    const [{ routines, problems, userDir }, history, hd] = await Promise.all([
       load(),
       routineHistory(db()),
+      getHeadsDownConfig().catch(() => DEFAULT_HEADS_DOWN_CONFIG),
     ]);
+    const now = new Date();
+    const routinesWithSwitches = withSwitches(routines, hd.routines);
+    const schedules = routineSchedules({
+      routines: routinesWithSwitches,
+      ...history,
+      now,
+      withinWorkingHours: isWithinWorkingHours(now, hd.workingHours),
+      duringNightShift: isNightShift(now, hd.nightShift),
+      limit: hd.maxRoutinesPerPass,
+    });
     return {
-      // Not the body: the page doesn't show it, and it is the user's file to read.
-      routines: routines.map((r) => ({
-        name: r.name,
-        description: r.description,
-        everyMinutes: r.everyMinutes,
-        workingHoursOnly: r.workingHoursOnly,
-        enabled: r.enabled,
-        source: r.source,
-        lastDoneAt: lastDone.get(r.name)?.toISOString() ?? null,
-      })),
+      routines: routinesWithSwitches.map((r) => {
+        const schedule = schedules.get(r.name);
+        return {
+          name: r.name,
+          description: r.description,
+          everyMinutes: r.everyMinutes,
+          workingHoursOnly: r.workingHoursOnly,
+          nightShift: r.nightShift,
+          enabled: r.enabled,
+          enabledByDefault: r.enabledByDefault,
+          // The user's own switch, or null when the file's default decides.
+          switchedTo: routineSwitch(hd.routines, r.name),
+          once: r.once,
+          source: r.source,
+          path: r.source === "user" ? r.path : null,
+          tools: r.tools,
+          config: r.config,
+          body: r.prompt,
+          lastDoneAt: history.lastDone.get(r.name)?.toISOString() ?? null,
+          nextPass: schedule?.nextPass ?? false,
+          queued: schedule?.queued ?? false,
+          dueAt: schedule?.dueAt?.toISOString() ?? null,
+          heldBy: schedule?.heldBy ?? null,
+        };
+      }),
       problems,
       userDir,
+      maxRoutinesPerPass: hd.maxRoutinesPerPass,
     };
   };
   router.get("/routines", async (c) => c.json(await routinesResponse(routineCatalog)));
   router.post("/routines/reload", async (c) => c.json(await routinesResponse(reloadRoutines)));
+
+  router.post("/routines", async (c) => {
+    const parsed = routineInputSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const written = await writeRoutineFile(parsed.data);
+    if ("error" in written) return c.json(written, 400);
+    changed();
+    return c.json(await routinesResponse(routineCatalog), 201);
+  });
+
+  router.put("/routines/:name/enabled", async (c) => {
+    const parsed = z
+      .object({ enabled: z.boolean() })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
+    const result = await setRoutineEnabled(c.req.param("name"), parsed.data.enabled);
+    if ("error" in result) return c.json(result, 400);
+    changed();
+    return c.json(await routinesResponse(routineCatalog));
+  });
+
+  router.delete("/routines/:name", async (c) => {
+    const result = await deleteRoutineFile(c.req.param("name"));
+    if ("error" in result) return c.json(result, 400);
+    changed();
+    return c.json(await routinesResponse(routineCatalog));
+  });
 
   // MCP tools heads-down mode may call without asking. Kept with the tool's
   // other consent in Postgres, and reset with it when the tool changes.

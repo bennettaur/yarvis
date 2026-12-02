@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -9,9 +9,11 @@ import { addMessage as addChatMessage, createSession } from "../chat/service.ts"
 import type { Config } from "../config.ts";
 import * as schema from "../db/schema.ts";
 import { CUT_SHORT_RESULT } from "../db/schema.ts";
+import { defaultProviderModel } from "../llm/providers.ts";
 import { createStream } from "../workStreams/service.ts";
 import { askUser } from "./attention.ts";
 import { startPass, startRun, stopRun } from "./service.ts";
+import { setWakeHandler } from "./wake.ts";
 
 const url = process.env.TEST_DATABASE_URL ?? "postgres://localhost:5432/yarvis_test";
 const sql = postgres(url, { max: 1 });
@@ -141,6 +143,14 @@ describe("/api/heads-down", () => {
     await createStream(db, { title: "Ship billing" });
     await createStream(db, { title: "Chase review", status: "waiting-on-others" });
     await createStream(db, { title: "Old fix", status: "done" });
+    await createStream(db, {
+      title: "Tell me when billing ships",
+      watch: {
+        condition: "billing shipped",
+        everyMinutes: 60,
+        expiresAt: new Date(Date.now() + 1e8),
+      },
+    });
     await post("/messages", { body: "watch #billing-intake" });
     await askUser(db, { kind: "question", question: "Which repo?" });
 
@@ -149,8 +159,16 @@ describe("/api/heads-down", () => {
     expect(await res.json()).toEqual({ droppedStreams: 2, deletedMessages: 1 });
 
     const streams = await sql`SELECT status, closed_at FROM work_streams ORDER BY title`;
-    expect(streams.map((r) => r.status)).toEqual(["dropped", "done", "dropped"]);
-    expect(streams.every((r) => r.closed_at !== null)).toBe(true);
+    // A watch is the user's request to hear about something, so it stays.
+    expect(streams.map((r) => r.status)).toEqual([
+      "dropped",
+      "done",
+      "dropped",
+      "waiting-on-others",
+    ]);
+    expect(
+      streams.filter((r) => r.status !== "waiting-on-others").every((r) => r.closed_at !== null),
+    ).toBe(true);
     expect(await get("/messages")).toEqual([]);
     expect(await get("/questions")).toEqual([]);
     const items = await sql`SELECT status FROM attention_items`;
@@ -239,6 +257,18 @@ describe("/api/heads-down", () => {
     expect(
       (await put({ ...valid, workingHours: { ...valid.workingHours, start: "9am" } })).status,
     ).toBe(400);
+
+    // The page names the model passes run on, and whether it was saved or is the default.
+    expect((await put({ ...valid, provider: "anthropic", model: "claude-test" })).status).toBe(200);
+    expect((await get("")).model).toEqual({
+      provider: "anthropic",
+      model: "claude-test",
+      source: "saved",
+    });
+    await put(valid);
+    // With none saved, the same default chat model a pass would fall back to.
+    const expected = await defaultProviderModel(config);
+    expect((await get("")).model).toEqual(expected && { ...expected, source: "default" });
   });
 
   it("saves the standing guidance, and treats a blank one as none", async () => {
@@ -298,6 +328,81 @@ describe("/api/heads-down", () => {
     expect(await get("/config")).toMatchObject({ maxRoutinesPerPass: 10 });
   });
 
+  describe("always-on, night shift and the pass limit", () => {
+    const valid = {
+      minSleepMinutes: 5,
+      maxSleepMinutes: 120,
+      idleSleepMinutes: 60,
+      workingHours: null,
+      userAwayAfterMinutes: 120,
+      provider: null,
+      model: null,
+    };
+    const put = (body: unknown) =>
+      app.request("/api/heads-down/config", {
+        method: "PUT",
+        headers: jsonAuth,
+        body: JSON.stringify(body),
+      });
+    let wakes = 0;
+    beforeEach(async () => {
+      wakes = 0;
+      setWakeHandler(() => wakes++);
+      await put({ ...valid, alwaysOn: false, nightShift: null, maxPassesPerDay: null });
+      wakes = 0;
+    });
+    afterAll(() => setWakeHandler(null));
+
+    it("keeps them when a client doesn't send them, and clears night shift and the limit with null", async () => {
+      const set = {
+        alwaysOn: true,
+        nightShift: { start: "23:00", end: "07:00" },
+        nightShiftMinSleepMinutes: 90,
+        maxPassesPerDay: 40,
+      };
+      expect((await put({ ...valid, ...set })).status).toBe(200);
+      expect((await put(valid)).status).toBe(200);
+      expect(await get("/config")).toMatchObject(set);
+      expect((await put({ ...valid, nightShift: null, maxPassesPerDay: null })).status).toBe(200);
+      expect(await get("/config")).toMatchObject({ nightShift: null, maxPassesPerDay: null });
+    });
+
+    it("refuses values it can't use", async () => {
+      for (const bad of [
+        { maxPassesPerDay: 0 },
+        { maxPassesPerDay: 1441 },
+        { maxPassesPerDay: 1.5 },
+        { nightShiftMinSleepMinutes: 0 },
+        { nightShift: { start: "9pm", end: "07:00" } },
+        { alwaysOn: "yes" },
+      ]) {
+        expect((await put({ ...valid, ...bad })).status).toBe(400);
+      }
+    });
+
+    it("wakes the loop when always-on is turned on, and not for other changes", async () => {
+      await put({ ...valid, alwaysOn: true });
+      expect(wakes).toBe(1);
+      await put({ ...valid, alwaysOn: true });
+      await put({ ...valid, guidance: "be brief" });
+      expect(wakes).toBe(1);
+    });
+
+    it("wakes the loop when a raised limit lets it run again, and counts today's passes", async () => {
+      const run = await startRun(db, null);
+      for (let i = 0; i < 3; i++) await startPass(db, run.id, (await createSession(db)).id);
+      const yesterday = await startPass(db, run.id, (await createSession(db)).id);
+      await sql`UPDATE heads_down_passes SET started_at = now() - interval '1 day' WHERE id = ${yesterday.id}`;
+      await put({ ...valid, maxPassesPerDay: 3 });
+      expect(await get("")).toMatchObject({ passesToday: 3, maxPassesPerDay: 3 });
+
+      await put({ ...valid, maxPassesPerDay: 2 });
+      expect(wakes).toBe(0);
+      await put({ ...valid, maxPassesPerDay: 5 });
+      expect(wakes).toBe(1);
+    });
+  });
+
   it("lists the routines with when each was last done, and reloads the files", async () => {
     const routinesDir = mkdtempSync(join(tmpdir(), "heads-down-routines-"));
     const originalRoutinesDir = process.env.YARVIS_ROUTINES_DIR;
@@ -309,10 +414,13 @@ describe("/api/heads-down", () => {
       const earlier = await startRun(db, null);
       await stopRun(db);
       const current = await startRun(db, null);
+      // Relative to now: history only reaches back as far as the longest cadence.
+      const hoursAgo = (h: number) => new Date(Date.now() - h * 60 * 60_000);
+      const doneLast = hoursAgo(1);
       await sql`INSERT INTO heads_down_passes (run_id, started_at, routines_done)
-                VALUES (${current.id}, '2026-10-27T09:00:00Z', '["meeting-alarms"]'),
-                       (${earlier.id}, '2026-10-27T12:00:00Z', '["meeting-alarms"]'),
-                       (${current.id}, '2026-10-27T13:00:00Z', '[]')`;
+                VALUES (${current.id}, ${hoursAgo(4).toISOString()}, '["meeting-alarms"]'),
+                       (${earlier.id}, ${doneLast.toISOString()}, '["meeting-alarms"]'),
+                       (${current.id}, ${hoursAgo(0.5).toISOString()}, '[]')`;
 
       const body = await get("/routines");
       expect(body.problems).toEqual([]);
@@ -322,17 +430,35 @@ describe("/api/heads-down", () => {
         description: expect.any(String),
         everyMinutes: 180,
         workingHoursOnly: false,
+        nightShift: "run",
         enabled: true,
+        enabledByDefault: true,
+        switchedTo: null,
+        once: false,
         source: "builtin",
-        lastDoneAt: "2026-10-27T12:00:00.000Z",
+        path: null,
+        tools: [],
+        config: {},
+        body: expect.stringContaining("alarm"),
+        lastDoneAt: doneLast.toISOString(),
+        nextPass: false,
+        queued: false,
+        dueAt: new Date(doneLast.getTime() + 180 * 60_000).toISOString(),
+        heldBy: null,
       });
       expect(body.routines).toContainEqual(
-        expect.objectContaining({ name: "meeting-notes", enabled: false, lastDoneAt: null }),
+        expect.objectContaining({
+          name: "meeting-notes",
+          enabled: false,
+          lastDoneAt: null,
+          heldBy: "off",
+          dueAt: null,
+        }),
       );
 
       writeFileSync(
         join(routinesDir, "standup.md"),
-        "---\nname: standup\ndescription: Standup notes\nevery: 1d\n---\n\nWrite them.\n",
+        "---\nname: standup\ndescription: Standup notes\nevery: 1d\ntools: [post_message]\nconfig:\n  channel: eng\n---\n\nWrite them.\n",
       );
       writeFileSync(join(routinesDir, "broken.md"), "no frontmatter");
       // Served from the cache until reloaded.
@@ -344,12 +470,94 @@ describe("/api/heads-down", () => {
         problems: { path: string }[];
       };
       expect(reloaded.routines).toContainEqual(
-        expect.objectContaining({ name: "standup", source: "user", everyMinutes: 24 * 60 }),
+        expect.objectContaining({
+          name: "standup",
+          source: "user",
+          everyMinutes: 24 * 60,
+          tools: ["post_message"],
+          config: { channel: "eng" },
+          path: join(routinesDir, "standup.md"),
+        }),
       );
       expect(reloaded.problems.map((p) => p.path)).toEqual([join(routinesDir, "broken.md")]);
     } finally {
       process.env.YARVIS_ROUTINES_DIR = originalRoutinesDir;
       // Later tests in this process read the shared cache.
+      await post("/routines/reload");
+      rmSync(routinesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("adds a routine, turns routines on and off, and deletes the user's own", async () => {
+    const routinesDir = mkdtempSync(join(tmpdir(), "heads-down-routines-"));
+    const originalRoutinesDir = process.env.YARVIS_ROUTINES_DIR;
+    const originalSettings = process.env.YARVIS_SETTINGS_PATH;
+    process.env.YARVIS_ROUTINES_DIR = routinesDir;
+    // The switches are settings; a file of its own keeps them out of later tests.
+    process.env.YARVIS_SETTINGS_PATH = join(mkdtempSync(join(tmpdir(), "hd-settings-")), "s.json");
+    const send = (method: string, path: string, body?: unknown) =>
+      app.request(`/api/heads-down${path}`, {
+        method,
+        headers: jsonAuth,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const named = (body: unknown, name: string) =>
+      (body as { routines: { name: string }[] }).routines.find((r) => r.name === name);
+    try {
+      await post("/routines/reload");
+      const created = await post("/routines", {
+        name: "check-release",
+        description: "Checks the release channel",
+        once: true,
+        body: "Look at the release channel and tell me what shipped.",
+      });
+      expect(created.status).toBe(201);
+      expect(named(await created.json(), "check-release")).toMatchObject({
+        once: true,
+        source: "user",
+        nextPass: true,
+        path: join(routinesDir, "check-release.md"),
+      });
+      // Neither a cadence nor a one-off: refused before anything is written.
+      const noCadence = await post("/routines", { name: "x", description: "x", body: "x" });
+      expect(noCadence.status).toBe(400);
+      // A name in use needs replace.
+      const taken = await post("/routines", {
+        name: "check-release",
+        description: "again",
+        every: "1d",
+        body: "x",
+      });
+      expect(taken.status).toBe(400);
+
+      // A switch in the settings: the shipped routine stays shipped, and no file is written.
+      const on = await send("PUT", "/routines/review-prep/enabled", { enabled: true });
+      expect(on.status).toBe(200);
+      expect(named(await on.json(), "review-prep")).toMatchObject({
+        enabled: true,
+        enabledByDefault: false,
+        switchedTo: true,
+        source: "builtin",
+      });
+      expect(readdirSync(routinesDir)).toEqual(["check-release.md"]);
+      expect((await get("/config")).routines).toEqual({ "review-prep": true });
+
+      // Deleting the user's file leaves its switch alone.
+      await send("PUT", "/routines/check-release/enabled", { enabled: false });
+      const deleted = await send("DELETE", "/routines/check-release");
+      expect(named(await deleted.json(), "check-release")).toBeUndefined();
+      expect((await send("DELETE", "/routines/review-prep")).status).toBe(400);
+      expect((await send("DELETE", "/routines/meeting-alarms")).status).toBe(400);
+      expect((await send("DELETE", "/routines/nope")).status).toBe(400);
+      const unknown = await send("PUT", "/routines/nope/enabled", { enabled: true });
+      expect(unknown.status).toBe(400);
+      expect(await unknown.json()).toEqual({ error: "no routine named 'nope'" });
+      expect((await send("PUT", "/routines/review-prep/enabled", { enabled: "yes" })).status).toBe(
+        400,
+      );
+    } finally {
+      process.env.YARVIS_SETTINGS_PATH = originalSettings;
+      process.env.YARVIS_ROUTINES_DIR = originalRoutinesDir;
       await post("/routines/reload");
       rmSync(routinesDir, { recursive: true, force: true });
     }
