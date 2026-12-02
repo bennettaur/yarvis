@@ -205,10 +205,10 @@ jobs:
       # runs a batch file on Windows. Nothing we ship reaches it: in the MCP
       # SDK only the stdio client imports it, which only sidecar tests use,
       # and cross-env and execa come from build and test tooling (Excalidraw,
-      # Stryker). The fix, 7.1.0, is
-      # younger than bunfig.toml's minimumReleaseAge, so an override can't
-      # install it yet. Once it is a week old (after 2026-12-05), add a
-      # "cross-spawn": "^7.1.0" override and drop this.
+      # Stryker). The fix, 7.1.0, is younger than bunfig.toml's
+      # minimumReleaseAge, so an override can't install it yet. Once it is a
+      # week old (after 2026-12-05), add a "cross-spawn": "^7.1.0" override
+      # and drop this.
       - name: Audit production dependencies
         run: >-
           bun audit --prod
