@@ -11,6 +11,7 @@ import ChatTabs from "./components/ChatTabs";
 import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
 import Dashboard from "./components/Dashboard";
+import FloatingApprovals from "./components/FloatingApprovals";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
@@ -514,6 +515,14 @@ export default function App() {
       />
 
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
+
+      {/* Shown only while something waits on an answer, from whichever tab is open. */}
+      <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
+        <FloatingApprovals
+          hideHeadsDown={tab === "heads-down"}
+          onOpenHeadsDown={openAttentionItem}
+        />
+      </div>
 
       <AttentionPanel
         open={attentionPanelOpen}
