@@ -5,6 +5,7 @@
 
 #![allow(dead_code)]
 
+pub mod features;
 pub mod git;
 pub mod pty;
 

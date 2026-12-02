@@ -1,0 +1,158 @@
+# Porting the sidecar into yarvis-server
+
+The Bun sidecar (`sidecar/`) is being moved into the Rust server one module at
+a time. While that happens both run: yarvis-server answers the routes that
+have been ported and proxies every other `/api/sidecar/...` request to the
+sidecar, as it always has. When the last module moves, the sidecar, its
+supervisor, the proxy and the control socket go.
+
+Performance matters: the point of the port is one process that uses less
+memory and CPU than Bun plus Rust. Write the Rust the way you would for a hot
+path, and when you see a gain you don't take, add it to the list at the end of
+this file.
+
+## Where things go
+
+| What | Where |
+| --- | --- |
+| App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
+| LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
+| A ported module's service and routes (`sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
+| Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |
+
+Name the Rust module after the sidecar folder in snake case (`reviewWorkspaces`
+becomes `review_workspaces`), so either is easy to find from the other.
+
+## How a module is ported
+
+1. **Tests first.** Port the module's `*.test.ts` to `tests/app/<module>.rs`,
+   keeping each test's name and what it asserts. Where a behavior has no test,
+   write one against the sidecar first (in `sidecar/src`, run with
+   `bun run sidecar:test`), see it pass there, then port it. Prefer tests that
+   go through the HTTP route (`Api::call`) or the public service functions
+   over tests of private helpers.
+2. **Then the code.** Port the service functions and the routes. Keep the
+   route paths, methods, status codes and JSON field names exactly: the web
+   UI, the macOS app (`apps/macos`) and the Android app decode them.
+3. **Mount it.** Add `.nest("/<path>", <module>::router())` to
+   `features::router`. From then on the server answers that path, and the
+   sidecar's copy of the route is dead. Leave the sidecar's code in place:
+   other sidecar modules still import its functions until they move too.
+4. **Run the tests** until they pass, then the whole server suite (see
+   Commands), `cargo fmt` and `cargo clippy`.
+
+A path mounted here takes every method on it. A method you didn't port answers
+405 instead of reaching the sidecar, so port a route path whole.
+
+### Background work
+
+A module's routes can move before its background loops, since both copies
+share one database. A loop (job, poller, scheduler) moves only together with
+switching the sidecar's copy off, in the same change, or both will run.
+In-memory state that a route and a loop share (live agent runs, pending
+questions, streaming chat turns) means the routes and the loop move together.
+
+### Calling a module that hasn't moved
+
+Port the functions you need into the Rust module they belong to (the module
+named after the sidecar folder they live in), not into yours. The next person
+to port that module will find them there and port the rest around them. If
+that module's file doesn't exist yet, create it with just those functions and
+their tests.
+
+## Conventions
+
+- **Database.** `state.db.pool()?` gives the `PgPool` (and a 503 while the
+  database is down). Use `sqlx::query_as` with runtime SQL and `#[derive(sqlx::FromRow)]`
+  rows; `sqlx::QueryBuilder` for filters that vary. Postgres enums get a
+  `#[derive(sqlx::Type)]` enum with `type_name` set. Column names are snake
+  case; serialize rows with `#[serde(rename_all = "camelCase")]`, which is what
+  Drizzle returned.
+- **Timestamps.** Every timestamp in a response is `yarvis_db::Timestamp`. It
+  serializes as JavaScript did (`2026-09-01T07:00:00.000Z`), which the native
+  apps' decoders expect, and parses what the routes accepted.
+- **Schema changes.** A new sqlx migration in `yarvis-db/migrations/`, appended
+  to `MIGRATIONS` in `yarvis-db/src/lib.rs`. `legacy_drizzle/` is frozen. If
+  the sidecar's own tests need the change too, also add a Drizzle migration
+  under `sidecar/drizzle` (the server skips Drizzle in production, so it only
+  runs in the sidecar's test suite).
+- **Request bodies.** Take `Bytes` and parse with `features::json_body`, which
+  turns a bad body into a 400 the way the sidecar's `safeParse` did. Zod's
+  `z.object` ignores unknown keys, so don't use `deny_unknown_fields`. Repeat
+  the zod limits (`min`, `max`, enums) by hand; `.max()` counts UTF-16 units.
+  A PATCH field that can be cleared is `features::Patch<T>`, which tells an
+  absent field from `null`.
+- **Query strings.** `features::QueryPairs` for keys that repeat
+  (`?type=a&type=b`); `axum::extract::Query` otherwise.
+- **Errors.** Return `ApiError`; it serializes as `{ "error", "detail"? }`,
+  which `readErrorDetail` in the web UI already reads. Where the sidecar
+  answered `{ error: <zod object> }`, a string message is fine.
+- **Scopes.** Nothing to do per route: `native_guard` applies the same
+  `SCOPE_RULES` the proxy did and puts the `DeviceContext` in the request's
+  extensions (`Extension<DeviceContext>`), which replaces the sidecar's
+  `X-Yarvis-Device-Id` header. A route that needs a new scope rule adds it to
+  `SCOPE_RULES` in `sidecar_proxy.rs`.
+- **Logging.** `tracing`, with the sidecar's `[scope]` prefix in the message.
+- **Secrets and settings.** In-process now: read the secret blob and
+  `SettingsStore` from `AppState` instead of the env vars the supervisor
+  injected into the sidecar. The invariants in `AGENTS.md` about the secret
+  store (never write after a failed read, hold the write lock) still apply.
+- **Security rules in `AGENTS.md`** (fencing third-party text in prompts,
+  `resolveInWorktree`, hardened git env, symlink refusal, the approval rules
+  for tools, SSRF-guarded fetches) are part of the behavior being ported. Port
+  the checks and their tests with the code; never drop one to make a port
+  simpler.
+- **Comments.** Carry over the sidecar's comments that explain why, rewritten
+  for the Rust code. Drop the ones that describe Drizzle or Hono mechanics.
+
+## Libraries
+
+| Bun | Rust |
+| --- | --- |
+| hono | axum (already the server's) |
+| drizzle-orm, postgres | sqlx (runtime queries) |
+| ai, @ai-sdk/* | `yarvis-llm` |
+| zod | serde + hand-written checks |
+| croner | `croner` crate, or `cron` if it parses the same expressions |
+| yaml | `serde_yaml_ng` (maintained fork) |
+| diff | `similar` |
+| htmlparser2 | `html5ever`/`scraper`, or a hand-rolled tokenizer where the sidecar's extraction depends on its exact behavior |
+| @modelcontextprotocol/sdk, @ai-sdk/mcp, @hono/mcp | `rmcp` |
+
+Pick another crate only with a reason, and write it down here.
+
+## Commands
+
+```bash
+cd server
+mise exec -- cargo fmt --all
+mise exec -- cargo clippy --all-targets --no-deps -- -D warnings
+TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test --test app <module>
+TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test mise exec -- cargo test --all-targets --no-fail-fast
+```
+
+The test role must be able to create databases (the migration tests need a
+`public` schema of their own). In Claude Code's sandbox, the tests that bind a
+Unix socket or open a PTY fail with "Operation not permitted"; that is the
+sandbox, not the code.
+
+## Status
+
+| Module | State |
+| --- | --- |
+| db (migrations) | done: sqlx baseline, Drizzle catch-up |
+| events | done (service, routes); `tools.ts` moves with chat |
+| todos | done (service, routes); `tools.ts` moves with chat |
+| llm | in progress (`yarvis-llm`) |
+| everything else | not started |
+
+## Optimizations noticed, not taken
+
+- Each test creates a schema and runs the 1,500-line baseline (~100 ms).
+  Cloning a migrated template database (`CREATE DATABASE ... TEMPLATE`) per
+  test binary and handing out schemas from a pool would cut that.
+- `features` lives in the `yarvis-server` crate. If incremental builds get
+  slow as modules land, split the big modules (workspaces, review workspaces,
+  PR) into crates of their own.
+- `page_events` runs the list and the count as two queries; a
+  `count(*) OVER ()` window would do it in one round trip.

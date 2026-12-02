@@ -244,6 +244,10 @@ async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinH
     if let Err(e) = state.store.migrate_with_retry(None).await {
         fail(format!("couldn't set up the database: {e}"));
     }
+    // Before the sidecar starts: it no longer migrates its own tables.
+    if let Err(e) = state.db.migrate_with_retry(None).await {
+        fail(format!("couldn't set up the app's tables: {e}"));
+    }
     tracing::info!("connected to the database");
     match state.approvals.deny_orphaned().await {
         Ok(0) => {}

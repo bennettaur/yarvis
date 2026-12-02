@@ -12,6 +12,7 @@ pub mod devices;
 pub mod embeddings_secrets;
 pub mod error;
 pub mod events;
+pub mod features;
 pub mod harness;
 pub mod http_guard;
 pub mod mcp;
@@ -76,6 +77,9 @@ pub struct AppState {
     pub secrets: SecretBlob,
     pub sidecar: Sidecar,
     pub pty: PtyManager,
+    /// The app data the sidecar used to own, in the `public` schema. Never
+    /// ready until `main` connects and migrates it.
+    pub db: yarvis_db::Db,
     /// The database URL and where it came from, for Settings to show. `main`
     /// fills it in; `AppState::new` only gets the store.
     pub database: Option<database_url::DatabaseUrl>,
@@ -115,6 +119,7 @@ impl AppState {
             secrets,
             sidecar,
             pty,
+            db: yarvis_db::Db::unavailable(),
             config: Arc::new(config),
             auth: Auth::new(store.clone()),
             events,
@@ -135,6 +140,9 @@ pub async fn hand_off_to_sidecar(
     database: database_url::DatabaseUrl,
 ) -> Result<(), String> {
     state.sidecar.set_env("DATABASE_URL", &database.url);
+    // The server migrates the sidecar's schema too; see `yarvis_db`.
+    state.sidecar.set_env("YARVIS_SKIP_MIGRATIONS", "1");
+    state.db = yarvis_db::Db::connect_lazy(&database.url).map_err(|e| e.to_string())?;
     state.database = Some(database);
     #[cfg(unix)]
     {
@@ -172,6 +180,7 @@ pub fn app(state: AppState) -> Router {
             get(sidecar_proxy::turn_detector_socket),
         )
         .merge(sidecar_proxy::oauth_callback_router())
+        .nest("/api/sidecar/api", features::router(&state))
         .route("/api/sidecar/{*path}", any(sidecar_proxy::proxy))
         .route("/api/core/{command}", post(core_api::command))
         .merge(web::fallback(state.config.server.web_dir.as_deref()))

@@ -114,7 +114,13 @@ try {
 }
 
 if (config.databaseUrl) {
-  runMigrations(config.databaseUrl)
+  // yarvis-server migrates this schema before it starts the sidecar, with sqlx
+  // rather than Drizzle; running Drizzle's on top would fail on a fresh install.
+  const migrated =
+    process.env.YARVIS_SKIP_MIGRATIONS === "1"
+      ? Promise.resolve()
+      : runMigrations(config.databaseUrl);
+  migrated
     .then(async () => {
       // Yarvis's git refuses a clone with a symlink in its git data either way;
       // this raises the workspace alert when it does, on every instance.

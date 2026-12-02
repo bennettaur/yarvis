@@ -1,0 +1,431 @@
+//! The assistant's own todo list.
+//!
+//! Not the user's `tasks`: these are things the agent has taken on ("draft the
+//! demo script before Thursday's review"), so it can carry state between
+//! conversations instead of re-deriving its intentions every turn. Kept apart
+//! so the user's list never fills with the assistant's bookkeeping, and kept
+//! off the MCP endpoint, where a Claude Code session would be one agent
+//! editing another's plan.
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+use uuid::Uuid;
+use yarvis_db::Timestamp;
+
+use super::events::{NewEvent, emit_event};
+use super::{Patch, QueryPairs, is_uuid, json_body};
+use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "agent_todo_status", rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Blocked,
+    Done,
+    WontDo,
+}
+
+impl TodoStatus {
+    /// The statuses that mean the todo is still live, the default listing.
+    pub const OPEN: [Self; 3] = [Self::Pending, Self::InProgress, Self::Blocked];
+
+    fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::WontDo)
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(raw.to_string())).ok()
+    }
+}
+
+/// Declared most urgent first, so the enum's order in Postgres sorts by
+/// urgency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "project_item_priority", rename_all = "snake_case")]
+pub enum Priority {
+    Urgent,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TodoNote {
+    pub at: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Todo {
+    pub id: Uuid,
+    pub title: String,
+    pub details: Option<String>,
+    pub status: TodoStatus,
+    pub priority: Priority,
+    pub project_id: Option<Uuid>,
+    pub due_at: Option<Timestamp>,
+    pub notes: sqlx::types::Json<Vec<TodoNote>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub closed_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Default)]
+pub struct NewTodo {
+    pub title: String,
+    pub details: Option<String>,
+    pub priority: Option<Priority>,
+    pub project_id: Option<Uuid>,
+    pub due_at: Option<Timestamp>,
+}
+
+/// What a patch changes; a field left `None` is left alone, and an inner
+/// `None` clears it.
+#[derive(Debug, Default)]
+pub struct TodoPatch {
+    pub title: Option<String>,
+    pub details: Option<Option<String>>,
+    pub status: Option<TodoStatus>,
+    pub priority: Option<Priority>,
+    pub project_id: Option<Option<Uuid>>,
+    pub due_at: Option<Option<Timestamp>>,
+    /// Appended to the progress log rather than replacing it.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct ListTodos {
+    /// The open statuses when `None`.
+    pub statuses: Option<Vec<TodoStatus>>,
+    pub project_id: Option<Uuid>,
+    /// Only todos due at or before this instant, or with no due date.
+    pub due_by: Option<Timestamp>,
+}
+
+pub async fn create_todo(db: &PgPool, input: NewTodo) -> sqlx::Result<Todo> {
+    let row: Todo = sqlx::query_as(
+        "INSERT INTO agent_todos (title, details, priority, project_id, due_at)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *",
+    )
+    .bind(input.title.trim())
+    .bind(input.details)
+    .bind(input.priority.unwrap_or(Priority::Medium))
+    .bind(input.project_id)
+    .bind(input.due_at)
+    .fetch_one(db)
+    .await?;
+    emit_event(
+        db,
+        NewEvent {
+            kind: "todo.created",
+            source: Some("todos"),
+            payload: Some(json!({
+                "todoId": row.id, "title": row.title, "priority": row.priority
+            })),
+            ..NewEvent::default()
+        },
+    )
+    .await;
+    Ok(row)
+}
+
+pub async fn get_todo(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Todo>> {
+    sqlx::query_as("SELECT * FROM agent_todos WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// Live todos first, most urgent first, then soonest due.
+pub async fn list_todos(db: &PgPool, options: &ListTodos) -> sqlx::Result<Vec<Todo>> {
+    let statuses = options
+        .statuses
+        .clone()
+        .unwrap_or_else(|| TodoStatus::OPEN.to_vec());
+    let mut query: QueryBuilder<Postgres> =
+        QueryBuilder::new("SELECT * FROM agent_todos WHERE true");
+    if !statuses.is_empty() {
+        query
+            .push(" AND status = ANY(")
+            .push_bind(statuses)
+            .push(")");
+    }
+    if let Some(project_id) = options.project_id {
+        query.push(" AND project_id = ").push_bind(project_id);
+    }
+    if let Some(due_by) = options.due_by {
+        // An undated todo is never excluded by a deadline: "what is due this
+        // week" should still surface the undated work it can do now.
+        query
+            .push(" AND (due_at IS NULL OR due_at <= ")
+            .push_bind(due_by)
+            .push(")");
+    }
+    query.push(" ORDER BY priority ASC, due_at ASC NULLS LAST, created_at ASC");
+    query.build_query_as().fetch_all(db).await
+}
+
+/// `None` when there is no such todo.
+pub async fn update_todo(db: &PgPool, id: Uuid, patch: TodoPatch) -> sqlx::Result<Option<Todo>> {
+    let Some(existing) = get_todo(db, id).await? else {
+        return Ok(None);
+    };
+    let now = Timestamp::now();
+    let closing = patch.status.is_some_and(TodoStatus::is_closed);
+    let reopening = patch.status.is_some() && !closing && existing.status.is_closed();
+    let notes = patch.note.filter(|n| !n.is_empty()).map(|text| {
+        let mut notes = existing.notes.0.clone();
+        notes.push(TodoNote {
+            at: now.to_js_string(),
+            text,
+        });
+        sqlx::types::Json(notes)
+    });
+
+    let mut query: QueryBuilder<Postgres> =
+        QueryBuilder::new("UPDATE agent_todos SET updated_at = ");
+    query.push_bind(now);
+    if let Some(title) = patch.title {
+        query.push(", title = ").push_bind(title.trim().to_string());
+    }
+    if let Some(details) = patch.details {
+        query.push(", details = ").push_bind(details);
+    }
+    if let Some(status) = patch.status {
+        query.push(", status = ").push_bind(status);
+    }
+    if let Some(priority) = patch.priority {
+        query.push(", priority = ").push_bind(priority);
+    }
+    if let Some(project_id) = patch.project_id {
+        query.push(", project_id = ").push_bind(project_id);
+    }
+    if let Some(due_at) = patch.due_at {
+        query.push(", due_at = ").push_bind(due_at);
+    }
+    if let Some(notes) = notes {
+        query.push(", notes = ").push_bind(notes);
+    }
+    if closing {
+        query.push(", closed_at = ").push_bind(now);
+    }
+    if reopening {
+        query.push(", closed_at = NULL");
+    }
+    query
+        .push(" WHERE id = ")
+        .push_bind(id)
+        .push(" RETURNING *");
+    let row: Option<Todo> = query.build_query_as().fetch_optional(db).await?;
+
+    if let Some(row) = &row {
+        emit_event(
+            db,
+            NewEvent {
+                kind: if closing {
+                    "todo.closed"
+                } else {
+                    "todo.updated"
+                },
+                source: Some("todos"),
+                payload: Some(json!({
+                    "todoId": row.id, "title": row.title, "status": row.status
+                })),
+                ..NewEvent::default()
+            },
+        )
+        .await;
+    }
+    Ok(row)
+}
+
+pub async fn delete_todo(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let done = sqlx::query("DELETE FROM agent_todos WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// What the UI reads so the user can see what the assistant thinks it is
+/// doing, and correct it. The agent writes through its tools.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_route).post(create_route))
+        .route(
+            "/{id}",
+            get(get_route).patch(patch_route).delete(delete_route),
+        )
+}
+
+async fn list_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Vec<Todo>>> {
+    let mut statuses = Vec::new();
+    for raw in query.all("status") {
+        let status = TodoStatus::parse(raw)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown status: {raw}")))?;
+        statuses.push(status);
+    }
+    // An id that isn't a uuid would otherwise reach a uuid column as a 500.
+    let project_id = match query.get("projectId") {
+        None => None,
+        Some(raw) if is_uuid(raw) => Some(parse_uuid(raw)?),
+        Some(_) => return Err(ApiError::bad_request("projectId must be a uuid")),
+    };
+    let options = ListTodos {
+        statuses: (!statuses.is_empty()).then_some(statuses),
+        project_id,
+        due_by: None,
+    };
+    Ok(Json(list_todos(state.db.pool()?, &options).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateBody {
+    title: String,
+    details: Option<String>,
+    priority: Option<Priority>,
+    project_id: Option<Uuid>,
+    due_at: Option<String>,
+}
+
+async fn create_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Todo>)> {
+    let body: CreateBody = json_body(&body)?;
+    check_title(&body.title)?;
+    check_len("details", body.details.as_deref(), 4000)?;
+    let todo = create_todo(
+        state.db.pool()?,
+        NewTodo {
+            title: body.title,
+            details: body.details,
+            priority: body.priority,
+            project_id: body.project_id,
+            due_at: body.due_at.as_deref().map(parse_due).transpose()?,
+        },
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(todo)))
+}
+
+async fn get_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Todo>> {
+    let id = existing_id(&id)?;
+    get_todo(state.db.pool()?, id)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PatchBody {
+    title: Option<String>,
+    #[serde(default)]
+    details: Patch<String>,
+    status: Option<TodoStatus>,
+    priority: Option<Priority>,
+    #[serde(default)]
+    project_id: Patch<Uuid>,
+    #[serde(default)]
+    due_at: Patch<String>,
+    note: Option<String>,
+}
+
+async fn patch_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Todo>> {
+    let body: PatchBody = json_body(&body)?;
+    if let Some(title) = &body.title {
+        check_title(title)?;
+    }
+    if let Patch::Value(details) = &body.details {
+        check_len("details", Some(details), 4000)?;
+    }
+    check_len("note", body.note.as_deref(), 2000)?;
+    let id = existing_id(&id)?;
+    let due_at = match body.due_at.into_option() {
+        None => None,
+        // An empty string clears the date, as the sidecar's falsy check did.
+        Some(None) => Some(None),
+        Some(Some(raw)) if raw.is_empty() => Some(None),
+        Some(Some(raw)) => Some(Some(parse_due(&raw)?)),
+    };
+    let patch = TodoPatch {
+        title: body.title,
+        details: body.details.into_option(),
+        status: body.status,
+        priority: body.priority,
+        project_id: body.project_id.into_option(),
+        due_at,
+        note: body.note,
+    };
+    update_todo(state.db.pool()?, id, patch)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+async fn delete_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    // The sidecar let a malformed id reach Postgres here and answered 500;
+    // nothing can match it, so it is reported as not deleted instead.
+    let deleted = match is_uuid(&id) {
+        true => delete_todo(state.db.pool()?, parse_uuid(&id)?).await?,
+        false => false,
+    };
+    Ok(Json(json!({ "deleted": deleted })))
+}
+
+/// A malformed id names no todo, so it is a 404 rather than a 400.
+fn existing_id(raw: &str) -> ApiResult<Uuid> {
+    if !is_uuid(raw) {
+        return Err(ApiError::not_found());
+    }
+    parse_uuid(raw)
+}
+
+/// [`is_uuid`] accepts what Postgres does, which `Uuid::parse_str` also does.
+fn parse_uuid(raw: &str) -> ApiResult<Uuid> {
+    Uuid::parse_str(raw).map_err(|_| ApiError::not_found())
+}
+
+fn parse_due(raw: &str) -> ApiResult<Timestamp> {
+    Timestamp::parse(raw).ok_or_else(|| ApiError::bad_request("dueAt isn't an ISO timestamp"))
+}
+
+fn check_title(title: &str) -> ApiResult<()> {
+    if title.is_empty() {
+        return Err(ApiError::bad_request("title can't be empty"));
+    }
+    check_len("title", Some(title), 500)
+}
+
+/// Lengths count UTF-16 units, as zod's `.max()` did.
+fn check_len(field: &str, value: Option<&str>, max: usize) -> ApiResult<()> {
+    match value {
+        Some(v) if v.encode_utf16().count() > max => Err(ApiError::bad_request(format!(
+            "{field} is longer than {max} characters"
+        ))),
+        _ => Ok(()),
+    }
+}

@@ -89,6 +89,17 @@ impl From<crate::store::StoreError> for ApiError {
     }
 }
 
+impl From<yarvis_db::DbError> for ApiError {
+    fn from(e: yarvis_db::DbError) -> Self {
+        if e.is_unavailable() {
+            tracing::warn!("{e}");
+            return Self::new(StatusCode::SERVICE_UNAVAILABLE, DATABASE_UNAVAILABLE)
+                .with_detail("the server can't reach its database; try again shortly");
+        }
+        Self::internal(e)
+    }
+}
+
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
         crate::store::StoreError::from(e).into()

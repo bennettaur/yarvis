@@ -249,6 +249,43 @@ async fn forward(state: AppState, request: Request) -> Result<Response, ApiError
     Ok(Response::from_parts(parts, Body::from_stream(body)))
 }
 
+/// Guards the routes ported from the sidecar (`crate::features`) exactly as
+/// [`proxy`] guards the ones still in it: same path rules, same scopes, and a
+/// response still streaming ends when its device is revoked. Handlers read the
+/// device from the request's `DeviceContext` extension.
+pub async fn native_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    // Nesting strips `/api/sidecar/api` from `parts.uri`; the rules match the
+    // whole path.
+    let uri = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| parts.uri.clone(), |original| original.0.clone());
+    let path =
+        upstream_path(&uri).and_then(|p| decoded_path(p.split('?').next().unwrap_or_default()));
+    let Some(path) = path else {
+        return ApiError::not_found().into_response();
+    };
+    let revoked = state.auth.subscribe_revocations();
+    let scope = required_scope(&parts.method, &path);
+    let device = match authorize(&mut parts, &state, scope).await {
+        Ok(device) => device,
+        Err(e) => return e.into_response(),
+    };
+    let device_id = device.device_id.clone();
+    parts.extensions.insert(device);
+    let response = next.run(Request::from_parts(parts, body)).await;
+    let (parts, body) = response.into_parts();
+    let body = body
+        .into_data_stream()
+        .take_until(until_revoked(revoked, device_id));
+    Response::from_parts(parts, Body::from_stream(body))
+}
+
 fn not_running() -> ApiError {
     ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
