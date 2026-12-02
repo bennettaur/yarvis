@@ -1,8 +1,9 @@
 import { useEffect } from "react";
-import { formatChord, SHORTCUT_GROUPS } from "./shortcuts";
+import { currentChordStyle } from "../../lib/chords";
+import { formatChord, shortcutGroupsFor } from "./shortcuts";
 
 /**
- * The keyboard cheat sheet: every shortcut in {@link SHORTCUT_GROUPS}, grouped
+ * The keyboard cheat sheet: every shortcut in {@link shortcutGroupsFor}, grouped
  * by where it applies. Opened from the nav rail or with Cmd+/, and closed by Esc
  * or a click outside, matching the other overlays.
  */
@@ -25,6 +26,7 @@ export default function ShortcutsOverlay({
   }, [open, onClose]);
 
   if (!open) return null;
+  const style = currentChordStyle();
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh]">
@@ -43,7 +45,7 @@ export default function ShortcutsOverlay({
         </div>
 
         <div className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2">
-          {SHORTCUT_GROUPS.map((group) => (
+          {shortcutGroupsFor(style).map((group) => (
             <section key={group.title} className="flex flex-col gap-1.5">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
                 {group.title}
@@ -51,7 +53,7 @@ export default function ShortcutsOverlay({
               {group.shortcuts.map((shortcut) => (
                 <div key={shortcut.description} className="flex items-baseline gap-3">
                   <kbd className="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-1.5 py-0.5 font-mono text-xs text-zinc-200">
-                    {formatChord(shortcut.keys)}
+                    {formatChord(shortcut.keys, style)}
                   </kbd>
                   <span className="text-xs text-zinc-400">{shortcut.description}</span>
                 </div>
