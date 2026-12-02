@@ -99,10 +99,11 @@ The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
 Workspaces, Tasks, Memory, Calendar, Alarms, Jobs and Sessions. Review
 takes no digit, as on the web, and only the first nine pages that do get
-one, so Heads down has none; the Go menu lists it without a shortcut.
-Only the pages this app builds natively are numbered, so these digits
-differ from the web UI's until it has every page. Cmd-, opens Settings,
-and Cmd-Shift-] / Cmd-Shift-[ step through every page.
+one, so Heads down and Agent Field have none; the Go menu lists them
+without a shortcut. Only the pages this app builds natively are
+numbered, so these digits differ from the web UI's until it has every
+page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
+every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -251,6 +252,13 @@ Native:
   web's review stream on Overview, the passes-today line, and the
   newer settings (always on, night shift, pass limit, ship watching),
   which the web UI keeps.
+- **Agent Field.** The 8-bit visualizer of what your agents are doing,
+  with its chiptune soundtrack, as on the web. Click the field or press
+  any key to start the audio. The same keys work: S mutes, D toggles demo
+  traffic, A shows the intensity slider, 1 to 8 fire test events, H hides
+  the HUD and F makes the window full screen. Leaving the page stops the
+  field and the music. macOS's Reduce motion drops the flashes, glitches
+  and inverted frames.
 - **Dashboard.** The sidecar's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows.
 - **Settings.** Connection (this device, Sign Out), approvals, devices

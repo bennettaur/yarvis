@@ -9,7 +9,7 @@ enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
     case chat, terminal, workspaces, tasks, review, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case dashboard, settings
+    case field, dashboard, settings
 
     static let top: [Section] = [
         .chat,
@@ -23,6 +23,7 @@ enum Section: String, Hashable, CaseIterable {
         .jobs,
         .sessions,
         .headsDown,
+        .field,
     ]
 
     /// The pages Cmd-1 to Cmd-9 open, in order.
@@ -42,6 +43,7 @@ enum Section: String, Hashable, CaseIterable {
         case .jobs: return "Jobs"
         case .headsDown: return "Heads down"
         case .dashboard: return "Dashboard"
+        case .field: return "Agent Field"
         case .settings: return "Settings"
         }
     }
@@ -60,6 +62,7 @@ enum Section: String, Hashable, CaseIterable {
         case .jobs: return "timer"
         case .headsDown: return "scope"
         case .dashboard: return "gauge.with.dots.needle.50percent"
+        case .field: return "sparkles"
         case .settings: return "gearshape"
         }
     }
@@ -94,6 +97,7 @@ final class AppModel {
     private(set) var headsDown: HeadsDownModel?
     private(set) var tasks: TasksModel?
     private(set) var sessions: SessionsModel?
+    private(set) var field: AgentFieldModel?
     private var events: EventStream?
     private var eventsTask: Task<Void, Never>?
     /// Changes on every connect and sign-out, so a 401 or 4401 that an older
@@ -151,6 +155,7 @@ final class AppModel {
         headsDown = HeadsDownModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
         sessions = SessionsModel(client: client)
+        field = AgentFieldModel(client: client)
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
@@ -270,6 +275,7 @@ final class AppModel {
         headsDown?.stop()
         tasks?.stop()
         sessions?.stop()
+        field?.close()
     }
 
     /// Drops the token and everything signed in with it, and shows sign-in.
@@ -295,6 +301,7 @@ final class AppModel {
         headsDown = nil
         tasks = nil
         sessions = nil
+        field = nil
         self.server = nil
         signOutReason = reason
         codeRequest?.resume(returning: nil)
