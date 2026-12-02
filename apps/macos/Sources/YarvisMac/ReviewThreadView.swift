@@ -6,7 +6,7 @@ import YarvisClient
 /// or resolve shows at once and stays shown until the refetched thread
 /// agrees, rather than blinking away on a read that hasn't caught up.
 struct PrThreadView: View {
-    let context: ReviewTabContext
+    let pr: any PrProviderSource
     let thread: PrThread
     var showsLocation = false
 
@@ -14,7 +14,17 @@ struct PrThreadView: View {
     @State private var toggling = false
     @State private var toggleError: String?
 
-    private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(context.pr) }
+    init(pr: any PrProviderSource, thread: PrThread, showsLocation: Bool = false) {
+        self.pr = pr
+        self.thread = thread
+        self.showsLocation = showsLocation
+    }
+
+    init(context: ReviewTabContext, thread: PrThread, showsLocation: Bool = false) {
+        self.init(pr: context.pr, thread: thread, showsLocation: showsLocation)
+    }
+
+    private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
 
     var body: some View {
         let (shown, pending) = store.shown(thread)
@@ -38,7 +48,7 @@ struct PrThreadView: View {
             }
             if replying {
                 ReviewCommentComposer(placeholder: "Reply…", submitLabel: "Reply") { body in
-                    try await store.reply(context, to: thread, body: body)
+                    try await store.reply(pr, to: thread, body: body)
                     replying = false
                 } cancel: {
                     replying = false
@@ -93,7 +103,7 @@ struct PrThreadView: View {
         toggleError = nil
         Task {
             do {
-                try await store.setResolved(context, thread, resolved)
+                try await store.setResolved(pr, thread, resolved)
             } catch {
                 toggleError = error.localizedDescription
             }

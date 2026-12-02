@@ -1,0 +1,222 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+private func pr(_ n: Int, repo: String = "api", created: String = "2026-11-01T00:00:00Z",
+                base: String? = nil, head: String? = nil, state: String = "open") -> PrSummary {
+    PrSummary(ref: .github(owner: "o", repo: repo, number: n), title: "PR \(n)",
+              url: "https://github.com/o/\(repo)/pull/\(n)", author: "sam", draft: false, state: state,
+              createdAt: created, updatedAt: created, baseRef: base, headRef: head)
+}
+
+private func check(_ status: String, _ conclusion: String?) -> PrCheck {
+    PrCheck(name: "c", status: status, conclusion: conclusion, url: nil)
+}
+
+@Suite struct PrsListLogicTests {
+    @Test func reviewingIsGitHubOnly() {
+        #expect(prsTabs(for: .github) == [.mine, .review, .reviewing, .filters])
+        #expect(prsTabs(for: .azure) == [.mine, .review, .filters])
+    }
+
+    @Test func groupsAreNewestFirstWithinAndAcross() {
+        let groups = groupPrsByRepo([
+            pr(1, repo: "a", created: "2026-11-01T00:00:00Z"),
+            pr(2, repo: "b", created: "2026-11-03T00:00:00Z"),
+            pr(3, repo: "a", created: "2026-11-02T00:00:00Z"),
+        ])
+        #expect(groups.map(\.repo) == ["o/b", "o/a"])
+        #expect(groups[1].prs.map(\.ref.number) == [3, 1])
+    }
+
+    @Test func anUnparsableDateSortsLastAndTiesKeepListOrder() {
+        let groups = groupPrsByRepo([
+            pr(1, repo: "a", created: "not a date"),
+            pr(2, repo: "a", created: "2026-11-01T00:00:00Z"),
+            pr(3, repo: "b", created: "2026-11-01T00:00:00Z"),
+            pr(4, repo: "a", created: "2026-11-01T00:00:00Z"),
+        ])
+        #expect(groups.map(\.repo) == ["o/a", "o/b"])
+        #expect(groups[0].prs.map(\.ref.number) == [2, 4, 1])
+    }
+
+    @Test func aStackNestsUnderItsBottomInStackingOrder() {
+        let bottom = pr(1, created: "2026-11-01T00:00:00Z", base: "main", head: "one")
+        let middle = pr(2, created: "2026-11-02T00:00:00Z", base: "one", head: "two")
+        let top = pr(3, created: "2026-11-03T00:00:00Z", base: "two", head: "three")
+        let alone = pr(4, base: "main", head: "other")
+        let items = nestStacks([top, alone, bottom, middle])
+        #expect(items.map(\.pr.ref.number) == [1, 4])
+        #expect(items[0].layers.map(\.ref.number) == [2, 3])
+        #expect(items[1].layers.isEmpty)
+    }
+
+    @Test func aLoopIsCutAtItsFirstListedPr() {
+        let a = pr(1, base: "b", head: "a")
+        let b = pr(2, base: "a", head: "b")
+        let items = nestStacks([a, b])
+        #expect(items.count == 1)
+        #expect(items[0].pr.ref.number == 1)
+        #expect(items[0].layers.map(\.ref.number) == [2])
+    }
+
+    @Test func aRowBadgeSaysTheMostPressingThing() {
+        func status(_ failure: Int, _ pending: Int, _ total: Int, mergeable: Bool? = true) -> PrStatus {
+            PrStatus(mergeable: mergeable, mergeableState: nil, headSha: nil,
+                     checks: PrCheckCounts(total: total, success: total - failure - pending, failure: failure, pending: pending))
+        }
+        #expect(prRowBadge(nil) == nil)
+        #expect(prRowBadge(status(1, 1, 3))?.text == "CI failing")
+        #expect(prRowBadge(status(0, 1, 3))?.text == "CI running")
+        #expect(prRowBadge(status(0, 0, 3, mergeable: false))?.text == "conflicts")
+        #expect(prRowBadge(status(0, 0, 3))?.text == "CI passing")
+        #expect(prRowBadge(status(0, 0, 0)) == nil)
+        #expect(prRowBadge(status(0, 0, 0, mergeable: false))?.text == "conflicts")
+        #expect(prRowBadge(status(0, 0, 3, mergeable: nil))?.text == "CI passing")
+        #expect(prRowBadge(status(1, 0, 3, mergeable: false))?.tone == .failing)
+    }
+
+    @Test func aReviewingNoteSaysWhyItIsDoneOrWhatYouSaid() {
+        #expect(involvementNote(PrInvolvement(summary: pr(1), merged: true, myReviewStates: [.approved])) == "merged")
+        #expect(involvementNote(PrInvolvement(summary: pr(1, state: "closed"), merged: false, myReviewStates: [])) == "closed")
+        #expect(involvementNote(PrInvolvement(summary: pr(1), merged: false, myReviewStates: [.approved, .changesRequested]))
+            == "you requested changes")
+        #expect(involvementNote(PrInvolvement(summary: pr(1), merged: false, myReviewStates: [])) == nil)
+    }
+
+    @Test func azureProblemsNameTheSecretToFixAndAMissingTokenSaysNothing() {
+        #expect(azureSetupMessage(.unavailable(reason: "missing_token")) == nil)
+        #expect(azureSetupMessage(.working) == nil)
+        #expect(azureSetupMessage(.unavailable(reason: "missing_org_url"))?.contains("no organization URL") == true)
+        #expect(githubProblemMessage(.refused("Bad token")) == "GitHub: Bad token")
+        #expect(githubProblemMessage(.noToken) == nil)
+    }
+
+    @Test func aProviderThatDoesntWorkFallsBackToGitHubFirst() {
+        #expect(fallbackProvider(current: .github, available: [.github]) == nil)
+        #expect(fallbackProvider(current: .azure, available: [.github]) == .github)
+        #expect(fallbackProvider(current: .github, available: [.azure]) == .azure)
+        #expect(fallbackProvider(current: .github, available: []) == nil)
+    }
+}
+
+@Suite struct PrsDetailLogicTests {
+    @Test func checksCountALegacyPendingAsPending() {
+        let checks = [check("COMPLETED", "SUCCESS"), check("COMPLETED", "SKIPPED"), check("COMPLETED", "FAILURE"),
+                      check("IN_PROGRESS", nil), check("COMPLETED", "PENDING")]
+        #expect(checksSummary(checks) == "2 passing · 1 failing · 2 pending")
+        #expect(checksSummary([]) == "")
+    }
+
+    @Test func reviewersSummaryLeavesOutDismissed() {
+        let reviewers = [PrReviewer(login: "a", state: .approved, isRequested: false),
+                         PrReviewer(login: "b", state: .pending, isRequested: true),
+                         PrReviewer(login: "c", state: .dismissed, isRequested: false)]
+        #expect(reviewersSummary(reviewers) == "1 approved · 1 pending")
+    }
+
+    private func entry(_ n: Int, needsUpdate: Bool = false) -> StackEntry {
+        StackEntry(ref: .github(owner: "o", repo: "api", number: n), number: n, title: "L\(n)", url: "", baseRef: "",
+                   headRef: "b\(n)", state: n == 0 ? "none" : "open", merged: false, draft: false, queued: false,
+                   checks: PrCheckCounts(total: 0, success: 0, failure: 0, pending: 0), reviewDecision: nil,
+                   isCurrent: nil, needsUpdate: needsUpdate, statusKnown: true)
+    }
+
+    @Test func aStackSummaryPlacesTheLayerByRef() {
+        let stack = PrStack(trunk: "main", entries: [entry(1), entry(2, needsUpdate: true), entry(3)], stackNumber: nil,
+                            truncated: false)
+        #expect(isStacked(stack))
+        #expect(stackSummary(stack, current: .github(owner: "o", repo: "api", number: 2))
+            == "3 PRs · you are 2 of 3 from the trunk · 1 needs restack")
+        #expect(!isStacked(PrStack(trunk: "main", entries: [entry(1)], stackNumber: nil, truncated: false)))
+    }
+
+    @Test func aLayerWithNoPrOrNoStatusSaysSo() {
+        #expect(stackEntryGlance(entry(0)) == .noPr)
+        var unknown = entry(1)
+        unknown.statusKnown = false
+        #expect(stackEntryGlance(unknown) == .unknown)
+        var queued = entry(1)
+        queued.queued = true
+        #expect(stackEntryGlance(queued) == .queued)
+        #expect(stackEntryGlance(entry(1)) == .open)
+    }
+
+    @Test func theSinceReviewNoteNeedsAMarkAndMovement() {
+        let mark = ReviewMark(headSha: "h", baseSha: nil, mergeBaseSha: nil, source: "review", createdAt: "c")
+        func answer(_ since: ProviderReviewMark.Since?) -> ProviderReviewMark {
+            ProviderReviewMark(mark: mark, headSha: "n", since: since)
+        }
+        #expect(sinceReviewNoteText(nil) == nil)
+        #expect(sinceReviewNoteText(ProviderReviewMark(mark: nil, headSha: "n", since: .init(exists: true, commits: 3, rewritten: false))) == nil)
+        #expect(sinceReviewNoteText(answer(.init(exists: true, commits: 0, rewritten: false))) == nil)
+        #expect(sinceReviewNoteText(answer(.init(exists: true, commits: 1, rewritten: false))) == "1 new commit since your review.")
+        #expect(sinceReviewNoteText(answer(.init(exists: true, commits: nil, rewritten: false)))
+            == "New commits since your last review.")
+        #expect(sinceReviewNoteText(answer(.init(exists: true, commits: 2, rewritten: true))) == "Force-pushed since your last review.")
+        #expect(sinceReviewNoteText(answer(.init(exists: false, commits: nil, rewritten: true)))
+            == "Rewritten since your last review — the commit you reviewed is gone.")
+    }
+
+    @Test func fileCountsSkipThreadsWithNoLine() {
+        let threads = [
+            PrThread(id: "1", path: "a.ts", line: 3, comments: [PrComment(id: "c", author: "x", body: "", createdAt: ""),
+                                                                 PrComment(id: "d", author: "x", body: "", createdAt: "")]),
+            PrThread(id: "2", path: "a.ts", line: nil, comments: [PrComment(id: "e", author: "x", body: "", createdAt: "")]),
+        ]
+        #expect(prFileCommentCounts(threads) == ["a.ts": 2])
+    }
+
+    @Test func filesFollowTheTreesOrder() {
+        let files = ["z.ts", "src/b.ts", "src/a.ts"].map { PrFile(filename: $0, status: "modified", additions: 0, deletions: 0) }
+        #expect(prFileOrder(files) == ["src/a.ts", "src/b.ts", "z.ts"])
+    }
+
+    @Test func fileStatusLettersFallBackToADot() {
+        #expect(["added", "removed", "modified", "renamed", "copied", ""].map(prFileStatusLetter)
+            == ["A", "D", "M", "R", "•", "•"])
+    }
+
+    @Test func aMergePinsTheDiffsHeadOnlyWhenEveryFileIsListed() throws {
+        func files(_ incomplete: Bool) throws -> PrFileSet {
+            try JSONDecoder().decode(PrFileSet.self, from: Data(#"{"headSha":"abc","files":[],"incomplete":\#(incomplete)}"#.utf8))
+        }
+        let whole = prsMergePin(try files(false))
+        #expect(whole.head == "abc" && whole.refusal == nil)
+        let partial = prsMergePin(try files(true))
+        #expect(partial.head == nil && partial.refusal == tooManyFilesToMerge)
+        let none = prsMergePin(nil)
+        #expect(none.head == nil && none.refusal == nil)
+    }
+
+    @Test func fileLinksComeFromThePrsOwnLink() {
+        #expect(prFileURL(prUrl: "https://github.com/o/api/pull/12/files", provider: .github, headSha: "abc",
+                          path: "src/a b.ts") == "https://github.com/o/api/blob/abc/src/a%20b.ts")
+        #expect(prFileURL(prUrl: "https://dev.azure.com/acme/P/_git/web/pullrequest/7", provider: .azure, headSha: "abc",
+                          path: "src/a.ts") == "https://dev.azure.com/acme/P/_git/web?path=%2Fsrc%2Fa.ts&version=GCabc")
+        #expect(prFileURL(prUrl: "https://github.com/o/api/pull/12", provider: .github, headSha: "", path: "a") == nil)
+        #expect(prFileURL(prUrl: "https://github.com/o/api", provider: .github, headSha: "abc", path: "a") == nil)
+        #expect(prFileURL(prUrl: "https://github.com/o/api/pull/12", provider: .github, headSha: "abc", path: "../a") == nil)
+    }
+}
+
+@Suite struct PrsPlaceTests {
+    @Test func aPlaceRoundTrips() throws {
+        let place = PrsPlace(provider: .github, tab: .reviewing, selected: pr(1))
+        #expect(PrsPlace.restored(from: try JSONEncoder().encode(place)) == place)
+    }
+
+    @Test func nothingOrJunkRestoresTheDefault() {
+        #expect(PrsPlace.restored(from: nil) == PrsPlace())
+        #expect(PrsPlace.restored(from: Data("nope".utf8)) == PrsPlace())
+    }
+
+    @Test func aPrTheSavedProviderCantReadIsDropped() throws {
+        let other = PrsPlace(provider: .azure, tab: .mine, selected: pr(1))
+        #expect(PrsPlace.restored(from: try JSONEncoder().encode(other)).selected == nil)
+        var bad = pr(1)
+        bad.url = "javascript:alert(1)"
+        let unsafe = PrsPlace(provider: .github, tab: .mine, selected: bad)
+        #expect(PrsPlace.restored(from: try JSONEncoder().encode(unsafe)).selected == nil)
+    }
+}

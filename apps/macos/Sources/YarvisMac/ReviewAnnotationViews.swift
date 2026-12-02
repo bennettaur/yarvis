@@ -34,7 +34,7 @@ struct ReviewFileAnnotations {
     func view(for slot: CodeAnnotationSlot) -> AnyView {
         switch slot.kind {
         case .comment:
-            AnyView(ReviewLineCommentBlock(context: context, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line)))
+            AnyView(ReviewLineCommentBlock(pr: context.pr, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line)))
         case .insight:
             AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
         }
@@ -131,21 +131,21 @@ struct ReviewAnnotationBar: View {
 /// comments the provider hasn't echoed, a note when GitHub moved the last
 /// comment onto the whole file, and the composer when open.
 struct ReviewLineCommentBlock: View {
-    let context: ReviewTabContext
+    let pr: any PrProviderSource
     let path: String
     let anchor: ZoneAnchor
 
-    private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(context.pr) }
+    private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(pr) }
 
     var body: some View {
-        let inline = splitThreads(context.pr.detail.value?.reviewThreads ?? [], path: path).inline
+        let inline = splitThreads(pr.detail.value?.reviewThreads ?? [], path: path).inline
         let threads = threadsByAnchor(inline)[anchor] ?? []
         let pending = store.pendingComments(path: path, threads: inline).filter { $0.target.anchor == anchor }
         let moved = store.movedToFile[path].flatMap { $0.anchor == anchor ? $0 : nil }
         let composer = store.composers[path].flatMap { $0.anchor == anchor ? $0 : nil }
         VStack(alignment: .leading, spacing: 8) {
             ForEach(keyedThreads(threads), id: \.key) { _, thread in
-                PrThreadView(context: context, thread: thread)
+                PrThreadView(pr: pr, thread: thread)
             }
             ForEach(pending, id: \.id) { comment in
                 VStack(alignment: .leading, spacing: 2) {
@@ -170,7 +170,7 @@ struct ReviewLineCommentBlock: View {
                         ? "Commenting on \(describeLines(line: composer.line, side: composer.side, startLine: composer.startLine))"
                         : nil
                 ) { body in
-                    try await store.submitComment(context, path: path, target: composer, body: body)
+                    try await store.submitComment(pr, path: path, target: composer, body: body)
                 } cancel: {
                     store.closeComposer(path: path)
                 }

@@ -1,0 +1,245 @@
+import Foundation
+import Observation
+import YarvisClient
+
+/// One PR opened from the PRs page, read straight from its provider: no
+/// checkout, unlike a review workspace's PR. Holds what the detail's
+/// sections read, so a write in one shows in the others.
+@MainActor @Observable
+final class PrsDetailModel: PrProviderSource {
+    let client: YarvisClient
+    private let serverDefaults: ServerDefaults
+    let summary: PrSummary
+    private(set) var bar: ReviewPrBarModel!
+
+    private(set) var detail = Loaded<PrDetail>() {
+        didSet {
+            guard detail.value != oldValue.value else { return }
+            bar.detailChanged()
+            if detail.value?.headSha != oldValue.value?.headSha { loadReviewMark() }
+        }
+    }
+    private(set) var stack = Loaded<PrStack?>()
+    private(set) var files = Loaded<PrFileSet>() {
+        didSet {
+            guard files.value != oldValue.value else { return }
+            let list = files.value?.files ?? []
+            fileTree = buildFileTree(list.map(\.filename))
+            fileOrder = prFileOrder(list)
+            filesByPath = Dictionary(list.map { ($0.filename, $0) }, uniquingKeysWith: { a, _ in a })
+            fileDiffs = [:]
+            diffGeneration += 1
+            openFiles = nil
+            seedOpenFiles()
+        }
+    }
+    private(set) var reviewMark = Loaded<ProviderReviewMark>()
+    /// Azure's patches, read as each file opens.
+    private(set) var fileDiffs: [String: Loaded<PrFile>] = [:]
+    /// Bumped when `fileDiffs` is emptied, so a patch read for the old file list is dropped.
+    private var diffGeneration = 0
+
+    private(set) var fileTree: [FileTreeNode] = []
+    private(set) var fileOrder: [String] = []
+    private(set) var filesByPath: [String: PrFile] = [:]
+
+    /// Paths marked viewed. Nil until the first read; toggles wait for it.
+    private(set) var viewed: Set<String>?
+    var viewedError: String?
+    private var viewedIntents = ViewedIntents()
+
+    /// The stack drawn while this layer's own read of it loads, so clicking
+    /// through a stack doesn't make the section vanish and come back.
+    private let heldStack: PrStack?
+    private var viewRecorded = false
+
+    init(client: YarvisClient, server: URL, app: AppModel, summary: PrSummary, heldStack: PrStack? = nil) {
+        self.client = client
+        serverDefaults = ServerDefaults(server: server)
+        self.summary = summary
+        self.heldStack = heldStack.flatMap { layerIndex($0, of: summary.ref) != nil ? $0 : nil }
+        bar = ReviewPrBarModel(source: self, app: app)
+    }
+
+    func stop() { bar.stop() }
+
+    var ref: PrRef { summary.ref }
+
+    /// The detail's title, since a summary built from a stack layer or a
+    /// restored place can have none.
+    var title: String {
+        if let title = detail.value?.title, !title.isEmpty { return title }
+        return summary.title
+    }
+
+    /// The stack to draw: this layer's own once read, the held one until then.
+    var shownStack: PrStack? {
+        if let value = stack.value { return value }
+        return heldStack
+    }
+
+    // MARK: PrProviderSource
+
+    /// Reviews record the diff's commit, or the detail's where the provider
+    /// names none (Azure).
+    var seen: SeenCommits { SeenCommits(headSha: files.value?.headSha ?? detail.value?.headSha) }
+
+    /// Merge takes only the diff's commit, and only when the diff holds every file.
+    var mergePin: (head: String?, refusal: String?) { prsMergePin(files.value) }
+
+    func loadDetail(force: Bool = false) {
+        let ref = ref
+        loadInto(self, \.detail, force: force, client: client) { try await $0.prDetail(ref) }
+    }
+
+    func loadStack(force: Bool = false) {
+        let ref = ref
+        loadInto(self, \.stack, force: force, client: client) { try await $0.prStack(ref) }
+    }
+
+    func loadFiles(force: Bool = false) {
+        let ref = ref
+        loadInto(self, \.files, force: force, client: client) { try await $0.prFiles(ref) }
+    }
+
+    /// Needs the head the detail names; does nothing before then.
+    func loadReviewMark(force: Bool = true) {
+        guard let head = detail.value?.headSha, !head.isEmpty else { return }
+        let ref = ref
+        loadInto(self, \.reviewMark, force: force, client: client) { try await $0.providerReviewMark(ref, head: head) }
+    }
+
+    func invalidateLastReview() { loadReviewMark() }
+
+    func refreshProvider() {
+        loadDetail(force: true)
+        loadStack(force: true)
+        loadFiles(force: true)
+        loadViewed()
+    }
+
+    func start(recordView: Bool) {
+        loadDetail()
+        loadStack()
+        loadFiles()
+        loadViewed()
+        bar.lookUpWorkspace()
+        // The detail appears again on every switch back to the page, which isn't a new view.
+        guard recordView, !viewRecorded else { return }
+        viewRecorded = true
+        let summary = summary
+        Task { [client] in try? await client.recordPrViewed(summary) }
+    }
+
+    // MARK: Diffs
+
+    struct JumpRequest: Equatable {
+        var path: String
+        var nonce: Int
+    }
+
+    /// The file the list last asked the diffs to scroll to.
+    private(set) var jumpRequest: JumpRequest?
+    /// The file the list last picked, highlighted there.
+    private(set) var selectedFile: String?
+    /// Files whose diff is open. Nil until both the files and the viewed set
+    /// are in; then the first few files not yet viewed start open.
+    private var openFiles: Set<String>?
+
+    func isOpen(_ path: String) -> Bool { openFiles?.contains(path) ?? false }
+
+    /// `fallback` stands in for a viewed set that couldn't be read.
+    private func seedOpenFiles(fallback: Set<String>? = nil) {
+        guard openFiles == nil, let viewed = viewed ?? fallback ?? (viewedError != nil ? [] : nil),
+              files.value != nil else { return }
+        let unviewed = fileOrder.filter { !viewed.contains($0) }
+        openFiles = Set(unviewed.prefix(prFilesOpenAtStart))
+        for path in openFiles ?? [] { loadDiff(path) }
+    }
+
+    func setOpen(_ path: String, _ open: Bool) {
+        var set = openFiles ?? []
+        if open { set.insert(path) } else { set.remove(path) }
+        openFiles = set
+        if open { loadDiff(path) }
+    }
+
+    /// Opens the file's diff and scrolls to it.
+    func jump(to path: String) {
+        selectedFile = path
+        setOpen(path, true)
+        jumpRequest = JumpRequest(path: path, nonce: (jumpRequest?.nonce ?? 0) + 1)
+    }
+
+    /// The file with its patch: GitHub's from the list, Azure's once read.
+    func diff(_ path: String) -> (file: PrFile?, loading: Bool, error: String?) {
+        guard let listed = filesByPath[path] else { return (nil, false, nil) }
+        guard case .azure = ref else { return (listed, false, nil) }
+        let loaded = fileDiffs[path]
+        return (loaded?.value ?? listed, loaded?.loading ?? true, loaded?.error)
+    }
+
+    func loadDiff(_ path: String) {
+        guard case .azure = ref, let file = filesByPath[path], fileDiffs[path] == nil else { return }
+        var pending = Loaded<PrFile>()
+        pending.loading = true
+        fileDiffs[path] = pending
+        let ref = ref
+        let generation = diffGeneration
+        Task { [client] in
+            var next = Loaded<PrFile>()
+            do {
+                next.value = try await client.prFileDiff(ref, file: file)
+            } catch {
+                next.error = error.localizedDescription
+            }
+            guard diffGeneration == generation else { return }
+            fileDiffs[path] = next
+        }
+    }
+
+    // MARK: Viewed files
+
+    /// GitHub keeps the viewed set on the PR; Azure has none, so this Mac
+    /// keeps it per server, under the same key a review workspace uses.
+    func loadViewed() {
+        if case .azure = ref {
+            let saved = serverDefaults.data(azureViewedKey(ref)).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
+            viewed = Set(saved ?? [])
+            seedOpenFiles()
+            return
+        }
+        let ref = ref
+        Task {
+            do {
+                viewed = Set(try await client.viewedFiles(ref))
+                viewedError = nil
+                seedOpenFiles()
+            } catch {
+                viewedError = error.localizedDescription
+                seedOpenFiles(fallback: [])
+            }
+        }
+    }
+
+    /// Marking a file viewed folds its diff; unmarking opens it. A failure
+    /// puts the path back and says so, unless it was marked again since.
+    func toggleViewed(_ path: String) {
+        guard let current = viewed else { return }
+        let isViewed = !current.contains(path)
+        setOpen(path, !isViewed)
+        viewed = applyingViewed(current, paths: [path], viewed: isViewed)
+        if case .azure = ref {
+            serverDefaults.set(try? JSONEncoder().encode((viewed ?? []).sorted()), azureViewedKey(ref))
+            return
+        }
+        let token = viewedIntents.record([path])
+        let ref = ref
+        Task { [client] in
+            let failed = await markManyViewed(client, ref, paths: [path], viewed: isViewed)
+            guard !failed.isEmpty, let now = viewed else { return }
+            viewed = viewedIntents.rollingBack(now, failed: failed, viewed: isViewed, token: token)
+            viewedError = viewedFailureMessage(failed, viewed: isViewed)
+        }
+    }
+}

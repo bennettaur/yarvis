@@ -23,6 +23,39 @@ struct Loaded<Value> {
     }
 }
 
+/// Runs `read` into `root[keyPath]` unless a value is there and `force` is
+/// false. An answer equal to what is shown changes nothing, so a poll that
+/// finds nothing new doesn't redraw the views reading it.
+@MainActor
+func loadInto<Root: AnyObject & Sendable, V: Sendable & Equatable>(
+    _ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Loaded<V>>, force: Bool, client: YarvisClient,
+    _ read: @escaping @Sendable (YarvisClient) async throws -> V
+) {
+    if !force && (root[keyPath: keyPath].value != nil || root[keyPath: keyPath].loading) { return }
+    root[keyPath: keyPath].generation += 1
+    let generation = root[keyPath: keyPath].generation
+    if root[keyPath: keyPath].value == nil { root[keyPath: keyPath].loading = true }
+    Task {
+        var next = root[keyPath: keyPath]
+        do {
+            let value = try await read(client)
+            guard root[keyPath: keyPath].generation == generation else { return }
+            next = root[keyPath: keyPath]
+            if next.value != value { next.value = value }
+            next.error = nil
+        } catch {
+            guard root[keyPath: keyPath].generation == generation else { return }
+            next = root[keyPath: keyPath]
+            next.error = error.localizedDescription
+        }
+        next.loading = false
+        if next.value != root[keyPath: keyPath].value || next.error != root[keyPath: keyPath].error
+            || next.loading != root[keyPath: keyPath].loading {
+            root[keyPath: keyPath] = next
+        }
+    }
+}
+
 /// What every tab of one PR reads: its provider detail, the checkout's
 /// changed files and tree, the viewed set, the last review, the commits,
 /// the verification checklist and the line insights. Tabs read these here
@@ -30,7 +63,7 @@ struct Loaded<Value> {
 /// the others.
 @MainActor @Observable
 final class ReviewPrModel {
-    private let client: YarvisClient
+    let client: YarvisClient
     private let serverDefaults: ServerDefaults
     let workspaceId: String
     /// The PR row as the workspace last read it; the workspace model replaces it.
@@ -129,35 +162,10 @@ final class ReviewPrModel {
 
     // MARK: Reads
 
-    /// Runs `read` into `keyPath` unless a value is there and `force` is false.
-    /// An answer equal to what is shown changes nothing, so a poll that
-    /// finds nothing new doesn't redraw the tabs reading it.
     private func load<V: Sendable & Equatable>(_ keyPath: ReferenceWritableKeyPath<ReviewPrModel, Loaded<V>>,
                                                force: Bool,
                                                _ read: @escaping @Sendable (YarvisClient) async throws -> V) {
-        if !force && (self[keyPath: keyPath].value != nil || self[keyPath: keyPath].loading) { return }
-        self[keyPath: keyPath].generation += 1
-        let generation = self[keyPath: keyPath].generation
-        if self[keyPath: keyPath].value == nil { self[keyPath: keyPath].loading = true }
-        Task { [client] in
-            var next = self[keyPath: keyPath]
-            do {
-                let value = try await read(client)
-                guard self[keyPath: keyPath].generation == generation else { return }
-                next = self[keyPath: keyPath]
-                if next.value != value { next.value = value }
-                next.error = nil
-            } catch {
-                guard self[keyPath: keyPath].generation == generation else { return }
-                next = self[keyPath: keyPath]
-                next.error = error.localizedDescription
-            }
-            next.loading = false
-            if next.value != self[keyPath: keyPath].value || next.error != self[keyPath: keyPath].error
-                || next.loading != self[keyPath: keyPath].loading {
-                self[keyPath: keyPath] = next
-            }
-        }
+        loadInto(self, keyPath, force: force, client: client, read)
     }
 
     func loadDetail(force: Bool = false) {

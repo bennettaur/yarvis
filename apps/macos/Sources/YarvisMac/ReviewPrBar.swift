@@ -29,7 +29,7 @@ struct ReviewPrBarView: View {
             ReviewPrActionsRow(pr: pr, bar: bar, status: status)
             if let message = bar.markMessage { note(message) }
             if let error = bar.actionError { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-            ReviewConflictBanner(workspace: workspace, pr: pr, bar: bar)
+            ReviewConflictBanner(pr: pr, bar: bar)
             ReviewNewCommitsBanner(workspace: workspace, pr: pr, bar: bar)
         }
         .padding(.horizontal, 10)
@@ -94,8 +94,10 @@ struct ReviewPrBarView: View {
     }
 }
 
-private struct ReviewPrActionsRow: View {
-    let pr: ReviewPrModel
+/// Review, merge and workspace actions, and the open comment prompt. Also
+/// the PRs page's detail header.
+struct ReviewPrActionsRow: View {
+    let pr: any PrProviderSource
     @Bindable var bar: ReviewPrBarModel
     let status: PrUiStatus
 
@@ -188,9 +190,8 @@ private struct ReviewPrActionsRow: View {
     }
 }
 
-private struct ReviewConflictBanner: View {
-    let workspace: ReviewWorkspaceModel
-    let pr: ReviewPrModel
+struct ReviewConflictBanner: View {
+    let pr: any PrProviderSource
     @Bindable var bar: ReviewPrBarModel
 
     var body: some View {
@@ -231,7 +232,7 @@ private struct ReviewConflictBanner: View {
                     Button("Cancel") { bar.cancelConflictStep() }
                 case .done(let handOff):
                     Text(handOffMessage(handOff)).font(.caption)
-                    Button("Open workspace") { workspace.page.app.openWorkspace(id: handOff.workspaceId) }
+                    Button("Open workspace") { bar.openHandOffWorkspace(handOff) }
                     Button("Send again") { bar.askSendAgain() }
                 case .confirmAgain:
                     Text("Send the instructions again?").font(.caption)

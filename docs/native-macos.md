@@ -14,11 +14,11 @@ natively, and lists what in the API gets in its way.
   or the Android client's authors, would mirror.
 - `YarvisMac`: the SwiftUI app.
 
-The app is laid out like the web UI: a sidebar with the Chat, Omni,
-Terminal, Workspaces, Tasks, Review, Issues, Memory, Calendar, Alarms,
-Jobs, Sessions, Heads down, Voice and Agent Field pages in the web's
-order and Dashboard and Settings at the bottom, and the attention bell
-as a panel.
+The app is laid out like the web UI: a sidebar with every page in the
+web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
+Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
+Agent Field), Dashboard and Settings at the bottom, and the attention
+bell as a panel.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -41,10 +41,10 @@ Native:
   `visible`, `repeat` and `$cond` aren't supported, and `$item`,
   `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
   on the web outside `repeat`. The layout widgets, the four calendar
-  views, Tasks, Memory, Sessions, Alarms, Settings (the Dashboard view),
-  Chat, WorkspaceList and Workspace are native, the page-backed ones
-  reusing the page's view and model; PullRequests, the one-PR widgets
-  and Terminal point at the web UI.
+  views, Tasks, Memory, PullRequests, Sessions, Alarms, Settings (the
+  Dashboard view), Chat, WorkspaceList and Workspace are native, the
+  page-backed ones reusing the page's view; the one-PR widgets and
+  Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
@@ -55,6 +55,21 @@ Native:
   chips (`describeTaskDate`), adding, completing, deleting, and opening
   the New workspace form for a task. Today is the UTC date, as the web's
   `todayIso` takes it.
+- PRs: the web's PRs page, read from the provider with no checkout.
+  `GET /api/github/viewer` and `/api/azure/viewer` decide which
+  providers show; a refusal is read from the sidecar's `{ error, reason }`
+  body (`githubProbe`, `azureProbe`), and a rate limit, an upstream
+  error or an unreachable sidecar throws rather than hiding the provider.
+  The lists are `/api/github/search` (My PRs, and Needs review with the
+  query from `/api/github/config`), `/api/github/reviewing` and
+  `/api/azure/search`, with saved filters, stars and the per-row
+  `GET {PR}` status (GitHub only). A PR's detail shares the Review page's
+  action bar, conflict banner, thread views and line-comment blocks
+  through `PrProviderSource`, which both a review workspace's
+  `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
+  diffs are the provider's patches (`{PR}/files`, and `{PR}/file` per
+  file on Azure) drawn as unified rows; the place (provider, list, open
+  PR) is kept per server.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the sidecar's
@@ -132,8 +147,8 @@ Native:
   except questions and permission prompts. New attention items
   post a macOS notification when the app runs as `Yarvis.app`.
 
-In a `WKWebView`: everything else, including first-run setup, the PRs list,
-and the rest of Settings.
+In a `WKWebView`: everything else, including first-run setup and the
+rest of Settings.
 
 Checked against a real `yarvis-server` with the sidecar off: sign-in with a
 passphrase and TOTP, `/api/devices/me`, signing out with
@@ -207,6 +222,11 @@ without a database, so a failed list leaves the dropdown empty.
 
 ## What in the API gets in the way
 
+- **A provider's 401 looks like a revoked device.** The sidecar answers a
+  token GitHub or Azure refused with `401`, and the proxy passes it on, so
+  the client's rule that a `401` means signing out would also fire for
+  it. The PRs page's probes tell the two apart by the sidecar's `reason`
+  field; the other provider calls don't yet.
 - **The sidecar has no typed schema.** `/api/sidecar/*` is a proxy to a few
   hundred Hono routes. A Swift client hand-writes types for each screen it
   rebuilds, which is why screens move to native one at a time and the rest

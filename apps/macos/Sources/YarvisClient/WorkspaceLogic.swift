@@ -85,12 +85,16 @@ public func repoStatusHelp(_ status: String) -> String {
 
 /// A PR's state at a glance, most pressing first.
 public enum PrGlance: String, Sendable, Equatable {
-    case merged, closed, draft, conflicts, checksFailing, changesRequested, checksRunning
+    case merged, queued, closed, draft, conflicts, checksFailing, changesRequested, checksRunning
     case readyToMerge, approved, open
+    /// Only a stack layer is these: a branch with no PR yet, or a layer the
+    /// provider couldn't be asked about.
+    case noPr, unknown
 
     public var icon: String {
         switch self {
         case .merged: return "◆"
+        case .queued: return "⇥"
         case .closed: return "⊘"
         case .draft: return "◌"
         case .conflicts: return "⚠"
@@ -100,12 +104,15 @@ public enum PrGlance: String, Sendable, Equatable {
         case .readyToMerge: return "★"
         case .approved: return "✓"
         case .open: return "◇"
+        case .noPr: return "·"
+        case .unknown: return "?"
         }
     }
 
     public var label: String {
         switch self {
         case .merged: return "merged"
+        case .queued: return "queued to merge"
         case .closed: return "closed"
         case .draft: return "draft"
         case .conflicts: return "merge conflicts"
@@ -115,6 +122,8 @@ public enum PrGlance: String, Sendable, Equatable {
         case .readyToMerge: return "ready to merge"
         case .approved: return "approved"
         case .open: return "open — awaiting review"
+        case .noPr: return "no pull request yet"
+        case .unknown: return "status unavailable"
         }
     }
 }
