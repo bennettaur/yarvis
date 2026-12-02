@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum WebSocketMessage: Sendable, Equatable {
     case text(String)
@@ -24,6 +25,10 @@ public protocol WebSocketConnection: Sendable {
     /// The next message. Throws `WebSocketClosed` when the server closed the
     /// socket with a code, or another error when the connection dropped.
     func receive() async throws -> WebSocketMessage
+    /// Returns when the server answers with a pong, and throws if the socket
+    /// closed first. On a dead connection it may never return, so `KeepAlive`
+    /// puts a deadline on it.
+    func ping() async throws
     func close()
 }
 
@@ -95,6 +100,22 @@ final class URLSessionSocket: WebSocketConnection, @unchecked Sendable {
                 throw WebSocketClosed(code: code, reason: reason)
             }
             throw error
+        }
+    }
+
+    func ping() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            // URLSession doesn't promise to call the handler only once, and a
+            // second resume would crash.
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            task.sendPing { error in
+                let first = resumed.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                guard first else { return }
+                if let error { c.resume(throwing: error) } else { c.resume() }
+            }
         }
     }
 

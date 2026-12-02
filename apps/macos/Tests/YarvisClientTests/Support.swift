@@ -119,9 +119,21 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
         }
     }
 
+    func ping() async throws {}
+
     func close() {
         lock.withLock { _closed = true }
     }
+}
+
+/// Yields until `condition` holds, giving up after `limit`. Returns whether it held.
+func until(_ limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + limit
+    while !condition() {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return true
 }
 
 /// Hands out `sockets` in order, one per connect, and records each URL.
