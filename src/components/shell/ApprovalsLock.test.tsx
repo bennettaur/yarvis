@@ -11,11 +11,12 @@ import ApprovalsLock from "./ApprovalsLock";
 let approvals: Approval[] = [];
 let grantExpiresAt: number | undefined;
 let agentOff = false;
+let scopes = ["read", "approve"];
+let endGrantFails = false;
 
 const server = stubServerRoutes({
   "GET /api/approvals": () => Response.json(approvals),
-  "GET /api/devices/me": () =>
-    Response.json({ deviceId: "dev-me", name: "This Mac", scopes: ["read", "approve"] }),
+  "GET /api/devices/me": () => Response.json({ deviceId: "dev-me", name: "This Mac", scopes }),
   "POST /api/approvals/ap-1": (body) => {
     approvals = [];
     const allowFor = (body as { allowForSecs?: number }).allowForSecs;
@@ -32,6 +33,7 @@ const server = stubServerRoutes({
     );
   },
   "DELETE /api/vault/ssh-agent/grant": () => {
+    if (endGrantFails) return Response.json({ error: "vault unreachable" }, { status: 500 });
     grantExpiresAt = undefined;
     return new Response(null, { status: 204 });
   },
@@ -51,6 +53,8 @@ afterEach(() => {
   approvals = [];
   grantExpiresAt = undefined;
   agentOff = false;
+  scopes = ["read", "approve"];
+  endGrantFails = false;
   clearResourceCache();
 });
 
@@ -69,6 +73,11 @@ const padlock = (host: HTMLElement) =>
 const popoverOpen = (host: HTMLElement) => padlock(host)?.getAttribute("aria-expanded") === "true";
 const buttonNamed = (host: HTMLElement, text: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === text);
+const label = (host: HTMLElement) => padlock(host)?.getAttribute("aria-label") ?? "";
+const pressEscapeOn = (target: Element | null | undefined) =>
+  target?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+const mouseDownOn = (target: Element | null | undefined) =>
+  target?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 
 const mount = async () => {
   const mounted = await mountForInteraction(createElement(ApprovalsLock));
@@ -91,6 +100,14 @@ describe("ApprovalsLock", () => {
     expect(padlock(host)).toBeNull();
   });
 
+  it("shows a waiting request even on a server without the signing agent", async () => {
+    agentOff = true;
+    approvals = [signing];
+    const host = await mount();
+    await waitFor(() => popoverOpen(host), "the popover to open for the request");
+    expect(label(host)).toBe("1 approval waiting");
+  });
+
   it("stays closed and locked while nothing waits", async () => {
     const host = await mount();
     await waitFor(() => padlock(host) !== null, "the padlock");
@@ -104,6 +121,9 @@ describe("ApprovalsLock", () => {
     await waitFor(() => popoverOpen(host), "the popover to open for the request");
     expect(padlock(host)?.getAttribute("aria-label")).toBe("1 approval waiting");
 
+    // Held at first, since it opened under wherever the pointer was.
+    expect(buttonNamed(host, "15 min")?.disabled).toBe(true);
+    await waitFor(() => buttonNamed(host, "15 min")?.disabled === false, "the buttons to arm");
     buttonNamed(host, "15 min")?.click();
 
     await waitFor(() => !popoverOpen(host), "the popover to close once answered");
@@ -175,5 +195,109 @@ describe("ApprovalsLock", () => {
 
     padlock(host)?.click();
     await waitFor(() => !popoverOpen(host), "the popover to close");
+  });
+
+  it("stays closed after the user dismisses it, and reopens for a new request", async () => {
+    const restoreSockets = installFakeSockets();
+    try {
+      approvals = [signing];
+      const host = await mount();
+      await waitFor(() => popoverOpen(host), "the popover to open");
+      await waitFor(() => fakeSockets().length > 0, "the events socket");
+      const socket = fakeSockets()[0];
+      socket?.open();
+
+      // Escape outside the popover, as in a terminal, leaves it up.
+      pressEscapeOn(document.body);
+      expect(popoverOpen(host)).toBe(true);
+      pressEscapeOn(buttonNamed(host, "Deny"));
+      await waitFor(() => !popoverOpen(host), "the popover to close");
+
+      // Past the seq the earlier socket test used, which the event stream remembers.
+      const announce = (seq: number) =>
+        socket?.sendJson({
+          type: "event",
+          seq,
+          at: seq,
+          deviceId: null,
+          kind: "approval.requested",
+          data: {},
+        });
+      const fetches = () => server.calls.filter((c) => c.route === "GET /api/approvals").length;
+      const before = fetches();
+      announce(101);
+      await waitFor(() => fetches() > before, "the refetch");
+      await waitFor(() => label(host) === "1 approval waiting", "the same request");
+      expect(popoverOpen(host)).toBe(false);
+
+      approvals = [signing, { ...signing, id: "ap-2" }];
+      announce(102);
+      await waitFor(() => popoverOpen(host), "the popover to reopen for the new request");
+      expect(label(host)).toBe("2 approvals waiting");
+    } finally {
+      unmount?.();
+      unmount = undefined;
+      restoreSockets();
+    }
+  });
+
+  it("closes on a click outside, but not on one inside", async () => {
+    approvals = [signing];
+    const host = await mount();
+    await waitFor(() => popoverOpen(host), "the popover to open");
+
+    mouseDownOn(buttonNamed(host, "Deny"));
+    expect(popoverOpen(host)).toBe(true);
+
+    mouseDownOn(document.body);
+    await waitFor(() => !popoverOpen(host), "the popover to close");
+  });
+
+  it("says why the grant didn't end, and keeps the padlock open", async () => {
+    grantExpiresAt = Date.now() + 600_000;
+    endGrantFails = true;
+    const host = await mount();
+    await waitFor(() => label(host).endsWith("Click to lock."), "the padlock to show open");
+
+    padlock(host)?.click();
+
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the error");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("vault unreachable");
+    expect(popoverOpen(host)).toBe(true);
+    expect(label(host).endsWith("Click to lock.")).toBe(true);
+  });
+
+  it("opens the approvals instead of ending the grant on a device that can't approve", async () => {
+    grantExpiresAt = Date.now() + 600_000;
+    scopes = ["read"];
+    const host = await mount();
+    await waitFor(
+      () => label(host).startsWith("Signing commits without asking"),
+      "the padlock to show open",
+    );
+    await waitFor(
+      () => server.calls.some((c) => c.route === "GET /api/devices/me"),
+      "this device's scopes",
+    );
+    expect(label(host)).not.toContain("Click to lock.");
+
+    padlock(host)?.click();
+
+    await waitFor(() => popoverOpen(host), "the popover to open");
+    expect(server.calls.some((c) => c.route === "DELETE /api/vault/ssh-agent/grant")).toBe(false);
+  });
+
+  it("shows a waiting request rather than ending the grant", async () => {
+    grantExpiresAt = Date.now() + 600_000;
+    approvals = [signing];
+    const host = await mount();
+    await waitFor(() => popoverOpen(host), "the popover to open");
+    padlock(host)?.click();
+    await waitFor(() => !popoverOpen(host), "the popover to close");
+
+    padlock(host)?.click();
+
+    await waitFor(() => popoverOpen(host), "the popover to open again");
+    expect(server.calls.some((c) => c.route === "DELETE /api/vault/ssh-agent/grant")).toBe(false);
   });
 });

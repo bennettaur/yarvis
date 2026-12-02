@@ -12,7 +12,7 @@ import { invalidate, SIDECAR_FRESHNESS, useCachedResource } from "../lib/resourc
 import { onServerEvent } from "../lib/serverEvents";
 import { VaultUnlockForm } from "./shell/VaultGate";
 
-export const APPROVALS_KEY = "server:approvals";
+const APPROVALS_KEY = "server:approvals";
 export const SIGNING_KEY = "server:ssh-agent";
 /** The same key `DevicesSection` reads this device under, so both share it. */
 const ME_KEY = "server:devices:me";
@@ -77,19 +77,41 @@ export function useApprovals() {
     signing,
     pending: approvals.data ?? [],
     canStop,
-    grantEnds,
-    grantActive,
+    /** When signing without asking ends, while it is allowed; otherwise undefined. */
+    grantEnds: grantActive ? grantEnds : undefined,
   };
+}
+
+/** Whether an approval's buttons work yet: each waits `armingMs` after it first shows. */
+function useArming(ids: string[], armingMs: number): (id: string) => boolean {
+  const [armed, setArmed] = useState<ReadonlySet<string>>(() => new Set());
+  const key = ids.join(",");
+  useEffect(() => {
+    if (armingMs <= 0 || !key) return;
+    const timers = key
+      .split(",")
+      .map((id) => setTimeout(() => setArmed((all) => new Set(all).add(id)), armingMs));
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [key, armingMs]);
+  return (id) => armingMs <= 0 || armed.has(id);
 }
 
 /**
  * What the server is waiting on the user to allow, such as signing a commit.
  * Any device with the approve scope can answer, and the first answer wins.
  * A signature can also be approved for a while, which this shows until it
- * ends.
+ * ends. `armingMs` holds each request's buttons for that long after it shows,
+ * for a copy that can appear under the pointer.
  */
-export default function ApprovalsList() {
-  const { approvals, signing, pending, canStop, grantEnds, grantActive } = useApprovals();
+export default function ApprovalsList({ armingMs = 0 }: { armingMs?: number }) {
+  const { approvals, signing, pending, canStop, grantEnds } = useApprovals();
+  const grantActive = grantEnds !== undefined;
+  const isArmed = useArming(
+    pending.map((a) => a.id),
+    armingMs,
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   /** What's typed in each approval's custom minutes field, by approval id. */
@@ -156,7 +178,7 @@ export default function ApprovalsList() {
           <code className="text-zinc-200">yarvis-server vault init</code> on the server.
         </p>
       )}
-      {grantActive && grantEnds !== undefined && (
+      {grantEnds !== undefined && (
         <div className="mb-3 flex items-center gap-3 rounded-md border border-amber-800 bg-amber-950/40 px-3 py-2">
           <span className="min-w-0 flex-1 text-sm text-amber-200">
             Signing commits without asking until {formatClockTime(grantEnds)}
@@ -178,7 +200,8 @@ export default function ApprovalsList() {
       )}
       <ul className="space-y-2">
         {pending.map((approval) => {
-          const busy = busyId === approval.id;
+          // While its answer is out, or before it has been on screen for `armingMs`.
+          const held = busyId === approval.id || !isArmed(approval.id);
           const maxAllowForSecs = approval.maxAllowForSecs ?? 0;
           const offeredDurations = GRANT_DURATIONS.filter((d) => d.secs <= maxAllowForSecs);
           const maxMinutes = Math.floor(maxAllowForSecs / 60);
@@ -195,7 +218,7 @@ export default function ApprovalsList() {
                 <button
                   type="button"
                   className={`${BUTTON} border-emerald-700 text-emerald-300 hover:bg-emerald-950`}
-                  disabled={busy}
+                  disabled={held}
                   onClick={() => void answer(approval, true)}
                 >
                   Approve
@@ -203,7 +226,7 @@ export default function ApprovalsList() {
                 <button
                   type="button"
                   className={`${BUTTON} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
-                  disabled={busy}
+                  disabled={held}
                   onClick={() => void answer(approval, false)}
                 >
                   Deny
@@ -215,7 +238,7 @@ export default function ApprovalsList() {
                   onSubmit={(e) => {
                     e.preventDefault();
                     // Enter submits even while Allow is disabled.
-                    if (customValid) void answer(approval, true, minutes * 60);
+                    if (customValid && !held) void answer(approval, true, minutes * 60);
                   }}
                 >
                   <span>Approve and stop asking for</span>
@@ -224,7 +247,7 @@ export default function ApprovalsList() {
                       key={d.secs}
                       type="button"
                       className={`${BUTTON} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
-                      disabled={busy}
+                      disabled={held}
                       onClick={() => void answer(approval, true, d.secs)}
                     >
                       {d.label}
@@ -239,7 +262,7 @@ export default function ApprovalsList() {
                     placeholder={`1–${maxMinutes}`}
                     aria-label="Custom minutes"
                     value={typedMinutes}
-                    disabled={busy}
+                    disabled={held}
                     onChange={(e) =>
                       setCustomMinutes((all) => ({ ...all, [approval.id]: e.target.value }))
                     }
@@ -249,7 +272,7 @@ export default function ApprovalsList() {
                   <button
                     type="submit"
                     className={`${BUTTON} border-zinc-700 text-zinc-300 hover:bg-zinc-800`}
-                    disabled={busy || !customValid}
+                    disabled={held || !customValid}
                   >
                     Allow
                   </button>

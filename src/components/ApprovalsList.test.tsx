@@ -335,12 +335,12 @@ describe("ApprovalsList", () => {
       approve: true,
       allowForSecs: 900,
     });
-    // An active grant is something to show, so the box isn't "empty".
+    // An active grant is something to show, so the empty state doesn't.
     expect(mounted.host.textContent).not.toContain("Nothing is waiting");
 
     buttonNamed(mounted.host, "Stop")?.click();
 
-    // Nothing waits and nothing is allowed, so the shell's copy goes away.
+    // Nothing waits and nothing is allowed, so only the empty state shows.
     await waitFor(() => nothingWaiting(mounted.host), "the grant to end");
     expect(server.calls.some((c) => c.route === "DELETE /api/vault/ssh-agent/grant")).toBe(true);
   });
