@@ -2,7 +2,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
-import ApprovalsList from "./components/ApprovalsList";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
 import PermissionRequestModal from "./components/attention/PermissionRequestModal";
@@ -515,11 +514,6 @@ export default function App() {
       />
 
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
-
-      {/* Shown only while the server waits on an answer, from whichever tab is open. */}
-      <div className="fixed right-4 bottom-4 z-40 w-96 max-w-[92vw]">
-        <ApprovalsList hideWhenEmpty />
-      </div>
 
       <AttentionPanel
         open={attentionPanelOpen}

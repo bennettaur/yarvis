@@ -4,7 +4,7 @@ import type { Approval } from "../lib/auth";
 import { primeCache } from "../lib/resourceCache";
 import { saveDeviceToken, signOut } from "../lib/server";
 import { fakeSockets, installFakeSockets } from "../test/fakeSocket";
-import { mountForInteraction, renderToHtml, waitFor } from "../test/render";
+import { mountForInteraction, waitFor } from "../test/render";
 import { stubServerRoutes } from "../test/serverRoutes";
 import ApprovalsList from "./ApprovalsList";
 
@@ -93,6 +93,9 @@ const buttonNamed = (host: HTMLElement, text: string) =>
     | HTMLButtonElement
     | undefined;
 
+const nothingWaiting = (host: HTMLElement) =>
+  host.textContent?.includes("Nothing is waiting.") ?? false;
+
 const customMinutesField = (host: HTMLElement) =>
   host.querySelector<HTMLInputElement>('input[aria-label="Custom minutes"]');
 
@@ -144,34 +147,9 @@ describe("ApprovalsList", () => {
     expect(mounted.host.querySelector('input[type="password"]')).toBeNull();
   });
 
-  it("leaves the signing unlock out of the shell's copy", async () => {
-    approvals = [signing];
-    signingVault = "locked";
-    const mounted = await mountForInteraction(
-      createElement(ApprovalsList, { hideWhenEmpty: true }),
-    );
-    unmount = mounted.unmount;
-    await waitFor(
-      () => mounted.host.textContent?.includes("Sign with SHA256:abc") ?? false,
-      "the request",
-    );
-    await waitFor(
-      () => server.calls.some((c) => c.route === "GET /api/vault/ssh-agent"),
-      "the signing status",
-    );
-    expect(mounted.host.textContent).not.toContain("Commit signing is locked");
-  });
-
-  it("renders nothing in the shell while nothing waits", async () => {
-    approvals = [];
-    expect(await renderToHtml(createElement(ApprovalsList, { hideWhenEmpty: true }))).toBe("");
-  });
-
   it("approves a pending request and drops it from the list", async () => {
     approvals = [signing];
-    const mounted = await mountForInteraction(
-      createElement(ApprovalsList, { hideWhenEmpty: true }),
-    );
+    const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
     await waitFor(
       () => mounted.host.textContent?.includes("Sign with SHA256:abc") ?? false,
@@ -180,7 +158,7 @@ describe("ApprovalsList", () => {
 
     buttonNamed(mounted.host, "Approve")?.click();
 
-    await waitFor(() => mounted.host.innerHTML === "", "the list to empty");
+    await waitFor(() => nothingWaiting(mounted.host), "the list to empty");
     expect(server.calls.find((c) => c.route === "POST /api/approvals/ap-1")?.body).toEqual({
       approve: true,
     });
@@ -343,9 +321,7 @@ describe("ApprovalsList", () => {
 
   it("approves for a while, shows until when, and stops on request", async () => {
     approvals = [{ ...signing, maxAllowForSecs: 60 * 60 }];
-    const mounted = await mountForInteraction(
-      createElement(ApprovalsList, { hideWhenEmpty: true }),
-    );
+    const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
     await waitFor(() => buttonNamed(mounted.host, "15 min") !== undefined, "the durations");
 
@@ -365,23 +341,21 @@ describe("ApprovalsList", () => {
     buttonNamed(mounted.host, "Stop")?.click();
 
     // Nothing waits and nothing is allowed, so the shell's copy goes away.
-    await waitFor(() => mounted.host.innerHTML === "", "the grant to end");
+    await waitFor(() => nothingWaiting(mounted.host), "the grant to end");
     expect(server.calls.some((c) => c.route === "DELETE /api/vault/ssh-agent/grant")).toBe(true);
   });
 
   it("drops the banner when the grant runs out while it's shown", async () => {
     approvals = [];
     grantExpiresAt = Date.now() + 1_500;
-    const mounted = await mountForInteraction(
-      createElement(ApprovalsList, { hideWhenEmpty: true }),
-    );
+    const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
     await waitFor(
       () => mounted.host.textContent?.includes("without asking") ?? false,
       "the banner",
     );
     // No refetch moves it: the component's own timer does.
-    await waitFor(() => mounted.host.innerHTML === "", "the banner to go at expiry");
+    await waitFor(() => nothingWaiting(mounted.host), "the banner to go at expiry");
   });
 
   it("drops the banner when the server says the vault locked", async () => {
@@ -435,9 +409,7 @@ describe("ApprovalsList", () => {
     // The server's clock is an hour behind, so its end time is already past
     // by this device's clock. The time left is what counts.
     serverClockOffsetMs = -3_600_000;
-    const mounted = await mountForInteraction(
-      createElement(ApprovalsList, { hideWhenEmpty: true }),
-    );
+    const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
     await waitFor(() => buttonNamed(mounted.host, "Stop") !== undefined, "the banner");
   });

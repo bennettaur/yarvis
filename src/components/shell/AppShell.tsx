@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useFind } from "../../lib/find/useFind";
 import FindBar from "../find/FindBar";
+import ApprovalsLock from "./ApprovalsLock";
 import NavRail from "./NavRail";
 import { type Tab, tabLabel } from "./nav";
 import ShortcutsOverlay from "./ShortcutsOverlay";
@@ -69,7 +70,9 @@ export default function AppShell({
         showHints={showHints}
       />
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar title={tabLabel(tab)} onOpenAttention={onOpenAttention} />
+        <TopBar title={tabLabel(tab)} onOpenAttention={onOpenAttention}>
+          <ApprovalsLock />
+        </TopBar>
         <main ref={contentRef} className="min-h-0 flex-1 overflow-hidden">
           {children}
         </main>
