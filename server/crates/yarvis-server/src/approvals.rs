@@ -153,15 +153,14 @@ impl Approvals {
         // once and an answer that arrives first must still find its waiter.
         let (tx, rx) = oneshot::channel();
         lock(&self.waiters).insert(pending.id.clone(), tx);
-        let inserted = self.insert(&pending).await;
-        if let Err(e) = inserted {
-            lock(&self.waiters).remove(&pending.id);
-            return Err(e);
-        }
+        // Armed before the insert, and left armed if it fails: the row can be
+        // committed before the insert returns, by a cancel or an error, and
+        // must still be denied. A deny that finds no row changes nothing.
         let mut guard = AbandonGuard {
             approvals: self.clone(),
             id: Some(pending.id.clone()),
         };
+        self.insert(&pending).await?;
         self.events
             .append(
                 None,

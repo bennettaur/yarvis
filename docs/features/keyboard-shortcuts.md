@@ -6,6 +6,30 @@ The keyboard icon in the nav rail opens the same list. Hold **Cmd** for a moment
 to label each nav-rail button with its number. The **?** button opens Help: the
 setup guide, a tour of the app, and Ask Yarvis.
 
+## In a browser
+
+The tables below are for the desktop app. Yarvis in a browser tab leaves
+Chrome's own shortcuts alone, so the chords Chrome uses move to
+**Ctrl+Option** instead of Cmd:
+
+| Desktop app | In a browser |
+| --- | --- |
+| Cmd+1 … Cmd+9 | Ctrl+Option+1 … Ctrl+Option+9 |
+| Cmd+Shift+] / Cmd+Shift+[ | Ctrl+Option+Shift+] / Ctrl+Option+Shift+[ |
+| Cmd+T, Cmd+W, Cmd+D, Cmd+Shift+D (terminal) | Ctrl+Option+T, +W, +D, +Shift+D |
+| Cmd+= / Cmd+- / Cmd+0 (terminal text size) | Ctrl+Option+= / - / 0 |
+| Cmd+Option+→ / ← (Review tabs) | Ctrl+Option+→ / ← |
+| Cmd+W (Review tab) | Ctrl+Option+W |
+
+Cmd+=, Cmd+- and Cmd+0 zoom the page as usual. Ctrl+Tab in Review and the
+"anywhere" shortcuts aren't available in a browser. Everything else, including
+Cmd+/, Cmd+F and Cmd+\\, is the same in both. The cheat sheet and the nav-rail
+tooltips show whichever set applies; holding Cmd still labels the rail with
+each view's number.
+
+Window managers such as Rectangle, and VoiceOver, use Ctrl+Option chords of
+their own. While one of them holds a chord, it never reaches Yarvis.
+
 ## Anywhere, even with Yarvis in the background
 
 | Keys | Does |
