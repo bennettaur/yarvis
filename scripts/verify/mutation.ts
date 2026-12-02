@@ -116,10 +116,10 @@ export const TEST_RUN_CPU_LIMIT_SECONDS = 1200;
  * git or the bun binary's own path, but quoting keeps a stray space or `;` in
  * a file name from being read as shell syntax.
  *
- * `ulimit -t` is enforced by the kernel and carries through the `exec` into
- * bun, so it holds with no parent left to enforce it. The kernel's signal
- * (SIGXCPU on macOS, SIGKILL on Linux) ends a busy loop that bun's per-test
- * `--timeout` can't interrupt.
+ * `ulimit -t` is enforced by the kernel and inherited by bun, so it holds with
+ * no parent left to enforce it, and its signal ends a busy loop that bun's
+ * per-test `--timeout` can't interrupt. `exec` replaces the shell with bun, so
+ * Stryker's own timeout kill lands on bun rather than on a shell bun outlives.
  */
 export function testCommand(
   bun: string,
