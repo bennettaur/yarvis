@@ -26,6 +26,7 @@ struct VoiceView: View {
         .formStyle(.grouped)
         .task { await model.load() }
         .task { await model.followServer() }
+        .onDisappear { model.leave() }
     }
 }
 

@@ -11,22 +11,34 @@ final class ClipRecorder {
     private let engine = AVAudioEngine()
     private var recording: ClipRecording?
     private var onFinish: ((Data?) -> Void)?
+    /// Bumped by every start and stop. A start still waiting on the
+    /// permission prompt, or a buffer from an earlier tap, carries an older
+    /// value and is dropped.
+    private var generation = 0
 
     var isRecording: Bool { recording != nil }
 
     /// Starts recording. Answers the web's wording for why it couldn't, or
     /// nil once the microphone is open. `onFinish` gets the clip as 16 kHz
-    /// mono WAV, or nil when there was nothing to keep.
+    /// mono WAV, or nil when there was nothing to keep. A `stop` while the
+    /// permission prompt is up cancels the start and calls `onFinish(nil)`.
     func start(onFinish: @escaping (Data?) -> Void) async -> String? {
         guard recording == nil else { return nil }
-        guard await Self.microphoneAllowed() else { return "microphone unavailable: Permission denied" }
+        generation += 1
+        let mine = generation
+        let allowed = await Self.microphoneAllowed()
+        guard mine == generation else {
+            onFinish(nil)
+            return nil
+        }
+        guard allowed else { return "microphone unavailable: Permission denied" }
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return "microphone unavailable" }
         recording = ClipRecording(sampleRate: format.sampleRate)
         self.onFinish = onFinish
         input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.tap { [weak self] samples in
-            Task { @MainActor in self?.append(samples) }
+            Task { @MainActor in self?.append(samples, generation: mine) }
         })
         do {
             try engine.start()
@@ -40,6 +52,7 @@ final class ClipRecorder {
     }
 
     func stop(_ reason: ClipRecording.EndReason = .user) {
+        generation += 1
         guard let recording else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -49,8 +62,8 @@ final class ClipRecorder {
         finish?(recording.finish(reason))
     }
 
-    private func append(_ samples: [Float]) {
-        guard recording != nil else { return }
+    private func append(_ samples: [Float], generation: Int) {
+        guard recording != nil, generation == self.generation else { return }
         recording?.append(samples)
         if recording?.reachedCap == true { stop(.cap) }
     }
@@ -82,15 +95,23 @@ nonisolated func monoSamples(_ buffer: AVAudioPCMBuffer) -> [Float] {
 }
 
 /// Reads any audio file the system can decode and converts it to 16 kHz mono
-/// WAV, as the web does for an uploaded clip.
+/// WAV, as the web does for an uploaded clip. A file longer than the sidecar
+/// would store is refused before it is read.
 nonisolated func speechWav(fromFile url: URL) throws -> Data {
     let file = try AVAudioFile(forReading: url)
+    let seconds = Double(file.length) / file.processingFormat.sampleRate
+    if let refusal = clipUploadRefusal(bytes: nil, seconds: seconds) { throw ClipRefused(message: refusal) }
     guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
                                         frameCapacity: AVAudioFrameCount(file.length)) else {
         throw CocoaError(.fileReadCorruptFile)
     }
     try file.read(into: buffer)
     return wavFromSamples(monoSamples(buffer), sampleRate: file.processingFormat.sampleRate)
+}
+
+struct ClipRefused: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }
 
 /// Plays one clip at a time. Starting another stops the one playing, and

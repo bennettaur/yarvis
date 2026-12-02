@@ -99,10 +99,10 @@ The sidebar lists the pages in the web UI's order, with Dashboard and
 Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Terminal,
 Workspaces, Tasks, Issues, Memory, Calendar, Alarms and Jobs. Review
 takes no digit, as on the web, and only the first nine pages that do get
-one, so Sessions, Heads down and Agent Field have none; the Go menu
-lists them without a shortcut. Only the pages this app builds natively
-are numbered, so these digits differ from the web UI's until it has
-every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
+one, so Sessions, Heads down, Voice and Agent Field have none; the Go
+menu lists them without a shortcut. Only the pages this app builds
+natively are numbered, so these digits differ from the web UI's until it
+has every page. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step
 through every page.
 
 Open chat tabs, the model pick, terminal layouts and the selected

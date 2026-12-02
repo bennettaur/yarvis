@@ -42,13 +42,15 @@ final class VoiceModel {
 
     // Studio
     var studioText = "" {
-        didSet { if studioText.count > maxStudioTextChars { studioText = String(studioText.prefix(maxStudioTextChars)) } }
+        didSet {
+            let clamped = clampUTF16(studioText, to: maxStudioTextChars)
+            if clamped != studioText { studioText = clamped }
+        }
     }
     var studioLanguageText = "" {
         didSet {
-            if studioLanguageText.count > maxStudioLanguageChars {
-                studioLanguageText = String(studioLanguageText.prefix(maxStudioLanguageChars))
-            }
+            let clamped = clampUTF16(studioLanguageText, to: maxStudioLanguageChars)
+            if clamped != studioLanguageText { studioLanguageText = clamped }
         }
     }
     var selectedVoices: [String] = [defaultStudioVoice]
@@ -133,8 +135,15 @@ final class VoiceModel {
         }
     }
 
+    /// Sign-out: the page is gone for good, so polling ends too.
     func stop() {
         stopped = true
+        leave()
+    }
+
+    /// The page went off screen: close the microphone without keeping the
+    /// clip, and stop playback. Polling ends with the view's task.
+    func leave() {
         recorder.stop(.discard)
         player.stop()
     }
@@ -188,7 +197,8 @@ final class VoiceModel {
             let providerId = try await self.client.registerSpeechServerProvider()
             let current = try await self.client.voiceConfig()
             self.config = try await self.client.saveVoiceConfig(useForVoicePatch(current: current, providerId: providerId))
-            self.providers = try await self.client.voiceProviders()
+            // The registration already worked, so a failed refresh isn't reported as its failure.
+            if let providers = try? await self.client.voiceProviders() { self.providers = providers }
         }
     }
 
@@ -209,9 +219,9 @@ final class VoiceModel {
         voices = voices.map { $0.id == row.id ? row : $0 }
     }
 
-    private func storeClip(_ id: String, _ wav: @escaping () throws -> Data) async {
+    private func storeClip(_ id: String, _ wav: @escaping @Sendable () async throws -> Data) async {
         await withVoiceStatus(id) {
-            self.replace(try await self.client.uploadVoiceClip(id: id, wav: try wav()))
+            self.replace(try await self.client.uploadVoiceClip(id: id, wav: try await wav()))
             self.voicesNotice = VoiceNotice(ok: true, text: "Saved the clip.")
         }
     }
@@ -224,7 +234,7 @@ final class VoiceModel {
         recorderError = nil
         recordingFor = id
         let refusal = await recorder.start { [weak self] wav in
-            guard let self else { return }
+            guard let self, self.recordingFor == id else { return }
             self.recordingFor = nil
             if let wav { Task { await self.storeClip(id) { wav } } }
         }
@@ -235,12 +245,13 @@ final class VoiceModel {
     }
 
     func upload(_ file: URL, for id: String) async {
-        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if size > maxClipUploadBytes {
-            voicesNotice = VoiceNotice(ok: false, text: "That file is too large for a short clip.")
+        let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        if let refusal = clipUploadRefusal(bytes: size, seconds: nil) {
+            voicesNotice = VoiceNotice(ok: false, text: refusal)
             return
         }
-        await storeClip(id) { try speechWav(fromFile: file) }
+        // Decoding a long file takes a while, so it stays off the main actor.
+        await storeClip(id) { try await Task.detached { try speechWav(fromFile: file) }.value }
     }
 
     func playClip(_ voice: VoiceProfile) async {

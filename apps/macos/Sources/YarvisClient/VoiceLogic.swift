@@ -85,6 +85,21 @@ public let maxClipSeconds: Double = 15
 /// Largest file accepted for upload, before it is converted to 16 kHz WAV.
 public let maxClipUploadBytes = 20 * 1024 * 1024
 
+/// The sidecar's `MAX_CLIP_BYTES`: it refuses a bigger stored clip.
+public let maxStoredClipBytes = 3 * 1024 * 1024
+
+/// The longest file that still fits under `maxStoredClipBytes` once it is
+/// 16 kHz 16-bit mono WAV (about 98 seconds).
+public let maxClipUploadSeconds = Double(maxStoredClipBytes - 44) / (2 * speechSampleRate)
+
+/// Why a chosen file can't become a clip, in the web's wording, or nil when
+/// it can. A size the system couldn't read is left to the length check,
+/// which runs before the file is decoded.
+public func clipUploadRefusal(bytes: Int?, seconds: Double?) -> String? {
+    let tooBig = (bytes ?? 0) > maxClipUploadBytes || (seconds ?? 0) > maxClipUploadSeconds
+    return tooBig ? "That file is too large for a short clip." : nil
+}
+
 public let voiceTestPhrase = "Hello. This is how this voice sounds."
 
 /// The providers a saved voice can use: those that speak.
@@ -101,9 +116,25 @@ public func ttsModelSuggestions(_ providers: [VoiceProviderInfo], provider: Stri
 /// Studio id for the text-to-speech setup in Settings → Voice.
 public let defaultStudioVoice = "default"
 
-/// Matches the sidecar's cap on one synthesis call.
+/// Matches the sidecar's cap on one synthesis call. Both caps count UTF-16
+/// code units, as the sidecar's `length` and the web's `maxLength` do.
 public let maxStudioTextChars = 2000
 public let maxStudioLanguageChars = 40
+
+/// `text` cut to at most `limit` UTF-16 code units, never splitting a
+/// character.
+public func clampUTF16(_ text: String, to limit: Int) -> String {
+    guard text.utf16.count > limit else { return text }
+    var used = 0
+    var end = text.startIndex
+    for index in text.indices {
+        let width = text[index].utf16.count
+        if used + width > limit { break }
+        used += width
+        end = text.index(after: index)
+    }
+    return String(text[..<end])
+}
 
 public struct StudioVoiceOption: Sendable, Identifiable, Equatable {
     public var id: String

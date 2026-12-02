@@ -106,25 +106,95 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(bodies[1]?["language"] == nil)
     }
 
-    @Test func drivesTheLocalSpeechServer() async throws {
+    @Test func listsSavedVoicesProvidersAndTakes() async throws {
+        let provider = #"[{"id":"gemini","label":"Gemini","available":true,"capabilities":["stt","tts"],"sttModels":[],"ttsModels":["g"]}]"#
+        let take = #"[{"file":"a.wav","voiceId":"default","voiceName":"Default","text":"hi","contentType":"audio/wav","savedPath":"/x/a.wav","createdAt":"t"}]"#
+        let (c, _) = client([
+            "GET /api/sidecar/api/voice/voices": (200, "[\(narratorJSON)]"),
+            "GET /api/sidecar/api/voice/providers": (200, provider),
+            "GET /api/sidecar/api/voice/studio/takes": (200, take),
+        ])
+        #expect(try await c.voiceProfiles().map(\.id) == ["v/1"])
+        let providers = try await c.voiceProviders()
+        #expect(providers.first?.ttsModels == ["g"] && providers.first?.custom == nil)
+        #expect(try await c.studioTakes().first?.savedPath == "/x/a.wav")
+    }
+
+    @Test func deletesAVoiceAtItsEncodedId() async throws {
+        let (c, id) = client(["DELETE /api/sidecar/api/voice/voices/v%2F1": (200, #"{"ok":true}"#)])
+        try await c.deleteVoiceProfile(id: "v/1")
+        #expect(StubProtocol.recorded(id).first?.0.httpMethod == "DELETE")
+    }
+
+    @Test func readsAndRemovesAVoicesClip() async throws {
+        let (c, id) = client([
+            "GET /api/sidecar/api/voice/voices/v%2F1/clip": (200, "RIFF"),
+            "DELETE /api/sidecar/api/voice/voices/v%2F1/clip": (200, narratorJSON.replacingOccurrences(of: #""hasClip":true"#,
+                                                                                                         with: #""hasClip":false"#)),
+        ])
+        #expect(try await c.voiceClip(id: "v/1") == Data("RIFF".utf8))
+        #expect(try await c.deleteVoiceClip(id: "v/1").hasClip == false)
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["GET", "DELETE"])
+    }
+
+    @Test func fetchesAndSavesATakeWhoseNameHasASpaceAndASlash() async throws {
+        let saved = #"{"file":"a b/c.wav","voiceId":"default","voiceName":"Default","text":"hi","contentType":"audio/wav","savedPath":"/d/c.wav","createdAt":"t"}"#
+        let (c, id) = client([
+            "GET /api/sidecar/api/voice/studio/takes/a%20b%2Fc.wav": (200, "RIFF"),
+            "POST /api/sidecar/api/voice/studio/takes/a%20b%2Fc.wav/save": (200, saved),
+        ])
+        #expect(try await c.takeAudio(file: "a b/c.wav") == Data("RIFF".utf8))
+        #expect(try await c.saveTake(file: "a b/c.wav").savedPath == "/d/c.wav")
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["GET", "POST"])
+    }
+
+    @Test func readsTheSpeechServersStatus() async throws {
+        let (c, _) = client(["GET /api/sidecar/api/voice/server": (200, serverJSON("stopped"))])
+        #expect(try await c.speechServer().state == .stopped)
+    }
+
+    @Test func changesTheSpeechServersPort() async throws {
+        let (c, id) = client(["PATCH /api/sidecar/api/voice/server": (200, serverJSON("stopped"))])
+        _ = try await c.setSpeechServerPort(8001)
+        let (req, body) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.httpMethod == "PATCH")
+        #expect(bodyJSON(body) == .object(["port": .number(8001)]))
+    }
+
+    @Test func aPortChangeWhileTheServerRunsIsRefusedWith409() async throws {
+        let (c, _) = client(["PATCH /api/sidecar/api/voice/server": (409, #"{"error":"stop the server first"}"#)])
+        await #expect(throws: YarvisError.http(status: 409, error: "stop the server first", detail: nil)) {
+            try await c.setSpeechServerPort(8001)
+        }
+    }
+
+    @Test func startsAndStopsTheSpeechServer() async throws {
+        let (c, id) = client([
+            "POST /api/sidecar/api/voice/server/start": (200, serverJSON("starting")),
+            "POST /api/sidecar/api/voice/server/stop": (200, serverJSON("stopped")),
+        ])
+        #expect(try await c.startSpeechServer().state == .starting)
+        #expect(try await c.stopSpeechServer().state == .stopped)
+        #expect(StubProtocol.recorded(id).map { $0.0.httpMethod } == ["POST", "POST"])
+    }
+
+    @Test func listsAndDownloadsLocalModels() async throws {
         let models = #"[{"id":"mlx/a","kind":"tts","cloning":true,"note":"n","state":"downloading","error":null}]"#
         let (c, id) = client([
-            "GET /api/sidecar/api/voice/server": (200, serverJSON("stopped")),
-            "PATCH /api/sidecar/api/voice/server": (200, serverJSON("stopped")),
-            "POST /api/sidecar/api/voice/server/start": (200, serverJSON("starting")),
             "GET /api/sidecar/api/voice/server/models": (200, models),
             "POST /api/sidecar/api/voice/server/models/download": (202, models),
-            "POST /api/sidecar/api/voice/server/provider": (200, #"{"providerId":"custom:local-speech"}"#),
         ])
-        #expect(try await c.speechServer().state == .stopped)
-        _ = try await c.setSpeechServerPort(8001)
-        #expect(try await c.startSpeechServer().state == .starting)
         #expect(try await c.localSpeechModels().first?.state == .downloading)
         try await c.downloadLocalSpeechModel("mlx/a")
+        let (req, body) = try #require(StubProtocol.recorded(id).last)
+        #expect(req.httpMethod == "POST")
+        #expect(bodyJSON(body) == .object(["model": .string("mlx/a")]))
+    }
+
+    @Test func registersTheSpeechServerAsAProvider() async throws {
+        let (c, id) = client(["POST /api/sidecar/api/voice/server/provider": (200, #"{"providerId":"custom:local-speech"}"#)])
         #expect(try await c.registerSpeechServerProvider() == "custom:local-speech")
-        let bodies = StubProtocol.recorded(id).map { bodyJSON($0.1) }
-        #expect(bodies[1] == .object(["port": .number(8001)]))
-        #expect(bodies[4] == .object(["model": .string("mlx/a")]))
+        #expect(StubProtocol.recorded(id).first?.0.httpMethod == "POST")
     }
 }
 
@@ -193,6 +263,33 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(input.isComplete)
         input.provider = ""
         #expect(!input.isComplete)
+        input.provider = "gemini"
+        input.model = "   "
+        #expect(!input.isComplete)
+    }
+
+    @Test func aNewVoiceSendsTheClipAsAPathByDefault() {
+        #expect(VoiceProfileInput().refAudioMode == .path)
+    }
+
+    @Test func studioCapsCountUTF16CodeUnitsWithoutSplittingACharacter() {
+        #expect(clampUTF16("abc", to: 5) == "abc")
+        #expect(clampUTF16("abcdef", to: 4) == "abcd")
+        // 😀 is two UTF-16 units, so it doesn't fit in the last one.
+        #expect(clampUTF16("ab😀", to: 3) == "ab")
+        #expect(clampUTF16("ab😀", to: 4) == "ab😀")
+        #expect(clampUTF16("e\u{301}x", to: 1) == "")
+    }
+
+    @Test func refusesAClipFileTooBigOrTooLongForTheSidecar() {
+        #expect(clipUploadRefusal(bytes: maxClipUploadBytes, seconds: nil) == nil)
+        #expect(clipUploadRefusal(bytes: maxClipUploadBytes + 1, seconds: nil) == "That file is too large for a short clip.")
+        #expect(clipUploadRefusal(bytes: nil, seconds: 98) == nil)
+        #expect(clipUploadRefusal(bytes: nil, seconds: 99) != nil)
+        #expect(clipUploadRefusal(bytes: nil, seconds: nil) == nil)
+        // The longest accepted clip, once converted, is still within the sidecar's limit.
+        let samples = Int(maxClipUploadSeconds * speechSampleRate)
+        #expect(44 + samples * 2 <= maxStoredClipBytes)
     }
 
     @Test func theStudioOffersTheDefaultFirstAndDropsDeletedVoices() throws {
