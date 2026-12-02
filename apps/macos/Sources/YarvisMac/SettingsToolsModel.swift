@@ -51,10 +51,13 @@ final class ToolsTabModel {
     var envNameInputs: [String: String] = [:]
     var draft: ServerDraft?
     var secretInputs: [String: String] = [:]
+    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    private(set) var secretBusy: Set<String> = []
     private(set) var serversError: String?
     var deleting: McpServer?
     var signingOut: McpServer?
     private var authorizeTasks: [String: Task<Void, Never>] = [:]
+    private var authorizeTaskIds: [String: UUID] = [:]
 
     // MARK: Endpoint
 
@@ -253,10 +256,16 @@ final class ToolsTabModel {
         authorizeTasks[s.id]?.cancel()
         authorizing.insert(s.id)
         serversError = nil
+        let id = UUID()
+        authorizeTaskIds[s.id] = id
         authorizeTasks[s.id] = Task {
+            // Only the latest task for a server clears its state: a re-authorize may have replaced this one.
             defer {
-                authorizing.remove(s.id)
-                authorizeTasks[s.id] = nil
+                if authorizeTaskIds[s.id] == id {
+                    authorizing.remove(s.id)
+                    authorizeTasks[s.id] = nil
+                    authorizeTaskIds[s.id] = nil
+                }
             }
             do {
                 openWebLink(try await client.authorizeMcpServer(id: s.id))
@@ -311,7 +320,8 @@ final class ToolsTabModel {
     func saveSecret(_ serverId: String, slot: String) async {
         let key = Self.inputKey(serverId, slot)
         let value = (secretInputs[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         do {
             try await client.setMcpSecret(serverId: serverId, slot: slot, value: value)
             secretInputs[key] = ""
@@ -323,6 +333,9 @@ final class ToolsTabModel {
     }
 
     func clearSecret(_ serverId: String, slot: String) async {
+        let key = Self.inputKey(serverId, slot)
+        guard secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         do {
             try await client.deleteMcpSecret(serverId: serverId, slot: slot)
             try await restartSidecar()

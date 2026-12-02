@@ -35,6 +35,8 @@ final class ProvidersTabModel {
     var draft: ProviderDraft?
     /// Typed secret values, keyed `<provider>:apiKey` or `<provider>:header:<name>`.
     var secretInputs: [String: String] = [:]
+    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    private(set) var secretBusy: Set<String> = []
     private(set) var customError: String?
     var deleting: CustomProvider?
 
@@ -227,7 +229,8 @@ final class ProvidersTabModel {
     func saveSecret(_ providerId: String, slot: String) async {
         let key = Self.inputKey(providerId, slot)
         let value = (secretInputs[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         do {
             try await client.setCustomProviderSecret(providerId: providerId, slot: slot, value: value)
             secretInputs[key] = ""
@@ -239,6 +242,9 @@ final class ProvidersTabModel {
     }
 
     func clearSecret(_ providerId: String, slot: String) async {
+        let key = Self.inputKey(providerId, slot)
+        guard secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         do {
             try await client.deleteCustomProviderSecret(providerId: providerId, slot: slot)
             try await restartSidecar()

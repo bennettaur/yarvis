@@ -130,9 +130,15 @@ private struct ModelRow: View {
                         .help("Estimated tokens past which a chat on this model is summarized. Empty uses the global setting.")
                         .accessibilityLabel("Summarize \(shown.id) chats past (tokens)")
                         .focused($thresholdFocused)
-                        .onSubmit { Task { await model.setThreshold(row, threshold) } }
+                        // Return only ends editing, so the blur below is the one save.
+                        .onSubmit { thresholdFocused = false }
                         .onChange(of: thresholdFocused) { _, focused in
-                            if !focused { Task { await model.setThreshold(row, threshold) } }
+                            guard !focused else { return }
+                            // A value the sidecar would refuse goes back to the saved one.
+                            if ProvidersRules.threshold(threshold, saved: row.compactAtTokens) == nil {
+                                threshold = ProvidersRules.thresholdText(row.compactAtTokens)
+                            }
+                            Task { await model.setThreshold(row, threshold) }
                         }
                         .disabled(model.catalogBusy)
                 } else if let tokens = shown.compactAtTokens {
@@ -161,9 +167,9 @@ private struct ModelRow: View {
             }
         }
         .padding(.vertical, 2)
-        .onAppear { threshold = shown.compactAtTokens.map { String(Int($0)) } ?? "" }
+        .onAppear { threshold = ProvidersRules.thresholdText(shown.compactAtTokens) }
         // A refresh replaces what was typed rather than leaving it stale.
-        .onChange(of: shown.compactAtTokens) { _, saved in threshold = saved.map { String(Int($0)) } ?? "" }
+        .onChange(of: shown.compactAtTokens) { _, saved in threshold = ProvidersRules.thresholdText(saved) }
     }
 }
 
@@ -267,6 +273,7 @@ private struct ProviderCard: View {
         let key = ProvidersTabModel.inputKey(provider.id, slot)
         return SecretRow(label: label, help: help, present: model.secretPresent(provider.id, slot: slot),
                          value: Binding(get: { model.secretInputs[key] ?? "" }, set: { model.secretInputs[key] = $0 }),
+                         busy: model.secretBusy.contains(key),
                          onSave: { Task { await model.saveSecret(provider.id, slot: slot) } },
                          onClear: { Task { await model.clearSecret(provider.id, slot: slot) } })
     }

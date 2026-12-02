@@ -35,7 +35,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-/// The Settings page: devices, the account, and the vault.
+/// The Settings page: the tab shown, devices, the account and the vault.
+/// The Credentials, Providers, Tools and Repositories tabs keep their own models.
 @MainActor @Observable
 final class SettingsModel {
     unowned let app: AppModel

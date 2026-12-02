@@ -80,6 +80,7 @@ private struct SecretsCard: View {
                                   placeholder: meta.placeholder,
                                   value: Binding(get: { model.inputs[meta.key] ?? "" },
                                                  set: { model.inputs[meta.key] = $0 }),
+                                  busy: model.secretBusy.contains(meta.key),
                                   onSave: { Task { await model.saveSecret(meta.key) } },
                                   onClear: { Task { await model.clearSecret(meta.key) } })
                     }

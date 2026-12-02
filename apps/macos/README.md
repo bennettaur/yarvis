@@ -4,8 +4,8 @@ A native SwiftUI client for your own `yarvis-server`. It signs in with the
 server's passphrase and an authenticator code, and is laid out like the web
 UI: Chat, Terminal and Workspaces pages, Settings (credentials,
 providers, tools and MCP, repositories, devices and the account), and the
-attention bell. Those are native (chat, workspaces and
-attention are so far tested only against stubs; see Test). Everything else
+attention bell. Those pages are native, though chat, workspaces and
+attention are so far tested only against stubs (see Test). Everything else
 opens in a web view of the full web UI. The API it uses is in
 [docs/client-server.md](../../docs/client-server.md), and
 [docs/native-macos.md](../../docs/native-macos.md) maps it to Swift.

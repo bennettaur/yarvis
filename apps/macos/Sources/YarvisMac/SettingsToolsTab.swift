@@ -322,6 +322,7 @@ private struct McpServerCard: View {
         let key = ToolsTabModel.inputKey(server.id, slot)
         return SecretRow(label: label, help: help, present: present,
                          value: Binding(get: { model.secretInputs[key] ?? "" }, set: { model.secretInputs[key] = $0 }),
+                         busy: model.secretBusy.contains(key),
                          onSave: { Task { await model.saveSecret(server.id, slot: slot) } },
                          onClear: { Task { await model.clearSecret(server.id, slot: slot) } })
     }

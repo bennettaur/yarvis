@@ -179,18 +179,30 @@ public enum ProvidersRules {
         return next.isEmpty ? nil : next
     }
 
+    /// The sidecar's bounds on a model's compaction threshold, in tokens.
+    public static let thresholdRange: ClosedRange<Double> = 10_000...2_000_000
+
     /// The compaction threshold typed into a row. `.some(nil)` clears it back
-    /// to the global setting; nil means there's nothing to save.
+    /// to the global setting; nil means there's nothing to save, either
+    /// because it's unchanged or because the sidecar would refuse it.
     public static func threshold(_ raw: String, saved: Double?) -> Double?? {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         let value: Double?
         if trimmed.isEmpty {
             value = nil
         } else {
-            guard let n = Double(trimmed), n.isFinite else { return nil }
+            guard let n = Double(trimmed), n.rounded() == n, thresholdRange.contains(n) else { return nil }
             value = n
         }
         return value == saved ? nil : .some(value)
+    }
+
+    /// A saved threshold as the row's field shows it: whole numbers without a
+    /// trailing `.0`, anything else as stored.
+    public static func thresholdText(_ tokens: Double?) -> String {
+        guard let tokens else { return "" }
+        if let whole = Int64(exactly: tokens) { return String(whole) }
+        return String(tokens)
     }
 
     public static let apiKinds: [(value: String, label: String)] = [

@@ -23,6 +23,8 @@ final class CredentialsTabModel {
     // Secrets
     private(set) var secrets: [SecretStatus] = []
     var inputs: [String: String] = [:]
+    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    private(set) var secretBusy: Set<String> = []
     private(set) var secretsError: String?
     private(set) var database: DatabaseInfo?
     private(set) var databaseLoaded = false
@@ -34,6 +36,8 @@ final class CredentialsTabModel {
     private(set) var githubMessage: String?
     private(set) var githubBusy = false
     private var githubPoll: Task<Void, Never>?
+    /// Set when the tab goes away, so a sign-in still starting cancels itself.
+    private var stopped = false
 
     // Integration settings, keyed by core command
     var drafts: [String: String] = [:]
@@ -45,6 +49,7 @@ final class CredentialsTabModel {
     }
 
     func load() async {
+        stopped = false
         async let coreTask: Void = loadCore()
         async let secretsTask: Void = refreshSecrets()
         async let dbTask: Void = loadDatabase()
@@ -54,6 +59,7 @@ final class CredentialsTabModel {
 
     /// Leaving the tab mid-sign-in stops the sidecar polling GitHub for nothing.
     func stop() {
+        stopped = true
         cancelGithubSignIn()
         inputs = [:]
     }
@@ -152,7 +158,8 @@ final class CredentialsTabModel {
     /// a dismissed Touch ID prompt refuses it, and a cleared field would look saved.
     func saveSecret(_ key: String) async {
         let value = (inputs[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         secretsError = nil
         do {
             try await client.setSecret(key, value: value)
@@ -165,6 +172,8 @@ final class CredentialsTabModel {
     }
 
     func clearSecret(_ key: String) async {
+        guard secretBusy.insert(key).inserted else { return }
+        defer { secretBusy.remove(key) }
         secretsError = nil
         do {
             try await client.deleteSecret(key)
@@ -183,6 +192,10 @@ final class CredentialsTabModel {
         defer { githubBusy = false }
         do {
             let flow = try await client.startGithubSignIn()
+            if stopped {
+                Task { [client] in try? await client.cancelGithubSignIn(id: flow.id) }
+                return
+            }
             githubFlow = flow
             openExternal(flow.verificationUri)
             pollGithub(flow.id)

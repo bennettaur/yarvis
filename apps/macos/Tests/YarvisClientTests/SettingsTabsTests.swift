@@ -76,6 +76,38 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         ])]))
     }
 
+    @Test func storesAHarnessSecretValue() async throws {
+        let (c, id) = client(204, "")
+        try await c.setAgentHarnessSecret(harnessId: "pi", key: "KEY", value: "v")
+        let r = try sent(id)
+        #expect(r.path == "/api/core/set_agent_harness_secret")
+        #expect(r.body == .object(["harnessId": .string("pi"), "key": .string("KEY"), "value": .string("v")]))
+    }
+
+    @Test func providerSecretWritesNameTheSlot() async throws {
+        let (c, id) = client(204, "")
+        try await c.setCustomProviderSecret(providerId: "p1", slot: "header:X-Team", value: "t")
+        try await c.deleteCustomProviderSecret(providerId: "p1", slot: "apiKey")
+        let set = try sent(id, 0)
+        #expect(set.path == "/api/core/set_custom_provider_secret")
+        #expect(set.body == .object(["providerId": .string("p1"), "slot": .string("header:X-Team"), "value": .string("t")]))
+        let delete = try sent(id, 1)
+        #expect(delete.path == "/api/core/delete_custom_provider_secret")
+        #expect(delete.body == .object(["providerId": .string("p1"), "slot": .string("apiKey")]))
+    }
+
+    @Test func mcpSecretWritesNameTheSlot() async throws {
+        let (c, id) = client(204, "")
+        try await c.setMcpSecret(serverId: "s1", slot: "env:TOKEN", value: "t")
+        try await c.deleteMcpSecret(serverId: "s1", slot: "header:Authorization")
+        let set = try sent(id, 0)
+        #expect(set.path == "/api/core/set_mcp_secret")
+        #expect(set.body == .object(["serverId": .string("s1"), "slot": .string("env:TOKEN"), "value": .string("t")]))
+        let delete = try sent(id, 1)
+        #expect(delete.path == "/api/core/delete_mcp_secret")
+        #expect(delete.body == .object(["serverId": .string("s1"), "slot": .string("header:Authorization")]))
+    }
+
     @Test func clearsAHarnessSecretWithNull() async throws {
         let (c, id) = client(204, "")
         try await c.setAgentHarnessSecret(harnessId: "pi", key: "KEY", value: nil)
@@ -239,6 +271,23 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(CredentialsRules.githubOutcome(GithubDeviceFlowStatus(state: "expired"))
             == "The code expired before it was entered. Try again.")
         #expect(CredentialsRules.githubOutcome(GithubDeviceFlowStatus(state: "failed", error: "boom")) == "boom")
+        #expect(CredentialsRules.githubOutcome(GithubDeviceFlowStatus(state: "failed")) == "GitHub sign-in failed.")
+        #expect(CredentialsRules.githubOutcome(GithubDeviceFlowStatus(state: "denied")) == "Sign-in was cancelled on GitHub.")
+        #expect(CredentialsRules.githubOutcome(GithubDeviceFlowStatus(state: "authorized", login: "octo"))
+            == "Signed in to GitHub as octo.")
+    }
+
+    @Test func namesWhoSignedIn() {
+        #expect(CredentialsRules.githubWho(GithubDeviceFlowStatus(state: "authorized", login: "octo")) == " as octo")
+        #expect(CredentialsRules.githubWho(GithubDeviceFlowStatus(state: "authorized")) == "")
+    }
+
+    @Test func saysWhereTheDatabaseURLCameFrom() {
+        #expect(CredentialsRules.databaseSourceText("env") == "from the YARVIS_DATABASE_URL environment variable")
+        #expect(CredentialsRules.databaseSourceText("configFile") == "from [database] url in server.toml")
+        #expect(CredentialsRules.databaseSourceText("secretStore").hasPrefix("from database_url in the secret store"))
+        #expect(CredentialsRules.databaseSourceText("default")
+            == "by default, since neither YARVIS_DATABASE_URL nor [database] url in server.toml names one")
     }
 }
 
@@ -269,10 +318,31 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     }
 
     @Test func thresholdClearsSkipsAndRefuses() {
-        #expect(ProvidersRules.threshold("", saved: 100) == .some(nil))
-        #expect(ProvidersRules.threshold("100", saved: 100) == nil)
+        #expect(ProvidersRules.threshold("", saved: 100_000) == .some(nil))
+        #expect(ProvidersRules.threshold("100000", saved: 100_000) == nil)
         #expect(ProvidersRules.threshold("abc", saved: nil) == nil)
-        #expect(ProvidersRules.threshold(" 2000 ", saved: nil) == .some(2000))
+        #expect(ProvidersRules.threshold(" 20000 ", saved: nil) == .some(20000))
+    }
+
+    @Test func thresholdRefusesWhatTheSidecarRefuses() {
+        #expect(ProvidersRules.threshold("20000.5", saved: nil) == nil)
+        #expect(ProvidersRules.threshold("9999", saved: nil) == nil)
+        #expect(ProvidersRules.threshold("2000001", saved: nil) == nil)
+        #expect(ProvidersRules.threshold("1e300", saved: nil) == nil)
+        #expect(ProvidersRules.threshold("10000", saved: nil) == .some(10000))
+        #expect(ProvidersRules.threshold("2000000", saved: nil) == .some(2_000_000))
+    }
+
+    @Test func showsASavedThreshold() {
+        #expect(ProvidersRules.thresholdText(nil) == "")
+        #expect(ProvidersRules.thresholdText(150_000) == "150000")
+        #expect(ProvidersRules.thresholdText(1500.5) == "1500.5")
+        #expect(ProvidersRules.thresholdText(1e300) == "1e+300")
+    }
+
+    @Test func apiKeyHelpFollowsTheApiKind() {
+        #expect(ProvidersRules.apiKeyHelp(apiKind: "anthropic") == "Sent as the x-api-key header.")
+        #expect(ProvidersRules.apiKeyHelp(apiKind: "openai") == "Sent as Authorization: Bearer.")
     }
 
     @Test func customProvidersNeedANameAndURL() {
@@ -351,6 +421,17 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(ToolsRules.connectionLine(McpRefreshResult(connected: false, error: "nope")) == "Connection failed: nope")
         #expect(ToolsRules.connectionLine(McpRefreshResult(connected: false, needsAuthorization: true)) == "Authorization required.")
     }
+
+    @Test func oauthHelpFollowsTheSignIn() {
+        let authorized = McpServerStatus.OAuth(authorized: true, scope: "read write")
+        #expect(ToolsRules.oauthHelp(authorized, authorizing: false) == "Granted: read write")
+        #expect(ToolsRules.oauthHelp(McpServerStatus.OAuth(authorized: true), authorizing: false)
+            == "Tokens are stored in the macOS Keychain and refresh on their own.")
+        #expect(ToolsRules.oauthHelp(McpServerStatus.OAuth(authorized: false), authorizing: true)
+            == "Waiting for you to finish signing in in the browser…")
+        #expect(ToolsRules.oauthHelp(nil, authorizing: false)
+            == "Opens your browser to sign in. Yarvis registers itself with the server the first time.")
+    }
 }
 
 @Suite struct ReposRulesTests {
@@ -400,6 +481,25 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(ReposRules.parseCommands("/a, b  /c") == ["/a", "b", "/c"])
         #expect(ReposRules.formatCommands(["a", "b"]) == "/a /b")
         #expect(ReposRules.formatCommands(nil) == "")
+    }
+
+    @Test func labelsEachTracker() {
+        #expect(ReposRules.trackerLabel(RepoTracker(provider: "github")) == "GitHub issues")
+        #expect(ReposRules.trackerLabel(RepoTracker(provider: "azure-boards", project: "P", areaPath: "P\\Team"))
+            == "Azure Boards · P · P\\Team")
+        #expect(ReposRules.trackerLabel(RepoTracker(provider: "azure-boards", project: "P")) == "Azure Boards · P")
+        #expect(ReposRules.trackerLabel(RepoTracker(provider: "jira", projectKey: "ENG")) == "JIRA · ENG")
+        #expect(ReposRules.trackerLabel(RepoTracker(provider: "linear")) == "linear")
+    }
+
+    @Test func labelsHarnessKinds() {
+        #expect(ReposRules.harnessKindLabel("opencode") == "OpenCode")
+        #expect(ReposRules.harnessKindLabel("other") == "other")
+    }
+
+    @Test func formatsHarnessEnvironmentSorted() {
+        #expect(ReposRules.formatEnv(["B": "2", "A": "1"]) == "A=1\nB=2")
+        #expect(ReposRules.formatEnv(nil) == "")
     }
 
     @Test func parsesHarnessEnvironment() {

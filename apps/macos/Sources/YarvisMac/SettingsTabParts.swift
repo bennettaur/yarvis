@@ -207,7 +207,8 @@ struct BorderedEditor: View {
 extension Binding {
     /// The same binding, calling `onEdit` when the user changes it, and not
     /// when the model sets it, so adopting a save doesn't clear its "Saved.".
-    func onEdit(_ onEdit: @escaping () -> Void) -> Binding<Value> {
+    @MainActor
+    func onEdit(_ onEdit: @escaping @MainActor () -> Void) -> Binding<Value> {
         Binding(get: { wrappedValue }, set: {
             wrappedValue = $0
             onEdit()
