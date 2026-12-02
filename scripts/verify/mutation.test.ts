@@ -132,9 +132,11 @@ describe("testCommand", () => {
       );
       const command = testCommand(process.execPath, "frontend", ["spin.test.ts"], 1);
       // The spawn timeout is only a backstop so a broken limit fails the test
-      // instead of hanging it. It kills with SIGTERM, not SIGXCPU.
+      // instead of hanging it. It kills with SIGTERM, which neither limit sends.
       const result = Bun.spawnSync(["sh", "-c", command], { cwd: dir, timeout: 20_000 });
-      expect(result.signalCode).toBe("SIGXCPU");
+      // `ulimit -t` sets the soft and hard limits together. macOS sends SIGXCPU
+      // at that point; Linux checks the hard limit first and sends SIGKILL.
+      expect(["SIGXCPU", "SIGKILL"]).toContain(result.signalCode ?? "");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
