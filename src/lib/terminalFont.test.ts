@@ -29,9 +29,10 @@ const {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const key = (
-  overrides: Partial<Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">>,
+  overrides: Partial<Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey">>,
 ) => ({
   key: "=",
+  code: "",
   metaKey: true,
   ctrlKey: false,
   altKey: false,
@@ -40,21 +41,23 @@ const key = (
 
 describe("resolveFontSizeKey", () => {
   it("maps Cmd+= / Cmd+- / Cmd+0 to a step", () => {
-    expect(resolveFontSizeKey(key({ key: "=" }))).toBe("increase");
-    expect(resolveFontSizeKey(key({ key: "+" }))).toBe("increase");
-    expect(resolveFontSizeKey(key({ key: "-" }))).toBe("decrease");
-    expect(resolveFontSizeKey(key({ key: "0" }))).toBe("reset");
+    expect(resolveFontSizeKey(key({ key: "=" }), "desktop")).toBe("increase");
+    expect(resolveFontSizeKey(key({ key: "+" }), "desktop")).toBe("increase");
+    expect(resolveFontSizeKey(key({ key: "-" }), "desktop")).toBe("decrease");
+    expect(resolveFontSizeKey(key({ key: "0" }), "desktop")).toBe("reset");
   });
 
   it("leaves Ctrl+- to the shell, where it is Claude Code's undo", () => {
-    expect(resolveFontSizeKey(key({ key: "-", metaKey: false, ctrlKey: true }))).toBeNull();
-    expect(resolveFontSizeKey(key({ key: "-", ctrlKey: true }))).toBeNull();
+    expect(
+      resolveFontSizeKey(key({ key: "-", metaKey: false, ctrlKey: true }), "desktop"),
+    ).toBeNull();
+    expect(resolveFontSizeKey(key({ key: "-", ctrlKey: true }), "desktop")).toBeNull();
   });
 
   it("ignores the keys without Cmd, and with Alt held", () => {
-    expect(resolveFontSizeKey(key({ key: "=", metaKey: false }))).toBeNull();
-    expect(resolveFontSizeKey(key({ key: "=", altKey: true }))).toBeNull();
-    expect(resolveFontSizeKey(key({ key: "1" }))).toBeNull();
+    expect(resolveFontSizeKey(key({ key: "=", metaKey: false }), "desktop")).toBeNull();
+    expect(resolveFontSizeKey(key({ key: "=", altKey: true }), "desktop")).toBeNull();
+    expect(resolveFontSizeKey(key({ key: "1" }), "desktop")).toBeNull();
   });
 });
 
@@ -111,5 +114,23 @@ describe("terminal font size", () => {
     setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
     off();
     expect(seen).toEqual([]);
+  });
+});
+
+describe("resolveFontSizeKey in a browser", () => {
+  it("leaves Cmd+= / Cmd+- / Cmd+0 to Chrome's page zoom", () => {
+    expect(resolveFontSizeKey(key({ key: "=" }), "browser")).toBeNull();
+    expect(resolveFontSizeKey(key({ key: "-" }), "browser")).toBeNull();
+  });
+
+  it("steps on Ctrl+Option, read by key position", () => {
+    const mods = { metaKey: false, ctrlKey: true, altKey: true };
+    expect(resolveFontSizeKey(key({ ...mods, key: "≠", code: "Equal" }), "browser")).toBe(
+      "increase",
+    );
+    expect(resolveFontSizeKey(key({ ...mods, key: "–", code: "Minus" }), "browser")).toBe(
+      "decrease",
+    );
+    expect(resolveFontSizeKey(key({ ...mods, key: "º", code: "Digit0" }), "browser")).toBe("reset");
   });
 });

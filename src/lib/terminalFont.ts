@@ -5,6 +5,7 @@
  * `settings.json`, so it survives a restart.
  */
 
+import { type ChordStyle, chordKey, holdsAppModifier } from "./chords";
 import { saveTerminalFontSize } from "./settings";
 
 /**
@@ -68,19 +69,24 @@ export function onTerminalFontSize(listener: (size: number) => void): () => void
 export type FontSizeStep = "increase" | "decrease" | "reset";
 
 /** The parts of a `KeyboardEvent` the decision depends on. */
-type FontSizeKeyEvent = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey">;
+type FontSizeKeyEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey">;
 
 /**
  * Cmd+= / Cmd+- / Cmd+0, the macOS zoom chords. Cmd only, like the other
  * terminal shortcuts: Ctrl+- reaches the PTY as the same byte as Ctrl+_, which
  * is undo in Claude Code and readline. `+` and `_` are accepted for a Shift
- * held by accident, since some layouts report the shifted glyph.
+ * held by accident, since some layouts report the shifted glyph. In a browser
+ * the Cmd chords stay Chrome's page zoom and the terminal uses Ctrl+Option.
  */
-export function resolveFontSizeKey(event: FontSizeKeyEvent): FontSizeStep | null {
-  if (!event.metaKey || event.ctrlKey || event.altKey) return null;
-  if (event.key === "=" || event.key === "+") return "increase";
-  if (event.key === "-" || event.key === "_") return "decrease";
-  if (event.key === "0") return "reset";
+export function resolveFontSizeKey(
+  event: FontSizeKeyEvent,
+  style: ChordStyle,
+): FontSizeStep | null {
+  if (!holdsAppModifier(event, style)) return null;
+  const key = chordKey(event, style);
+  if (key === "=" || key === "+") return "increase";
+  if (key === "-" || key === "_") return "decrease";
+  if (key === "0") return "reset";
   return null;
 }
 

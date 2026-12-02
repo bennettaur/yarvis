@@ -1,3 +1,4 @@
+import { type ChordStyle, chordKey, holdsAppModifier } from "../../lib/chords";
 import type { ShortcutEvent } from "../shell/useTabShortcuts";
 
 export type ReviewShortcut =
@@ -28,22 +29,29 @@ export function isTextEntry(target: EventTarget | null): boolean {
  * Ctrl+Tab and Cmd+Option+arrows (an editor's habits) instead. Files step on
  * Option+J / K, read from `code` because Option turns the letter into a symbol
  * on a Mac keyboard.
+ *
+ * In a browser Chrome keeps Ctrl+Tab and Cmd+W, and Cmd+Option+arrows switch
+ * its tabs, so there tabs cycle on Ctrl+Option+arrows and close on
+ * Ctrl+Option+W.
  */
-export function resolveReviewShortcut(e: ShortcutEvent & { code: string }): ReviewShortcut | null {
+export function resolveReviewShortcut(e: ShortcutEvent, style: ChordStyle): ReviewShortcut | null {
   const mod = e.metaKey || e.ctrlKey;
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Tab") {
     return e.shiftKey ? "prev-tab" : "next-tab";
   }
-  if (mod && e.altKey && !e.shiftKey) {
+  const cycleMod = style === "desktop" ? mod : e.ctrlKey && !e.metaKey;
+  if (cycleMod && e.altKey && !e.shiftKey) {
     if (e.key === "ArrowRight") return "next-tab";
     if (e.key === "ArrowLeft") return "prev-tab";
-    return null;
+  }
+  if (holdsAppModifier(e, style) && !e.shiftKey && chordKey(e, style) === "w") {
+    return "close-tab";
   }
   if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-    if (e.key.toLowerCase() === "w") return "close-tab";
     if (e.key === "\\") return "other-group";
     return null;
   }
+  if (mod && e.altKey) return null;
   if (e.altKey && !mod && !e.shiftKey) {
     if (e.code === "KeyJ") return "next-file";
     if (e.code === "KeyK") return "prev-file";

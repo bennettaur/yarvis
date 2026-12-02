@@ -4,10 +4,13 @@
  * shortcut added to a handler has to be added here too or it stays invisible.
  */
 
+import type { ChordStyle } from "../../lib/chords";
+
 /**
- * A key in a chord. `Mod` is the primary app modifier (Cmd); `Ctrl` is the
- * literal Control key, which the machine-wide hotkeys use so they stay clear of
- * the app's own Cmd combos.
+ * A key in a chord. `Mod` is Cmd. `App` is the modifier for the chords a
+ * browser keeps for itself: Cmd in the desktop app, Ctrl+Option in a browser
+ * (see `lib/chords.ts`). `Ctrl` is the literal Control key, which the
+ * machine-wide hotkeys use so they stay clear of the app's own Cmd combos.
  */
 export type KeyToken = string;
 
@@ -23,6 +26,12 @@ export const HINT_MODIFIER_KEY = "Meta";
 
 export interface Shortcut {
   keys: KeyToken[];
+  /**
+   * What to show in a browser instead of `keys`, when the browser chord isn't
+   * just `App` swapped. `null` hides the shortcut there, for chords Chrome
+   * never hands to the page or that only the desktop app registers.
+   */
+  browserKeys?: KeyToken[] | null;
   description: string;
 }
 
@@ -35,9 +44,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "Navigation",
     shortcuts: [
-      { keys: ["Mod", "1"], description: "Jump to the first view in the rail (2…9 for the rest)" },
-      { keys: ["Mod", "Shift", "]"], description: "Next view" },
-      { keys: ["Mod", "Shift", "["], description: "Previous view" },
+      { keys: ["App", "1"], description: "Jump to the first view in the rail (2…9 for the rest)" },
+      { keys: ["App", "Shift", "]"], description: "Next view" },
+      { keys: ["App", "Shift", "["], description: "Previous view" },
       { keys: ["Mod", "/"], description: "Show this cheat sheet" },
       { keys: ["Mod"], description: "Hold to label the rail with its shortcuts" },
     ],
@@ -53,21 +62,29 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "Terminal",
     shortcuts: [
-      { keys: ["Mod", "T"], description: "New terminal tab" },
-      { keys: ["Mod", "W"], description: "Close the terminal tab" },
-      { keys: ["Mod", "D"], description: "Split the pane to the right" },
-      { keys: ["Mod", "Shift", "D"], description: "Split the pane below" },
-      { keys: ["Mod", "="], description: "Larger terminal text" },
-      { keys: ["Mod", "-"], description: "Smaller terminal text" },
-      { keys: ["Mod", "0"], description: "Reset terminal text size" },
+      { keys: ["App", "T"], description: "New terminal tab" },
+      { keys: ["App", "W"], description: "Close the terminal tab" },
+      { keys: ["App", "D"], description: "Split the pane to the right" },
+      { keys: ["App", "Shift", "D"], description: "Split the pane below" },
+      { keys: ["App", "="], description: "Larger terminal text" },
+      { keys: ["App", "-"], description: "Smaller terminal text" },
+      { keys: ["App", "0"], description: "Reset terminal text size" },
     ],
   },
   {
     title: "Review",
     shortcuts: [
-      { keys: ["Ctrl", "Tab"], description: "Next tab (⌃⇧Tab for the previous one)" },
-      { keys: ["Mod", "Alt", "→"], description: "Next tab (⌘⌥← for the previous one)" },
-      { keys: ["Mod", "W"], description: "Close the tab" },
+      {
+        keys: ["Ctrl", "Tab"],
+        browserKeys: null,
+        description: "Next tab (⌃⇧Tab for the previous one)",
+      },
+      {
+        keys: ["Mod", "Alt", "→"],
+        browserKeys: ["Ctrl", "Alt", "→"],
+        description: "Next tab (← for the previous one)",
+      },
+      { keys: ["App", "W"], description: "Close the tab" },
       { keys: ["Mod", "\\"], description: "Move the tab to the other side" },
       { keys: ["Alt", "J"], description: "Next changed file (⌥K for the previous one)" },
     ],
@@ -75,8 +92,12 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: "Anywhere on the machine",
     shortcuts: [
-      { keys: ["Ctrl", "Shift", "Space"], description: "Summon Omni Chat" },
-      { keys: ["Ctrl", "Shift", "V"], description: "Summon the clipboard palette" },
+      { keys: ["Ctrl", "Shift", "Space"], browserKeys: null, description: "Summon Omni Chat" },
+      {
+        keys: ["Ctrl", "Shift", "V"],
+        browserKeys: null,
+        description: "Summon the clipboard palette",
+      },
     ],
   },
   {
@@ -85,9 +106,25 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   },
 ];
 
+/** The groups as they apply in `style`, leaving out shortcuts that don't exist there. */
+export function shortcutGroupsFor(style: ChordStyle): ShortcutGroup[] {
+  return SHORTCUT_GROUPS.map((group) => ({
+    ...group,
+    shortcuts: group.shortcuts.flatMap((s) => {
+      if (style === "desktop" || s.browserKeys === undefined) return [s];
+      return s.browserKeys === null ? [] : [{ ...s, keys: s.browserKeys }];
+    }),
+  })).filter((group) => group.shortcuts.length > 0);
+}
+
 /** The chord as it should read on screen, e.g. `["Mod", "Shift", "]"]` → "⌘⇧]". */
-export function formatChord(keys: KeyToken[]): string {
-  return keys.map((key) => GLYPHS[key] ?? key).join("");
+export function formatChord(keys: KeyToken[], style: ChordStyle): string {
+  return keys
+    .map((key) => {
+      if (key === "App") return style === "desktop" ? GLYPHS.Mod : `${GLYPHS.Ctrl}${GLYPHS.Alt}`;
+      return GLYPHS[key] ?? key;
+    })
+    .join("");
 }
 
 /** Opens the cheat sheet: Cmd+/ (the key the "?" lives on). */

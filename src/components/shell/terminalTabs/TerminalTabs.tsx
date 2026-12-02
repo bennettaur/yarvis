@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setViewedSessions } from "../../../lib/attentionScope";
 import { useAttentionSessionKeys } from "../../../lib/attentionStore";
+import { chordKey, currentChordStyle, holdsAppModifier } from "../../../lib/chords";
 import { fileKey } from "../../../lib/fileDrafts";
 import { isPtyBusy, killPty } from "../../../lib/pty";
 import SplitPane from "../../SplitPane";
@@ -569,9 +570,11 @@ export default function TerminalTabs({
       const root = rootRef.current;
       if (!root?.contains(document.activeElement)) return;
       // Cmd-only (not Ctrl) — Ctrl+D/T/W are reserved for the shell (EOF,
-      // transpose-chars, kill-word-back) and must reach the terminal.
-      if (!e.metaKey || e.ctrlKey || e.altKey) return;
-      const key = e.key.toLowerCase();
+      // transpose-chars, kill-word-back) and must reach the terminal. In a
+      // browser Chrome keeps Cmd+T/W, so these move to Ctrl+Option there.
+      const style = currentChordStyle();
+      if (!holdsAppModifier(e, style)) return;
+      const key = chordKey(e, style);
       if (key === "t" && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
