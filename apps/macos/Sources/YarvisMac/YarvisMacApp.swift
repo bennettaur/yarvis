@@ -184,12 +184,14 @@ struct MainView: View {
 /// The toolbar bell: how many things are waiting, and the panel that lists them.
 struct AttentionBell: View {
     @Environment(AppModel.self) private var app
+    @State private var bounce = 0
 
     var body: some View {
         let count = (app.attention?.count ?? 0) + (app.alarms?.ringing.count ?? 0)
         Button { app.attentionOpen.toggle() } label: {
             Label("Attention", systemImage: count > 0 ? "bell.badge.fill" : "bell")
                 .foregroundStyle(count > 0 ? .orange : .primary)
+                .symbolEffect(.bounce, value: bounce)
                 .overlay(alignment: .topTrailing) {
                     if count > 0 {
                         Text("\(count)")
@@ -202,6 +204,17 @@ struct AttentionBell: View {
                 }
         }
         .help(count > 0 ? "\(count) waiting for you" : "Nothing is waiting")
+        // Settings → Appearance can turn this off; the count shows either way.
+        .task(id: count > 0 && AppearancePrefs.shared.attentionAnimation) {
+            guard count > 0, AppearancePrefs.shared.attentionAnimation else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                bounce += 1
+            }
+        }
+        .task(id: app.client.map(ObjectIdentifier.init)) {
+            if let client = app.client { AppearancePrefs.shared.load(client: client) }
+        }
     }
 }
 

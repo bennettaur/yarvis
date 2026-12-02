@@ -141,7 +141,7 @@ final class ToolsTabModel {
 
     func loadSpecialists() async {
         do {
-            specialists = try await client.specialists().filter { $0.kind == "decision" }
+            specialists = try await client.specialists().specialists.filter { $0.kind == "decision" }
         } catch {
             specialistsError = error.localizedDescription
         }

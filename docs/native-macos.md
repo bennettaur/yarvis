@@ -140,27 +140,40 @@ Native:
   field.
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows.
-- Settings: the Credentials, LLM Providers, Tools & MCP and
-  Repositories tabs, then devices, pairing tokens and the account. Their
-  core commands (`get_settings`, the `set_*` and secret commands,
+- Settings: every web tab, plus devices, pairing tokens and the account.
+  The core commands (`get_settings`, the `set_*` and secret commands,
   `restart_sidecar`) are typed in `CoreSettingsAPI.swift`, and the
-  sidecar routes they read (model catalogue, custom providers, decision
+  sidecar routes the Credentials, LLM Providers, Tools & MCP and
+  Repositories tabs read (model catalogue, custom providers, decision
   model, GitHub device flow, MCP servers and tools, repos) in
-  `SettingsSidecarAPI.swift`. The web's wording and form checks live in
-  `SettingsTabRules.swift`. A secret change ends with
-  `restartSidecarAndWait`, which, like the web's `restartAndWait`, reads
-  the sidecar's uptime first so the old process answering during the
-  restart doesn't count as the new one. MCP OAuth and GitHub sign-in open
-  the default browser; the sidecar takes the callback, and the tab polls
-  for the outcome.
+  `SettingsSidecarAPI.swift`, with the web's wording and form checks in
+  `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
+  Work in progress, Assistant, Appearance and Diagnostics tabs read and
+  save the same sidecar routes and core commands as their web sections,
+  with the rules (number limits, the `provider/model` check for OpenCode
+  and Pi tiers, the extras JSON check, the embeddings draft check, OTP
+  secrets and their `otpauth://` URI) in `YarvisClient` beside the API
+  (`PrSettingsAPI.swift`, `VoiceConfigAPI.swift`, `EmbeddingsAPI.swift`,
+  `TelegramSettings.swift`, `WipSettingsAPI.swift`,
+  `AssistantSettingsAPI.swift`, `AppearanceAPI.swift`,
+  `DiagnosticsAPI.swift`).
+  A secret change ends with `restartSidecarAndWait`, which, like the
+  web's `restartAndWait`, reads the sidecar's uptime first and polls
+  `/health` until a process with a lower `uptimeMs` answers ready, so
+  the old process answering during the restart doesn't count as the new
+  one. MCP OAuth and GitHub sign-in open the default browser; the
+  sidecar takes the callback, and the tab polls for the outcome. The
+  colour theme repaints the terminals through `TerminalAppearance`, and
+  the attention animation drives the toolbar bell.
 - Attention: items grouped by workspace or session, server approvals,
   answering `ask_user` questions and permission prompts, dismissing an
   item or a group, and opening. Viewing a workspace marks its items read,
   except questions and permission prompts. New attention items
   post a macOS notification when the app runs as `Yarvis.app`.
 
-In a `WKWebView`: everything else, including first-run setup and the
-Settings tabs not built natively.
+In a `WKWebView` of the web UI: first-run setup, and what a native page
+doesn't build yet, such as Omni's one-PR and Terminal widgets
+(`apps/macos/README.md` lists them under each page).
 
 Checked against a real `yarvis-server` with the sidecar off: sign-in with a
 passphrase and TOTP, `/api/devices/me`, signing out with
@@ -241,8 +254,8 @@ without a database, so a failed list leaves the dropdown empty.
   field; the other provider calls don't yet.
 - **The sidecar has no typed schema.** `/api/sidecar/*` is a proxy to a few
   hundred Hono routes. A Swift client hand-writes types for each screen it
-  rebuilds, which is why screens move to native one at a time and the rest
-  stay in `WKWebView`.
+  rebuilds, so a change to a route's response has to be matched in Swift
+  by hand.
 - **`/api/core/{command}` is one route with untyped bodies.** Commands keep
   the Tauri names (`set_secret`, `pty_write`) and the frontend's camelCase
   arguments. That works from Swift but has no schema.

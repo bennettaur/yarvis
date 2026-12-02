@@ -40,6 +40,12 @@ final class TerminalAppearance {
         }
     }
 
+    /// Repaints every terminal in `next`. Saving it is the caller's job.
+    func setTheme(_ next: TerminalTheme) {
+        theme = next
+        for view in views.allObjects { paint(view) }
+    }
+
     /// Steps the size by `delta`, or back to the default for nil, and saves it.
     func step(_ delta: Int?, app: AppModel, client: YarvisClient) {
         let next = delta.map { TerminalFontSize.clamp(size + $0) } ?? TerminalFontSize.defaultSize

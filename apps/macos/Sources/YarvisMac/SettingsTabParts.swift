@@ -1,23 +1,25 @@
 import SwiftUI
 import YarvisClient
 
-// Pieces the Credentials, LLM Providers, Tools & MCP and Repositories tabs
-// share, after the web's section card, `MaskedInput`, `StatusDot` and the
-// list editors the provider and MCP forms use.
+// Pieces the Settings tabs share, after the web's section card,
+// `MaskedInput`, `StatusDot` and the list editors the provider and MCP
+// forms use.
 
 /// A titled section with its help line, like the web's bordered cards.
 struct SettingsCard<Content: View, Accessory: View>: View {
-    let title: String
+    var title: String?
     var help: String?
     @ViewBuilder var accessory: () -> Accessory
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                accessory()
+            if let title {
+                HStack {
+                    Text(title).font(.headline)
+                    Spacer()
+                    accessory()
+                }
             }
             if let help {
                 Text(.init(help)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -33,6 +35,11 @@ struct SettingsCard<Content: View, Accessory: View>: View {
 extension SettingsCard where Accessory == EmptyView {
     init(title: String, help: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.init(title: title, help: help, accessory: { EmptyView() }, content: content)
+    }
+
+    /// A box around a group of fields with no title of its own.
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.init(title: nil, help: nil, accessory: { EmptyView() }, content: content)
     }
 }
 
@@ -213,5 +220,154 @@ extension Binding {
             wrappedValue = $0
             onEdit()
         })
+    }
+}
+
+/// A Settings section's small uppercase title and its explanation, as the web lays them out.
+struct SettingsSectionHeader: View {
+    let title: String
+    var blurb: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title.uppercased()).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            if let blurb {
+                Text(blurb).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// A grey hint under a field.
+struct SettingsHint: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A provider then one of its models, or the default chat model. Picking a
+/// provider picks its first model, as the web's selects do.
+struct ModelSelectionPicker: View {
+    let label: String
+    let selection: ModelSelection?
+    let providers: [ProviderInfo]
+    let onSave: (ModelSelection?) -> Void
+
+    private func models(_ provider: String?) -> [ModelInfo] {
+        providers.first { $0.id == provider }?.models ?? []
+    }
+
+    var body: some View {
+        HStack {
+            Picker("\(label) provider", selection: Binding(
+                get: { selection?.provider ?? "" },
+                set: { provider in
+                    guard !provider.isEmpty, let first = models(provider).first else { return onSave(nil) }
+                    onSave(ModelSelection(provider: provider, model: first.id))
+                })) {
+                Text("Default chat model").tag("")
+                ForEach(providers) { p in
+                    Text(p.label + (p.available ? "" : " (no key)")).tag(p.id).selectionDisabled(!p.available)
+                }
+            }
+            Picker("\(label) model", selection: Binding(
+                get: { selection?.model ?? "" },
+                set: { model in
+                    guard let provider = selection?.provider else { return }
+                    onSave(ModelSelection(provider: provider, model: model))
+                })) {
+                if selection == nil { Text("").tag("") }
+                ForEach(models(selection?.provider), id: \.id) { Text($0.id).tag($0.id) }
+            }
+            .disabled(selection?.provider == nil)
+        }
+        .labelsHidden()
+    }
+}
+
+/// A write-only secret: whether one is stored, a masked field to replace it, and Clear.
+struct SecretField: View {
+    let label: String
+    let helper: String
+    let present: Bool
+    var placeholder: String?
+    var presentLabel = "set"
+    var absentLabel = "not set"
+    /// Off for a value that isn't a credential, such as the Telegram allowlist.
+    var masked = true
+    let busy: Bool
+    /// Answers whether the value was stored; the field keeps it after a failure so it can be retried.
+    let onSave: (String) async -> Bool
+    let onClear: () -> Void
+    @State private var value = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(label).font(.callout.weight(.medium))
+                Spacer()
+                StatusDot(state: present)
+                Text(present ? presentLabel : absentLabel).font(.caption).foregroundStyle(.secondary)
+            }
+            SettingsHint(helper)
+            HStack {
+                let prompt = Text(placeholder ?? (present ? "Enter a new value to replace" : ""))
+                Group {
+                    if masked {
+                        SecureField(label, text: $value, prompt: prompt)
+                    } else {
+                        TextField(label, text: $value, prompt: prompt)
+                    }
+                }
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                Button("Save") {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    Task {
+                        if await onSave(trimmed), value.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                            value = ""
+                        }
+                    }
+                }
+                .disabled(busy || value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Clear", action: onClear).disabled(busy || !present)
+            }
+        }
+        // A typed secret doesn't outlive the screen it was typed on.
+        .onDisappear { value = "" }
+    }
+}
+
+extension View {
+    /// Runs `action` on Return or when the field loses focus, the way the web
+    /// saves on blur. `value` is the field's text: leaving the field right
+    /// after Return, with nothing typed since, doesn't run `action` again.
+    func onSubmitOrBlur<Value: Equatable>(_ value: Value, _ action: @escaping () -> Void) -> some View {
+        modifier(BlurAction(value: value, action: action))
+    }
+}
+
+private struct BlurAction<Value: Equatable>: ViewModifier {
+    let value: Value
+    let action: () -> Void
+    @FocusState private var focused: Bool
+    @State private var submitted: Value?
+
+    func body(content: Content) -> some View {
+        content
+            .focused($focused)
+            .onSubmit {
+                submitted = value
+                action()
+            }
+            .onChange(of: focused) { was, now in
+                if was && !now && submitted != value { action() }
+                submitted = nil
+            }
     }
 }

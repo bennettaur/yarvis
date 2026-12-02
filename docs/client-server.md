@@ -36,10 +36,9 @@ Built:
 - The web UI as a server client: sign-in, a vault unlock screen, Settings →
   Devices, and an approvals list.
 - The thin Tauri app, which starts a local server or connects to a remote one.
-- A native macOS app (`apps/macos/`) laid out like the web UI: chat,
-  terminals, workspaces, Settings (devices and the account) and attention
-  natively, the rest in a web view. See
-  [native-macos.md](native-macos.md).
+- A native macOS app (`apps/macos/`) laid out like the web UI, with nearly
+  every page native, Settings and attention included, and first-run setup
+  in a web view. See [native-macos.md](native-macos.md).
 - An end-to-end test (`bun run e2e`, `e2e/`) that drives the real server and
   the built UI in Chromium, signing in with TOTP codes it computes.
 
