@@ -2,7 +2,6 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AlarmsPanel from "./components/AlarmsPanel";
 import AlarmTakeover from "./components/AlarmTakeover";
-import ApprovalsList from "./components/ApprovalsList";
 import AttentionAutoClear from "./components/attention/AttentionAutoClear";
 import AttentionPanel from "./components/attention/AttentionPanel";
 import PermissionRequestModal from "./components/attention/PermissionRequestModal";
@@ -12,6 +11,7 @@ import ChatTabs from "./components/ChatTabs";
 import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
 import Dashboard from "./components/Dashboard";
+import FloatingApprovals from "./components/FloatingApprovals";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
@@ -516,9 +516,12 @@ export default function App() {
 
       <ClipboardPalette open={clipboardOpen} onClose={() => setClipboardOpen(false)} />
 
-      {/* Shown only while the server waits on an answer, from whichever tab is open. */}
-      <div className="fixed right-4 bottom-4 z-40 w-96 max-w-[92vw]">
-        <ApprovalsList hideWhenEmpty />
+      {/* Shown only while something waits on an answer, from whichever tab is open. */}
+      <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
+        <FloatingApprovals
+          hideHeadsDown={tab === "heads-down"}
+          onOpenHeadsDown={openAttentionItem}
+        />
       </div>
 
       <AttentionPanel

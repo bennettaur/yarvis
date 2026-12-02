@@ -2,6 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
+import { currentChordStyle } from "../lib/chords";
 import { TERMINAL_THEMES } from "../lib/palette";
 import {
   attachPty,
@@ -107,7 +108,7 @@ export default function TerminalPanel({
     term.loadAddon(fit);
     term.open(container);
     term.attachCustomKeyEventHandler((e) => {
-      const step = resolveFontSizeKey(e);
+      const step = resolveFontSizeKey(e, currentChordStyle());
       if (step) {
         e.preventDefault();
         if (e.type === "keydown") stepTerminalFontSize(step);
