@@ -4,6 +4,7 @@ import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import type { Config } from "../config.ts";
 import { getDb } from "../db/client.ts";
+import { reasoningEffortSchema } from "../llm/effort.ts";
 import { clientError, describeError } from "../llm/errors.ts";
 import { resolveModel } from "../llm/providers.ts";
 import { catalog } from "./catalog.ts";
@@ -42,6 +43,7 @@ const generateSchema = z
       .refine((m) => m.at(-1)?.role === "user", "the last message must be from the user"),
     provider: z.string().min(1),
     model: z.string().min(1),
+    effort: reasoningEffortSchema.optional(),
   })
   .strict();
 
@@ -125,11 +127,11 @@ export function createOmniRoutes(config: Config, options: OmniRouteOptions = {})
     const body = await c.req.json().catch(() => null);
     const parsed = generateSchema.safeParse(body);
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-    const { messages, provider, model } = parsed.data;
+    const { messages, provider, model, effort } = parsed.data;
 
     let chatModel;
     try {
-      chatModel = await resolve(config, provider, model);
+      chatModel = await resolve(config, provider, model, { effort });
     } catch (e) {
       console.error("[omni] model resolution failed:", e);
       return c.json({ error: e instanceof Error ? e.message : String(e) }, 400);
