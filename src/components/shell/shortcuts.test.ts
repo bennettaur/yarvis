@@ -1,14 +1,42 @@
 import { describe, expect, it } from "bun:test";
-import { formatChord, isCheatSheetShortcut, SHORTCUT_GROUPS } from "./shortcuts";
+import { formatChord, isCheatSheetShortcut, SHORTCUT_GROUPS, shortcutGroupsFor } from "./shortcuts";
 
 const key = (init: KeyboardEventInit) => new KeyboardEvent("keydown", init);
 
 describe("formatChord", () => {
   it("renders modifiers as their mac glyphs and leaves other keys alone", () => {
-    expect(formatChord(["Mod", "1"])).toBe("⌘1");
-    expect(formatChord(["Mod", "Shift", "]"])).toBe("⌘⇧]");
-    expect(formatChord(["Ctrl", "Shift", "Space"])).toBe("⌃⇧Space");
-    expect(formatChord(["Esc"])).toBe("Esc");
+    expect(formatChord(["Mod", "1"], "desktop")).toBe("⌘1");
+    expect(formatChord(["Mod", "Shift", "]"], "desktop")).toBe("⌘⇧]");
+    expect(formatChord(["Ctrl", "Shift", "Space"], "desktop")).toBe("⌃⇧Space");
+    expect(formatChord(["Esc"], "desktop")).toBe("Esc");
+  });
+
+  it("shows the app modifier as Cmd on the desktop and Ctrl+Option in a browser", () => {
+    expect(formatChord(["App", "T"], "desktop")).toBe("⌘T");
+    expect(formatChord(["App", "Shift", "]"], "browser")).toBe("⌃⌥⇧]");
+    expect(formatChord(["Mod", "/"], "browser")).toBe("⌘/");
+  });
+});
+
+describe("shortcutGroupsFor", () => {
+  const all = (style: "desktop" | "browser") =>
+    shortcutGroupsFor(style).flatMap((g) => g.shortcuts.map((s) => formatChord(s.keys, style)));
+
+  it("lists every shortcut on the desktop", () => {
+    expect(all("desktop")).toContain("⌃Tab");
+    expect(all("desktop")).toContain("⌃⇧Space");
+    expect(all("desktop")).toContain("⌘⌥→");
+  });
+
+  it("leaves out what a browser never hands the page, and swaps in the browser chords", () => {
+    const browser = all("browser");
+    expect(browser).not.toContain("⌃Tab");
+    expect(browser).not.toContain("⌃⇧Space");
+    expect(browser).toContain("⌃⌥→");
+    expect(browser).toContain("⌃⌥=");
+    expect(shortcutGroupsFor("browser").map((g) => g.title)).not.toContain(
+      "Anywhere on the machine",
+    );
   });
 });
 
