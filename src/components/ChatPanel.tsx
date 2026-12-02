@@ -58,6 +58,7 @@ const EMPTY_HINT =
  * on an approval through `onStatusChange`.
  */
 export default function ChatPanel({
+  title = "Chat",
   active = true,
   focusOnShow = false,
   requestedSessionId = null,
@@ -68,6 +69,8 @@ export default function ChatPanel({
   onSessionChange,
   onStatusChange,
 }: {
+  /** Names this chat on the card the app shell floats while it's off screen. */
+  title?: string;
   active?: boolean;
   focusOnShow?: boolean;
   requestedSessionId?: string | null;
@@ -132,7 +135,7 @@ export default function ChatPanel({
   const approvalsKey = useId();
   usePublishOffscreenApprovals({
     key: approvalsKey,
-    label: "Chat",
+    label: title,
     approvals,
     onScreen: active,
     respond: respondApproval,

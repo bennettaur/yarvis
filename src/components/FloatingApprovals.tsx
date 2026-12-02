@@ -24,15 +24,17 @@ export default function FloatingApprovals({
   onOpenHeadsDown: (item: AttentionItem) => void;
 }) {
   const chats = useOffscreenChats();
-  const attention = useAttentionItems();
-  const headsDown = hideHeadsDown
+  const attentionItems = useAttentionItems();
+  const headsDownApprovals = hideHeadsDown
     ? []
-    : attention.filter((item) => item.kind === "permission" && headsDownQuestionId(item) !== null);
+    : attentionItems.filter(
+        (item) => item.kind === "permission" && headsDownQuestionId(item) !== null,
+      );
 
-  if (chats.length === 0 && headsDown.length === 0) return null;
+  if (chats.length === 0 && headsDownApprovals.length === 0) return null;
 
   // The items come newest first; the oldest has waited longest.
-  const oldest = headsDown[headsDown.length - 1];
+  const oldestApproval = headsDownApprovals[headsDownApprovals.length - 1];
 
   return (
     <>
@@ -51,22 +53,24 @@ export default function FloatingApprovals({
           />
         </section>
       ))}
-      {oldest && (
+      {oldestApproval && (
         <section
           aria-label="Heads down approval"
           className="flex items-center gap-2 rounded-xl border border-amber-700/60 bg-zinc-900 px-3 py-2 text-sm shadow-lg"
         >
           <ShieldAlertIcon aria-hidden="true" className="size-4 shrink-0 text-amber-400" />
           <span className="min-w-0 flex-1">
-            <span className="block text-zinc-100">{oldest.title}</span>
-            {oldest.body && (
-              <span className="block truncate text-xs text-zinc-400">{oldest.body}</span>
+            <span className="block text-zinc-100">{oldestApproval.title}</span>
+            {oldestApproval.body && (
+              <span className="block truncate text-xs text-zinc-400">{oldestApproval.body}</span>
             )}
-            {headsDown.length > 1 && (
-              <span className="block text-xs text-zinc-500">+{headsDown.length - 1} waiting</span>
+            {headsDownApprovals.length > 1 && (
+              <span className="block text-xs text-zinc-500">
+                +{headsDownApprovals.length - 1} waiting
+              </span>
             )}
           </span>
-          <Button size="xs" onClick={() => onOpenHeadsDown(oldest)}>
+          <Button size="xs" onClick={() => onOpenHeadsDown(oldestApproval)}>
             Review
           </Button>
         </section>

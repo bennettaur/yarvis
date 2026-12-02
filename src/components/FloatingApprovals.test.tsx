@@ -109,10 +109,14 @@ describe("FloatingApprovals", () => {
     mounted.rerender(<Shell onScreen={false} approvals={[call]} answered={answered} />);
     await waitFor(() => textOf(mounted.host.innerHTML).includes("Chat is waiting on you"));
     expect(textOf(mounted.host.innerHTML)).toContain("search_pages on Notion");
+    // It appeared on its own, so it ignores clicks for a moment.
+    expect(mounted.host.querySelector("[inert]")).not.toBeNull();
+    await waitFor(() => mounted.host.querySelector("[inert]") === null, "the card to arm");
 
     const approve = Array.from(mounted.host.querySelectorAll("button")).find((b) =>
       b.textContent?.startsWith("Approve"),
     );
+    expect(approve).toBeDefined();
     approve?.click();
     expect(answered).toEqual([["call-1", true]]);
 
@@ -171,9 +175,31 @@ describe("FloatingApprovals", () => {
   it("leaves heads-down approvals to the Heads down page while it is open", async () => {
     pending = [headsDownItem()];
     const mounted = await mountForInteraction(
-      <Shell onScreen={true} approvals={[]} answered={[]} hideHeadsDown />,
+      <>
+        <div id="elsewhere">
+          <FloatingApprovals onOpenHeadsDown={() => {}} />
+        </div>
+        <div id="heads-down-page">
+          <FloatingApprovals hideHeadsDown onOpenHeadsDown={() => {}} />
+        </div>
+      </>,
     );
     unmount = mounted.unmount;
-    expect(mounted.host.innerHTML).toBe("");
+    // Once the copy on another page shows it, the store has the item.
+    await waitFor(() =>
+      textOf(mounted.host.querySelector("#elsewhere")?.innerHTML ?? "").includes("Heads down"),
+    );
+    expect(mounted.host.querySelector("#heads-down-page")?.innerHTML).toBe("");
+  });
+
+  it("takes a chat's card away when the chat unmounts", async () => {
+    const mounted = await mountForInteraction(
+      <Shell onScreen={false} approvals={[call]} answered={[]} />,
+    );
+    unmount = mounted.unmount;
+    expect(textOf(mounted.host.innerHTML)).toContain("search_pages");
+
+    mounted.rerender(<FloatingApprovals onOpenHeadsDown={() => {}} />);
+    await waitFor(() => mounted.host.innerHTML === "");
   });
 });

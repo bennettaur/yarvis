@@ -521,7 +521,7 @@ export default function App() {
       <div className="fixed right-4 bottom-4 z-40 flex w-96 max-w-[92vw] flex-col gap-2">
         <FloatingApprovals
           hideHeadsDown={tab === "heads-down"}
-          onOpenHeadsDown={(item) => openAttentionItem(item)}
+          onOpenHeadsDown={openAttentionItem}
         />
         <ApprovalsList hideWhenEmpty />
       </div>

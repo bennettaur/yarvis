@@ -37,7 +37,7 @@ export function setOffscreenChat(key: string, chat: OffscreenChat | null): void 
   rebuild();
 }
 
-export function getOffscreenChats(): OffscreenChat[] {
+function getOffscreenChats(): OffscreenChat[] {
   return snapshot;
 }
 
