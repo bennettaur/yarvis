@@ -8,7 +8,6 @@ import YarvisClient
 /// only while the page is on screen; leaving it stops all three, as on the web.
 @MainActor @Observable
 final class AgentFieldModel {
-    private unowned let app: AppModel
     private let client: YarvisClient
 
     private(set) var frame: CGImage?
@@ -30,8 +29,7 @@ final class AgentFieldModel {
     private static let reconnectDelay: Duration = .seconds(2)
     private static let frameInterval: Duration = .milliseconds(16)
 
-    init(app: AppModel, client: YarvisClient) {
-        self.app = app
+    init(client: YarvisClient) {
         self.client = client
     }
 
@@ -44,16 +42,13 @@ final class AgentFieldModel {
         field.manualValue = slider / 100
         field.resize(width: size.width, height: size.height)
         self.field = field
-        started = false
-        manual = false
-        hudHidden = false
         frameTask = Task { [weak self] in
             while !Task.isCancelled {
                 self?.tick()
                 try? await Task.sleep(for: Self.frameInterval)
             }
         }
-        streamTask = Task { [weak self] in await self?.follow() }
+        streamTask = Task { [weak self] in await self?.follow(field) }
     }
 
     func close() {
@@ -65,9 +60,10 @@ final class AgentFieldModel {
         audio = nil
         field = nil
         frame = nil
+        started = false
+        manual = false
+        hudHidden = false
     }
-
-    func stop() { close() }
 
     func resize(_ size: CGSize) {
         self.size = size
@@ -80,7 +76,13 @@ final class AgentFieldModel {
         field.start()
         started = true
         do {
-            let audio = try FieldAudio()
+            let audio = try FieldAudio { [weak self, weak field] in
+                // The output changed and the engine wouldn't restart: the
+                // field falls back to wall-clock time and runs silent.
+                guard let self, let field, self.field === field else { return }
+                field.synth = nil
+                self.audio = nil
+            }
             audio.synth.setMuted(field.muted)
             field.synth = audio.synth
             self.audio = audio
@@ -115,20 +117,24 @@ final class AgentFieldModel {
 
     /// Follows the activity stream, reconnecting when it drops. The stream
     /// opens with a ping, so the first frame of either kind means it is live.
-    private func follow() async {
+    /// Takes the field it opened with, so a frame that lands after the page
+    /// reopens can't reach the new one.
+    private func follow(_ field: AgentField) async {
         while !Task.isCancelled {
             do {
                 for try await frame in try client.activityStream() {
-                    field?.setLive(true)
-                    if case .event(let event) = frame { field?.push(event, now: now) }
+                    if Task.isCancelled { return }
+                    field.setLive(true)
+                    if case .event(let event) = frame { field.push(event, now: now) }
                 }
             } catch YarvisError.unauthorized {
+                field.setLive(false)
                 return
             } catch {
                 // Dropped or never connected: retried below.
             }
             if Task.isCancelled { return }
-            field?.setLive(false)
+            field.setLive(false)
             try? await Task.sleep(for: Self.reconnectDelay)
         }
     }
@@ -143,12 +149,16 @@ final class AgentFieldModel {
     }
 }
 
-/// Plays a `ChipSynth` through the default output.
-private final class FieldAudio {
+/// Plays a `ChipSynth` through the default output. Unchecked because the
+/// engine is only restarted from the main queue, where the model also stops it.
+private final class FieldAudio: @unchecked Sendable {
     let synth: ChipSynth
     private let engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
 
-    init() throws {
+    /// `onFailure` runs on the main actor when the output changed and the
+    /// engine wouldn't start again.
+    init(onFailure: @escaping @MainActor () -> Void) throws {
         let rate = engine.outputNode.outputFormat(forBus: 0).sampleRate
         let synth = ChipSynth(sampleRate: rate > 0 ? rate : 48000)
         self.synth = synth
@@ -167,9 +177,18 @@ private final class FieldAudio {
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: format)
         try engine.start()
+        // A change of output device stops the engine, which would freeze the
+        // synth's clock and with it the field's music and beat.
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+        ) { [weak self] _ in
+            do { try self?.engine.start() } catch { MainActor.assumeIsolated { onFailure() } }
+        }
     }
 
     func stop() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
         engine.stop()
     }
 }

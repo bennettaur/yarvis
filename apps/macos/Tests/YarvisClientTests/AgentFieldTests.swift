@@ -11,6 +11,12 @@ import Testing
         #expect(try ActivityStreamEvent.decode(json(#"{"type":"later"}"#)) == .ping)
     }
 
+    @Test func anEventWithoutSourceOrLabelStillDecodes() throws {
+        let event = try ActivityStreamEvent.decode(json(#"{"type":"event","event":{"origin":"yarvis","type":"done"}}"#))
+        #expect(event == .event(ActivityEvent(origin: "yarvis", type: "done", source: "", label: "")))
+        #expect(try ActivityStreamEvent.decode(json(#"{"type":"event"}"#)) == .ping)
+    }
+
     @Test func theStreamReadsTheSidecarRoute() async throws {
         let body = """
         data: {"type":"ping"}
@@ -36,6 +42,18 @@ import Testing
         #expect(FieldEventType(wire: "subagent_done") == .subagentDone)
         #expect(FieldEventType(wire: "constructor") == .tool)
         #expect(fieldNodeKey(origin: "claude", source: "x") != fieldNodeKey(origin: "yarvis", source: "x"))
+    }
+
+    @Test func everyTypeKeepsItsWireNameAndTheWebsWeight() {
+        let web: [String: Double] = [
+            "prompt": 2, "tool": 1, "read": 0.6, "edit": 1.5, "bash": 1.2, "search": 1,
+            "spawn": 3, "subagent_done": 2, "done": 2.5, "error": 4, "notify": 1,
+        ]
+        #expect(FieldEventType.allCases.count == web.count)
+        for type in FieldEventType.allCases {
+            #expect(FieldEventType(wire: type.rawValue) == type)
+            #expect(web[type.rawValue] == type.weight)
+        }
     }
 
     @Test func motifsMatchTheWebSeed() {

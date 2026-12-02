@@ -155,7 +155,7 @@ final class AppModel {
         headsDown = HeadsDownModel(app: self, client: client)
         tasks = TasksModel(app: self, client: client)
         sessions = SessionsModel(client: client)
-        field = AgentFieldModel(app: self, client: client)
+        field = AgentFieldModel(client: client)
         attention?.start()
         alarms?.start()
         startEvents(server: server, token: token, connection: connection)
@@ -275,7 +275,7 @@ final class AppModel {
         headsDown?.stop()
         tasks?.stop()
         sessions?.stop()
-        field?.stop()
+        field?.close()
     }
 
     /// Drops the token and everything signed in with it, and shows sign-in.
