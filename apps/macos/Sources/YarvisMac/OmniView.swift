@@ -27,16 +27,16 @@ struct OmniView: View {
                 }
             }
         }
-        .onAppear { model.appeared() }
+        .onAppear { model.resync() }
     }
 
     private var canvas: some View {
         VStack(spacing: 0) {
             OmniBusyBar(busy: model.busy)
-            if let spec = model.spec, spec.isOmniSpecWithContent, let root = spec.omniRoot {
+            if let spec = model.spec, spec.isOmniSpecWithContent, let tree = spec.omniRenderTree() {
                 GeometryReader { geo in
                     ScrollView {
-                        OmniNode(key: root, spec: spec, model: model)
+                        OmniNode(node: tree, model: model)
                             .padding(4)
                             .frame(minHeight: geo.size.height, alignment: .top)
                     }

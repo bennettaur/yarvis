@@ -142,8 +142,12 @@ Native:
   Alarms share their page's state. PullRequests, the one-PR widgets
   (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
   Show Web UI button instead.
-  Not as on the web: the divider's position isn't saved, and an
-  element's `visible` and `repeat` fields are ignored.
+  Props read the layout's state through `$state`, `$bindState` and
+  `$template`, as on the web. Not as on the web: the divider's position
+  isn't saved, an element's `visible` and `repeat` fields are ignored,
+  and so are `$cond` props (and `$item` and `$index`, which only mean
+  something inside `repeat`). The canvas draws at most 16 levels and 200
+  elements of a layout.
 - **Terminal.** Tabs with split panes, as in the web UI: Cmd-T opens a tab,
   Cmd-W closes one (asking first if something is running), Cmd-D splits
   right and Cmd-Shift-D splits below. Tabs reorder by drag. Font size

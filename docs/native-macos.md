@@ -35,13 +35,16 @@ Native:
   connection bar.
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
-  does (`OmniSpec.swift`). The sidecar builds the system prompt from its
-  component catalog, so the app sends only the conversation and the
-  model pick. The layout widgets, the four calendar views, Tasks,
-  Memory, Sessions, Alarms, Settings (the Dashboard view), Chat,
-  WorkspaceList and Workspace are native, the page-backed ones reusing
-  the page's view and model; PullRequests, the one-PR widgets and
-  Terminal point at the web UI.
+  does (`OmniSpec.swift`), except that an array index more than one past
+  the end drops the patch instead of padding the array. Props resolve
+  `$state`, `$bindState` and `$template` against the spec's state;
+  `visible`, `repeat` and `$cond` aren't supported, and `$item`,
+  `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
+  on the web outside `repeat`. The layout widgets, the four calendar
+  views, Tasks, Memory, Sessions, Alarms, Settings (the Dashboard view),
+  Chat, WorkspaceList and Workspace are native, the page-backed ones
+  reusing the page's view and model; PullRequests, the one-PR widgets
+  and Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,

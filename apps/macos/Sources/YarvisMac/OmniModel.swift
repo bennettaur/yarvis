@@ -20,6 +20,7 @@ final class OmniModel {
         didSet {
             serverDefaults.set(spec.flatMap { $0.isOmniSpecWithContent ? try? JSONEncoder().encode($0) : nil },
                                Self.specKey)
+            dropRemovedWidgetState()
         }
     }
     private(set) var messages: [OmniMessage] {
@@ -43,7 +44,7 @@ final class OmniModel {
     /// or a follow-up edit doesn't reset them. Made while a view renders,
     /// so they aren't observed.
     @ObservationIgnored private var chatThreads: [String: ChatThread] = [:]
-    @ObservationIgnored private var calendars: [String: CalendarModel] = [:]
+    @ObservationIgnored private var calendars: [String: (view: CalendarWidgetView, model: CalendarModel)] = [:]
     private var buildTask: Task<Void, Never>?
 
     private static let specKey = "yarvis.omni.spec"
@@ -54,8 +55,7 @@ final class OmniModel {
         self.app = app
         self.client = client
         serverDefaults = ServerDefaults(server: client.baseURL)
-        let savedSpec = serverDefaults.data(Self.specKey).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
-        spec = savedSpec?.isOmniSpecWithContent == true ? savedSpec : nil
+        spec = serverDefaults.data(Self.specKey).flatMap { omniLoadableSpec(data: $0) }
         messages = serverDefaults.data(Self.messagesKey)
             .flatMap { try? JSONDecoder().decode([OmniMessage].self, from: $0) } ?? []
     }
@@ -77,12 +77,7 @@ final class OmniModel {
     func stop() {
         buildTask?.cancel()
         for thread in chatThreads.values { thread.stop() }
-        for calendar in calendars.values { calendar.stop() }
-    }
-
-    /// The page came on screen.
-    func appeared() {
-        resync()
+        for kept in calendars.values { kept.model.stop() }
     }
 
     // MARK: Model pick
@@ -133,13 +128,18 @@ final class OmniModel {
     func send(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, canBuild else { return }
-        let history = messages
         let current = hasContent ? spec : nil
+        let request: [OmniMessage]
+        do {
+            request = try omniRequestMessages(history: messages, prompt: trimmed, currentSpec: current)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
         input = ""
         messages.append(OmniMessage(role: "user", content: trimmed))
         busy = true
         error = nil
-        let request = omniRequestMessages(history: history, prompt: trimmed, currentSpec: current)
         let (provider, model) = (provider, model)
         buildTask = Task {
             var build = OmniBuild(current: current)
@@ -201,8 +201,12 @@ final class OmniModel {
         Task {
             do {
                 let layout = try await client.omniLayout(id: id)
+                guard let loaded = omniLoadableSpec(layout.spec) else {
+                    error = "Could not load layout: it is too large to show."
+                    return
+                }
                 dropWidgetState()
-                spec = layout.spec
+                spec = loaded
                 messages = []
                 streaming = ""
                 error = nil
@@ -237,25 +241,64 @@ final class OmniModel {
         return thread
     }
 
-    /// Keyed by the view too, so an edit that turns a week widget into a
-    /// month one gets a model in the right mode.
-    func calendar(_ key: String, mode: CalendarModel.Mode,
-                  orientation: CalendarModel.Orientation = .vertical) -> CalendarModel {
-        let cacheKey = "\(key):\(mode.rawValue):\(orientation.rawValue)"
-        if let calendar = calendars[cacheKey] { return calendar }
+    /// A calendar widget's model, or nil for any other type. A model is kept
+    /// for one view, so an edit that turns a week widget into a month one
+    /// gets a new model in the right mode.
+    func calendar(_ key: String, _ element: OmniElement) -> CalendarModel? {
+        guard let view = Self.calendarView(element) else { return nil }
+        if let kept = calendars[key], kept.view == view { return kept.model }
+        calendars[key]?.model.stop()
         let calendar = CalendarModel(app: app, client: client)
-        calendar.mode = mode
-        calendar.orientation = orientation
-        calendars[cacheKey] = calendar
+        calendar.mode = view.mode
+        calendar.orientation = view.orientation
+        calendars[key] = (view, calendar)
         return calendar
     }
 
+    private static func calendarView(_ element: OmniElement) -> CalendarWidgetView? {
+        switch element.type {
+        case "Calendar": return CalendarWidgetView(mode: .agenda, orientation: .vertical)
+        case "CalendarWeek": return CalendarWidgetView(mode: .week, orientation: .vertical)
+        case "CalendarMonth": return CalendarWidgetView(mode: .month, orientation: .vertical)
+        case "CalendarDay":
+            return CalendarWidgetView(mode: .day,
+                                      orientation: element.string("orientation") == "horizontal" ? .horizontal : .vertical)
+        default: return nil
+        }
+    }
+
     private func dropWidgetState() {
-        for thread in chatThreads.values { thread.stop() }
-        for calendar in calendars.values { calendar.stop() }
+        for thread in chatThreads.values { release(thread) }
+        for kept in calendars.values { kept.model.stop() }
         chatThreads = [:]
         calendars = [:]
     }
 
-    var widgetClient: YarvisClient { client }
+    /// Stops the widget models whose element left the layout or changed view,
+    /// so a removed calendar stops refreshing and a removed chat stops its turn.
+    private func dropRemovedWidgetState() {
+        guard !chatThreads.isEmpty || !calendars.isEmpty else { return }
+        guard let spec, spec.isOmniSpecWithContent else {
+            dropWidgetState()
+            return
+        }
+        for (key, thread) in chatThreads where spec.omniElement(key)?.type != "Chat" {
+            release(thread)
+            chatThreads[key] = nil
+        }
+        for (key, kept) in calendars where spec.omniElement(key).flatMap(Self.calendarView) != kept.view {
+            kept.model.stop()
+            calendars[key] = nil
+        }
+    }
+
+    private func release(_ thread: ChatThread) {
+        if let chat = app.chat { chat.releaseDetached(thread) } else { thread.stop() }
+    }
+}
+
+/// Which calendar view a calendar widget shows.
+struct CalendarWidgetView: Equatable {
+    var mode: CalendarModel.Mode
+    var orientation: CalendarModel.Orientation
 }

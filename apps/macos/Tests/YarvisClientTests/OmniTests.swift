@@ -65,6 +65,61 @@ private func spec(_ s: String) -> JSONValue {
         }
     }
 
+    @Test func moveAndCopyFromAMissingPathChangeNothing() throws {
+        let original = spec(#"{"elements":{"a":{"type":"Text"}}}"#)
+        var s = original
+        try s.applyOmniPatch(patch(#"{"op":"move","from":"/elements/gone","path":"/elements/b"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"copy","from":"/elements/gone","path":"/elements/b"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"move","from":"","path":"/elements/b"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"copy","path":"/elements/b"}"#))
+        #expect(s == original)
+    }
+
+    @Test func arrayIndexesAppendAtTheEndAndAreRefusedPastIt() throws {
+        var s = spec(#"{"list":["a"]}"#)
+        try s.applyOmniPatch(patch(#"{"op":"replace","path":"/list/1","value":"b"}"#))
+        try s.applyOmniPatch(patch(#"{"op":"replace","path":"/list/-","value":"c"}"#))
+        // An add past the end appends, as JavaScript's splice does.
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/list/99","value":"d"}"#))
+        #expect(s.value(at: "/list") == spec(#"["a","b","c","d"]"#))
+        for bad in [#"{"op":"replace","path":"/list/9","value":"x"}"#,
+                    #"{"op":"replace","path":"/list/999999999999","value":"x"}"#,
+                    #"{"op":"replace","path":"/list/99999999999999999999999","value":"x"}"#,
+                    #"{"op":"add","path":"/list/abc","value":"x"}"#,
+                    #"{"op":"replace","path":"/list/-1","value":"x"}"#,
+                    #"{"op":"add","path":"/list/999999999999/name","value":"x"}"#] {
+            let p = patch(bad)
+            #expect(throws: OmniPatchError.badIndex(p["path"]!.stringValue!)) { try s.applyOmniPatch(p) }
+        }
+        #expect(s.value(at: "/list") == spec(#"["a","b","c","d"]"#))
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/list/4/name","value":"e"}"#))
+        #expect(s.value(at: "/list/4") == spec(#"{"name":"e"}"#))
+    }
+
+    @Test func theRootPointerNamesTheEmptyKey() throws {
+        var s = JSONValue.object([:])
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/","value":1}"#))
+        #expect(s == .object(["": .number(1)]))
+        try s.applyOmniPatch(patch(#"{"op":"replace","path":"","value":2}"#))
+        #expect(s == .object(["": .number(2)]))
+    }
+
+    @Test func aMatchingTestChangesNothingAndAMissingValueIsNull() throws {
+        var s = spec(#"{"root":"m","n":{"a":[1,2]}}"#)
+        try s.applyOmniPatch(patch(#"{"op":"test","path":"/n","value":{"a":[1,2]}}"#))
+        try s.applyOmniPatch(patch(#"{"op":"test","path":"/missing"}"#))
+        #expect(s == spec(#"{"root":"m","n":{"a":[1,2]}}"#))
+        try s.applyOmniPatch(patch(#"{"op":"add","path":"/x"}"#))
+        #expect(s["x"] == .null)
+    }
+
+    @Test func aNullOnThePathIsRefused() {
+        var s = spec(#"{"elements":{"a":{"props":null}}}"#)
+        #expect(throws: OmniPatchError.notAContainer("/elements/a/props/title")) {
+            try s.applyOmniPatch(patch(#"{"op":"add","path":"/elements/a/props/title","value":"T"}"#))
+        }
+    }
+
     @Test func onlyObjectsWithAnOpAndAPathArePatchLines() {
         #expect(parseOmniPatchLine(#"  {"op":"remove","path":"/a"}  "#) != nil)
         #expect(parseOmniPatchLine(#"{"op":"","path":"/a"}"#) == nil)
@@ -98,6 +153,24 @@ private func spec(_ s: String) -> JSONValue {
         #expect(pushed == [.text("one"), .text("two")])
         let rest = parser.flush()
         #expect(rest.isEmpty)
+    }
+
+    @Test func aFenceLeftOpenStillYieldsItsLastPatchOnFlush() {
+        var parser = OmniStreamParser()
+        var pieces = parser.push("```spec\nprose inside a fence is dropped\n")
+        pieces += parser.push(#"{"op":"add","path":"/root","value":"m"}"#)
+        #expect(pieces.isEmpty)
+        pieces += parser.flush()
+        #expect(pieces == [.patch(patch(#"{"op":"add","path":"/root","value":"m"}"#))])
+    }
+
+    @Test func aLineBreakSplitAcrossChunks() {
+        var parser = OmniStreamParser()
+        var pieces = parser.push("Done.\r")
+        pieces += parser.push("\nNext")
+        pieces += parser.push("\n")
+        // The carriage return stays, as json-render passes the raw line on.
+        #expect(pieces == [.text("Done.\r"), .text("Next")])
     }
 }
 
@@ -138,13 +211,149 @@ private func spec(_ s: String) -> JSONValue {
         #expect(JSONValue.string("a\"b\\c\nd\u{01}/é").jsonStringified(indent: 2) == #""a\"b\\c\nd\u0001/é""#)
     }
 
-    @Test func historyIsCappedAndTheNewTurnGoesLast() {
+    @Test func historyIsCappedAndTheNewTurnGoesLast() throws {
         let history = (0..<20).map { OmniMessage(role: $0 % 2 == 0 ? "user" : "assistant", content: "\($0)") }
-        let messages = omniRequestMessages(history: history, prompt: "next", currentSpec: nil)
+        let messages = try omniRequestMessages(history: history, prompt: "next", currentSpec: nil)
         #expect(messages.count == omniMaxHistoryMessages + 1)
         #expect(messages.first?.content == "8")
         #expect(messages.last?.role == "user")
         #expect(messages.last?.content.hasPrefix("next") == true)
+    }
+
+    @Test func turnsAlternateFromTheUsersAndUnansweredOrOversizedOnesAreLeftOut() throws {
+        func m(_ role: String, _ content: String) -> OmniMessage { OmniMessage(role: role, content: content) }
+        let long = String(repeating: "😀", count: omniMaxMessageLength / 2 + 1)
+        let history = [
+            m("assistant", "stray"),
+            m("user", "patch-only build"),
+            m("user", "first"), m("assistant", "one"),
+            m("user", "failed build"),
+            m("user", long), m("assistant", "long one"),
+            m("user", "second"), m("assistant", long),
+            m("user", "third"), m("assistant", "three"),
+        ]
+        let messages = try omniRequestMessages(history: history, prompt: "next", currentSpec: nil)
+        #expect(messages.dropLast().map(\.content) == ["first", "one", "third", "three"])
+        #expect(messages.map(\.role) == ["user", "assistant", "user", "assistant", "user"])
+    }
+
+    @Test func aTurnTheSidecarWouldRefuseIsNotSent() {
+        // UTF-16 units, as the sidecar's zod `max` counts them: "😀" is two.
+        let prompt = String(repeating: "😀", count: omniMaxMessageLength / 2)
+        #expect(throws: OmniRequestError.tooLong) {
+            try omniRequestMessages(history: [], prompt: prompt, currentSpec: nil)
+        }
+        let big = JSONValue.object([
+            "root": .string("m"),
+            "elements": .object(["m": .object(["type": .string("Text"),
+                                               "props": .object(["text": .string(String(repeating: "x", count: 40_000))])])]),
+        ])
+        #expect(throws: OmniRequestError.tooLong) {
+            try omniRequestMessages(history: [], prompt: "add chat", currentSpec: big)
+        }
+    }
+}
+
+@Suite struct OmniPropTests {
+    private let state = spec(#"{"user":{"name":"Ana","age":30,"admin":true,"tags":["a",null,2]},"n":null}"#)
+
+    @Test func stateAndBindStateReadTheSpecState() {
+        #expect(omniResolveProp(spec(#"{"$state":"/user/name"}"#), state: state) == .string("Ana"))
+        #expect(omniResolveProp(spec(#"{"$bindState":"/user/age"}"#), state: state) == .number(30))
+        #expect(omniResolveProp(spec(#"{"$state":"/missing"}"#), state: state) == nil)
+        #expect(omniResolveProp(spec(#"{"$state":"/n"}"#), state: state) == .null)
+    }
+
+    @Test func templatesFillFromStateAsJavaScriptStringsThem() {
+        let t = spec(#"{"$template":"${/user/name} (${user/age}) ${user/admin} [${user/tags}] ${n}${missing} ${} ${x"}"#)
+        #expect(omniResolveProp(t, state: state) == .string("Ana (30) true [a,,2]  ${} ${x"))
+    }
+
+    @Test func repeatAndConditionExpressionsResolveToNothing() {
+        for expr in [#"{"$item":"name"}"#, #"{"$index":true}"#, #"{"$bindItem":"x"}"#,
+                     #"{"$computed":"f"}"#, #"{"$cond":{"$state":"/user/admin"},"$then":"a","$else":"b"}"#] {
+            #expect(omniResolveProp(spec(expr), state: state) == nil)
+        }
+    }
+
+    @Test func nestedValuesResolveAndElementsUseTheState() throws {
+        let value = spec(#"{"a":[{"$state":"/user/name"},{"$item":"x"}],"b":{"$item":"x"},"c":1}"#)
+        #expect(omniResolveProp(value, state: state) == spec(#"{"a":["Ana",null],"c":1}"#))
+        let s = spec(#"""
+            {"root":"h","state":{"title":"Today"},
+             "elements":{"h":{"type":"Heading","props":{"text":{"$template":"${title}!"},"level":{"$item":"l"}}}}}
+            """#)
+        let element = try #require(s.omniElement("h"))
+        #expect(element.string("text") == "Today!")
+        #expect(element.props["level"] == nil)
+    }
+}
+
+@Suite struct OmniBoundsTests {
+    private func layout(_ elements: [String: (String, [String])], root: String = "r") -> JSONValue {
+        .object([
+            "root": .string(root),
+            "elements": .object(elements.mapValues {
+                .object(["type": .string($0.0), "props": .object([:]), "children": .array($0.1.map { .string($0) })])
+            }),
+        ])
+    }
+
+    private func count(_ node: OmniRenderNode) -> Int { 1 + node.children.map(count).reduce(0, +) }
+    private func depth(_ node: OmniRenderNode) -> Int { 1 + (node.children.map(depth).max() ?? 0) }
+
+    @Test func loopsAndMissingChildrenAreLeftOutAndRepeatsAreKept() throws {
+        let s = layout(["r": ("Row", ["a", "a", "gone", "r"]), "a": ("Column", ["r", "b"]), "b": ("Tasks", [])])
+        let tree = try #require(s.omniRenderTree())
+        #expect(tree.children.map(\.key) == ["a", "a"])
+        #expect(tree.children[0].children.map(\.key) == ["b"])
+    }
+
+    @Test func depthAndSizeAreBounded() throws {
+        // Every level names the next one four times: 4^20 nodes unbounded.
+        var elements: [String: (String, [String])] = [:]
+        for i in 0..<20 { elements["l\(i)"] = ("Column", Array(repeating: "l\(i + 1)", count: 4)) }
+        elements["l20"] = ("Tasks", [])
+        let tree = try #require(layout(elements, root: "l0").omniRenderTree())
+        #expect(count(tree) == omniMaxRenderNodes)
+        // Breadth first: the levels near the top are complete.
+        #expect(tree.children.count == 4 && tree.children.allSatisfy { $0.children.count == 4 })
+
+        var chain: [String: (String, [String])] = [:]
+        for i in 0..<40 { chain["c\(i)"] = ("Column", ["c\(i + 1)"]) }
+        chain["c40"] = ("Tasks", [])
+        let deep = try #require(layout(chain, root: "c0").omniRenderTree())
+        #expect(depth(deep) == omniMaxRenderDepth)
+    }
+
+    @Test func onlyABoundedLayoutWithContentLoads() throws {
+        let good = layout(["r": ("Tasks", [])])
+        #expect(omniLoadableSpec(good) == good)
+        #expect(omniLoadableSpec(data: try JSONEncoder().encode(good)) == good)
+        #expect(omniLoadableSpec(.emptyOmniSpec) == nil)
+        #expect(omniLoadableSpec(data: Data("not json".utf8)) == nil)
+
+        var deep = JSONValue.number(1)
+        for _ in 0..<omniMaxSpecDepth { deep = .array([deep]) }
+        let tooDeep = JSONValue.object(["root": .string("r"), "elements": good["elements"]!, "state": deep])
+        #expect(omniLoadableSpec(tooDeep) == nil)
+
+        let huge = JSONValue.object(["root": .string("r"), "elements": good["elements"]!,
+                                     "state": .string(String(repeating: "x", count: omniMaxSpecBytes))])
+        #expect(omniLoadableSpec(huge) == nil)
+        #expect(omniLoadableSpec(data: Data(count: omniMaxSpecBytes + 1)) == nil)
+    }
+
+    @Test func numericPropsAreClampedWithoutTrapping() {
+        func el(_ props: [String: JSONValue]) -> OmniElement { OmniElement(type: "Grid", props: props) }
+        #expect(el(["columns": .number(1e300)]).columns == 6)
+        #expect(el(["columns": .number(-5)]).columns == 1)
+        #expect(el([:]).columns == 2)
+        #expect(el(["gap": .number(1e300)]).gap == 64)
+        #expect(el(["gap": .number(-3)]).gap == 0)
+        #expect(el(["height": .number(1e300)]).fixedHeight == 4000)
+        #expect(omniWidgetTitle(OmniElement(type: "PrChecks", props: ["number": .number(1e300)])) == "Checks #1e+300")
+        #expect(omniWidgetTitle(OmniElement(type: "PrChecks", props: ["number": .number(7.5)])) == "Checks #7.5")
     }
 }
 
@@ -171,8 +380,11 @@ private func spec(_ s: String) -> JSONValue {
         var build = OmniBuild(current: nil)
         build.handle(OmniEvent(type: "delta", text: #"{"op":"add","path":"/root","value":"m"}"# + "\n"))
         build.handle(OmniEvent(type: "delta", text: #"{"op":"test","path":"/root","value":"other"}"# + "\n"))
+        build.handle(OmniEvent(type: "delta", text: #"{"op":"replace","path":"/state/list/999999999999","value":1}"# + "\n"))
         build.finish()
         #expect(build.appliedCount == 1)
+        // A dropped patch leaves no parents behind.
+        #expect(build.spec["state"] == nil)
         #expect(build.spec.omniRoot == "m")
     }
 

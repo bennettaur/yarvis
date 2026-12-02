@@ -74,14 +74,41 @@ extension YarvisClient {
 }
 
 /// How many earlier turns are replayed with a request. The current layout
-/// rides in the last turn, so older ones add little.
+/// rides in the last turn, so older ones add little. Even, so the replayed
+/// request-and-reply pairs start on the user's turn.
 public let omniMaxHistoryMessages = 12
 
-/// What one Build sends: the last `omniMaxHistoryMessages` turns, then the
-/// new request with the current layout in it.
-public func omniRequestMessages(history: [OmniMessage], prompt: String, currentSpec: JSONValue?) -> [OmniMessage] {
-    Array(history.suffix(omniMaxHistoryMessages))
-        + [OmniMessage(role: "user", content: omniUserPrompt(prompt, currentSpec: currentSpec))]
+/// The sidecar refuses a turn longer than this, counted in UTF-16 code units
+/// as JavaScript measures a string.
+public let omniMaxMessageLength = 32 * 1024
+
+public enum OmniRequestError: Error, Equatable, LocalizedError {
+    /// The new turn, which carries the current layout, is over `omniMaxMessageLength`.
+    case tooLong
+
+    public var errorDescription: String? {
+        "Too long to send: a message can be at most 32 KB, and this one carries the current layout. "
+            + "Shorten the request, or Clear to start a new layout."
+    }
+}
+
+/// What one Build sends: up to `omniMaxHistoryMessages` earlier turns, then
+/// the new request with the current layout in it. Earlier turns alternate
+/// starting from the user's, as some providers require: a request the
+/// model answered with no prose (patches only, or a failure) has no reply
+/// to pair with and is left out, and so is a pair with a turn the sidecar
+/// would refuse as too long. The layout carries what those requests changed.
+public func omniRequestMessages(history: [OmniMessage], prompt: String,
+                                currentSpec: JSONValue?) throws -> [OmniMessage] {
+    let turn = OmniMessage(role: "user", content: omniUserPrompt(prompt, currentSpec: currentSpec))
+    guard turn.content.utf16.count <= omniMaxMessageLength else { throw OmniRequestError.tooLong }
+    func fits(_ message: OmniMessage) -> Bool { message.content.utf16.count <= omniMaxMessageLength }
+    var pairs: [OmniMessage] = []
+    for (i, reply) in history.enumerated() where reply.role == "assistant" && i > 0 {
+        let request = history[i - 1]
+        if request.role == "user", fits(request), fits(reply) { pairs += [request, reply] }
+    }
+    return Array(pairs.suffix(omniMaxHistoryMessages)) + [turn]
 }
 
 /// One Build in flight: the layout as patched so far, and the prose the model
@@ -144,7 +171,8 @@ public struct OmniBuild: Sendable {
             // Lines arrive without their breaks and are joined as they come, as on the web.
             case .text(let line): prose += line
             case .patch(let patch):
-                // A patch into a path that doesn't exist yet is dropped; the rest still apply.
+                // A patch that can't apply (a failed test, a bad array index, a
+                // path through a scalar or null) is dropped; the rest still apply.
                 if (try? spec.applyOmniPatch(patch)) != nil {
                     appliedCount += 1
                     changed = true
@@ -155,10 +183,17 @@ public struct OmniBuild: Sendable {
     }
 }
 
+/// The feature widgets in the sidecar's component catalog (`sidecar/src/omni/catalog.ts`).
+public let omniWidgetTypes: Set<String> = [
+    "Tasks", "Calendar", "CalendarWeek", "CalendarMonth", "CalendarDay", "Memory", "PullRequests",
+    "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Sessions", "Alarms", "Settings", "Chat",
+    "Terminal", "WorkspaceList", "Workspace",
+]
+
 /// A widget's header when the model gave it no `title`.
 public func omniWidgetTitle(_ element: OmniElement) -> String? {
     if let title = element.string("title") { return title }
-    let number = element.number("number").map { String(Int64($0)) } ?? ""
+    let number = element.number("number").map { Int64(exactly: $0).map(String.init) ?? String($0) } ?? ""
     switch element.type {
     case "Tasks": return "Tasks"
     case "Calendar": return "Calendar"

@@ -7,59 +7,56 @@ let omniMinPaneHeight: CGFloat = 280
 private let omniDefaultGap: CGFloat = 6
 
 /// One element of the layout and, through its children, everything under it.
+/// The tree comes from `omniRenderTree`, which bounds its depth and size and
+/// leaves out children that loop back.
 struct OmniNode: View {
-    let key: String
-    let spec: JSONValue
+    let node: OmniRenderNode
     let model: OmniModel
-    /// The keys above this one, so a spec whose children loop back renders
-    /// the loop once instead of forever.
-    var ancestors: Set<String> = []
+
+    private var key: String { node.key }
 
     var body: some View {
-        if !ancestors.contains(key), let element = spec.omniElement(key) {
-            content(element)
-        }
+        content(node.element)
     }
 
-    private func child(_ key: String) -> OmniNode {
-        OmniNode(key: key, spec: spec, model: model, ancestors: ancestors.union([self.key]))
+    private func child(_ node: OmniRenderNode) -> OmniNode {
+        OmniNode(node: node, model: model)
     }
 
     private func gap(_ element: OmniElement) -> CGFloat {
-        element.number("gap").map { CGFloat($0) } ?? omniDefaultGap
+        element.gap.map { CGFloat($0) } ?? omniDefaultGap
     }
 
     /// Children in spec order. Keys can repeat, so they're told apart by position.
-    private func children(_ element: OmniElement) -> [(offset: Int, key: String)] {
-        element.children.enumerated().map { ($0.offset, $0.element) }
+    private var children: [(offset: Int, node: OmniRenderNode)] {
+        node.children.enumerated().map { ($0.offset, $0.element) }
     }
 
     @ViewBuilder private func content(_ element: OmniElement) -> some View {
         switch element.type {
         case "Row":
             HStack(alignment: .top, spacing: gap(element)) {
-                ForEach(children(element), id: \.offset) { pane($0.key, stacked: false) }
+                ForEach(children, id: \.offset) { pane($0.node, stacked: false) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case "Column":
             VStack(alignment: .leading, spacing: gap(element)) {
-                ForEach(children(element), id: \.offset) { pane($0.key, stacked: true) }
+                ForEach(children, id: \.offset) { pane($0.node, stacked: true) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         case "Grid":
-            let count = min(max(Int(element.number("columns") ?? 2), 1), 6)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap(element), alignment: .top),
-                                     count: count),
+                                     count: element.columns),
                       spacing: gap(element)) {
-                ForEach(children(element), id: \.offset) {
-                    child($0.key).frame(maxWidth: .infinity, minHeight: omniMinPaneHeight, alignment: .topLeading)
+                ForEach(children, id: \.offset) {
+                    child($0.node).frame(maxWidth: .infinity, minHeight: omniMinPaneHeight, alignment: .topLeading)
                 }
             }
         case "Panel":
             OmniWidgetFrame(title: element.string("title"), badge: "Panel", height: element.fixedHeight) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: omniDefaultGap) {
-                        ForEach(children(element), id: \.offset) { child($0.key) }
+                        ForEach(children, id: \.offset) { child($0.node) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -77,7 +74,8 @@ struct OmniNode: View {
         case "Divider":
             Divider()
         default:
-            if omniWidgetTitle(element) != nil {
+            // A type outside the sidecar's catalog draws nothing, as on the web.
+            if omniWidgetTypes.contains(element.type) {
                 OmniWidgetFrame(title: omniWidgetTitle(element), badge: omniWidgetBadge(element),
                                 height: element.fixedHeight) {
                     OmniWidget(key: key, element: element, model: model)
@@ -88,12 +86,11 @@ struct OmniNode: View {
 
     /// Text-like elements keep their own height. Everything else shares the
     /// space, except that in a column a widget with a `height` keeps exactly it.
-    @ViewBuilder private func pane(_ key: String, stacked: Bool) -> some View {
-        let element = spec.omniElement(key)
-        if element?.isContentSized == true || (stacked && element?.fixedHeight != nil) {
-            child(key).frame(maxWidth: .infinity, alignment: .leading)
+    @ViewBuilder private func pane(_ node: OmniRenderNode, stacked: Bool) -> some View {
+        if node.element.isContentSized || (stacked && node.element.fixedHeight != nil) {
+            child(node).frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            child(key).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            child(node).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
@@ -178,17 +175,8 @@ private struct OmniWidget: View {
         // The web's Settings widget is the Dashboard's system status, not the Settings page.
         case "Settings":
             if let client = app.client { DashboardView(client: client) }
-        case "Calendar":
-            CalendarView(model: model.calendar(key, mode: .agenda), showsModePicker: false)
-        case "CalendarWeek":
-            CalendarView(model: model.calendar(key, mode: .week), showsModePicker: false)
-        case "CalendarMonth":
-            CalendarView(model: model.calendar(key, mode: .month), showsModePicker: false)
-        case "CalendarDay":
-            CalendarView(model: model.calendar(key, mode: .day,
-                                               orientation: element.string("orientation") == "horizontal"
-                                                   ? .horizontal : .vertical),
-                         showsModePicker: false)
+        case "Calendar", "CalendarWeek", "CalendarMonth", "CalendarDay":
+            if let calendar = model.calendar(key, element) { CalendarView(model: calendar, showsModePicker: false) }
         case "Alarms":
             if let alarms = app.alarms { AlarmsView(model: alarms) }
         case "Chat":
@@ -198,11 +186,15 @@ private struct OmniWidget: View {
                     .environment(\.workspaceNames, chat.workspaceNames)
             }
         case "WorkspaceList":
-            OmniWorkspaceList(client: model.widgetClient)
+            if let client = app.client { OmniWorkspaceList(client: client) }
         case "Workspace":
-            OmniWorkspace(client: model.widgetClient, workspaceId: element.string("workspaceId") ?? "")
-        default:
+            if let client = app.client {
+                OmniWorkspace(client: client, workspaceId: element.string("workspaceId") ?? "")
+            }
+        case "PullRequests", "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Terminal":
             OmniWebOnlyWidget(type: element.type)
+        default:
+            EmptyView()
         }
     }
 }

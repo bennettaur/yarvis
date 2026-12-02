@@ -18,6 +18,8 @@ final class ChatModel {
         didSet { serverDefaults.set(try? JSONEncoder().encode(tabs), Self.tabsKey) }
     }
     private(set) var threads: [String: ChatThread] = [:]
+    /// Omni Chat widgets' threads. Made while a view renders, so not observed.
+    @ObservationIgnored private var detachedThreads: [String: ChatThread] = [:]
     var historyOpen: Bool {
         didSet { UserDefaults.standard.set(historyOpen, forKey: Self.historyKey) }
     }
@@ -77,6 +79,7 @@ final class ChatModel {
     func resync() {
         reloadSessions()
         for thread in threads.values { thread.reload() }
+        for thread in detachedThreads.values { thread.reload() }
     }
 
     /// Opens a thread asked for from another page, such as an attention item.
@@ -93,6 +96,7 @@ final class ChatModel {
 
     func stop() {
         for thread in threads.values { thread.stop() }
+        for thread in detachedThreads.values { thread.stop() }
         artifact?.stop()
         mcp.stopPolling()
     }
@@ -105,9 +109,18 @@ final class ChatModel {
         threads[id] = makeThread(id, sessionId: nil)
     }
 
-    /// A new, empty thread outside the tabs, for an Omni Chat widget.
+    /// A new, empty thread outside the tabs, for an Omni Chat widget. It is
+    /// reloaded and given a model like a tab's until `releaseDetached`.
     func detachedThread() -> ChatThread {
-        makeThread(UUID().uuidString, sessionId: nil)
+        let thread = makeThread(UUID().uuidString, sessionId: nil)
+        detachedThreads[thread.id] = thread
+        return thread
+    }
+
+    /// Stops a thread from `detachedThread` and forgets it.
+    func releaseDetached(_ thread: ChatThread) {
+        thread.stop()
+        detachedThreads[thread.id] = nil
     }
 
     private func makeThread(_ tabId: String, sessionId: String?) -> ChatThread {
@@ -163,6 +176,7 @@ final class ChatModel {
                 providers = try await client.chatProviders()
                 providersError = nil
                 for thread in threads.values { thread.adoptDefaultModel(defaultPick) }
+                for thread in detachedThreads.values { thread.adoptDefaultModel(defaultPick) }
             } catch {
                 providersError = error.localizedDescription
             }

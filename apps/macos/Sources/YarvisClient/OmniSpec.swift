@@ -46,7 +46,16 @@ public struct OmniElement: Equatable, Sendable {
     /// A widget given a `height` keeps it and scrolls its own content.
     public var fixedHeight: Double? {
         guard let h = number("height"), h > 0 else { return nil }
-        return h
+        return min(h, 4000)
+    }
+
+    /// Space between children, when the model set it.
+    public var gap: Double? { number("gap").map { min(max($0, 0), 64) } }
+
+    /// A Grid's column count: 2 unless set, and 1 to 6.
+    public var columns: Int {
+        guard let n = number("columns") else { return 2 }
+        return Int(min(max(n, 1), 6))
     }
 }
 
@@ -60,12 +69,166 @@ extension JSONValue {
 
     public var omniRoot: String? { self["root"]?.stringValue }
 
+    /// The element at `key`, its props resolved against the spec's `state`.
     public func omniElement(_ key: String) -> OmniElement? {
-        self["elements"]?[key].flatMap(OmniElement.init)
+        guard var element = self["elements"]?[key].flatMap(OmniElement.init) else { return nil }
+        let state = self["state"] ?? .object([:])
+        element.props = element.props.compactMapValues { omniResolveProp($0, state: state) }
+        return element
     }
 
     /// The spec a build starts from when nothing is on the canvas.
     public static let emptyOmniSpec = JSONValue.object(["root": .string(""), "elements": .object([:])])
+}
+
+// MARK: Dynamic props
+
+/// A prop's value as json-render's `resolvePropValue` reads it, or nil where
+/// it reads `undefined`. `$state`, `$bindState` and `$template` read the
+/// spec's `state`. `$item`, `$index` and `$bindItem` only mean something
+/// inside `repeat`, and `$computed` needs functions the web registers none
+/// of, so like json-render outside those they resolve to nothing. `$cond`
+/// needs json-render's condition language, which this app doesn't have, so
+/// it resolves to nothing too.
+public func omniResolveProp(_ value: JSONValue, state: JSONValue) -> JSONValue? {
+    switch value {
+    case .array(let items):
+        return .array(items.map { omniResolveProp($0, state: state) ?? .null })
+    case .object(let o):
+        if let path = o["$state"]?.stringValue { return state.value(at: path) }
+        if o["$item"]?.stringValue != nil || o["$index"] == .bool(true) || o["$bindItem"]?.stringValue != nil {
+            return nil
+        }
+        if let path = o["$bindState"]?.stringValue { return state.value(at: path) }
+        if o["$cond"] != nil, o["$then"] != nil, o["$else"] != nil { return nil }
+        if o["$computed"]?.stringValue != nil { return nil }
+        if let template = o["$template"]?.stringValue { return .string(omniFillTemplate(template, state: state)) }
+        return .object(o.compactMapValues { omniResolveProp($0, state: state) })
+    default:
+        return value
+    }
+}
+
+/// Replaces each `${path}` with the state value there, as JavaScript's
+/// `String()` writes it, or nothing when it's missing or null. A path without
+/// a leading `/` is read from the top of the state.
+func omniFillTemplate(_ template: String, state: JSONValue) -> String {
+    var out = ""
+    var rest = template[...]
+    while let open = rest.range(of: "${") {
+        let afterOpen = rest[open.upperBound...]
+        guard let close = afterOpen.firstIndex(of: "}"), close > afterOpen.startIndex else {
+            // `[^}]+` needs at least one character before the brace; step past the `$`.
+            out += rest[..<rest.index(after: open.lowerBound)]
+            rest = rest[rest.index(after: open.lowerBound)...]
+            continue
+        }
+        out += rest[..<open.lowerBound]
+        let raw = String(afterOpen[..<close])
+        out += state.value(at: raw.hasPrefix("/") ? raw : "/" + raw).map(jsString(of:)) ?? ""
+        rest = afterOpen[afterOpen.index(after: close)...]
+    }
+    return out + rest
+}
+
+/// JavaScript's `String(value)`, with null as "".
+private func jsString(of value: JSONValue) -> String {
+    switch value {
+    case .null: return ""
+    case .bool(let b): return b ? "true" : "false"
+    case .number(let n): return jsNumber(n)
+    case .string(let s): return s
+    case .array(let a):
+        return a.map { $0 == .null ? "" : jsString(of: $0) }.joined(separator: ",")
+    case .object: return "[object Object]"
+    }
+}
+
+// MARK: Rendering bounds
+
+/// The most levels and elements the canvas draws. Child keys can repeat, so a
+/// few patch lines could otherwise ask for millions of widgets.
+public let omniMaxRenderDepth = 16
+public let omniMaxRenderNodes = 200
+
+/// One element the canvas draws, with the children it draws under it.
+public struct OmniRenderNode: Equatable, Sendable {
+    public var key: String
+    public var element: OmniElement
+    public var children: [OmniRenderNode]
+}
+
+extension JSONValue {
+    /// The tree the canvas draws from `root`, laid out breadth first so the
+    /// levels near the top are drawn before the element budget runs out. A
+    /// child that is one of its own ancestors, or names no element, is left out.
+    public func omniRenderTree(maxDepth: Int = omniMaxRenderDepth,
+                               maxNodes: Int = omniMaxRenderNodes) -> OmniRenderNode? {
+        guard let root = omniRoot, let rootElement = omniElement(root), maxNodes > 0 else { return nil }
+        struct Entry {
+            var key: String
+            var element: OmniElement
+            var parent: Int?
+            var depth: Int
+            var children: [Int] = []
+        }
+        var entries = [Entry(key: root, element: rootElement, parent: nil, depth: 1)]
+        var next = 0
+        while next < entries.count, entries.count < maxNodes {
+            let current = entries[next]
+            if current.depth < maxDepth {
+                for key in current.element.children where entries.count < maxNodes {
+                    var ancestor: Int? = next
+                    var loops = false
+                    while let i = ancestor, !loops {
+                        loops = entries[i].key == key
+                        ancestor = entries[i].parent
+                    }
+                    guard !loops, let element = omniElement(key) else { continue }
+                    entries[next].children.append(entries.count)
+                    entries.append(Entry(key: key, element: element, parent: next, depth: current.depth + 1))
+                }
+            }
+            next += 1
+        }
+        func node(_ i: Int) -> OmniRenderNode {
+            OmniRenderNode(key: entries[i].key, element: entries[i].element, children: entries[i].children.map(node))
+        }
+        return node(0)
+    }
+}
+
+/// The largest spec the app keeps or loads, encoded, and how deeply its JSON
+/// may nest. The layout is saved after every patch and restored at launch, so
+/// one that is too big to handle would otherwise fail on every start.
+public let omniMaxSpecBytes = 1 << 20
+public let omniMaxSpecDepth = 64
+
+/// `spec` if it is a layout with content within the size and depth bounds.
+public func omniLoadableSpec(_ spec: JSONValue) -> JSONValue? {
+    guard spec.isOmniSpecWithContent, !spec.nests(deeperThan: omniMaxSpecDepth),
+          let data = try? JSONEncoder().encode(spec), data.count <= omniMaxSpecBytes
+    else { return nil }
+    return spec
+}
+
+/// A spec saved with `JSONEncoder`, if it decodes to a loadable layout.
+public func omniLoadableSpec(data: Data) -> JSONValue? {
+    guard data.count <= omniMaxSpecBytes,
+          let spec = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+    return omniLoadableSpec(spec)
+}
+
+private extension JSONValue {
+    /// Stops as soon as it passes `limit`, so a very deep value costs no more than the limit.
+    func nests(deeperThan limit: Int) -> Bool {
+        guard limit >= 0 else { return true }
+        switch self {
+        case .array(let a): return a.contains { $0.nests(deeperThan: limit - 1) }
+        case .object(let o): return o.values.contains { $0.nests(deeperThan: limit - 1) }
+        default: return false
+        }
+    }
 }
 
 // MARK: Patches
@@ -73,6 +236,10 @@ extension JSONValue {
 public enum OmniPatchError: Error, Equatable {
     /// The path runs through a string, number, boolean or null.
     case notAContainer(String)
+    /// An array segment that isn't `-` or an index at most one past the end.
+    /// json-render pads the array up to any index; the stricter bound keeps
+    /// one patch line from filling memory with nulls.
+    case badIndex(String)
     case testFailed(String)
 }
 
@@ -85,6 +252,21 @@ private func parsePointer(_ path: String) -> [String] {
 
 private func isIndex(_ segment: String) -> Bool {
     !segment.isEmpty && segment.allSatisfy(\.isASCII) && segment.allSatisfy(\.isNumber)
+}
+
+/// The slot a `replace`, or a parent made on the way, writes: an existing
+/// one, or the next one, which appends.
+private func writeIndex(_ segment: String, count: Int, path: String) throws -> Int {
+    if segment == "-" { return count }
+    guard isIndex(segment), let i = Int(segment), i <= count else { throw OmniPatchError.badIndex(path) }
+    return i
+}
+
+/// Where an `add` splices in. An index past the end appends, as JavaScript's `splice` does.
+private func insertIndex(_ segment: String, count: Int, path: String) throws -> Int {
+    if segment == "-" { return count }
+    guard isIndex(segment) else { throw OmniPatchError.badIndex(path) }
+    return min(Int(segment) ?? count, count)
 }
 
 private extension JSONValue {
@@ -117,15 +299,11 @@ private extension JSONValue {
         if rest.isEmpty {
             switch self {
             case .array(var a):
-                if segment == "-" {
-                    a.append(value)
-                } else if let i = Int(segment), i >= 0 {
-                    if insert {
-                        a.insert(value, at: min(i, a.count))
-                    } else {
-                        while a.count <= i { a.append(.null) }
-                        a[i] = value
-                    }
+                if insert {
+                    a.insert(value, at: try insertIndex(segment, count: a.count, path: path))
+                } else {
+                    let i = try writeIndex(segment, count: a.count, path: path)
+                    if i == a.count { a.append(value) } else { a[i] = value }
                 }
                 self = .array(a)
             case .object(var o):
@@ -140,19 +318,29 @@ private extension JSONValue {
         let fresh: JSONValue = isIndex(next) || next == "-" ? .array([]) : .object([:])
         switch self {
         case .array(var a):
-            guard let i = Int(segment), i >= 0 else { throw OmniPatchError.notAContainer(path) }
-            while a.count <= i { a.append(.null) }
-            var child = a[i].isContainer ? a[i] : fresh
+            let i = try writeIndex(segment, count: a.count, path: path)
+            var child = try i < a.count ? a[i].containerOr(fresh, path: path) : fresh
             try child.put(rest, value, insert: insert, path: path)
-            a[i] = child
+            if i == a.count { a.append(child) } else { a[i] = child }
             self = .array(a)
         case .object(var o):
-            var child = o[segment].flatMap { $0.isContainer ? $0 : nil } ?? fresh
+            var child = try o[segment]?.containerOr(fresh, path: path) ?? fresh
             try child.put(rest, value, insert: insert, path: path)
             o[segment] = child
             self = .object(o)
         default:
             throw OmniPatchError.notAContainer(path)
+        }
+    }
+
+    /// A parent on a patch's path: a string, number or boolean in the way is
+    /// replaced, as json-render does. A null throws, since json-render fails
+    /// on one (`typeof null` is "object", so it tries to write into it).
+    func containerOr(_ fresh: JSONValue, path: String) throws -> JSONValue {
+        switch self {
+        case .array, .object: return self
+        case .null: throw OmniPatchError.notAContainer(path)
+        default: return fresh
         }
     }
 
@@ -194,7 +382,8 @@ extension JSONValue {
 
     /// Applies one patch line (`op`, `path`, and `value` or `from`) the way
     /// json-render does: `add` and `replace` create missing parents, and
-    /// `remove`, `move` and `copy` of a missing path change nothing.
+    /// `remove`, `move` and `copy` of a missing path change nothing. A
+    /// missing `value` writes null.
     public mutating func applyOmniPatch(_ patch: JSONValue) throws {
         guard let op = patch["op"]?.stringValue, let path = patch["path"]?.stringValue else { return }
         let segments = parsePointer(path)[...]
@@ -206,8 +395,7 @@ extension JSONValue {
         case "remove":
             delete(segments)
         case "move", "copy":
-            guard let from = patch["from"]?.stringValue, !from.isEmpty else { return }
-            let moved = value(at: from) ?? .null
+            guard let from = patch["from"]?.stringValue, !from.isEmpty, let moved = value(at: from) else { return }
             if op == "move" { delete(parsePointer(from)[...]) }
             try put(segments, moved, insert: true, path: path)
         case "test":
