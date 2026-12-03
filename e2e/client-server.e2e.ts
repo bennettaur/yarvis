@@ -108,7 +108,7 @@ test("the TOTP helper matches the RFC 6238 test vectors", () => {
 test("setup, the vault passphrase, and sign-in with a code", async () => {
   await page.goto(server.origin);
 
-  await page.getByLabel("Setup code").fill(setupCode(server));
+  await page.getByLabel("Setup code").fill(await setupCode(server));
   await page.getByLabel("Passphrase", { exact: true }).fill(PASSPHRASE);
   await page.getByLabel("Passphrase again").fill(PASSPHRASE);
   await page.getByRole("button", { name: "Next" }).click();
