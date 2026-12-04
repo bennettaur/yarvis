@@ -1,9 +1,125 @@
-//! Ported from `sidecar/src/workspaces/service.ts`.
+//! Workspaces service: the repo registry plus provisioning, syncing and
+//! teardown of the per-workspace worktrees. Git and filesystem work goes
+//! through `yarvis_git`; this module owns the database state and the
+//! orchestration. Ported from `sidecar/src/workspaces/service.ts`.
 
-use crate::AppState;
+mod archive;
+mod extra;
+mod provision;
+mod remote;
+mod repos;
+pub(crate) mod session_side;
+mod sync;
+mod types;
+mod workspaces;
 
-/// Finishes the issue "Start work" sequences a restart cut off. Returns how many.
-pub async fn resume_kick_offs(_state: AppState) -> Result<usize, String> {
-    // F0-STUB: workspaces::service::resume_kick_offs
-    Ok(0)
+use axum::http::StatusCode;
+
+pub use archive::{
+    ArchiveHandle, ArchiveRepoError, ArchiveResult, ArchiveWorkspaceInput, IssueCloseError,
+    IssueCloser, IssueToClose, archive_workspace, check_workspace_integrity, issue_label,
+    raise_integrity_alert, register_symlink_alerts, start_archive_workspace,
+};
+pub use extra::{ExtraWorktreeError, add_extra_worktree};
+pub use provision::{
+    AGENT_KICKOFF_INSTRUCTION, ProvisionEvent, ProvisionOptions, ProvisionRun, SessionStarter,
+    clear_pending_brief, follow_provision, ignore_workspace_error, provision_and_wait,
+    provision_workspace, resume_kick_offs, start_kick_off, write_workspace_files,
+};
+pub use remote::{
+    GitUrlParts, RepoRemote, assert_safe_branch_name, assert_safe_clone_url, error_text,
+    is_github_clone_url, is_safe_path_segment, parse_git_url, parse_repo_remote,
+    primary_clone_path, slugify, workspace_repo_folder,
+};
+pub use repos::{
+    CreateRepoInput, UpdateRepoInput, create_repo, delete_repo, find_registered_repo, get_repo,
+    list_repo_branches, list_repos, update_repo,
+};
+pub use sync::{
+    RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync, WorkspaceSyncResult,
+    sync_workspace_with_base, workspace_repo_sync,
+};
+pub use types::*;
+pub use workspaces::{
+    CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, create_workspace,
+    find_ready_repo, find_repo_for_pr, find_workspace_for_pr, find_workspace_on_branch,
+    get_workspace, get_workspace_repo, link_issue, link_task, list_workspaces, ready_repo_folders,
+    rename_workspace, unlink_issue, unlink_task, workspace_pr_ref,
+};
+
+/// Why a workspace operation didn't happen. The message of every variant but
+/// `Db` is written for the user (and the chat model) to read.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    /// The request can't be done as asked: a bad clone URL, a repo already in
+    /// the workspace, a workspace in the wrong state.
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
+    /// Something else is under way (a provision run, an archive); try again
+    /// once it ends.
+    #[error("{0}")]
+    Busy(String),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Unavailable(#[from] yarvis_db::DbError),
+}
+
+impl WorkspaceError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::Invalid(message.into())
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::NotFound(message.into())
+    }
+
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Invalid(_) => StatusCode::BAD_REQUEST,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Busy(_) => StatusCode::CONFLICT,
+            Self::Db(_) | Self::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+}
+
+impl From<yarvis_git::GitError> for WorkspaceError {
+    fn from(e: yarvis_git::GitError) -> Self {
+        Self::Invalid(e.to_string())
+    }
+}
+
+impl From<WorkspaceError> for crate::error::ApiError {
+    fn from(e: WorkspaceError) -> Self {
+        match e {
+            WorkspaceError::Db(e) => e.into(),
+            WorkspaceError::Unavailable(e) => e.into(),
+            other => crate::error::ApiError::new(other.status(), other.to_string()),
+        }
+    }
+}
+
+pub type WorkspaceResult<T> = Result<T, WorkspaceError>;
+
+/// Whether a database error is Postgres's unique violation.
+pub fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "23505")
+}
+
+/// What the routes send for a workspace: everything but the pending brief,
+/// which is how provisioning remembers a kick-off it still owes a session.
+/// Nothing outside the server acts on it; clients open the workspace and
+/// attach to whatever session is there.
+pub fn without_pending_brief(value: &impl serde::Serialize) -> serde_json::Value {
+    let mut json = serde_json::to_value(value).unwrap_or_default();
+    if let Some(object) = json.as_object_mut() {
+        object.remove("pendingBrief");
+    }
+    json
 }

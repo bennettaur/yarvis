@@ -1,15 +1,729 @@
+//! `/api/sidecar/api/repos` and `/api/sidecar/api/workspaces`.
 //! Ported from `sidecar/src/workspaces/routes.ts`.
 
+use std::collections::HashMap;
+use std::convert::Infallible;
+
+use axum::Json;
 use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use futures_util::Stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
 
+use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::playbooks::{PlaybookInput, normalize_playbooks};
+use super::service::{
+    self, ArchiveWorkspaceInput, CreateRepoInput, CreateWorkspaceInput, LinkIssueInput, PrLocator,
+    ProvisionOptions, UpdateRepoInput, WorkspaceError, without_pending_brief,
+};
+use super::tracker::RepoTracker;
 use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
-/// `/api/sidecar/api/workspaces`. Registers no routes until the module is ported, so its paths still reach the sidecar.
-pub fn router() -> Router<AppState> {
-    Router::new()
+/// The verification report's sections, in report order. Mirrors
+/// `REPORT_SECTIONS` in the sidecar's `reviewWorkspaces/verification.ts`.
+const REPORT_SECTIONS: [&str; 17] = [
+    "summary",
+    "changeMap",
+    "claims",
+    "risk",
+    "malice",
+    "bugs",
+    "tests",
+    "performance",
+    "complexity",
+    "comments",
+    "observability",
+    "quality",
+    "repoVerify",
+    "playbookVerify",
+    "improvements",
+    "approach",
+    "flow",
+];
+
+/// Stored in report order without repeats, so the repo's set reads the same
+/// however it was sent.
+fn verification_checks(picked: Vec<String>) -> ApiResult<Vec<String>> {
+    if picked.is_empty() || picked.len() > REPORT_SECTIONS.len() {
+        return Err(ApiError::bad_request(format!(
+            "verificationChecks must pick 1 to {} sections",
+            REPORT_SECTIONS.len()
+        )));
+    }
+    if let Some(unknown) = picked
+        .iter()
+        .find(|s| !REPORT_SECTIONS.contains(&s.as_str()))
+    {
+        return Err(ApiError::bad_request(format!(
+            "unknown verification section: {unknown}"
+        )));
+    }
+    Ok(REPORT_SECTIONS
+        .iter()
+        .filter(|s| picked.iter().any(|p| p == *s))
+        .map(|s| s.to_string())
+        .collect())
 }
 
-/// `/api/sidecar/api/repos`. Registers no routes until the module is ported, so its paths still reach the sidecar.
+fn has_control_characters(text: &str) -> bool {
+    text.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
+}
+
+fn bad_id(what: &str) -> ApiError {
+    ApiError::bad_request(format!("invalid {what}"))
+}
+
+fn uuid_param(raw: &str, what: &str) -> ApiResult<Uuid> {
+    parse_uuid(raw).ok_or_else(|| bad_id(what))
+}
+
+fn db(state: &AppState) -> ApiResult<&sqlx::PgPool> {
+    Ok(state.db.pool()?)
+}
+
+/// An error the service wrote for the user, with the status the sidecar gave
+/// it: "not found" is 404, "being archived" 409, anything else 400.
+fn error_status(e: WorkspaceError) -> ApiError {
+    match e {
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        other => {
+            let message = other.to_string();
+            let status = if message.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else if message.contains("being archived") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            ApiError::new(status, message)
+        }
+    }
+}
+
+/// A 400 with the service's message, as the sidecar's catch-alls sent.
+fn bad_request(e: WorkspaceError) -> ApiError {
+    match e {
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        other => ApiError::bad_request(other.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Repos
+// ---------------------------------------------------------------------------
+
+/// `/api/sidecar/api/repos`.
 pub fn repos_router() -> Router<AppState> {
     Router::new()
+        .route("/", get(list_repos).post(create_repo))
+        .route(
+            "/{id}",
+            get(get_repo).patch(update_repo).delete(delete_repo),
+        )
+        .route("/{id}/branches", get(list_repo_branches))
+}
+
+async fn list_repos(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    Ok(Json(json!(service::list_repos(db(&state)?).await?)))
+}
+
+fn non_empty(value: Option<String>, field: &str) -> ApiResult<Option<String>> {
+    match value {
+        Some(v) if v.is_empty() => Err(ApiError::bad_request(format!("{field} must not be empty"))),
+        other => Ok(other),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateRepoBody {
+    clone_url: String,
+    name: Option<String>,
+    setup_script: Option<String>,
+    run_script: Option<String>,
+    pull_issues: Option<bool>,
+    tracker: Option<RepoTracker>,
+    playbooks: Option<PlaybookInput>,
+    verification_checks: Option<Vec<String>>,
+}
+
+fn validated_tracker(tracker: Option<RepoTracker>) -> ApiResult<Option<RepoTracker>> {
+    tracker
+        .map(|t| t.validated().map_err(ApiError::bad_request))
+        .transpose()
+}
+
+fn validated_playbooks(playbooks: Option<PlaybookInput>) -> ApiResult<Option<Value>> {
+    playbooks
+        .map(|p| {
+            p.validate().map_err(ApiError::bad_request)?;
+            Ok(normalize_playbooks(&p))
+        })
+        .transpose()
+}
+
+async fn create_repo(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let body: CreateRepoBody = json_body(&body)?;
+    if body.clone_url.is_empty() {
+        return Err(ApiError::bad_request("cloneUrl must not be empty"));
+    }
+    let input = CreateRepoInput {
+        clone_url: body.clone_url,
+        name: non_empty(body.name, "name")?,
+        setup_script: body.setup_script,
+        run_script: body.run_script,
+        pull_issues: body.pull_issues,
+        tracker: validated_tracker(body.tracker)?,
+        playbooks: validated_playbooks(body.playbooks)?,
+        verification_checks: body
+            .verification_checks
+            .map(verification_checks)
+            .transpose()?,
+    };
+    let repo = service::create_repo(db(&state)?, state.workspaces.root(), input)
+        .await
+        .map_err(bad_request)?;
+    Ok((StatusCode::CREATED, Json(repo)).into_response())
+}
+
+async fn get_repo(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let Some(id) = parse_uuid(&id) else {
+        return Err(ApiError::not_found());
+    };
+    match service::get_repo(db(&state)?, id).await? {
+        Some(repo) => Ok(Json(repo).into_response()),
+        None => Err(ApiError::not_found()),
+    }
+}
+
+/// Remote branch names, for offering an existing branch when creating a
+/// workspace. Ensures the clone exists and fetches first, so it can be slow.
+async fn list_repo_branches(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<String>>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    if service::get_repo(db(&state)?, id).await?.is_none() {
+        return Err(ApiError::not_found());
+    }
+    // A clone or fetch failure (offline, auth) is a 400, not a missing repo.
+    Ok(Json(
+        service::list_repo_branches(&state, id)
+            .await
+            .map_err(bad_request)?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRepoBody {
+    name: Option<String>,
+    clone_url: Option<String>,
+    #[serde(default)]
+    setup_script: Patch<String>,
+    #[serde(default)]
+    run_script: Patch<String>,
+    pull_issues: Option<bool>,
+    /// Null clears the setting; leaving it out keeps it.
+    #[serde(default)]
+    tracker: Patch<RepoTracker>,
+    /// Replaces every prompt; one left out or empty is cleared.
+    playbooks: Option<PlaybookInput>,
+    /// Null goes back to the app's defaults; leaving it out keeps it.
+    #[serde(default)]
+    verification_checks: Patch<Vec<String>>,
+}
+
+async fn update_repo(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let body: UpdateRepoBody = json_body(&body)?;
+    let tracker = match body.tracker {
+        Patch::Value(t) => Some(Some(t.validated().map_err(ApiError::bad_request)?)),
+        other => other.into_option(),
+    };
+    let verification_checks = match body.verification_checks {
+        Patch::Value(v) => Some(Some(verification_checks(v)?)),
+        other => other.into_option(),
+    };
+    let patch = UpdateRepoInput {
+        name: non_empty(body.name, "name")?,
+        clone_url: non_empty(body.clone_url, "cloneUrl")?,
+        setup_script: body.setup_script.into_option(),
+        run_script: body.run_script.into_option(),
+        pull_issues: body.pull_issues,
+        tracker,
+        playbooks: validated_playbooks(body.playbooks)?,
+        verification_checks,
+    };
+    let Some(id) = parse_uuid(&id) else {
+        return Err(ApiError::not_found());
+    };
+    match service::update_repo(db(&state)?, id, patch)
+        .await
+        .map_err(bad_request)?
+    {
+        Some(repo) => Ok(Json(repo).into_response()),
+        None => Err(ApiError::not_found()),
+    }
+}
+
+async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let Some(id) = parse_uuid(&id) else {
+        return Err(ApiError::not_found());
+    };
+    match service::delete_repo(db(&state)?, id).await {
+        Ok(true) => Ok(Json(json!({"ok": true})).into_response()),
+        Ok(false) => Err(ApiError::not_found()),
+        // The foreign key refuses a repo a workspace still uses.
+        Err(e) if e.as_database_error().is_some() => {
+            Err(ApiError::conflict("repo is in use by a workspace").with_detail(e.to_string()))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspaces
+// ---------------------------------------------------------------------------
+
+/// `/api/sidecar/api/workspaces`. The routes for files, diffs, review
+/// comments, PRs and stacks are added with the modules they call.
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_workspaces).post(create_workspace))
+        .route("/for-pr", get(workspace_for_pr))
+        .route("/{id}", get(get_workspace).patch(rename_workspace))
+        .route("/{id}/provision", post(provision))
+        .route("/{id}/ignore-error", post(ignore_error))
+        .route("/{id}/repos/{wr_id}/sync", get(repo_sync))
+        .route("/{id}/tasks", post(link_task))
+        .route("/{id}/tasks/{task_id}", delete(unlink_task))
+        .route("/{id}/issues", post(link_issue).delete(unlink_issue))
+        .route("/{id}/archive", post(archive))
+}
+
+async fn list_workspaces(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let rows = service::list_workspaces(&state, true)
+        .await
+        .map_err(ApiError::from)?;
+    Ok(Json(json!(rows)))
+}
+
+/// The active workspace (if any) a PR was raised from, so the PR view can link
+/// back to it. `null` when there's no match. `provider` picks which identity
+/// fields are required (GitHub owner/repo, Azure org/project/repo).
+async fn workspace_for_pr(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Value>> {
+    let number = query
+        .get("number")
+        .and_then(|n| n.trim().parse::<i64>().ok())
+        .ok_or_else(|| ApiError::bad_request("number is required"))?;
+    let present = |key| query.get(key).filter(|v| !v.is_empty()).map(str::to_string);
+    let locator = if query.get("provider") == Some("azure") {
+        match (present("org"), present("project"), present("repo")) {
+            (Some(org), Some(project), Some(repo)) => PrLocator::Azure {
+                org,
+                project,
+                repo,
+                number,
+            },
+            _ => {
+                return Err(ApiError::bad_request("org, project, and repo are required"));
+            }
+        }
+    } else {
+        match (present("owner"), present("repo")) {
+            (Some(owner), Some(repo)) => PrLocator::Github {
+                owner,
+                repo,
+                number,
+            },
+            _ => return Err(ApiError::bad_request("owner and repo are required")),
+        }
+    };
+    Ok(Json(json!(
+        service::find_workspace_for_pr(db(&state)?, &locator).await?
+    )))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateWorkspaceBody {
+    name: String,
+    /// Empty is a scratch workspace: just a folder to run Claude in.
+    #[serde(default)]
+    repo_ids: Vec<String>,
+    /// Repo id to an existing branch to check out instead of a fresh one.
+    #[serde(default)]
+    existing_branches: HashMap<String, String>,
+    task_id: Option<String>,
+    /// Whether a linked task starts the session working on it. The brief is
+    /// composed here rather than sent, so a client can't put arbitrary text in
+    /// front of an auto-approved session.
+    #[serde(default)]
+    start_work: bool,
+}
+
+async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
+    let body: CreateWorkspaceBody = json_body(&body)?;
+    if body.name.is_empty() {
+        return Err(ApiError::bad_request("name must not be empty"));
+    }
+    let uuid = |raw: &str| parse_uuid(raw).ok_or_else(|| bad_id("repo id"));
+    let repo_ids = body
+        .repo_ids
+        .iter()
+        .map(|id| uuid(id))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let existing_branches = body
+        .existing_branches
+        .iter()
+        .map(|(id, branch)| Ok((uuid(id)?, branch.clone())))
+        .collect::<ApiResult<HashMap<_, _>>>()?;
+    let task_id = body
+        .task_id
+        .as_deref()
+        .map(|id| parse_uuid(id).ok_or_else(|| bad_id("task id")))
+        .transpose()?;
+    let brief = resolve_workspace_brief(
+        db(&state)?,
+        ResolveBriefInput {
+            workspace_name: &body.name,
+            task_id,
+            brief: None,
+            start_work: body.start_work,
+        },
+    )
+    .await?
+    .map_err(ApiError::bad_request)?;
+    let workspace = service::create_workspace(
+        &state,
+        CreateWorkspaceInput {
+            name: body.name,
+            repo_ids,
+            existing_branches,
+            task_id,
+            brief,
+            harness: None,
+        },
+    )
+    .await
+    .map_err(bad_request)?;
+    Ok((StatusCode::CREATED, Json(without_pending_brief(&workspace))).into_response())
+}
+
+async fn get_workspace(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let detail = service::get_workspace(db(&state)?, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(without_pending_brief(&detail)))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    name: String,
+}
+
+async fn rename_workspace(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let id = uuid_param(&id, "workspace id")?;
+    let body: RenameBody = json_body(&body)?;
+    let name = body.name.trim();
+    // One line: the name heads the AGENTS.md the agent reads, where a line
+    // break would start a section of its own.
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(ApiError::bad_request(
+            "name must be between 1 and 200 characters",
+        ));
+    }
+    if has_control_characters(name) {
+        return Err(ApiError::bad_request("name must be a single line"));
+    }
+    let workspace = service::rename_workspace(db(&state)?, id, name)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(without_pending_brief(&workspace)))
+}
+
+/// Drives provisioning and streams its progress as SSE: the setup script's
+/// output as `log` events, ending with `done` or `error`. Re-driving a
+/// workspace already being provisioned follows the run in flight, so reopening
+/// a workspace mid-provision picks the log back up. Closing the stream stops
+/// following; the run goes on.
+async fn provision(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let events = service::provision_workspace(&state, id, ProvisionOptions::default());
+    let stream = futures_util::stream::unfold(events, |mut events| async move {
+        let event = events.recv().await?;
+        let frame = Event::default().data(serde_json::to_string(&event).unwrap_or_default());
+        Some((Ok(frame), events))
+    });
+    Ok(Sse::new(stream))
+}
+
+/// Accepts a failed provision: the workspace goes back to `active` so it can
+/// be worked in, while the repos that failed keep their status and setup logs.
+async fn ignore_error(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    // A run in flight is "come back in a moment" (409), not a bad request.
+    let detail = service::ignore_workspace_error(&state, id)
+        .await
+        .map_err(|e| match e {
+            WorkspaceError::Busy(_) => ApiError::from(e),
+            other => bad_request(other),
+        })?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(without_pending_brief(&detail)))
+}
+
+/// Push/pull divergence for a workspace repo's branch (the header status strip).
+async fn repo_sync(
+    State(state): State<AppState>,
+    Path((_id, wr_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let wr_id = parse_uuid(&wr_id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace repo not found"))?;
+    let sync = service::workspace_repo_sync(&state, wr_id)
+        .await
+        .map_err(error_status)?;
+    Ok(Json(json!(sync)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkTaskBody {
+    task_id: String,
+}
+
+async fn link_task(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let body: LinkTaskBody = json_body(&body)?;
+    let task_id = uuid_param(&body.task_id, "task id")?;
+    let id = uuid_param(&id, "workspace id")?;
+    // A workspace id with no row is the foreign key's refusal, a 400 as before.
+    let linked = service::link_task(db(&state)?, id, task_id)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if !linked {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "task not found"));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn unlink_task(
+    State(state): State<AppState>,
+    Path((id, task_id)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let task_id = uuid_param(&task_id, "task id")?;
+    let id = uuid_param(&id, "workspace id")?;
+    if !service::unlink_task(db(&state)?, id, task_id).await? {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "task not found"));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The source-agnostic triple identifying an issue across providers.
+fn issue_ref(
+    provider: Option<&str>,
+    source_key: Option<&str>,
+    external_id: Option<&str>,
+) -> ApiResult<(String, String, String)> {
+    let provider = provider
+        .filter(|p| matches!(*p, "github" | "jira" | "azure"))
+        .ok_or_else(|| ApiError::bad_request("provider must be github, jira or azure"))?;
+    let bounded = |value: Option<&str>, field: &str| {
+        value
+            .filter(|v| !v.is_empty() && v.chars().count() <= 256)
+            .map(str::to_string)
+            .ok_or_else(|| ApiError::bad_request(format!("{field} must be 1 to 256 characters")))
+    };
+    Ok((
+        provider.to_string(),
+        bounded(source_key, "sourceKey")?,
+        bounded(external_id, "externalId")?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkIssueBody {
+    provider: Option<String>,
+    source_key: Option<String>,
+    external_id: Option<String>,
+    title: Option<String>,
+    url: Option<String>,
+}
+
+async fn link_issue(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let body: LinkIssueBody = json_body(&body)?;
+    let (provider, source_key, external_id) = issue_ref(
+        body.provider.as_deref(),
+        body.source_key.as_deref(),
+        body.external_id.as_deref(),
+    )?;
+    if body
+        .title
+        .as_ref()
+        .is_some_and(|t| t.chars().count() > 1024)
+    {
+        return Err(ApiError::bad_request(
+            "title must be at most 1024 characters",
+        ));
+    }
+    // The url is later rendered as an anchor href, so only http(s) gets in.
+    if body
+        .url
+        .as_ref()
+        .is_some_and(|u| u.chars().count() > 2048 || !is_web_link(u))
+    {
+        return Err(ApiError::bad_request("url must be http(s)"));
+    }
+    let id = parse_uuid(&id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+    let link = service::link_issue(
+        db(&state)?,
+        id,
+        LinkIssueInput {
+            provider,
+            source_key,
+            external_id,
+            title: body.title,
+            url: body.url,
+        },
+    )
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?
+    .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+    Ok(Json(json!(link)))
+}
+
+/// `sourceKey` ("owner/repo") carries a slash, so the issue is named by query
+/// parameters rather than path segments.
+async fn unlink_issue(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    query: QueryPairs,
+) -> ApiResult<Json<Value>> {
+    let (provider, source_key, external_id) = issue_ref(
+        query.get("provider"),
+        query.get("sourceKey"),
+        query.get("externalId"),
+    )?;
+    let not_found = || ApiError::new(StatusCode::NOT_FOUND, "issue link not found");
+    let id = parse_uuid(&id).ok_or_else(not_found)?;
+    if !service::unlink_issue(db(&state)?, id, &provider, &source_key, &external_id).await? {
+        return Err(not_found());
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ArchiveBody {
+    summary: Option<String>,
+    merged_pr_url: Option<String>,
+    force: Option<bool>,
+    close_issue_ids: Option<Vec<String>>,
+}
+
+/// Starts the archive and answers 202 once the workspace reads `archiving`;
+/// the teardown goes on in the background. Clients poll `GET /:id`.
+async fn archive(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    // A body that isn't JSON is read as no options, as the sidecar did.
+    let body: ArchiveBody = if body.is_empty() {
+        ArchiveBody::default()
+    } else {
+        match serde_json::from_slice::<Option<ArchiveBody>>(&body) {
+            Ok(parsed) => parsed.unwrap_or_default(),
+            Err(e) if e.is_syntax() || e.is_eof() => ArchiveBody::default(),
+            Err(e) => return Err(ApiError::bad_request(e.to_string())),
+        }
+    };
+    let close_issue_ids = body.close_issue_ids.unwrap_or_default();
+    if close_issue_ids.len() > 100 {
+        return Err(ApiError::bad_request("closeIssueIds takes at most 100 ids"));
+    }
+    let close_issue_ids = close_issue_ids
+        .iter()
+        .map(|id| parse_uuid(id).ok_or_else(|| bad_id("issue id")))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let id = parse_uuid(&id).ok_or_else(|| ApiError::bad_request("workspace not found"))?;
+    let result = service::start_archive_workspace(
+        &state,
+        id,
+        ArchiveWorkspaceInput {
+            summary: body.summary,
+            merged_pr_url: body.merged_pr_url,
+            force: body.force.unwrap_or(false),
+            close_issue_ids,
+        },
+    )
+    .await
+    .map_err(bad_request)?;
+    Ok((StatusCode::ACCEPTED, Json(result)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_checks_keep_report_order_and_drop_repeats() {
+        let picked = vec!["tests".into(), "summary".into(), "tests".into()];
+        assert_eq!(
+            verification_checks(picked).unwrap(),
+            vec!["summary".to_string(), "tests".to_string()]
+        );
+    }
+
+    #[test]
+    fn verification_checks_refuse_an_unknown_or_empty_pick() {
+        assert!(verification_checks(vec![]).is_err());
+        assert!(verification_checks(vec!["nope".into()]).is_err());
+    }
+
+    #[test]
+    fn control_characters_are_caught() {
+        assert!(has_control_characters("a\nb"));
+        assert!(has_control_characters("a\u{7f}"));
+        assert!(!has_control_characters("plain name"));
+    }
 }
