@@ -500,7 +500,7 @@ mod tool_registry_routes {
     }
 
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
+    #[ignore = "needs the tasks tool family (create_task), which another workstream ports"]
     async fn seeds_built_in_tools_as_always_and_lists_them() {
         let env = env().await;
         let (status, tools) = env.api.get("/api/mcp/tools").await;
@@ -516,7 +516,7 @@ mod tool_registry_routes {
     }
 
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
+    #[ignore = "needs the tasks tool family (create_task), which another workstream ports"]
     async fn updates_a_tools_policy() {
         let env = env().await;
         env.api.get("/api/mcp/tools").await;
@@ -540,6 +540,59 @@ mod tool_registry_routes {
         assert_eq!(row["policy"], "search");
     }
 
+    /// The tests above on the built-ins ported so far: listing the tools
+    /// seeds them from the same families a turn assembles.
+    #[tokio::test]
+    async fn seeds_the_ported_built_ins_with_their_familys_policy() {
+        let env = env().await;
+        let (status, tools) = env.api.get("/api/mcp/tools").await;
+        assert_eq!(status, StatusCode::OK);
+        for id in ["builtin:request_attention", "builtin:ask_user"] {
+            let row = tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is not registered"));
+            assert_eq!(row["source"], "builtin");
+            assert_eq!(row["policy"], "always");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_built_in_moved_behind_search_is_found_by_search() {
+        let env = env().await;
+        let search = || async {
+            let (status, hits) = env
+                .api
+                .call(
+                    "POST",
+                    "/api/mcp/tools/search",
+                    Some(json!({"query": "ask the user to look at something"})),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            hits.as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["id"] == "builtin:request_attention")
+        };
+        // Always on, so search has nothing to find it for.
+        assert!(!search().await);
+
+        let (status, row) = env
+            .api
+            .call(
+                "PATCH",
+                "/api/mcp/tools/builtin:request_attention",
+                Some(json!({"policy": "search"})),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(row["policy"], "search");
+        assert!(search().await);
+    }
+
     #[tokio::test]
     async fn rejects_an_unknown_policy_value() {
         let env = env().await;
@@ -555,7 +608,7 @@ mod tool_registry_routes {
     }
 
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
+    #[ignore = "needs the memory and workspaces tool families, which other workstreams port"]
     async fn searches_only_search_policy_tools() {
         let env = env().await;
         env.api.get("/api/mcp/tools").await;

@@ -379,7 +379,7 @@ mod registry {
     /// registry doesn't know about is assembled into the turn and then never
     /// offered to the model. Every family therefore has to appear here.
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
+    #[ignore = "needs the tasks, memory, workspaces, jira, pr, projects, todos, artifacts, events, help and agents tool families, which other workstreams port"]
     async fn covers_every_family_of_built_in_tool() {
         let api = Api::new().await;
         let names: Vec<String> = builtin_descriptors(&api.state)
@@ -407,7 +407,6 @@ mod registry {
     }
 
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
     async fn gives_every_built_in_a_description_to_embed() {
         let api = Api::new().await;
         for d in builtin_descriptors(&api.state) {
@@ -425,7 +424,6 @@ mod registry {
     }
 
     #[tokio::test]
-    #[ignore = "needs chat::ToolDeps::for_metadata and the ported tool families (0D)"]
     async fn puts_every_tool_in_exactly_one_family() {
         let api = Api::new().await;
         let mut names: Vec<String> = builtin_descriptors(&api.state)
