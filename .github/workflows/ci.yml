@@ -208,7 +208,9 @@ jobs:
       # Stryker). The fix, 7.1.0, is younger than bunfig.toml's
       # minimumReleaseAge, so an override can't install it yet. Once it is a
       # week old (after 2026-12-05), add a "cross-spawn": "^7.1.0" override
-      # and drop this.
+      # and drop this. GHSA-m6qr-m48x-3xhh, argument injection on Windows
+      # through backslashes before a quote, is the same package, the same
+      # reach and the same fix, so it goes with it.
       - name: Audit production dependencies
         run: >-
           bun audit --prod
@@ -219,6 +221,7 @@ jobs:
           --ignore=GHSA-c6gr-qvv4-5v3f
           --ignore=GHSA-fc5q-39xc-vjpf
           --ignore=GHSA-ghv9-86vm-4v8m
+          --ignore=GHSA-m6qr-m48x-3xhh
 
   # The gated jobs below run unless the changes job said "false", so a failed
   # changes job runs them rather than skipping required checks, which GitHub
