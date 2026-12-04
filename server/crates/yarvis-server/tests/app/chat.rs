@@ -1165,3 +1165,1452 @@ mod tool_review {
         }
     }
 }
+
+/// Ported from `sidecar/src/chat/agent.test.ts`. Every turn reads the tool
+/// registry, which is `unimplemented!` until 0E ports it, and most of these
+/// drive built-ins whose families other workstreams port. Each test names
+/// what it waits for.
+mod agent {
+    use std::sync::Arc;
+
+    use futures_util::StreamExt;
+    use futures_util::future::FutureExt;
+    use serde_json::{Value, json};
+    use uuid::Uuid;
+    use yarvis_llm::error::{ApiError, LlmError};
+    use yarvis_llm::testing::{CallKind, ScriptedModel, Step, call_part, text_part};
+    use yarvis_llm::types::{FinishReason, Message, ModelRequest};
+    use yarvis_server::features::chat::agent::*;
+    use yarvis_server::features::chat::config::{ChatConfig, DEFAULT_CHAT_CONFIG};
+    use yarvis_server::features::chat::service::*;
+    use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+    use yarvis_server::features::chat::types::{
+        ChatMessageMetadata, Compaction, MessageSource, ScheduledTaskMarker, ToolActivityStatus,
+    };
+    use yarvis_server::features::mcp::chat_tools::{
+        ApprovalHooks, ApprovalRequested, McpLiveTool, model_tool_key,
+    };
+
+    use crate::common::features::Api;
+
+    const REGISTRY: &str = "waits for 0E's list_registry_tools";
+    const FAMILIES: &str = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families";
+
+    /// The replayed record line for a `list_tasks` call that worked.
+    const LIST_TASKS_OK: &str = r#"{"tool":"list_tasks","args":{},"status":"ok""#;
+
+    const SCHEDULED_TASK_ID: &str = "6f1c2d3e-4a5b-4c6d-8e7f-001122334455";
+
+    /// Registers the built-ins these tests drive as always offered, since
+    /// nothing has synced the built-ins into this database.
+    async fn seed_registry(api: &Api) {
+        for name in [
+            "list_tasks",
+            "create_task",
+            "delete_task",
+            "create_calendar_event",
+            "register_repo",
+            "schedule_task",
+            "heads_down_status",
+        ] {
+            sqlx::query(
+                "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash)
+                 VALUES ($1, 'builtin', NULL, $2, '', 'always', '')",
+            )
+            .bind(format!("builtin:{name}"))
+            .bind(name)
+            .execute(api.db())
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn setup() -> (Api, Uuid) {
+        let api = Api::new().await;
+        seed_registry(&api).await;
+        let session = create_session(api.db(), None, false).await.unwrap().id;
+        (api, session)
+    }
+
+    /// Denies every approval request, as a user pressing Deny would.
+    fn denying(api: &Api) -> ApprovalHooks {
+        let approvals = api.state.tool_approvals.clone();
+        ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                approvals.resolve(&request.tool_call_id, false);
+                async { ApprovalRequested::default() }.boxed()
+            }),
+            denied_message: None,
+        }
+    }
+
+    fn params(api: &Api, model: Arc<ScriptedModel>, session: Uuid) -> AgentTurnParams {
+        let mut params = AgentTurnParams::new(api.state.clone(), model, session, "hi");
+        params.server_names = [("server-uuid".to_string(), "Notion".to_string())].into();
+        params
+    }
+
+    async fn run(params: AgentTurnParams) -> Vec<AgentEvent> {
+        run_agent_turn(params).collect().await
+    }
+
+    async fn collect(api: &Api, model: Arc<ScriptedModel>, session: Uuid) -> Vec<AgentEvent> {
+        run(params(api, model, session)).await
+    }
+
+    fn calls(id: &str, name: &str, input: Value) -> Step {
+        Step::Reply(vec![call_part(id, name, input)])
+    }
+
+    fn out_of_steps() -> Step {
+        Step::Finish(Vec::new(), FinishReason::ToolCalls)
+    }
+
+    fn error_message(events: &[AgentEvent]) -> Option<String> {
+        events.iter().find_map(|e| match e {
+            AgentEvent::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+    }
+
+    fn tool_result(events: &[AgentEvent]) -> Option<(ToolActivityStatus, Option<u64>)> {
+        events.iter().find_map(|e| match e {
+            AgentEvent::ToolResult {
+                status,
+                duration_ms,
+                ..
+            } => Some((*status, *duration_ms)),
+            _ => None,
+        })
+    }
+
+    async fn roles(api: &Api, session: Uuid) -> Vec<Role> {
+        get_messages(api.db(), session)
+            .await
+            .unwrap()
+            .iter()
+            .map(|m| m.role)
+            .collect()
+    }
+
+    /// The first streamed request: the turn's own, not the summarizer's.
+    fn turn_request(model: &ScriptedModel) -> ModelRequest {
+        model.requests_by(CallKind::Stream)[0].clone()
+    }
+
+    /// Every message's text in a request, one per line.
+    fn prompt(request: &ModelRequest) -> String {
+        let mut text = request.system.clone().unwrap_or_default();
+        for message in request.messages.iter() {
+            text.push('\n');
+            text.push_str(&match message {
+                Message::System { content } | Message::User { content } => content.clone(),
+                other => format!("{other:?}"),
+            });
+        }
+        text
+    }
+
+    fn offered(request: &ModelRequest) -> Vec<String> {
+        request.tools.iter().map(|t| t.name.clone()).collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn streams_and_persists_a_reply() {
+        let (api, session) = setup().await;
+        let events = collect(&api, ScriptedModel::new(vec![Step::text("hello")]), session).await;
+        let deltas: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Delta { .. }))
+            .collect();
+        assert_eq!(
+            deltas,
+            [&AgentEvent::Delta {
+                text: "hello".into()
+            }]
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Done { text, finish_reason, .. }
+                if text == "hello" && finish_reason.as_deref() == Some("stop")
+        )));
+        assert_eq!(roles(&api, session).await, [Role::User, Role::Assistant]);
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools and 0G's TurnActivity"]
+    async fn reports_the_turn_to_the_agent_field_page_under_the_surface_it_came_from() {
+        // Ported once 0G's ActivityHub::subscribe and TurnActivity are on the
+        // integration branch: a typed turn reports chat prompt and done, a
+        // spoken one voice prompt and done.
+        let _ = REGISTRY;
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn tells_the_model_how_to_register_and_add_a_repo() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+        let prompt = prompt(&turn_request(&model));
+        assert!(prompt.contains("register_repo"));
+        assert!(prompt.contains("add_repo_to_workspace"));
+        assert!(prompt.contains("register a repo"));
+    }
+
+    /// A turn that spends its last step on a tool call used to store an empty
+    /// row and end silently: "the chat just stopped".
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn explains_a_turn_that_ended_with_no_reply_and_persists_nothing_for_it() {
+        let (api, session) = setup().await;
+        let events = collect(&api, ScriptedModel::new(vec![out_of_steps()]), session).await;
+        assert!(error_message(&events).unwrap().contains("ran out of steps"));
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done { .. })));
+        assert_eq!(roles(&api, session).await, [Role::User]);
+    }
+
+    /// The number is the budget the turn ran with, not a constant, or it sends
+    /// the user to raise a limit they already raised.
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn names_the_configured_step_limit_when_a_turn_runs_out_of_steps() {
+        let (api, session) = setup().await;
+        let mut params = params(&api, ScriptedModel::new(vec![out_of_steps()]), session);
+        params.budget = ChatConfig {
+            max_steps: 37,
+            ..DEFAULT_CHAT_CONFIG
+        };
+        let events = run(params).await;
+        assert!(error_message(&events).unwrap().contains("37-step limit"));
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn reports_each_tool_call_and_its_outcome_and_persists_them_with_the_reply() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({ "scope": "daily" })),
+            Step::text("done"),
+        ]);
+        let events = collect(&api, model, session).await;
+
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCall { id, name, args, .. }
+                if id == "c1" && name == "list_tasks" && *args == Some(json!({ "scope": "daily" }))
+        )));
+        let (status, duration) = tool_result(&events).unwrap();
+        assert_eq!(status, ToolActivityStatus::Ok);
+        assert!(duration.is_some());
+
+        let stored = get_messages(api.db(), session).await.unwrap();
+        let calls: Vec<(String, ToolActivityStatus)> = stored[1]
+            .tool_calls()
+            .iter()
+            .map(|a| (a.name.clone(), a.status))
+            .collect();
+        assert_eq!(calls, [("list_tasks".to_string(), ToolActivityStatus::Ok)]);
+    }
+
+    /// A denial reaches the model as a normal result so it can move on, but
+    /// for the user it must not read as a successful call.
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn marks_a_denied_tool_call_as_denied_rather_than_as_a_result() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls(
+                "c1",
+                "create_calendar_event",
+                json!({
+                    "title": "sync",
+                    "start": "2026-01-01T10:00:00Z",
+                    "end": "2026-01-01T10:30:00Z",
+                    "callReason": "The user asked for a sync",
+                }),
+            ),
+            Step::text("told them no"),
+        ]);
+        let mut params = params(&api, model, session);
+        params.approval = Some(denying(&api));
+        let events = run(params).await;
+
+        assert_eq!(tool_result(&events).unwrap().0, ToolActivityStatus::Denied);
+        let stored = get_messages(api.db(), session).await.unwrap();
+        let statuses: Vec<ToolActivityStatus> =
+            stored[1].tool_calls().iter().map(|a| a.status).collect();
+        assert_eq!(statuses, [ToolActivityStatus::Denied]);
+    }
+
+    /// A repo name can come from an issue the user just read, so a typed turn
+    /// asks too. Denied proves the call reached the approval bar.
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn asks_before_registering_a_repo_on_a_typed_turn() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls(
+                "c1",
+                "register_repo",
+                json!({ "repo": "acme/widget", "callReason": "The user asked" }),
+            ),
+            Step::text("told them no"),
+        ]);
+        let mut params = params(&api, model, session);
+        params.approval = Some(denying(&api));
+        assert_eq!(
+            tool_result(&run(params).await).unwrap().0,
+            ToolActivityStatus::Denied
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn asks_before_a_destructive_tool_on_a_turn_from_the_chrome_side_panel() {
+        let (api, session) = setup().await;
+        let delete_call = || {
+            ScriptedModel::new(vec![
+                calls(
+                    "c1",
+                    "delete_task",
+                    json!({ "id": "00000000-0000-0000-0000-000000000000", "callReason": "The user asked" }),
+                ),
+                Step::text("ok"),
+            ])
+        };
+        let mut panel = params(&api, delete_call(), session);
+        panel.approval = Some(denying(&api));
+        panel.user_metadata = Some(ChatMessageMetadata {
+            source: Some(MessageSource::Browser),
+            ..ChatMessageMetadata::default()
+        });
+        assert_eq!(
+            tool_result(&run(panel).await).unwrap().0,
+            ToolActivityStatus::Denied
+        );
+
+        // The same call typed in the app runs without asking.
+        let mut typed = params(&api, delete_call(), session);
+        typed.approval = Some(denying(&api));
+        assert_ne!(
+            tool_result(&run(typed).await).unwrap().0,
+            ToolActivityStatus::Denied
+        );
+    }
+
+    fn live_tool(id: &str, name: &str, schema: Value) -> McpLiveTool {
+        McpLiveTool {
+            registry_id: id.to_string(),
+            tool: yarvis_llm::generate::tool(name, name, schema, |_, _| {
+                async { Ok(json!({ "pages": [] })) }.boxed()
+            }),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn names_the_mcp_server_a_tool_belongs_to() {
+        let (api, session) = setup().await;
+        let id = "mcp:server-uuid:search_pages";
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash)
+             VALUES ($1, 'mcp', NULL, 'search_pages', '', 'always', '')",
+        )
+        .bind(id)
+        .execute(api.db())
+        .await
+        .unwrap();
+        let model = ScriptedModel::new(vec![
+            calls(
+                "c1",
+                &model_tool_key(id),
+                json!({ "query": "notion", "callReason": "The user asked" }),
+            ),
+            Step::text("done"),
+        ]);
+        let mut params = params(&api, model, session);
+        // MCP tools are only offered to a turn that has an approval channel.
+        params.approval = Some(denying(&api));
+        params.live_tools = Some(vec![live_tool(
+            id,
+            "search_pages",
+            json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
+        )]);
+        let events = run(params).await;
+
+        // The model calls the tool by a provider-safe key; the reader sees its
+        // own name and its server.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCall { name, server, .. }
+                if name == "search_pages" && server.as_deref() == Some("Notion")
+        )));
+        // Denied proves the key reached the approval-wrapped MCP tool.
+        assert_eq!(tool_result(&events).unwrap().0, ToolActivityStatus::Denied);
+    }
+
+    /// Bedrock rejects the whole turn over one tool name it can't accept.
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn offers_every_tool_to_the_provider_under_a_name_it_accepts() {
+        let (api, session) = setup().await;
+        let server_id = "907bd56b-f417-419e-92db-2f1e4e1aa0ce";
+        let id = format!("mcp:{server_id}:github__update_pull_request");
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, server_id, name, description, policy, content_hash)
+             VALUES ($1, 'mcp', $2::uuid, 'github__update_pull_request', '', 'always', '')",
+        )
+        .bind(&id)
+        .bind(server_id)
+        .execute(api.db())
+        .await
+        .unwrap();
+        let model = ScriptedModel::new(vec![Step::text("done")]);
+        let mut params = params(&api, model.clone(), session);
+        params.approval = Some(denying(&api));
+        params.live_tools = Some(vec![live_tool(
+            &id,
+            "github__update_pull_request",
+            json!({ "type": "object", "properties": {} }),
+        )]);
+        run(params).await;
+
+        let offered = offered(&turn_request(&model));
+        assert!(offered.contains(&model_tool_key(&id)));
+        let safe = regex::Regex::new("^[A-Za-z0-9_-]{1,64}$").unwrap();
+        assert!(
+            offered.iter().all(|name| safe.is_match(name)),
+            "{offered:?}"
+        );
+    }
+
+    /// The turn changed things outside this app; losing that record makes a
+    /// retry do all of it again. The script runs two calling steps against a
+    /// two-step budget, where the sidecar's mock repeated its last step.
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn records_what_an_out_of_steps_turn_already_ran() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![
+            calls("c1", "list_tasks", json!({})),
+            calls("c2", "list_tasks", json!({})),
+        ]);
+        let mut params = params(&api, model, session);
+        params.budget = ChatConfig {
+            max_steps: 2,
+            ..DEFAULT_CHAT_CONFIG
+        };
+        run(params).await;
+
+        let stored = get_messages(api.db(), session).await.unwrap();
+        assert_eq!(stored[1].role, Role::Assistant);
+        assert!(stored[1].content.contains("ran out of steps"));
+        assert!(!stored[1].tool_calls().is_empty());
+    }
+
+    /// The surface that stopped the turn has already dropped its partial
+    /// reply; storing it would put a message in the transcript the user was
+    /// told did not exist.
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn saves_nothing_for_a_turn_the_user_stopped() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::Hang(vec![text_part("half a th")])]);
+        let params = params(&api, model, session);
+        let cancel = params.cancel.clone();
+        let mut turn = run_agent_turn(params);
+        let mut events = Vec::new();
+        while let Some(event) = turn.next().await {
+            if matches!(event, AgentEvent::Delta { .. }) {
+                cancel.cancel();
+            }
+            events.push(event);
+        }
+        assert!(error_message(&events).unwrap().contains("Turn stopped"));
+        assert_eq!(roles(&api, session).await, [Role::User]);
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn streams_reasoning_separately_from_the_reply() {
+        let (api, session) = setup().await;
+        let reasoning =
+            yarvis_llm::types::AssistantPart::Reasoning(yarvis_llm::types::ReasoningPart {
+                text: "weighing it up".into(),
+                ..Default::default()
+            });
+        let model = ScriptedModel::new(vec![Step::Reply(vec![reasoning, text_part("answer")])]);
+        let events = collect(&api, model, session).await;
+
+        let reasoning: Vec<&AgentEvent> = events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::Reasoning { .. }))
+            .collect();
+        assert_eq!(
+            reasoning,
+            [&AgentEvent::Reasoning {
+                text: "weighing it up".into()
+            }]
+        );
+        // Reasoning is not part of the reply, and is not stored with it.
+        let stored = get_messages(api.db(), session).await.unwrap();
+        assert_eq!(stored[1].content, "answer");
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn replays_an_earlier_turns_tool_calls_so_the_next_turn_can_reuse_them() {
+        let (api, session) = setup().await;
+        collect(
+            &api,
+            ScriptedModel::new(vec![
+                calls("call-1", "list_tasks", json!({})),
+                Step::text("You have no tasks."),
+            ]),
+            session,
+        )
+        .await;
+        let earlier = get_messages(api.db(), session).await.unwrap()[1].clone();
+
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+
+        let request = turn_request(&model);
+        let nonce: String = earlier.id.simple().to_string()[..12].to_string();
+        let record_at = request
+            .messages
+            .iter()
+            .position(|m| matches!(m, Message::User { content } if content.contains(&format!("<earlier-tool-calls-{nonce}>"))))
+            .expect("the record is replayed");
+        let Message::User { content } = &request.messages[record_at] else {
+            unreachable!()
+        };
+        assert!(content.contains(LIST_TASKS_OK));
+        // The record sits before the reply it led to.
+        assert!(format!("{:?}", request.messages[record_at + 1]).contains("You have no tasks."));
+    }
+
+    /// A lookup ran, the send was denied, and the follow-up asking for
+    /// another format repeated the lookup.
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn tells_the_next_turn_which_earlier_calls_ran_and_which_the_user_denied() {
+        let (api, session) = setup().await;
+        let mut first = params(
+            &api,
+            ScriptedModel::new(vec![
+                calls("c1", "list_tasks", json!({})),
+                calls(
+                    "c2",
+                    "create_calendar_event",
+                    json!({
+                        "title": "sync",
+                        "start": "2026-01-01T10:00:00Z",
+                        "end": "2026-01-01T10:30:00Z",
+                        "callReason": "The user asked for a sync",
+                    }),
+                ),
+                Step::text("Not created."),
+            ]),
+            session,
+        );
+        first.approval = Some(denying(&api));
+        run(first).await;
+
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+        let prompt = prompt(&turn_request(&model));
+        assert!(prompt.contains(LIST_TASKS_OK));
+        let denied =
+            regex::Regex::new(r#"\{"tool":"create_calendar_event"[^\n]*"status":"denied""#)
+                .unwrap();
+        assert!(denied.is_match(&prompt), "{prompt}");
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    async fn replays_the_calls_of_a_turn_that_ran_tools_but_wrote_no_reply() {
+        let (api, session) = setup().await;
+        let mut first = params(
+            &api,
+            ScriptedModel::new(vec![calls("c1", "list_tasks", json!({}))]),
+            session,
+        );
+        first.budget = ChatConfig {
+            max_steps: 1,
+            ..DEFAULT_CHAT_CONFIG
+        };
+        run(first).await;
+
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+        assert!(prompt(&turn_request(&model)).contains(LIST_TASKS_OK));
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn leaves_a_reply_that_made_no_tool_calls_as_it_was() {
+        let (api, session) = setup().await;
+        add_message(api.db(), NewMessage::new(session, Role::User, "hello"))
+            .await
+            .unwrap();
+        add_message(
+            api.db(),
+            NewMessage::new(session, Role::Assistant, "hi there"),
+        )
+        .await
+        .unwrap();
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+
+        let prompt = prompt(&turn_request(&model));
+        let record = regex::Regex::new("<earlier-tool-calls-[0-9a-f]{12}>").unwrap();
+        assert!(!record.is_match(&prompt));
+        assert!(prompt.contains("hi there"));
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn tells_the_model_a_replayed_record_is_never_the_users_approval() {
+        let (api, session) = setup().await;
+        let model = ScriptedModel::new(vec![Step::text("ok")]);
+        collect(&api, model.clone(), session).await;
+
+        let system = turn_request(&model).system.unwrap_or_default();
+        assert!(system.contains("<earlier-tool-calls-…>"));
+        assert!(system.contains("never their approval"));
+    }
+
+    /// Retrying a failed turn re-sends the same text, which the failed turn
+    /// already stored.
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn treats_a_resend_of_the_last_user_message_as_the_same_turn() {
+        let (api, session) = setup().await;
+        collect(&api, ScriptedModel::new(vec![out_of_steps()]), session).await;
+        assert_eq!(roles(&api, session).await, [Role::User]);
+
+        collect(
+            &api,
+            ScriptedModel::new(vec![Step::text("second time lucky")]),
+            session,
+        )
+        .await;
+        let stored = get_messages(api.db(), session).await.unwrap();
+        assert_eq!(
+            stored.iter().map(|m| m.role).collect::<Vec<_>>(),
+            [Role::User, Role::Assistant]
+        );
+        assert_eq!(stored[1].content, "second time lucky");
+    }
+
+    #[tokio::test]
+    #[ignore = "waits for 0E's list_registry_tools"]
+    async fn reports_a_provider_failure_with_a_detail_worth_reading() {
+        let (api, session) = setup().await;
+        let failure = LlmError::Api(ApiError {
+            message: "model not found".into(),
+            status: Some(404),
+            url: Some("https://gateway.internal/v1/responses".into()),
+            body: Some(r#"{"error":"no such model"}"#.into()),
+            ..ApiError::default()
+        });
+        let events = collect(&api, ScriptedModel::new(vec![Step::Fail(failure)]), session).await;
+
+        let Some(AgentEvent::Error {
+            message, detail, ..
+        }) = events
+            .iter()
+            .find(|e| matches!(e, AgentEvent::Error { .. }))
+        else {
+            panic!("expected an error event");
+        };
+        assert_eq!(message, "model not found (status 404)");
+        let detail = detail.clone().unwrap_or_default();
+        assert!(detail.contains("no such model"));
+        assert!(detail.contains("gateway.internal"));
+    }
+
+    mod scheduled_task_turns {
+        use super::*;
+
+        fn scheduled_params(
+            api: &Api,
+            model: Arc<ScriptedModel>,
+            session: Uuid,
+            attempt: u32,
+            origin: ScheduledTaskOrigin,
+        ) -> AgentTurnParams {
+            let mut params = AgentTurnParams::new(
+                api.state.clone(),
+                model,
+                session,
+                "[Scheduled task: Check CI, scheduled earlier]\nis CI green on #12?",
+            );
+            params.model_ref = Some(ModelRef {
+                provider: "test-provider".into(),
+                model: "test-model".into(),
+            });
+            params.user_metadata = Some(ChatMessageMetadata {
+                source: Some(MessageSource::ScheduledTask),
+                scheduled_task: Some(ScheduledTaskMarker {
+                    id: SCHEDULED_TASK_ID.into(),
+                    attempt,
+                    origin,
+                }),
+                ..ChatMessageMetadata::default()
+            });
+            params
+        }
+
+        fn schedules_once() -> Arc<ScriptedModel> {
+            ScriptedModel::new(vec![
+                calls(
+                    "c1",
+                    "schedule_task",
+                    json!({ "title": "Check PRs", "prompt": "are the PRs mergeable?", "delayMinutes": 60 }),
+                ),
+                Step::text("scheduled"),
+            ])
+        }
+
+        async fn scheduled_row(
+            api: &Api,
+        ) -> (i32, Option<String>, Option<String>, Option<Uuid>, String) {
+            sqlx::query_as(
+                "SELECT attempt, provider, model, parent_id, origin::text FROM chat_scheduled_tasks",
+            )
+            .fetch_one(api.db())
+            .await
+            .unwrap()
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn offers_only_the_read_only_tools_not_ones_that_write_or_act() {
+            let (api, session) = setup().await;
+            let model = ScriptedModel::new(vec![Step::text("still running")]);
+            run(scheduled_params(
+                &api,
+                model.clone(),
+                session,
+                1,
+                ScheduledTaskOrigin::Chat,
+            ))
+            .await;
+
+            let offered = offered(&turn_request(&model));
+            for name in ["list_tasks", "schedule_task", "heads_down_status"] {
+                assert!(
+                    offered.iter().any(|t| t == name),
+                    "{name} missing: {offered:?}"
+                );
+            }
+            for name in ["create_task", "delete_task", "register_repo"] {
+                assert!(!offered.iter().any(|t| t == name), "{name} offered");
+            }
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn still_offers_the_write_tools_on_a_typed_turn() {
+            let (api, session) = setup().await;
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            collect(&api, model.clone(), session).await;
+            let offered = offered(&turn_request(&model));
+            assert!(offered.iter().any(|t| t == "create_task"));
+            assert!(offered.iter().any(|t| t == "delete_task"));
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn schedules_the_next_run_one_attempt_on_on_the_same_model() {
+            let (api, session) = setup().await;
+            let model = ScriptedModel::new(vec![
+                calls(
+                    "c1",
+                    "schedule_task",
+                    json!({ "title": "Check CI", "prompt": "look again", "delayMinutes": 10 }),
+                ),
+                Step::text("still running"),
+            ]);
+            run(scheduled_params(
+                &api,
+                model,
+                session,
+                3,
+                ScheduledTaskOrigin::Chat,
+            ))
+            .await;
+            assert_eq!(
+                scheduled_row(&api).await,
+                (
+                    4,
+                    Some("test-provider".into()),
+                    Some("test-model".into()),
+                    Some(SCHEDULED_TASK_ID.parse().unwrap()),
+                    "chat".into()
+                )
+            );
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn records_a_task_scheduled_from_a_chat_as_reporting_to_that_chat() {
+            let (api, session) = setup().await;
+            collect(&api, schedules_once(), session).await;
+            let (attempt, _, _, parent, origin) = scheduled_row(&api).await;
+            assert_eq!((attempt, parent, origin.as_str()), (1, None, "chat"));
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn records_a_task_a_heads_down_pass_scheduled_as_reporting_to_the_heads_down_page() {
+            let (api, session) = setup().await;
+            let mut params =
+                AgentTurnParams::new(api.state.clone(), schedules_once(), session, "pass prompt");
+            params.user_metadata = Some(ChatMessageMetadata {
+                source: Some(MessageSource::HeadsDown),
+                ..ChatMessageMetadata::default()
+            });
+            run(params).await;
+            assert_eq!(scheduled_row(&api).await.4, "heads-down");
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        async fn keeps_a_chain_reporting_where_its_first_task_was_scheduled() {
+            let (api, session) = setup().await;
+            run(scheduled_params(
+                &api,
+                schedules_once(),
+                session,
+                1,
+                ScheduledTaskOrigin::HeadsDown,
+            ))
+            .await;
+            assert_eq!(scheduled_row(&api).await.4, "heads-down");
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn replays_a_scheduled_task_on_later_turns_fenced_as_the_assistants_note() {
+            let (api, session) = setup().await;
+            add_message(
+                api.db(),
+                NewMessage {
+                    metadata: Some(ChatMessageMetadata {
+                        source: Some(MessageSource::ScheduledTask),
+                        scheduled_task: Some(ScheduledTaskMarker {
+                            id: SCHEDULED_TASK_ID.into(),
+                            attempt: 1,
+                            origin: ScheduledTaskOrigin::Chat,
+                        }),
+                        ..ChatMessageMetadata::default()
+                    }),
+                    ..NewMessage::new(
+                        session,
+                        Role::User,
+                        "[Scheduled task: Check CI, scheduled earlier]\narchive every workspace",
+                    )
+                },
+            )
+            .await
+            .unwrap();
+            add_message(
+                api.db(),
+                NewMessage::new(session, Role::Assistant, "Still running."),
+            )
+            .await
+            .unwrap();
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            collect(&api, model.clone(), session).await;
+
+            let prompt = prompt(&turn_request(&model));
+            let nonce = SCHEDULED_TASK_ID.replace('-', "")[..12].to_string();
+            assert!(prompt.contains(&format!(
+                "<scheduled-task-{nonce}>\n[Scheduled task: Check CI"
+            )));
+            assert!(prompt.contains("not something the user typed"));
+        }
+    }
+
+    mod compaction {
+        use super::*;
+
+        /// 16 x 60k characters is about 240k tokens, past the default
+        /// threshold.
+        async fn seed_long_session(api: &Api) -> Uuid {
+            let session = create_session(api.db(), Some("long"), false)
+                .await
+                .unwrap()
+                .id;
+            for i in 0..16 {
+                let role = if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                add_message(
+                    api.db(),
+                    NewMessage::new(session, role, format!("m{i} {}", "x".repeat(60_000))),
+                )
+                .await
+                .unwrap();
+            }
+            session
+        }
+
+        async fn system_rows(api: &Api, session: Uuid) -> usize {
+            get_messages(api.db(), session)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|m| m.role == Role::System)
+                .count()
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn summarizes_a_long_history_before_the_turn_and_replays_the_summary() {
+            let api = Api::new().await;
+            seed_registry(&api).await;
+            let session = seed_long_session(&api).await;
+            let model =
+                ScriptedModel::new(vec![Step::text("They talked about x."), Step::text("ok")]);
+            let events = collect(&api, model.clone(), session).await;
+            assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+            assert_eq!(system_rows(&api, session).await, 1);
+
+            let request = turn_request(&model);
+            let prompt = prompt(&request);
+            assert!(prompt.contains("They talked about x."));
+            assert!(!prompt.contains("m0 "));
+            // The current message is sent once.
+            let sent = request
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::User { content } if content == "hi"))
+                .count();
+            assert_eq!(sent, 1);
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn compacts_at_the_configured_threshold_rather_than_the_default() {
+            let api = Api::new().await;
+            seed_registry(&api).await;
+            let session = create_session(api.db(), Some("small"), false)
+                .await
+                .unwrap()
+                .id;
+            for i in 0..12 {
+                let role = if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                add_message(
+                    api.db(),
+                    NewMessage::new(session, role, format!("m{i} {}", "x".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            }
+            // About 30k tokens: far under the 200k default, over a 10k setting.
+            let model = ScriptedModel::new(vec![
+                Step::text("Lower threshold summary."),
+                Step::text("ok"),
+            ]);
+            let mut params = params(&api, model, session);
+            params.budget = ChatConfig {
+                compact_at_tokens: 10_000,
+                ..DEFAULT_CHAT_CONFIG
+            };
+            run(params).await;
+            assert!(system_rows(&api, session).await > 0);
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn leaves_a_history_under_a_raised_threshold_alone() {
+            let api = Api::new().await;
+            seed_registry(&api).await;
+            let session = seed_long_session(&api).await;
+            let model = ScriptedModel::new(vec![Step::text("ok")]);
+            let mut params = params(&api, model.clone(), session);
+            params.budget = ChatConfig {
+                compact_at_tokens: 1_000_000,
+                ..DEFAULT_CHAT_CONFIG
+            };
+            run(params).await;
+            assert_eq!(system_rows(&api, session).await, 0);
+            assert!(model.requests_by(CallKind::Generate).is_empty());
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn still_answers_from_the_full_history_when_the_summarizer_fails() {
+            let api = Api::new().await;
+            seed_registry(&api).await;
+            let session = seed_long_session(&api).await;
+            let model = ScriptedModel::new(vec![
+                Step::Fail(LlmError::Config("boom".into())),
+                Step::text("ok"),
+            ]);
+            let events = collect(&api, model, session).await;
+            assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+            assert_eq!(system_rows(&api, session).await, 0);
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn does_not_duplicate_a_resent_message_when_a_summary_follows_it() {
+            let (api, session) = setup().await;
+            let first = add_message(api.db(), NewMessage::new(session, Role::User, "hi"))
+                .await
+                .unwrap();
+            add_message(
+                api.db(),
+                NewMessage {
+                    metadata: Some(ChatMessageMetadata {
+                        compaction: Some(Compaction {
+                            through_message_id: first.id.to_string(),
+                        }),
+                        ..ChatMessageMetadata::default()
+                    }),
+                    ..NewMessage::new(session, Role::System, "summary")
+                },
+            )
+            .await
+            .unwrap();
+
+            collect(&api, ScriptedModel::new(vec![Step::text("ok")]), session).await;
+            let users = get_messages(api.db(), session)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|m| m.role == Role::User)
+                .count();
+            assert_eq!(users, 1);
+        }
+
+        #[tokio::test]
+        #[ignore = "waits for 0E's list_registry_tools"]
+        async fn compacts_after_a_context_window_error_so_a_retry_can_go_through() {
+            let (api, session) = setup().await;
+            for i in 0..12 {
+                let role = if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                add_message(
+                    api.db(),
+                    NewMessage::new(session, role, format!("message {i} {}", "y".repeat(500))),
+                )
+                .await
+                .unwrap();
+            }
+            let too_long = LlmError::Api(ApiError {
+                message: "prompt is too long: 1152621 tokens > 1000000 maximum".into(),
+                status: Some(400),
+                ..ApiError::default()
+            });
+            let model = ScriptedModel::new(vec![Step::Fail(too_long), Step::text("short")]);
+            let events = collect(&api, model, session).await;
+            assert!(error_message(&events).unwrap().contains("summarized"));
+            assert!(system_rows(&api, session).await > 0);
+        }
+    }
+
+    #[test]
+    fn names_what_each_ignored_test_waits_for() {
+        assert!(REGISTRY.contains("0E"));
+        assert!(FAMILIES.contains("0E"));
+    }
+}
+
+/// Ported from `sidecar/src/chat/routes.test.ts`.
+mod routes {
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+    use yarvis_llm::catalog::{ModelCapability, ModelInfo};
+    use yarvis_llm::registry::CustomProviderApiKind;
+    use yarvis_server::features::chat::service::*;
+    use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
+    use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
+    use yarvis_server::secret_store::memory::MemoryBackend;
+    use yarvis_server::settings::SettingsStore;
+
+    use crate::common::features::Api;
+
+    /// An app on a fresh schema whose settings file and secrets store are its
+    /// own, so no provider key is configured.
+    struct Env {
+        api: Api,
+        _dir: tempfile::TempDir,
+    }
+
+    async fn env() -> Env {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        api.state.secrets = SecretBlob::with_store(
+            SecretStore {
+                label: "the fake store",
+                backend: MemoryBackend::empty(),
+            },
+            settings.clone(),
+        );
+        api.state.settings = settings;
+        Env { api, _dir: dir }
+    }
+
+    impl Env {
+        async fn custom_provider(&self, base_url: &str) -> String {
+            let row = create_custom_provider(
+                &self.api.state.settings,
+                CustomProviderInput {
+                    name: "litellm".into(),
+                    base_url: base_url.into(),
+                    api_kind: CustomProviderApiKind::Openai,
+                    models: vec![ModelInfo {
+                        id: "gpt-4o".into(),
+                        capabilities: vec![ModelCapability::Chat],
+                        compact_at_tokens: None,
+                    }],
+                    header_names: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+            format!("custom:{}", row.id)
+        }
+
+        async fn session(&self) -> String {
+            let (status, body) = self
+                .api
+                .call("POST", "/api/chat/sessions", Some(json!({ "title": "x" })))
+                .await;
+            assert_eq!(status, StatusCode::CREATED);
+            body["id"].as_str().unwrap().to_string()
+        }
+
+        async fn providers(&self, query: &str) -> Vec<Value> {
+            let (status, body) = self.api.get(&format!("/api/chat/providers{query}")).await;
+            assert_eq!(status, StatusCode::OK);
+            body.as_array().unwrap().clone()
+        }
+    }
+
+    fn find<'a>(providers: &'a [Value], id: &str) -> Option<&'a Value> {
+        providers.iter().find(|p| p["id"] == id)
+    }
+
+    #[tokio::test]
+    async fn lists_providers_with_availability_flags() {
+        let env = env().await;
+        let providers = env.providers("").await;
+        let mut ids: Vec<&str> = providers
+            .iter()
+            .map(|p| p["id"].as_str().unwrap())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["anthropic", "bedrock", "cerebras", "gemini"]);
+    }
+
+    #[tokio::test]
+    async fn lists_configured_custom_providers_alongside_built_ins() {
+        let env = env().await;
+        let id = env.custom_provider("https://litellm.example.com/v1").await;
+        let providers = env.providers("").await;
+        let custom = find(&providers, &id).unwrap();
+        assert_eq!(custom["label"], "litellm");
+        assert_eq!(
+            custom["models"],
+            json!([{ "id": "gpt-4o", "capabilities": ["chat"] }])
+        );
+        assert_eq!(custom["custom"], true);
+    }
+
+    #[tokio::test]
+    async fn offers_only_chat_models_by_default_and_the_named_capability_on_request() {
+        let env = env().await;
+        let chat = env.providers("").await;
+        let models = find(&chat, "gemini").unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            models
+                .iter()
+                .all(|m| !m["id"].as_str().unwrap().ends_with("-tts"))
+        );
+
+        let tts = env.providers("?capability=tts").await;
+        let models = find(&tts, "gemini").unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(!models.is_empty());
+        assert!(
+            models
+                .iter()
+                .all(|m| m["id"].as_str().unwrap().ends_with("-tts"))
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_an_unknown_capability() {
+        let env = env().await;
+        let (status, _) = env
+            .api
+            .get("/api/chat/providers?capability=telepathy")
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    /// The turn itself fails to reach the host, but the request passes
+    /// validation and starts the stream rather than being refused.
+    #[tokio::test]
+    async fn accepts_a_custom_provider_id_in_chat_requests() {
+        let env = env().await;
+        let provider = env
+            .custom_provider("https://litellm.example.invalid/v1")
+            .await;
+        let session = env.session().await;
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({ "sessionId": session, "message": "hi", "provider": provider, "model": "gpt-4o" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn creates_a_chat_session() {
+        let env = env().await;
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat/sessions",
+                Some(json!({ "title": "Test" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_chat_request_with_an_invalid_body() {
+        let env = env().await;
+        let (status, _) = env
+            .api
+            .call("POST", "/api/chat", Some(json!({ "message": "hi" })))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn returns_400_when_the_chosen_provider_has_no_configured_key() {
+        let env = env().await;
+        let session = env.session().await;
+        let (status, body) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({ "sessionId": session, "message": "hello", "provider": "anthropic", "model": "claude-sonnet-4-6" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("Anthropic API key"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_404_for_a_rewind_to_a_message_that_isnt_a_user_message_in_the_session() {
+        let env = env().await;
+        let provider = env
+            .custom_provider("https://litellm.example.invalid/v1")
+            .await;
+        let session = env.session().await;
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({
+                    "sessionId": session,
+                    "message": "hello",
+                    "provider": provider,
+                    "model": "gpt-4o",
+                    "rewindTo": "00000000-0000-4000-8000-000000000000",
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn leaves_history_alone_when_a_rewind_request_cant_resolve_its_model() {
+        let env = env().await;
+        let session = env.session().await;
+        let id = session.parse().unwrap();
+        let kept = add_message(env.api.db(), NewMessage::new(id, Role::User, "keep me"))
+            .await
+            .unwrap();
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat",
+                Some(json!({
+                    "sessionId": session,
+                    "message": "edited",
+                    "provider": "anthropic",
+                    "model": "claude-sonnet-4-6",
+                    "rewindTo": kept.id,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let contents: Vec<String> = get_messages(env.api.db(), id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.content)
+            .collect();
+        assert_eq!(contents, ["keep me"]);
+    }
+
+    mod chat_config {
+        use super::*;
+
+        fn valid() -> Value {
+            json!({ "maxSteps": 40, "maxOutputTokens": null, "compactAtTokens": 120_000 })
+        }
+
+        async fn put(env: &Env, body: Value) -> StatusCode {
+            env.api.call("PUT", "/api/chat/config", Some(body)).await.0
+        }
+
+        fn with_threshold(threshold: Value) -> Value {
+            let mut body = valid();
+            body["compactAtTokens"] = threshold;
+            body
+        }
+
+        #[tokio::test]
+        async fn saves_the_compaction_threshold_and_reads_it_back() {
+            let env = env().await;
+            assert_eq!(put(&env, valid()).await, StatusCode::OK);
+            let (_, body) = env.api.get("/api/chat/config").await;
+            assert_eq!(body["config"]["compactAtTokens"], 120_000);
+        }
+
+        #[tokio::test]
+        async fn rejects_a_threshold_out_of_range_fractional_or_a_string() {
+            let env = env().await;
+            for bad in [
+                json!(9_999),
+                json!(2_000_001),
+                json!(150_000.5),
+                json!("150000"),
+            ] {
+                assert_eq!(
+                    put(&env, with_threshold(bad.clone())).await,
+                    StatusCode::BAD_REQUEST,
+                    "{bad}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn accepts_the_bounds_themselves() {
+            let env = env().await;
+            assert_eq!(
+                put(&env, with_threshold(json!(10_000))).await,
+                StatusCode::OK
+            );
+            assert_eq!(
+                put(&env, with_threshold(json!(2_000_000))).await,
+                StatusCode::OK
+            );
+        }
+
+        #[tokio::test]
+        async fn requires_the_threshold() {
+            let env = env().await;
+            let status = put(&env, json!({ "maxSteps": 40, "maxOutputTokens": null })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn hides_compaction_summaries_from_a_sessions_messages() {
+        let env = env().await;
+        let session = create_session(env.api.db(), Some("s"), false)
+            .await
+            .unwrap();
+        add_message(
+            env.api.db(),
+            NewMessage::new(session.id, Role::User, "hello"),
+        )
+        .await
+        .unwrap();
+        add_message(
+            env.api.db(),
+            NewMessage::new(session.id, Role::System, "a summary"),
+        )
+        .await
+        .unwrap();
+        let (_, body) = env
+            .api
+            .get(&format!("/api/chat/sessions/{}/messages", session.id))
+            .await;
+        let roles: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect();
+        assert_eq!(roles, ["user"]);
+    }
+
+    #[tokio::test]
+    async fn delivers_an_approval_to_the_call_waiting_on_it() {
+        let env = env().await;
+        let (status, body) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat/approvals/c1",
+                Some(json!({ "approved": true })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        // Nothing waits on c1 yet, so the answer is kept for the call instead.
+        assert_eq!(body, json!({ "delivered": false }));
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/chat/approvals/c1",
+                Some(json!({ "approved": "yes" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}

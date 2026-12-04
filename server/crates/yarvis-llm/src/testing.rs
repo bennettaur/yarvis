@@ -48,9 +48,16 @@ pub fn call_part(id: &str, name: &str, input: Value) -> AssistantPart {
     })
 }
 
+/// Which method a request came through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallKind {
+    Generate,
+    Stream,
+}
+
 pub struct ScriptedModel {
     steps: Mutex<VecDeque<Step>>,
-    requests: Mutex<Vec<ModelRequest>>,
+    requests: Mutex<Vec<(CallKind, ModelRequest)>>,
 }
 
 impl ScriptedModel {
@@ -63,17 +70,29 @@ impl ScriptedModel {
 
     /// Every request the model was sent, in order.
     pub fn requests(&self) -> Vec<ModelRequest> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.requests_of(None)
     }
 
-    fn next(&self, request: &ModelRequest) -> Step {
+    /// The requests sent through one method, in order.
+    pub fn requests_by(&self, kind: CallKind) -> Vec<ModelRequest> {
+        self.requests_of(Some(kind))
+    }
+
+    fn requests_of(&self, kind: Option<CallKind>) -> Vec<ModelRequest> {
         self.requests
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(request.clone());
+            .iter()
+            .filter(|(k, _)| kind.is_none_or(|kind| *k == kind))
+            .map(|(_, request)| request.clone())
+            .collect()
+    }
+
+    fn next(&self, kind: CallKind, request: &ModelRequest) -> Step {
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((kind, request.clone()));
         self.steps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -128,7 +147,7 @@ impl LanguageModel for ScriptedModel {
         request: &'a ModelRequest,
         _cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<ModelResponse, LlmError>> {
-        let step = self.next(request);
+        let step = self.next(CallKind::Generate, request);
         async move {
             let (content, finish_reason) = match step {
                 Step::Reply(content) => {
@@ -153,7 +172,7 @@ impl LanguageModel for ScriptedModel {
         request: &'a ModelRequest,
         _cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<ModelStream, LlmError>> {
-        let step = self.next(request);
+        let step = self.next(CallKind::Stream, request);
         async move {
             let (content, finish_reason) = match step {
                 Step::Reply(content) => {
