@@ -140,21 +140,39 @@ async fn spawn_refuses_a_harness_the_assistant_may_not_start() {
     );
     assert_eq!(why, "no agent harness named \"nope\"");
 
-    // A saved harness the user hasn't let the assistant start.
-    server.write_settings(json!({
-        "agentHarnesses": [{
-            "id": "yolo",
-            "name": "Yolo",
-            "kind": "claude-code",
-            "command": "claude --dangerously-skip-permissions",
-        }],
-    }));
+    // A saved harness the user hasn't let the assistant start is refused by
+    // the gate. `cat` stands in for the agent, so nothing real launches.
+    let yolo = |assistant_may_use: bool| {
+        json!({
+            "agentHarnesses": [{
+                "id": "yolo",
+                "name": "Yolo",
+                "kind": "claude-code",
+                "command": "cat",
+                "assistantMayUse": assistant_may_use,
+            }],
+        })
+    };
+    let session = format!("ws-claude:{WORKSPACE}");
+    server.write_settings(yolo(false));
     let why = refusal(
         core.spawn_agent_session(spawn(Some("yolo"), WORKSPACE))
             .await,
     );
-    assert!(!why.is_empty());
-    assert!(!server.state.pty.exists(&format!("ws-claude:{WORKSPACE}")));
+    assert_eq!(
+        why,
+        "the assistant may not start the \"Yolo\" harness; the user can allow it in Settings"
+    );
+    assert!(!server.state.pty.exists(&session));
+
+    // The same harness starts once the user allows it, so the gate was the
+    // only thing in the way.
+    server.write_settings(yolo(true));
+    core.spawn_agent_session(spawn(Some("yolo"), WORKSPACE))
+        .await
+        .unwrap();
+    assert!(server.state.pty.exists(&session));
+    core.kill_agent_session(WORKSPACE).await.unwrap();
 
     let why = refusal(core.spawn_agent_session(spawn(None, "a/b")).await);
     assert_eq!(why, "invalid workspaceId");
