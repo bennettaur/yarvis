@@ -35,7 +35,7 @@ pub struct OpenAiEmbeddings {
 #[derive(Serialize)]
 struct OpenAiBody<'a> {
     model: &'a str,
-    input: &'a [String],
+    input: &'a [&'a str],
     dimensions: u32,
     encoding_format: &'static str,
 }
@@ -91,7 +91,7 @@ impl OpenAiEmbeddings {
     /// Embeds `texts` in order, [`BATCH_SIZE`] at a time.
     pub async fn embed_many(
         &self,
-        texts: &[String],
+        texts: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
         let mut vectors = Vec::with_capacity(texts.len());
@@ -107,7 +107,7 @@ impl OpenAiEmbeddings {
     /// unrelated to size still fails once the batch is down to one text.
     async fn embed_batch(
         &self,
-        texts: &[String],
+        texts: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
         let mut pending = vec![texts];
@@ -129,7 +129,7 @@ impl OpenAiEmbeddings {
 
     async fn request(
         &self,
-        texts: &[String],
+        texts: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
         let body = json_body(&OpenAiBody {
@@ -247,7 +247,7 @@ impl GeminiEmbeddings {
     /// Embeds `texts` in order, [`BATCH_SIZE`] at a time.
     pub async fn embed_many(
         &self,
-        texts: &[String],
+        texts: &[&str],
         task_type: GeminiTaskType,
         cancel: &CancellationToken,
     ) -> Result<Vec<Vec<f32>>, LlmError> {
@@ -292,9 +292,7 @@ impl GeminiEmbeddings {
         task_type: GeminiTaskType,
         cancel: &CancellationToken,
     ) -> Result<Vec<f32>, LlmError> {
-        let mut vectors = self
-            .embed_many(&[text.to_string()], task_type, cancel)
-            .await?;
+        let mut vectors = self.embed_many(&[text], task_type, cancel).await?;
         Ok(vectors.pop().unwrap_or_default())
     }
 }

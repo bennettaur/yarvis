@@ -67,6 +67,37 @@ describe("validateOutboundUrl", () => {
     expect(validateOutboundUrl("http://[::ffff:8.8.8.8]/").hostname).toBe("[::ffff:808:808]");
   });
 
+  it("rejects IPv6 forms that route to a private IPv4 address", () => {
+    for (const url of [
+      "http://[64:ff9b::a9fe:a9fe]/", // NAT64 to 169.254.169.254
+      "http://[64:ff9b::10.0.0.1]/",
+      "http://[2002:a00:1::1]/", // 6to4 from 10.0.0.1
+      "http://[2002:7f00:1::]/", // 6to4 from 127.0.0.1
+      "http://[::10.0.0.1]/", // IPv4-compatible
+      "http://[::127.0.0.1]/",
+    ]) {
+      expect(() => validateOutboundUrl(url), url).toThrow(UrlSafetyError);
+    }
+  });
+
+  it("accepts the same IPv6 forms for a public IPv4 address", () => {
+    for (const url of [
+      "http://[64:ff9b::808:808]/",
+      "http://[2002:808:808::1]/",
+      "http://[::8.8.8.8]/",
+    ]) {
+      expect(() => validateOutboundUrl(url), url).not.toThrow();
+    }
+  });
+
+  it("rejects the IETF protocol and benchmarking ranges", () => {
+    for (const url of ["http://192.0.0.8/", "http://198.18.0.1/", "http://198.19.255.255/"]) {
+      expect(() => validateOutboundUrl(url), url).toThrow(UrlSafetyError);
+    }
+    expect(validateOutboundUrl("http://192.0.2.1/").hostname).toBe("192.0.2.1");
+    expect(validateOutboundUrl("http://198.20.0.1/").hostname).toBe("198.20.0.1");
+  });
+
   it("rejects hostname aliases for loopback", () => {
     expect(() => validateOutboundUrl("http://localhost/")).toThrow(UrlSafetyError);
     expect(() => validateOutboundUrl("http://anything.local/")).toThrow(UrlSafetyError);

@@ -243,6 +243,8 @@ their tests.
 | htmlparser2 | `html5ever`/`scraper`, or a hand-rolled tokenizer where the sidecar's extraction depends on its exact behavior |
 | JavaScript regexes without lookahead | `regex` (linear time). Lookaheads are rewritten as alternations; `\s` is spelled out as JavaScript's set and `\b` is ASCII (`(?-u:\b)`), as in a JS regex without the `u` flag. Used by clipboard screening |
 | @modelcontextprotocol/sdk, @ai-sdk/mcp, @hono/mcp | `rmcp` |
+| pgvector (Drizzle's `vector` column) | `features::memory::vector::VectorRef`, a hand-written `Encode` of the binary `vector` format. The `pgvector` crate supports only sqlx 0.8. Swap to it when it supports 0.9 |
+| `lib/guardedFetch.ts` with the pinned transport, for a GET of a URL nobody vetted | `yarvis_llm::untrusted::get_untrusted`: a resolver that refuses private addresses, so the address checked is the one connected to, the check on every redirect hop, a size cap and one deadline |
 
 Pick another crate only with a reason, and write it down here.
 
@@ -279,6 +281,7 @@ sandbox, not the code.
 | llm | `yarvis-llm` crate in place. `features::llm` reads the `providerModels` section; the llm routes (`/api/model-catalog` and the rest) are not ported yet |
 | customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
 | omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it); the server embeds a generated copy, `features/omni_prompt.md`, which `sidecar/src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB. When the sidecar is deleted, the prompt drift check (`omni/prompt.test.ts` and `omni/catalog.ts`) needs a new home with the web UI |
+| memory | done (store, embedder, embeddings config, ranking, validity, decisions, ingest, recap, debug, routes). `tools.ts` and `PendingQuestions`' callers move with chat. `tasks_completed_between` is in `features::tasks` for the recap. Differs from the sidecar: routes that don't embed (list, delete, recap without a model) no longer fail on a bad embeddings config. Secrets are read per embedding request, so a provider change needs no restart before a re-embed, and an unreadable secrets store is an error rather than a quiet switch to the hash embedder. A malformed id on `DELETE /{id}` answers `{deleted:false}` instead of a 500. A search `limit` is clamped to 0–100 instead of passed through (a negative or fractional one was a 500). A row with a kind this build doesn't know is a 500 (the sidecar scored it `NaN`), and a memory with a zero vector (hash-embedded text with no ASCII words) scores as unrelated instead of `NaN`. The embeddings `baseUrl` must pass the outbound-URL check (loopback allowed), on save and when the embedder is chosen. An ingest that fails in the database answers 500 without the database's message; a provider or fetch failure is still a 502. The recap fences its material with a nonce (`features::fencing`, from `lib/fencing.ts`), as the sidecar's recap now does too |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -450,3 +453,21 @@ sandbox, not the code.
 - The Omni event stream sends no SSE keep-alive, so an idle connection can be
   dropped while a model thinks. Before enabling axum's `KeepAlive`, check that
   the web `streamSSE` and the macOS `OmniAPI` parsers skip `:` comment lines.
+- Every memory route that embeds reads `settings.json` and the secrets blob
+  to pick the embedder; the sidecar picked once at startup. The blob read is
+  cached (see `SecretBlob::read_root` above), so only the settings parse is
+  paid per search or write.
+- `MemoryStore::confirm` reads the row, then updates it: two round trips. The
+  new `valid_until` could be computed in the `UPDATE` itself.
+- The memory list runs the page and the count as two concurrent queries. The
+  same `count(*) OVER ()` note as `page_events` applies.
+- A re-embed sends 64 texts per embedding call, as the sidecar did. The
+  OpenAI client already batches 100 at a time, so 100 would halve the calls
+  for a big store. It now pages by id and writes each batch with one
+  `UPDATE ... FROM unnest(...)`, where the sidecar loaded every row first
+  and sent one `UPDATE` per memory.
+- Search reads `max(limit, min(limit * 4, 40))` candidates by distance and
+  re-ranks them in Rust by strength and validity. Ranking in SQL would need
+  the decay formula there too. Not worth it at these sizes.
+- The hash embedder's 1536-float vector is built fresh per call. Fine, since
+  it is only the no-provider fallback.

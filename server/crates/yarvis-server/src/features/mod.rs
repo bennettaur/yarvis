@@ -14,9 +14,11 @@ pub mod cc;
 pub mod clipboard;
 pub mod custom_providers;
 pub mod events;
+pub mod fencing;
 pub mod google;
 pub mod llm;
 pub mod mcp;
+pub mod memory;
 pub mod omni;
 pub mod projects;
 pub mod settings;
@@ -51,6 +53,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/clipboard", clipboard::router())
         .nest("/custom-providers", custom_providers::router())
         .nest("/events", events::router())
+        .nest("/memory", memory::router(state))
         .nest("/omni", omni::router())
         .nest("/projects", projects::router())
         .nest("/tasks", tasks::router())
