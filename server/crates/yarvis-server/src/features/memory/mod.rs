@@ -12,6 +12,7 @@ pub mod ingest;
 pub mod ranking;
 pub mod recap;
 mod routes;
+pub mod state;
 pub mod store;
 pub mod validity;
 mod vector;
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use yarvis_llm::error::{LlmError, describe_error};
 
 pub use routes::router;
+pub use state::State;
 
 use crate::error::ApiError;
 

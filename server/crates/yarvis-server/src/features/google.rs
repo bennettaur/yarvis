@@ -51,9 +51,9 @@ pub fn scope_satisfied(granted: Option<&str>) -> bool {
         .any(|s| s == CALENDAR_SCOPE)
 }
 
-/// Where the client sends token and Calendar API requests. Only code sets
-/// these (tests point them at a local fake): an environment variable could be
-/// planted, and the stored credentials would go wherever it pointed.
+/// Where the client sends token and Calendar API requests. Tests point them at
+/// a local fake; `crate::endpoints` reads the demo's overrides, loopback only,
+/// since the stored credentials go wherever these point.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     pub token: String,

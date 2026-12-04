@@ -2,6 +2,14 @@
 //! use: the page an OAuth redirect lands on. The MCP callback itself still
 //! runs in the sidecar.
 
+pub mod approvals;
+pub mod call_reason;
+pub mod chat_tools;
+pub mod connection_manager;
+pub mod mounted_tools;
+
+pub use connection_manager::McpManager;
+
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 

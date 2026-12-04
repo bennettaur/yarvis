@@ -291,7 +291,7 @@ async fn a_route_that_changes_what_the_sidecar_may_do_needs_admin() {
 async fn nothing_is_sent_while_no_sidecar_is_running() {
     let (port, hits) = counted_echo().await;
     let mut h = test_server(Config::default(), MemoryBackend::empty(), port).await;
-    h.state.sidecar = Sidecar::new(h.dir.path()).unwrap();
+    h.state.sidecar = Sidecar::new(h.dir.path(), &h.state.session_tokens).unwrap();
     let (_, reader) = token(&h.state, &[Scope::Read]).await;
     let (status, _) = send(
         &h.state,

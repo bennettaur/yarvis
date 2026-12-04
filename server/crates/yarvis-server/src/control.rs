@@ -55,18 +55,7 @@
 /// says, and the sidecar gets the full path as `YARVIS_CORE_SOCK`.
 pub const SOCKET_FILE: &str = "core-control.sock";
 
-/// Workspace ids are UUIDs; reject anything else so the value can't smuggle a
-/// surprising character into the session key.
-pub fn validate_workspace_id(id: &str) -> Result<(), String> {
-    let ok = !id.is_empty()
-        && id.len() <= 64
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if ok {
-        Ok(())
-    } else {
-        Err("invalid workspaceId".into())
-    }
-}
+pub use crate::features::core::validate_workspace_id;
 
 #[cfg(unix)]
 pub use unix_impl::start;

@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use rand::RngCore;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -37,13 +36,13 @@ use crate::config::Config;
 use crate::events::EventLog;
 use crate::pty::SidecarSessionEnv;
 use crate::secret_blob::{SecretBlob, secret_from_root};
+use crate::session_tokens::{SessionTokens, random_token};
 use crate::settings::{Settings, SettingsStore};
 
 /// Size at which the sidecar log is rotated to `.1` on the next spawn. A single
 /// run's worth of lines is what a bug report needs; older ones are noise.
 const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 
-const TOKEN_BYTES: usize = 32;
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 const SPAWN_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// How often to try the secrets blob again while it can't be read. Long enough
@@ -98,30 +97,38 @@ struct Inner {
 }
 
 impl Sidecar {
-    /// Picks a free loopback port and fresh tokens. The process isn't started
-    /// until [`Self::supervise`] runs.
-    pub fn new(data_dir: &Path) -> std::io::Result<Self> {
+    /// Picks a free loopback port. The bearer is the server's session-token
+    /// signing key and the scoped tokens are the server's, so a session token
+    /// checks out on either side. The process isn't started until
+    /// [`Self::supervise`] runs.
+    pub fn new(data_dir: &Path, tokens: &SessionTokens) -> std::io::Result<Self> {
         Ok(Self::build(
             Endpoint {
                 port: pick_free_port()?,
-                token: random_token(),
+                token: tokens.signing_key.clone(),
             },
             data_dir.join("logs").join("sidecar.log"),
             false,
+            [tokens.attention.clone(), tokens.mcp.clone()],
         ))
     }
 
     /// A sidecar already listening at `endpoint`, for tests.
     pub fn at(endpoint: Endpoint, log_path: PathBuf) -> Self {
-        Self::build(endpoint, log_path, true)
+        Self::build(endpoint, log_path, true, [random_token(), random_token()])
     }
 
-    fn build(endpoint: Endpoint, log_path: PathBuf, running: bool) -> Self {
+    fn build(
+        endpoint: Endpoint,
+        log_path: PathBuf,
+        running: bool,
+        [attention_token, mcp_token]: [String; 2],
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 endpoint,
-                attention_token: random_token(),
-                mcp_token: random_token(),
+                attention_token,
+                mcp_token,
                 restart: Notify::new(),
                 running: AtomicBool::new(running),
                 log_path,
@@ -312,7 +319,8 @@ impl Sidecar {
             Some(origin) => cmd.env("YARVIS_PUBLIC_ORIGIN", origin),
             None => cmd.env_remove("YARVIS_PUBLIC_ORIGIN"),
         };
-        for (key, value) in instance_env(&instance_name(), background_workers_enabled()) {
+        let instance = crate::instance::Instance::from_env();
+        for (key, value) in instance_env(&instance.name, instance.background_workers) {
             cmd.env(key, value);
         }
         if let Some(dir) = &deps.config.sidecar.migrations_dir {
@@ -562,11 +570,6 @@ fn allowed_origins(origins: &[String]) -> String {
         .join(",")
 }
 
-/// Reads an env var, treating an empty value as unset.
-fn env_value(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-}
-
 /// The instance identity handed to the sidecar. A desktop app or a second
 /// server can share the sidecar's database, and only one of them should run
 /// the background workers (the Telegram bot, the pollers, the resume sweep),
@@ -579,29 +582,6 @@ fn instance_env(name: &str, background_workers: bool) -> [(&'static str, String)
             if background_workers { "1" } else { "0" }.to_string(),
         ),
     ]
-}
-
-/// `YARVIS_INSTANCE`, or `main` for the primary instance.
-fn instance_name() -> String {
-    env_value("YARVIS_INSTANCE").unwrap_or_else(|| "main".to_string())
-}
-
-/// The primary instance (no `YARVIS_INSTANCE`) runs the background workers
-/// unless `YARVIS_BACKGROUND_WORKERS` says otherwise. Only an explicit `1`,
-/// `true`, `0` or `false` overrides, so a typo leaves the default in place.
-pub fn background_workers_enabled() -> bool {
-    resolve_background_workers(
-        env_value("YARVIS_INSTANCE").is_none(),
-        env_value("YARVIS_BACKGROUND_WORKERS").as_deref(),
-    )
-}
-
-fn resolve_background_workers(is_primary: bool, flag: Option<&str>) -> bool {
-    match flag.map(str::trim) {
-        Some("1" | "true") => true,
-        Some("0" | "false") => false,
-        _ => is_primary,
-    }
 }
 
 /// Keeps one previous log beside the current one, so the run before a restart
@@ -651,12 +631,6 @@ fn pick_free_port() -> std::io::Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
-fn random_token() -> String {
-    let mut bytes = [0u8; TOKEN_BYTES];
-    rand::rng().fill_bytes(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,11 +676,6 @@ mod tests {
                 ("YARVIS_BACKGROUND_WORKERS", "0".to_string()),
             ]
         );
-        assert!(resolve_background_workers(true, None));
-        assert!(!resolve_background_workers(false, None));
-        assert!(resolve_background_workers(false, Some("1")));
-        assert!(!resolve_background_workers(true, Some("0")));
-        assert!(resolve_background_workers(true, Some("yes")));
     }
 
     #[test]

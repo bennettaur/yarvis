@@ -281,7 +281,7 @@ async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinH
     state.db_notify.spawn(state.db.clone());
     // Work on a schedule against the shared database runs on one instance
     // only; a second one would race it for each alarm.
-    if yarvis_server::sidecar::background_workers_enabled() {
+    if state.instance.background_workers {
         yarvis_server::features::alarms::start_scheduler(&state);
     }
     start_core(&state).await
@@ -801,7 +801,7 @@ async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
     // Only the instance running the background workers, since two instances
     // racing to write the same settings file is worse than one. Before the
     // sidecar starts, so none of its modules reads a section mid-copy.
-    if yarvis_server::sidecar::background_workers_enabled() {
+    if state.instance.background_workers {
         yarvis_server::features::settings::migrate_structural_config_at_startup(
             &state.db,
             &state.settings,

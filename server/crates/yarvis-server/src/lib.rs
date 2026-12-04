@@ -11,17 +11,20 @@ pub mod database_url;
 pub mod db_notify;
 pub mod devices;
 pub mod embeddings_secrets;
+pub mod endpoints;
 pub mod error;
 pub mod events;
 pub mod features;
 pub mod harness;
 pub mod http_guard;
+pub mod instance;
 pub mod mcp;
 pub mod pty;
 pub mod rate_limit;
 pub mod secret_blob;
 pub mod secret_migration;
 pub mod secret_store;
+pub mod session_tokens;
 pub mod settings;
 pub mod sidecar;
 pub mod sidecar_proxy;
@@ -46,6 +49,7 @@ use crate::events::EventLog;
 use crate::pty::{PtyManager, PtyOptions};
 use crate::rate_limit::RateLimiter;
 use crate::secret_blob::SecretBlob;
+use crate::session_tokens::SessionTokens;
 use crate::settings::SettingsStore;
 use crate::sidecar::Sidecar;
 use crate::ssh_agent::SshAgent;
@@ -95,6 +99,36 @@ pub struct AppState {
     /// else `~/.claude`, as the sidecar read it. A field rather than a lookup
     /// per request so a test can point it at a temp directory.
     pub claude_home: std::path::PathBuf,
+    /// Which instance this is and whether it runs the machine's background
+    /// work. Read once from the environment.
+    pub instance: instance::Instance,
+    pub session_tokens: Arc<SessionTokens>,
+    /// Where the GitHub and Google clients send requests.
+    pub endpoints: Arc<endpoints::ServiceEndpoints>,
+    pub readiness: features::startup::Readiness,
+    pub log_tail: features::logs::LogTail,
+    pub tool_approvals: features::mcp::approvals::ToolApprovals,
+    pub mounted_tools: features::mcp::mounted_tools::MountedTools,
+    pub mcp: features::mcp::McpManager,
+    pub questions: features::questions::State,
+    pub attention_permissions: features::attention::permissions::PendingPermissions,
+    pub activity: features::activity::ActivityHub,
+    pub browser: features::browser::BrowserBridge,
+    pub channel: features::channel::ChannelHub,
+    pub agent_runs: features::agent_runs::State,
+    pub workspaces: features::workspaces::State,
+    pub review_workspaces: features::review_workspaces::State,
+    pub review_prep: features::review_prep::State,
+    pub pr: features::pr::State,
+    pub heads_down: features::heads_down::State,
+    pub artifacts: features::artifacts::ArtifactsHub,
+    pub mcp_server: features::mcp_server::State,
+    pub telegram: features::telegram::State,
+    /// The GitHub, Azure and Boards caches and HTTP clients.
+    pub forge: features::github::State,
+    pub memory: features::memory::State,
+    pub agents: features::agents::State,
+    pub help: features::help::State,
 }
 
 impl AppState {
@@ -105,7 +139,11 @@ impl AppState {
         let settings = SettingsStore::new(SettingsStore::default_path());
         let vault = Vault::new(&config.server.data_dir);
         let secrets = SecretBlob::from_config(config.secrets.backend, settings.clone(), &vault);
-        let sidecar = Sidecar::new(&config.server.data_dir)
+        // The sidecar's bearer doubles as the session-token signing key, so the
+        // sidecar's own check of a session token still passes.
+        let session_tokens = Arc::new(SessionTokens::new(session_tokens::random_token()));
+        let endpoints = Arc::new(endpoints::ServiceEndpoints::from_env());
+        let sidecar = Sidecar::new(&config.server.data_dir, &session_tokens)
             .expect("couldn't pick a loopback port for the sidecar");
         let pty = PtyManager::new(
             settings.clone(),
@@ -142,8 +180,34 @@ impl AppState {
                 features::attention::hub::CHANNEL,
             ]),
             attention: features::attention::AttentionHub::default(),
-            google: features::google::Google::default(),
+            google: features::google::Google::new(endpoints.google.clone()),
             claude_home: features::cc::default_claude_home(),
+            instance: instance::Instance::from_env(),
+            session_tokens,
+            endpoints,
+            readiness: Default::default(),
+            log_tail: Default::default(),
+            tool_approvals: Default::default(),
+            mounted_tools: Default::default(),
+            mcp: Default::default(),
+            questions: Default::default(),
+            attention_permissions: Default::default(),
+            activity: Default::default(),
+            browser: Default::default(),
+            channel: Default::default(),
+            agent_runs: Default::default(),
+            workspaces: Default::default(),
+            review_workspaces: Default::default(),
+            review_prep: Default::default(),
+            pr: Default::default(),
+            heads_down: Default::default(),
+            artifacts: Default::default(),
+            mcp_server: Default::default(),
+            telegram: Default::default(),
+            forge: Default::default(),
+            memory: Default::default(),
+            agents: Default::default(),
+            help: Default::default(),
         }
     }
 }

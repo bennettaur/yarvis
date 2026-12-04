@@ -9,6 +9,7 @@
 //! `/ingest/permission`. `crate::app` routes that path to the proxy.
 
 pub mod hub;
+pub mod permissions;
 pub mod service;
 
 use std::convert::Infallible;
