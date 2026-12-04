@@ -255,6 +255,15 @@ A workstream that needs more than ten asks the integrator for another block.
 A migration must not depend on one from a block that hasn't merged yet; if it
 does, the integrator orders the merges.
 
+### Workstream notes and the security checklist
+
+`docs/rust-port/notes/` has one file per workstream, listed in its
+`README.md`. A workstream records there what its port does differently from
+the sidecar. `docs/rust-port/security-checklist.md` maps each security rule
+in `AGENTS.md` to the workstream that carries it over. A workstream ticks its
+rows, with the test that proves each one, and the cutover doesn't start until
+every row is ticked.
+
 ## Libraries
 
 | Bun | Rust |
