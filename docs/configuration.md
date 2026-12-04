@@ -155,6 +155,11 @@ each read behind Touch ID. A GUI launch has a minimal `PATH`, so Yarvis also
 looks in `/opt/homebrew/bin` and `/usr/local/bin`. Set `YARVIS_OP_BIN` if `op`
 is somewhere else.
 
+`yarvis-server` keeps what it read for up to a minute, so it doesn't call `op`
+on every request. A secret you save in Yarvis takes effect at once. One changed
+in 1Password directly, or by another Yarvis sharing the item, takes up to a
+minute to reach this server.
+
 How switching works:
 
 - Saving checks the vault is reachable and copies your current secrets to it.

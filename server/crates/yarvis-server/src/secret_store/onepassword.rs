@@ -375,6 +375,10 @@ impl SecretBackend for OnePasswordBackend {
     fn write_root(&self, blob: &str) -> Result<(), SecretError> {
         write_blob(&self.item, blob).map_err(SecretError::Backend)
     }
+
+    fn item_id(&self) -> String {
+        format!("1password:{:?}", self.item)
+    }
 }
 
 /// Checks that `op` runs and the vault is reachable, so switching onto another

@@ -35,6 +35,10 @@ impl SecretBackend for KeychainBackend {
             .set_password(blob)
             .map_err(|e| SecretError::Backend(e.to_string()))
     }
+
+    fn item_id(&self) -> String {
+        format!("keychain:{SERVICE}/{SECRETS_ACCOUNT}")
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -54,5 +58,9 @@ impl SecretBackend for KeychainBackend {
 
     fn write_root(&self, _blob: &str) -> Result<(), SecretError> {
         Err(SecretError::Backend(NOT_MACOS.into()))
+    }
+
+    fn item_id(&self) -> String {
+        format!("keychain:{SERVICE}/{SECRETS_ACCOUNT}")
     }
 }
