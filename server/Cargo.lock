@@ -3981,6 +3981,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
  "yarvis-llm",
 ]
 
@@ -3988,6 +3989,7 @@ dependencies = [
 name = "yarvis-git"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "libc",
  "tempfile",
  "thiserror 2.0.21",
@@ -4022,6 +4024,7 @@ name = "yarvis-server"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "axum",
  "base64 0.22.1",
  "chacha20poly1305",
@@ -4038,6 +4041,7 @@ dependencies = [
  "libc",
  "oauth2",
  "portable-pty",
+ "process-wrap",
  "qrcode",
  "rand 0.9.5",
  "regex",

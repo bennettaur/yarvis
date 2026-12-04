@@ -635,3 +635,66 @@ async fn cancelling_a_non_streamed_turn_reaches_a_running_tool() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn reports_each_step_as_it_ends_with_the_tools_it_offered() {
+    let other = tool("other", "", json!({"type": "object"}), |_, _| {
+        async { Ok(json!(null)) }.boxed()
+    });
+    let model = Scripted::new(vec![
+        Step::Reply(vec![call("c1", "echo", json!({}))]),
+        Step::Reply(vec![text("done")]),
+    ]);
+    let mut options = options(model, ToolSet::new([echo(), other]));
+    options.stop_when = vec![StopCondition::StepCount(5)];
+    options.active_tools = Some(Arc::new(|step| {
+        Some(if step == 0 {
+            vec!["echo".to_string()]
+        } else {
+            vec!["echo".to_string(), "other".to_string()]
+        })
+    }));
+    type Seen = Vec<(usize, Vec<String>)>;
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let record = seen.clone();
+    options.on_step = Some(Arc::new(move |step| {
+        record
+            .lock()
+            .unwrap()
+            .push((step.tool_calls().count(), step.tools.clone()));
+    }));
+
+    let result = generate_text(options.clone()).await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            (1, vec!["echo".to_string()]),
+            (0, vec!["echo".to_string(), "other".to_string()]),
+        ]
+    );
+    assert_eq!(result.usage.input_tokens, 20);
+}
+
+#[tokio::test]
+async fn a_streamed_turn_reports_each_step_and_its_tools_too() {
+    let model = Scripted::new(vec![
+        Step::Reply(vec![call("c1", "echo", json!({}))]),
+        Step::Reply(vec![text("done")]),
+    ]);
+    let mut options = options(model, ToolSet::new([echo()]));
+    options.stop_when = vec![StopCondition::StepCount(5)];
+    let steps: Arc<Mutex<usize>> = Arc::default();
+    let count = steps.clone();
+    options.on_step = Some(Arc::new(move |_| *count.lock().unwrap() += 1));
+
+    let events = collect(stream_text(options)).await;
+    let offered: Vec<Vec<String>> = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::StepFinish { tools, .. } => Some(tools.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offered, vec![vec!["echo".to_string()]; 2]);
+    assert_eq!(*steps.lock().unwrap(), 2);
+}
