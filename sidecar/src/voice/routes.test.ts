@@ -236,6 +236,16 @@ describe("POST /api/voice/speak", () => {
     expect((await speak(speakBody({ extras: { input: "other" } }))).status).toBe(400);
   });
 
+  it("refuses extras that would set the reference clip", async () => {
+    const extras = { ref_audio: "/Users/someone/clip.wav" };
+    expect((await speak(speakBody({ extras }))).status).toBe(400);
+  });
+
+  it("refuses more than 32 extras fields", async () => {
+    const extras = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`field${i}`, i]));
+    expect((await speak(speakBody({ extras }))).status).toBe(400);
+  });
+
   it("refuses a nested extras value", async () => {
     expect((await speak(speakBody({ extras: { opts: { nested: true } } }))).status).toBe(400);
   });

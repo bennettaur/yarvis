@@ -143,6 +143,10 @@ their tests.
   so a route that only reads its strings needn't copy them.
   A PATCH field that can be cleared is `features::Patch<T>`, which tells an
   absent field from `null`.
+  For a body cap above axum's 2 MB default, take `axum::body::Body` and read
+  it with `features::read_body`, which goes through `http_body_util::Limited`
+  and answers 413 past the cap. The default limit applies only to the
+  `Bytes` and `Json` extractors.
 - **Query strings.** `features::QueryPairs` for keys that repeat
   (`?type=a&type=b`); `axum::extract::Query` otherwise.
 - **Errors.** Return `ApiError`; it serializes as `{ "error", "detail"? }`,
@@ -282,6 +286,7 @@ sandbox, not the code.
 | customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
 | omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it); the server embeds a generated copy, `features/omni_prompt.md`, which `sidecar/src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB. When the sidecar is deleted, the prompt drift check (`omni/prompt.test.ts` and `omni/catalog.ts`) needs a new home with the web UI |
 | memory | done (store, embedder, embeddings config, ranking, validity, decisions, ingest, recap, debug, routes). `tools.ts` and `PendingQuestions`' callers move with chat. `tasks_completed_between` is in `features::tasks` for the recap. Differs from the sidecar: routes that don't embed (list, delete, recap without a model) no longer fail on a bad embeddings config. Secrets are read per embedding request, so a provider change needs no restart before a re-embed, and an unreadable secrets store is an error rather than a quiet switch to the hash embedder. A malformed id on `DELETE /{id}` answers `{deleted:false}` instead of a 500. A search `limit` is clamped to 0–100 instead of passed through (a negative or fractional one was a 500). A row with a kind this build doesn't know is a 500 (the sidecar scored it `NaN`), and a memory with a zero vector (hash-embedded text with no ASCII words) scores as unrelated instead of `NaN`. The embeddings `baseUrl` must pass the outbound-URL check (loopback allowed), on save and when the embedder is chosen. An ingest that fails in the database answers 500 without the database's message; a provider or fetch failure is still a 502. The recap fences its material with a nonce (`features::fencing`, from `lib/fencing.ts`), as the sidecar's recap now does too |
+| voice | done for config, providers, `/transcribe`, `/speak`, saved voices and their clips, and the Voice Studio (`features/voice/`). The speech clients use `yarvis-llm`'s guarded same-origin requests, and `/speak` streams the provider's audio as it arrives. The speech server (`/voice/server…`) and the turn detector (`/voice/turn-detector…`) stay in the sidecar, which supervises both processes, so those paths still go through the proxy. The turn-detector WebSocket relay was already the server's. Differs from the sidecar: a redirect to another origin is refused rather than re-checked and followed, and the address is checked statically, not pinned at connect (as for custom providers); JSON bodies are capped at 5 MiB and a studio take at 64 MiB; a secrets read that fails lists the built-in providers as unavailable but fails a speech call with a 500; a malformed `voiceConfig` or `voiceProfiles` section, or a clip file that can't be written, is a 500 rather than a 400 |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -437,6 +442,24 @@ sandbox, not the code.
 - `create_attention` opens a transaction even when the item isn't
   `completed` and there is nothing to resolve first. The insert alone would
   do then, saving the `BEGIN`/`COMMIT` round trips.
+- `/speak` streams the provider's audio without a `Content-Length`. Passing
+  the provider's length through when it sends one would let the player know
+  the clip's duration up front.
+- The OpenAI-audio transcription copies the recording once into a single
+  multipart buffer. Sending the parts as a chained stream would skip that
+  copy (recordings are capped at 25 MiB).
+- Follow-up: move the speech server and turn detector supervisors
+  (`voice/server.ts`, `voice/turnDetector.ts`) into the server. This fits the
+  end of the port, when the sidecar stops running at all. The hazard is
+  ownership of the speech server: only the instance that started it may stop
+  it, and a sidecar from an older build and the new server could both claim
+  it. The move needs a handoff plan through the shared record file beside
+  `settings.json` that says which instance started it, so exactly one side
+  owns the process at any time.
+  - A possible first step is moving only the turn detector. Each sidecar
+    starts its own on an OS-picked port, so there is nothing to hand off. It
+    would also let the server relay to it without asking the sidecar for its
+    URL on every socket.
 - The model test parses `settings.json` twice (`customProviders` and
   `providerModels`). One read handing back both sections would halve that.
 - `list_custom_providers` deserializes every row into owned `String`s and

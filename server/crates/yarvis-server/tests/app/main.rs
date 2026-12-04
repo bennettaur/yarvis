@@ -19,3 +19,4 @@ mod provider_context;
 mod settings;
 mod tasks;
 mod todos;
+mod voice;

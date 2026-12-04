@@ -34,24 +34,28 @@ const LOOPBACK_OK: OutboundUrlOptions = OutboundUrlOptions {
 
 /// Sends the request and follows same-origin redirects, with `fetch`'s rules
 /// for when a redirect turns into a GET. Returns the final response whatever
-/// its status; a 3xx with no Location is returned as it came.
+/// its status; a 3xx with no Location is returned as it came. `body_type` is
+/// the body's default `Content-Type`, which a caller's own replaces.
 async fn follow_same_origin(
     http: &HttpClient,
     mut method: Method,
     url: &str,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     mut body: Option<Bytes>,
+    body_type: Option<&'static str>,
+    options: OutboundUrlOptions,
 ) -> Result<reqwest::Response, LlmError> {
-    let mut current: Url = validate_outbound_url(url, LOOPBACK_OK)?;
+    let mut current: Url = validate_outbound_url(url, options)?;
     let origin = current.origin();
     let mut redirects = 0;
     loop {
         let mut request = http.inner().request(method.clone(), current.clone());
         if let Some(bytes) = &body {
+            if let Some(kind) = body_type {
+                request = request.header(reqwest::header::CONTENT_TYPE, kind);
+            }
             // Cloning `Bytes` shares the buffer rather than copying it.
-            request = request
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(bytes.clone());
+            request = request.body(bytes.clone());
         }
         // After the Content-Type, so the caller's own replaces it rather than
         // being sent beside it.
@@ -88,15 +92,37 @@ async fn follow_same_origin(
                 next.origin().ascii_serialization()
             )));
         }
-        current = validate_outbound_url(next.as_str(), LOOPBACK_OK)?;
+        current = validate_outbound_url(next.as_str(), options)?;
         let becomes_get = (status == StatusCode::SEE_OTHER && method != Method::HEAD)
             || (matches!(status, StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND)
                 && method == Method::POST);
         if becomes_get {
             method = Method::GET;
             body = None;
+            // The caller's type described the body that was just dropped.
+            headers.remove(reqwest::header::CONTENT_TYPE);
         }
     }
+}
+
+/// Sends `body` to `url` with `method`, following same-origin redirects with
+/// the static URL check (`options`) on each hop, and returns the final
+/// response whatever its status. The caller sets the `Content-Type` in
+/// `headers` and bounds the call with its own deadline.
+///
+/// For a request whose body isn't JSON, such as an audio upload, or whose
+/// answer is read some other way than as one JSON value, such as speech
+/// streamed on to a client.
+pub async fn send_same_origin(
+    http: &HttpClient,
+    method: Method,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<Bytes>,
+    options: OutboundUrlOptions,
+) -> Result<reqwest::Response, LlmError> {
+    let headers = header_map(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    follow_same_origin(http, method, url, headers, body, None, options).await
 }
 
 /// POSTs `body` to `url`, following same-origin redirects, and returns the
@@ -113,7 +139,16 @@ pub(crate) async fn post_same_origin(
 ) -> Result<reqwest::Response, LlmError> {
     let headers = header_map(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     let chain = async {
-        let response = follow_same_origin(http, Method::POST, url, headers, Some(body)).await?;
+        let response = follow_same_origin(
+            http,
+            Method::POST,
+            url,
+            headers,
+            Some(body),
+            Some("application/json"),
+            LOOPBACK_OK,
+        )
+        .await?;
         if response.status().is_success() {
             Ok(response)
         } else {
@@ -149,7 +184,8 @@ pub async fn get_same_origin(
 ) -> Result<FetchedBody, LlmError> {
     let headers = header_map(headers.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     let fetch = async {
-        let response = follow_same_origin(http, Method::GET, url, headers, None).await?;
+        let response =
+            follow_same_origin(http, Method::GET, url, headers, None, None, LOOPBACK_OK).await?;
         let status = response.status();
         let final_url = response.url().to_string();
         let body = read_limited(response, MAX_GET_BODY_BYTES, &final_url).await?;
@@ -485,5 +521,69 @@ mod tests {
         .unwrap();
         assert_eq!(fetched.status, StatusCode::FOUND);
         assert_eq!(&fetched.body[..], b"{}");
+    }
+
+    fn multipart_headers() -> Vec<(String, String)> {
+        let mut headers = auth();
+        headers.push((
+            "Content-Type".into(),
+            "multipart/form-data; boundary=x".into(),
+        ));
+        headers
+    }
+
+    #[tokio::test]
+    async fn send_same_origin_drops_the_body_and_its_type_when_a_303_turns_it_into_a_get() {
+        let (port, seen) = serve(|_, count| match count {
+            0 => redirect(303, "/done"),
+            _ => ok("done"),
+        })
+        .await;
+        let response = send_same_origin(
+            &default_http_client(),
+            Method::POST,
+            &format!("http://127.0.0.1:{port}/upload"),
+            &multipart_headers(),
+            Some(Bytes::from_static(b"--x\r\nform\r\n--x--\r\n")),
+            LOOPBACK_OK,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].method, "POST");
+        assert_eq!(
+            seen[0].all("content-type"),
+            ["multipart/form-data; boundary=x"]
+        );
+        assert_eq!(seen[1].method, "GET");
+        assert_eq!(seen[1].path, "/done");
+        assert!(seen[1].all("content-type").is_empty());
+        assert!(seen[1].body.is_empty());
+        // Same origin, so the provider's credentials still go along.
+        assert_eq!(seen[1].all("authorization"), ["Bearer k"]);
+    }
+
+    #[tokio::test]
+    async fn send_same_origin_reaches_loopback_only_when_allowed() {
+        let (port, seen) = serve(|_, _| ok("hi")).await;
+        let url = format!("http://127.0.0.1:{port}/speech");
+        let http = default_http_client();
+        let send = |allow_loopback| {
+            send_same_origin(
+                &http,
+                Method::POST,
+                &url,
+                &[],
+                Some(Bytes::from_static(b"{}")),
+                OutboundUrlOptions { allow_loopback },
+            )
+        };
+        let refused = send(false).await.unwrap_err();
+        assert!(matches!(refused, LlmError::UrlSafety(_)), "{refused:?}");
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(send(true).await.unwrap().status(), StatusCode::OK);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }
