@@ -253,8 +253,13 @@ async fn start_when_database_ready(
         fail(format!("couldn't set up the database: {e}"));
     }
     // Before the sidecar starts: it no longer migrates its own tables.
+    // Keep serving: /health reports the error, and the app's loading screen
+    // shows it.
     if let Err(e) = state.db.migrate_with_retry(None).await {
-        fail(format!("couldn't set up the app's tables: {e}"));
+        let message = format!("couldn't set up the app's tables: {e}");
+        tracing::error!("{message}");
+        state.readiness.fail(&message);
+        return None;
     }
     tracing::info!("connected to the database");
     match state.approvals.deny_orphaned().await {
