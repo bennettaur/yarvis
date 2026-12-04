@@ -45,8 +45,9 @@ pub enum DbNotice {
 }
 
 /// How many notices a slow subscriber can fall behind before it sees
-/// `Lagged`. A subscriber that lags should re-read, as for a resync.
-const QUEUE: usize = 100;
+/// `Lagged`. A subscriber that lags should re-read, as for a resync. Room
+/// for a 1000-row statement on a table that notifies per row.
+const QUEUE: usize = 1024;
 
 /// Reconnect backoff after the listener fails.
 const FIRST_RETRY: Duration = Duration::from_secs(1);

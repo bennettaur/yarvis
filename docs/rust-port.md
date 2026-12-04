@@ -75,6 +75,25 @@ in-process channel can't. Use `db_notify` instead:
    made once the client is connected is never missed. This also keeps tests
    deterministic.
 
+A subscriber that needs to know which row changed uses `notify_row_change()`
+instead (`0003_attention_notify.sql`, on `attention_items`). It sends
+`<schema>:<id>`, which arrives as `DbNotice::RowChanged(id)`. That defeats
+Postgres's folding of identical notices in a transaction, so a statement
+that touches 50 rows sends 50: the attention stream drains the queue,
+reads the ids in one `WHERE id = ANY($1)`, serializes each frame once and
+fans it out to every open stream (`features/attention/hub.rs`). Only the id
+goes in the payload, since NOTIFY caps it at 8000 bytes. The function works
+on any table with an `id` column, and sends the old row's id on a delete.
+
+The attention stream has no message that tells a client to re-read. So on a
+`Resync`, a `Lagged` receive, or a failed read of the changed rows, the hub
+ends every open stream, and a stream that falls behind the hub's own buffer
+ends alone. The web UI (`src/lib/attentionStore.ts`), the macOS app
+(`AttentionModel.runStream`) and the Android app
+(`AttentionRepository.attentionLoop`) all reconnect when the stream ends and
+re-read `GET /api/attention`, so they catch up. The sidecar's stream had
+nothing to recover from: its in-process publish couldn't miss a write.
+
 The listener holds one connection from the app pool for as long as it runs;
 `MAX_CONNECTIONS` in `yarvis-db` counts it.
 
@@ -85,6 +104,11 @@ listener on every instance with a database, background workers or not.
 This is the mechanism for the length of the port. Once the sidecar is gone,
 either keep it for multi-instance setups or replace it with in-process
 channels where a single instance is all there is.
+
+A ported route whose path a sidecar route still shares (`/api/attention/{id}`
+beside the sidecar's `/api/attention/permissions`) shadows it: axum matches
+`permissions` as an `{id}` and answers 405. `crate::app` routes such a path
+to `sidecar_proxy::proxy` explicitly.
 
 ### Calling a module that hasn't moved
 
@@ -226,6 +250,7 @@ sandbox, not the code.
 | tasks | done (service, routes, reconcile, similarity); `tools.ts` moves with chat |
 | projects | done (service, routes); `tools.ts` moves with chat |
 | clipboard | done (service, routes, screening) |
+| attention | routes under `/api/attention` (list, stream, patch, clear) and the service; the stream is fed by the `attention_items_notify_change` trigger (through `db_notify`), so rows the sidecar writes reach it. Still in Bun: `/ingest/*` (hooks call the sidecar's port with the attention token), `/api/attention/permissions` (shares in-memory state with `/ingest/permission`), `raise.ts`, `category.ts`, `navTarget.ts`, `permissions.ts`. Changes from the sidecar: the stream also sends the items a `completed` item resolves, which the sidecar stored but never published; `PATCH` with a malformed id is a 404, not a 500; the stream ends when the listener reconnects or falls behind (see "Live updates across processes"); deleting a workspace streams its items, with `workspaceId` null (the foreign key's `ON DELETE SET NULL` fires the trigger), where the sidecar sent nothing. The `sessionKey` length check counts code points, as zod 4's `.max()` does (`"😀"` passes `.max(1)`), so a key of 256 emoji is accepted by both, though it is 512 UTF-16 units in a browser. Any `read`-scope device sees every item, hook payloads included, as through the proxy and as with `cc`; narrowing that is a product decision. Follow-up: the sidecar's own `/api/attention` routes are still mounted, and a trailing-slash path (`/api/attention/`) still reaches them through the proxy; at the end of the port, unmount all of them except `/permissions` |
 | llm | not on this branch; `yarvis-llm` comes in its own PR |
 | everything else | not started |
 
@@ -376,3 +401,9 @@ sandbox, not the code.
 - Clipboard entry ids are checked by shape, then parsed again by `Uuid`
   (`features::parse_uuid`). Postgres could take the string and cast it
   (`$1::uuid`), skipping the parse on the Rust side.
+- The `db_notify` listener holds one connection of the app pool. A dedicated
+  connection outside the pool (`PgListener::connect` with the URL) would
+  leave all 16 to the routes.
+- `create_attention` opens a transaction even when the item isn't
+  `completed` and there is nothing to resolve first. The insert alone would
+  do then, saving the `BEGIN`/`COMMIT` round trips.

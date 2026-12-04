@@ -759,3 +759,161 @@ describe("permission requests", () => {
     });
   });
 });
+
+describe("attention read and mutate routes", () => {
+  /** An item as the sidecar's other modules write it, straight to the table. */
+  async function insertItem(sessionKey: string, kind = "idle") {
+    const [row] = await sql<{ id: string }[]>`
+      INSERT INTO attention_items (source, session_key, kind, category, title)
+      VALUES ('system', ${sessionKey}, ${kind}, 'general', 'Item') RETURNING id`;
+    return row!.id;
+  }
+
+  it("lists every status without a filter, newest first, and ignores an unknown one", async () => {
+    const first = await insertItem("s1");
+    const second = await insertItem("s2");
+    await app.request(`/api/attention/${first}`, {
+      method: "PATCH",
+      headers: bearer,
+      body: JSON.stringify({ status: "dismissed" }),
+    });
+
+    for (const path of ["/api/attention", "/api/attention?status=bogus"]) {
+      const res = await app.request(path, { headers: bearer });
+      const rows = (await res.json()) as { id: string }[];
+      expect(rows.map((r) => r.id)).toEqual([second, first]);
+    }
+    const dismissed = await app.request("/api/attention?status=dismissed", { headers: bearer });
+    expect(((await dismissed.json()) as { id: string }[]).map((r) => r.id)).toEqual([first]);
+  });
+
+  it("returns the item's fields in camelCase", async () => {
+    const id = await insertItem("s1");
+    const res = await app.request("/api/attention", { headers: bearer });
+    const [row] = (await res.json()) as Record<string, unknown>[];
+    expect(Object.keys(row!).sort()).toEqual(
+      [
+        "id",
+        "seq",
+        "source",
+        "sessionKey",
+        "workspaceId",
+        "kind",
+        "category",
+        "title",
+        "body",
+        "status",
+        "navTarget",
+        "risk",
+        "payload",
+        "createdAt",
+        "updatedAt",
+        "readAt",
+        "resolvedAt",
+      ].sort(),
+    );
+    expect(row!.id).toBe(id);
+    expect(typeof row!.seq).toBe("number");
+  });
+
+  it("answers 404 for an item that doesn't exist and 400 for an unknown status", async () => {
+    const missing = await app.request("/api/attention/00000000-0000-4000-8000-000000000000", {
+      method: "PATCH",
+      headers: bearer,
+      body: JSON.stringify({ status: "read" }),
+    });
+    expect(missing.status).toBe(404);
+
+    const id = await insertItem("s1");
+    for (const status of ["pending", "bogus"]) {
+      const res = await app.request(`/api/attention/${id}`, {
+        method: "PATCH",
+        headers: bearer,
+        body: JSON.stringify({ status }),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("stamps readAt on read and resolvedAt on resolve", async () => {
+    const id = await insertItem("s1");
+    const read = await app.request(`/api/attention/${id}`, {
+      method: "PATCH",
+      headers: bearer,
+      body: JSON.stringify({ status: "read" }),
+    });
+    const readRow = (await read.json()) as { status: string; readAt: string | null };
+    expect(readRow.status).toBe("read");
+    expect(readRow.readAt).not.toBeNull();
+
+    const resolved = await app.request(`/api/attention/${id}`, {
+      method: "PATCH",
+      headers: bearer,
+      body: JSON.stringify({ status: "resolved" }),
+    });
+    expect(((await resolved.json()) as { resolvedAt: string | null }).resolvedAt).not.toBeNull();
+  });
+
+  it("leaves a scope's questions pending when it is marked read", async () => {
+    await insertItem("s1", "idle");
+    const question = await insertItem("s1", "question");
+
+    const read = await app.request("/api/attention/clear", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({ sessionKey: "s1", status: "read" }),
+    });
+    expect(((await read.json()) as unknown[]).length).toBe(1);
+
+    const dismissed = await app.request("/api/attention/clear", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({ sessionKey: "s1", status: "dismissed" }),
+    });
+    expect(((await dismissed.json()) as { id: string }[]).map((r) => r.id)).toEqual([question]);
+  });
+
+  it("rejects a clear whose session key is too long", async () => {
+    const res = await app.request("/api/attention/clear", {
+      method: "POST",
+      headers: bearer,
+      body: JSON.stringify({ sessionKey: "k".repeat(257), status: "read" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("streams a patched item to an open stream as an item frame", async () => {
+    const id = await insertItem("s1");
+    const abort = new AbortController();
+    const res = await app.request("/api/attention/stream", {
+      headers: bearer,
+      signal: abort.signal,
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const reader = res.body!.getReader();
+
+    await app.request(`/api/attention/${id}`, {
+      method: "PATCH",
+      headers: bearer,
+      body: JSON.stringify({ status: "read" }),
+    });
+
+    let text = "";
+    while (!text.includes("\n\n")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    abort.abort();
+    const frame = text.split("\n\n")[0]!;
+    expect(frame.startsWith("data: ")).toBe(true);
+    const event = JSON.parse(frame.slice("data: ".length)) as {
+      type: string;
+      item: { id: string; status: string };
+    };
+    expect(event.type).toBe("item");
+    expect(event.item.id).toBe(id);
+    expect(event.item.status).toBe("read");
+  });
+});

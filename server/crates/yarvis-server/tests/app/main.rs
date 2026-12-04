@@ -6,6 +6,7 @@
 mod common;
 
 mod alarms;
+mod attention;
 mod cc;
 mod clipboard;
 mod events;
