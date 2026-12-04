@@ -105,6 +105,7 @@ impl Google {
     pub fn new(endpoints: Endpoints) -> Self {
         // No redirects: the token request carries the client secret, and a
         // redirect would send it on to wherever Google's answer pointed.
+        yarvis_llm::http::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())

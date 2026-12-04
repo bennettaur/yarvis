@@ -58,6 +58,8 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    // Before anything can build an HTTP client: reqwest brings no TLS provider.
+    yarvis_llm::http::ensure_crypto_provider();
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
