@@ -439,3 +439,16 @@ mod github_issue_client {
         );
     }
 }
+
+/// Route handlers and `tokio::spawn` need the future to be Send, so this fails
+/// to compile if a non-Send value (a URL serializer, say) is held across an await.
+#[test]
+fn list_repo_issues_can_run_on_another_thread() {
+    fn assert_send<T: Send>(_: T) {}
+    let client = crate::github::client::create_github_client(
+        &crate::github::endpoints::GithubConfig::default(),
+        "t",
+    );
+    let filter = RepoIssuesFilter::default();
+    assert_send(client.list_repo_issues("o", "r", &filter));
+}
