@@ -100,6 +100,11 @@ their tests.
   `SettingsStore` from `AppState` instead of the env vars the supervisor
   injected into the sidecar. The invariants in `AGENTS.md` about the secret
   store (never write after a failed read, hold the write lock) still apply.
+  `SecretBlob::read_root` serves a copy cached for up to 60 s, so a route can
+  read the blob per request without paying a 1Password call each time. This
+  process's own writes refresh it; another process's write shows up within
+  the minute. Async code calls `read_root_async`, which runs the read on the
+  blocking pool, rather than wrapping `read_root` in `spawn_blocking` itself.
 - **Security rules in `AGENTS.md`** (fencing third-party text in prompts,
   `resolveInWorktree`, hardened git env, symlink refusal, the approval rules
   for tools, SSRF-guarded fetches) are part of the behavior being ported. Port

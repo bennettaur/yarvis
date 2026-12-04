@@ -32,13 +32,29 @@
 //! from the read to the write, usually through [`SecretBlob::update_root`].
 //!
 //! Every call here blocks (a Keychain prompt, an `op` call of up to a minute,
-//! the lock wait), so async callers run them on the blocking pool.
+//! the lock wait), so async callers run them on the blocking pool. For reads
+//! that is [`SecretBlob::read_root_async`].
+//!
+//! Reads are cached for [`READ_CACHE_TTL`], because a 1Password read takes up
+//! to a second and routes read the blob per request (voice reads it once per
+//! spoken sentence). Concurrent reads of a cold cache share one store read,
+//! and share its failure too, so a locked 1Password prompts once rather than
+//! once per waiting request. A failure is then repeated for
+//! [`FAILED_READ_TTL`], a few seconds, rather than the full TTL. Every write in
+//! this process goes through [`write_root_to`], which invalidates every blob's
+//! cached copy of that item, and [`SecretBlob::update_root`] then caches what
+//! it wrote, so a read after this process's own write sees it. A write by
+//! another process (a desktop app, or another server sharing the 1Password
+//! item) can stay unseen for up to the TTL. A backend whose
+//! [`SecretBackend::cacheable`] is false, the vault's, is read every time.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError as FileTryLockError};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -116,6 +132,7 @@ enum Selection {
 pub struct SecretBlob {
     selection: Selection,
     settings: SettingsStore,
+    cache: Arc<ReadCache>,
 }
 
 #[derive(Serialize)]
@@ -145,6 +162,7 @@ impl SecretBlob {
         Self {
             selection,
             settings,
+            cache: Arc::new(ReadCache::new(READ_CACHE_TTL, FAILED_READ_TTL)),
         }
     }
 
@@ -153,6 +171,7 @@ impl SecretBlob {
         Self {
             selection: Selection::Fixed(store),
             settings,
+            cache: Arc::new(ReadCache::new(READ_CACHE_TTL, FAILED_READ_TTL)),
         }
     }
 
@@ -187,10 +206,65 @@ impl SecretBlob {
         }
     }
 
-    /// Reads the entire secrets blob from the configured store. Callers that
-    /// need several values read once and pick fields from the result.
+    /// The id `store`'s reads are cached under, or `None` when they aren't
+    /// cached.
+    fn cache_id(store: &Store) -> Option<String> {
+        store.backend.cacheable().then(|| store.backend.item_id())
+    }
+
+    /// Drops a remembered failed read, so the next read goes to the store. For
+    /// a caller retrying because the user asked it to, such as after unlocking
+    /// 1Password.
+    pub fn forget_failed_read(&self) {
+        *self
+            .cache
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// [`Self::read_root`] on the blocking pool. Async callers use this rather
+    /// than calling `read_root` or wrapping it themselves, since a cold read
+    /// can wait on a 1Password prompt for up to a minute. A panic in the read
+    /// resumes in the caller, as it would for a sync call.
+    pub async fn read_root_async(&self) -> Result<Value, String> {
+        let blob = self.clone();
+        match tokio::task::spawn_blocking(move || blob.read_root()).await {
+            Ok(read) => read,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(e) => Err(format!("reading the secrets was cancelled: {e}")),
+        }
+    }
+
+    /// Reads the entire secrets blob from the configured store, or from the
+    /// cache when a read in the last [`READ_CACHE_TTL`] found it. Callers that
+    /// need several values read once and pick fields from the result. Async
+    /// callers use [`Self::read_root_async`].
     pub fn read_root(&self) -> Result<Value, String> {
-        read_root_from(&self.active()?)
+        let store = self.active()?;
+        let Some(item) = Self::cache_id(&store) else {
+            return read_root_from(&store);
+        };
+        // One reader fills the cache while the others wait. A waiter then
+        // takes the fill's result, failure included, instead of reading again.
+        // Counted before the first lookup, so a fill that finishes between the
+        // two still counts as one this reader waited on.
+        let fills_before_waiting = self.cache.fills.load(Ordering::SeqCst);
+        if let Some(read) = self.cache.lookup(&item, None) {
+            return read;
+        }
+        let _filling = self
+            .cache
+            .fill
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(read) = self.cache.lookup(&item, Some(fills_before_waiting)) {
+            return read;
+        }
+        let generation = write_generation(&item);
+        let read = read_root_from(&store);
+        self.cache.record(item, &read, generation);
+        read
     }
 
     /// Waits for, and takes, the lock every write of the secrets blob holds:
@@ -223,7 +297,15 @@ impl SecretBlob {
         edit: impl FnOnce(&mut Value) -> Result<bool, String>,
     ) -> Result<(), String> {
         let guard = self.lock_for_write()?;
-        update_root_locked(&guard, &self.active()?, edit)
+        let store = self.active()?;
+        let (root, written) = edit_root_locked(&guard, &store, edit)?;
+        if written && let Some(item) = Self::cache_id(&store) {
+            // No other writer in this process can run while the lock is held,
+            // so `root` is what the store holds as of this generation.
+            let generation = write_generation(&item);
+            self.cache.put(item, &root, generation);
+        }
+        Ok(())
     }
 
     /// [`Self::update_root`] for a module that keeps its credentials in one
@@ -304,13 +386,21 @@ pub fn read_root_from(store: &Store) -> Result<Value, String> {
 }
 
 /// Persists the secrets blob to `store`, replacing that item's contents. Takes
-/// the write guard so only a caller holding the lock can write.
+/// the write guard so only a caller holding the lock can write. Invalidates
+/// every blob's cached copy of the item, even when the write fails, since a
+/// failed write may still have changed it.
 pub fn write_root_to(_guard: &WriteGuard, store: &Store, root: &Value) -> Result<(), String> {
     let serialized = serde_json::to_string(root).map_err(|e| e.to_string())?;
-    store
+    let written = store
         .backend
         .write_root(&serialized)
-        .map_err(|e| format!("could not save secrets to {}: {e}", store.label))
+        .map_err(|e| format!("could not save secrets to {}: {e}", store.label));
+    // After the write, not before: a read that starts in between would
+    // otherwise cache the old blob under the new generation.
+    *lock_generations()
+        .entry(store.backend.item_id())
+        .or_default() += 1;
+    written
 }
 
 /// [`SecretBlob::update_root`] against `store`, for a caller that already holds
@@ -320,14 +410,25 @@ pub fn update_root_locked(
     store: &Store,
     edit: impl FnOnce(&mut Value) -> Result<bool, String>,
 ) -> Result<(), String> {
+    edit_root_locked(guard, store, edit).map(|_| ())
+}
+
+/// [`update_root_locked`], returning the blob as the store now holds it and
+/// whether this call wrote it.
+fn edit_root_locked(
+    guard: &WriteGuard,
+    store: &Store,
+    edit: impl FnOnce(&mut Value) -> Result<bool, String>,
+) -> Result<(Value, bool), String> {
     let mut root = read_root_from(store)?;
     if !root.is_object() {
         return Err("secrets store is not a JSON object".to_string());
     }
-    if edit(&mut root)? {
+    let written = edit(&mut root)?;
+    if written {
         write_root_to(guard, store, &root)?;
     }
-    Ok(())
+    Ok((root, written))
 }
 
 /// [`SecretBlob::update_subtree`] against `store`, under a lock the caller holds.
@@ -372,6 +473,153 @@ fn validate_github_token(token: &str) -> Result<(), String> {
         return Err("invalid github token".to_string());
     }
     Ok(())
+}
+
+/// How long [`SecretBlob::read_root`] serves a cached blob: long enough to
+/// spare per-request 1Password reads, short enough that another process's
+/// write shows up within a minute.
+const READ_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// How long a failed read is repeated rather than retried: long enough that
+/// voice's per-sentence reads behind a locked 1Password don't each prompt,
+/// short enough that unlocking it is noticed almost at once.
+const FAILED_READ_TTL: Duration = Duration::from_secs(5);
+
+/// How many times this process has written each store item, by
+/// [`SecretBackend::item_id`]. A blob cached before the latest write to its
+/// item is stale, whichever [`SecretBlob`] made the write.
+static WRITE_GENERATIONS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+fn lock_generations() -> MutexGuard<'static, BTreeMap<String, u64>> {
+    WRITE_GENERATIONS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_generation(item: &str) -> u64 {
+    lock_generations().get(item).copied().unwrap_or(0)
+}
+
+/// The last blob [`SecretBlob::read_root`] read, shared by a blob's clones.
+/// Holds secret values, so it has no `Debug`.
+struct ReadCache {
+    ttl: Duration,
+    failure_ttl: Duration,
+    entry: Mutex<Option<CachedRoot>>,
+    failure: Mutex<Option<FailedRead>>,
+    /// Held while a reader fills the cache, so concurrent cold reads make one
+    /// store read.
+    fill: Mutex<()>,
+    /// How many fills have finished, so a reader that waited on `fill` can
+    /// tell whether one finished while it waited.
+    fills: AtomicU64,
+}
+
+struct CachedRoot {
+    /// The store item it was read from, so a switch of store misses.
+    item: String,
+    root: Value,
+    read_at: Instant,
+    generation: u64,
+}
+
+struct FailedRead {
+    item: String,
+    error: String,
+    failed_at: Instant,
+    generation: u64,
+    /// The fill's number, counting from 1.
+    fill: u64,
+}
+
+impl ReadCache {
+    fn new(ttl: Duration, failure_ttl: Duration) -> Self {
+        Self {
+            ttl,
+            failure_ttl,
+            entry: Mutex::new(None),
+            failure: Mutex::new(None),
+            fill: Mutex::new(()),
+            fills: AtomicU64::new(0),
+        }
+    }
+
+    /// The cached answer for `item`, if any. A failure counts while it is
+    /// recent, or, for a reader that queued on `fill` when
+    /// `fills_before_waiting` fills had finished, when it came from a fill
+    /// that finished while that reader waited.
+    fn lookup(
+        &self,
+        item: &str,
+        fills_before_waiting: Option<u64>,
+    ) -> Option<Result<Value, String>> {
+        if let Some(root) = self.get(item) {
+            return Some(Ok(root));
+        }
+        let failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        failure
+            .as_ref()
+            .filter(|failed| {
+                failed.item == item
+                    && failed.generation == write_generation(item)
+                    && (failed.failed_at.elapsed() < self.failure_ttl
+                        || fills_before_waiting.is_some_and(|before| failed.fill > before))
+            })
+            .map(|failed| Err(failed.error.clone()))
+    }
+
+    /// The cached blob for `item`. An entry that has expired, been
+    /// invalidated or belongs to another item is dropped, so its secrets
+    /// don't stay in memory.
+    fn get(&self, item: &str) -> Option<Value> {
+        let mut entry = self.entry.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = entry.as_ref().is_some_and(|cached| {
+            cached.item == item
+                && cached.generation == write_generation(item)
+                && cached.read_at.elapsed() < self.ttl
+        });
+        if !fresh {
+            *entry = None;
+        }
+        entry.as_ref().map(|cached| cached.root.clone())
+    }
+
+    /// Records a fill's result: caches a blob, or remembers a failure.
+    fn record(&self, item: String, read: &Result<Value, String>, generation: u64) {
+        let fill = self.fills.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut failure = self.failure.lock().unwrap_or_else(PoisonError::into_inner);
+        match read {
+            Ok(root) => {
+                *failure = None;
+                drop(failure);
+                self.put(item, root, generation);
+            }
+            Err(error) => {
+                *failure = Some(FailedRead {
+                    item,
+                    error: error.clone(),
+                    failed_at: Instant::now(),
+                    generation,
+                    fill,
+                });
+            }
+        }
+    }
+
+    /// Caches `root`, read from `item` when its write generation was
+    /// `generation`. A root read before a write that has since landed is
+    /// dropped.
+    fn put(&self, item: String, root: &Value, generation: u64) {
+        if generation != write_generation(&item) {
+            return;
+        }
+        *self.entry.lock().unwrap_or_else(PoisonError::into_inner) = Some(CachedRoot {
+            item,
+            root: root.clone(),
+            read_at: Instant::now(),
+            generation,
+        });
+    }
 }
 
 /// Serializes writers inside this process. Static rather than per
@@ -444,6 +692,320 @@ pub(crate) mod tests {
             memory(backend),
             SettingsStore::new(dir.join("settings.json")),
         )
+    }
+
+    fn with_cache_ttls(blob: SecretBlob, ttl: Duration, failure_ttl: Duration) -> SecretBlob {
+        SecretBlob {
+            cache: Arc::new(ReadCache::new(ttl, failure_ttl)),
+            ..blob
+        }
+    }
+
+    fn blob_on(dir: &Path, backend: Arc<dyn SecretBackend>) -> SecretBlob {
+        SecretBlob::with_store(
+            Store {
+                label: "the test store",
+                backend,
+            },
+            SettingsStore::new(dir.join("settings.json")),
+        )
+    }
+
+    #[test]
+    fn a_second_read_within_the_ttl_skips_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"t"}"#);
+        let blob = blob_over(dir.path(), fake.clone());
+        assert_eq!(blob.read_root().unwrap()["github_token"], "t");
+        assert_eq!(blob.clone().read_root().unwrap()["github_token"], "t");
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn a_read_after_a_write_sees_it_without_another_store_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"old"}"#);
+        let blob = blob_over(dir.path(), fake.clone());
+        blob.read_root().unwrap();
+        blob.set_secret("github_token", "new".into()).unwrap();
+        let reads_after_write = fake.reads();
+        assert_eq!(blob.read_root().unwrap()["github_token"], "new");
+        assert_eq!(fake.reads(), reads_after_write);
+    }
+
+    /// A write through any other handle on the same item, such as a second
+    /// blob or a store migration, must not leave a stale copy behind.
+    #[test]
+    fn a_write_through_another_blob_invalidates_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"old"}"#);
+        let reader = blob_over(dir.path(), fake.clone());
+        let writer = blob_over(dir.path(), fake.clone());
+        reader.read_root().unwrap();
+        writer.set_secret("github_token", "new".into()).unwrap();
+        assert_eq!(reader.read_root().unwrap()["github_token"], "new");
+    }
+
+    #[test]
+    fn a_read_after_the_ttl_goes_back_to_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"t"}"#);
+        let blob = with_cache_ttls(
+            blob_over(dir.path(), fake.clone()),
+            Duration::ZERO,
+            FAILED_READ_TTL,
+        );
+        blob.read_root().unwrap();
+        blob.read_root().unwrap();
+        assert_eq!(fake.reads(), 2);
+    }
+
+    /// Voice reads once per sentence, and each read of a locked 1Password
+    /// would be another prompt.
+    #[test]
+    fn a_failed_read_is_repeated_briefly_unless_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::unreadable();
+        let blob = blob_over(dir.path(), fake.clone());
+        assert!(blob.read_root().is_err());
+        fake.set_unreadable(false);
+        assert!(blob.read_root().is_err());
+        assert_eq!(fake.reads(), 1);
+        blob.forget_failed_read();
+        assert_eq!(blob.read_root().unwrap(), json!({}));
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[test]
+    fn a_failed_read_is_retried_once_its_ttl_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::unreadable();
+        let blob = with_cache_ttls(
+            blob_over(dir.path(), fake.clone()),
+            READ_CACHE_TTL,
+            Duration::ZERO,
+        );
+        assert!(blob.read_root().is_err());
+        fake.set_unreadable(false);
+        assert_eq!(blob.read_root().unwrap(), json!({}));
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[test]
+    fn an_edit_that_writes_nothing_caches_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"t"}"#);
+        let blob = blob_over(dir.path(), fake.clone());
+        blob.update_root(|_| Ok(false)).unwrap();
+        blob.read_root().unwrap();
+        assert_eq!(fake.reads(), 2);
+    }
+
+    /// A failed write may still have changed the item, so it invalidates too.
+    #[test]
+    fn a_failed_write_invalidates_other_blobs_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::read_only(r#"{"github_token":"t"}"#);
+        let reader = blob_over(dir.path(), fake.clone());
+        let writer = blob_over(dir.path(), fake.clone());
+        reader.read_root().unwrap();
+        assert!(writer.set_secret("github_token", "new".into()).is_err());
+        let reads_after_write = fake.reads();
+        reader.read_root().unwrap();
+        assert_eq!(fake.reads(), reads_after_write + 1);
+    }
+
+    /// A second handle on one item, as each `Store::keychain()` is.
+    struct NamedBackend {
+        id: &'static str,
+        inner: Arc<MemoryBackend>,
+    }
+
+    impl SecretBackend for NamedBackend {
+        fn read_root(&self) -> Result<Option<String>, crate::secret_store::SecretError> {
+            self.inner.read_root()
+        }
+
+        fn write_root(&self, blob: &str) -> Result<(), crate::secret_store::SecretError> {
+            self.inner.write_root(blob)
+        }
+
+        fn item_id(&self) -> String {
+            self.id.to_string()
+        }
+    }
+
+    #[test]
+    fn a_write_through_another_handle_on_the_item_invalidates_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"old"}"#);
+        let handle = || {
+            Arc::new(NamedBackend {
+                id: "named:a_write_through_another_handle",
+                inner: fake.clone(),
+            })
+        };
+        let reader = blob_on(dir.path(), handle());
+        let writer = blob_on(dir.path(), handle());
+        reader.read_root().unwrap();
+        writer.set_secret("github_token", "new".into()).unwrap();
+        assert_eq!(reader.read_root().unwrap()["github_token"], "new");
+    }
+
+    /// Takes its snapshot of the store, then, on its first read only, waits
+    /// for the test to release it.
+    struct GatedBackend {
+        inner: Arc<MemoryBackend>,
+        armed: std::sync::atomic::AtomicBool,
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SecretBackend for GatedBackend {
+        fn read_root(&self) -> Result<Option<String>, crate::secret_store::SecretError> {
+            let read = self.inner.read_root();
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.entered.lock().unwrap().send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+            read
+        }
+
+        fn write_root(&self, blob: &str) -> Result<(), crate::secret_store::SecretError> {
+            self.inner.write_root(blob)
+        }
+
+        fn item_id(&self) -> String {
+            self.inner.item_id()
+        }
+    }
+
+    /// The race the write generation exists for: a read that saw the old blob
+    /// and finishes after a write must not cache what it saw.
+    #[test]
+    fn a_read_overtaken_by_a_write_does_not_cache_the_old_blob() {
+        let dir = tempfile::tempdir().unwrap();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let backend: Arc<dyn SecretBackend> = Arc::new(GatedBackend {
+            inner: MemoryBackend::holding(r#"{"github_token":"old"}"#),
+            armed: std::sync::atomic::AtomicBool::new(true),
+            entered: Mutex::new(entered_tx),
+            release: Mutex::new(release_rx),
+        });
+        let reader = blob_on(dir.path(), backend.clone());
+        let writer = blob_on(dir.path(), backend);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| reader.read_root());
+            entered_rx.recv().unwrap();
+            writer.set_secret("github_token", "new".into()).unwrap();
+            release_tx.send(()).unwrap();
+            assert_eq!(first.join().unwrap().unwrap()["github_token"], "old");
+        });
+        assert_eq!(reader.read_root().unwrap()["github_token"], "new");
+    }
+
+    /// A store slow enough that concurrent readers overlap, as `op` is.
+    struct SlowBackend(Arc<MemoryBackend>);
+
+    impl SecretBackend for SlowBackend {
+        fn read_root(&self) -> Result<Option<String>, crate::secret_store::SecretError> {
+            std::thread::sleep(Duration::from_millis(50));
+            self.0.read_root()
+        }
+
+        fn write_root(&self, blob: &str) -> Result<(), crate::secret_store::SecretError> {
+            self.0.write_root(blob)
+        }
+
+        fn item_id(&self) -> String {
+            self.0.item_id()
+        }
+    }
+
+    fn slow_blob_over(dir: &Path, fake: Arc<MemoryBackend>) -> SecretBlob {
+        blob_on(dir, Arc::new(SlowBackend(fake)))
+    }
+
+    /// With the failure TTL at zero, only the shared fill keeps the waiters
+    /// from each reading, and each prompting, again.
+    #[test]
+    fn waiters_behind_a_failed_fill_share_its_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::unreadable();
+        let blob = with_cache_ttls(
+            slow_blob_over(dir.path(), fake.clone()),
+            READ_CACHE_TTL,
+            Duration::ZERO,
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let blob = &blob;
+                scope.spawn(move || assert!(blob.read_root().is_err()));
+            }
+        });
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[test]
+    fn concurrent_cold_reads_share_one_store_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"t"}"#);
+        let blob = slow_blob_over(dir.path(), fake.clone());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let blob = &blob;
+                scope.spawn(move || assert_eq!(blob.read_root().unwrap()["github_token"], "t"));
+            }
+        });
+        assert_eq!(fake.reads(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_async_read_goes_through_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"old"}"#);
+        let blob = blob_over(dir.path(), fake.clone());
+        assert_eq!(blob.read_root_async().await.unwrap()["github_token"], "old");
+        assert_eq!(blob.read_root().unwrap()["github_token"], "old");
+        assert_eq!(fake.reads(), 1);
+        blob.set_secret("github_token", "new".into()).unwrap();
+        let reads_after_write = fake.reads();
+        assert_eq!(blob.read_root_async().await.unwrap()["github_token"], "new");
+        assert_eq!(fake.reads(), reads_after_write);
+    }
+
+    #[tokio::test]
+    async fn a_failed_async_read_is_an_error_and_retried_after_its_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::unreadable();
+        let blob = with_cache_ttls(
+            blob_over(dir.path(), fake.clone()),
+            READ_CACHE_TTL,
+            Duration::ZERO,
+        );
+        let err = blob.read_root_async().await.unwrap_err();
+        assert!(err.contains("the fake store"), "{err}");
+        fake.set_unreadable(false);
+        assert_eq!(blob.read_root_async().await.unwrap(), json!({}));
+        assert_eq!(fake.reads(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_cold_async_reads_share_one_store_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = MemoryBackend::holding(r#"{"github_token":"t"}"#);
+        let blob = slow_blob_over(dir.path(), fake.clone());
+        let reads: Vec<_> = (0..8)
+            .map(|_| {
+                let blob = blob.clone();
+                tokio::spawn(async move { blob.read_root_async().await })
+            })
+            .collect();
+        for read in reads {
+            assert_eq!(read.await.unwrap().unwrap()["github_token"], "t");
+        }
+        assert_eq!(fake.reads(), 1);
     }
 
     #[test]

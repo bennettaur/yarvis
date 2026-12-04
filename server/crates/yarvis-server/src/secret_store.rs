@@ -26,6 +26,16 @@ pub trait SecretBackend: Send + Sync {
     /// Replaces the stored blob. Callers serialize writes, since every write is
     /// a read-modify-write of the one blob.
     fn write_root(&self, blob: &str) -> Result<(), SecretError>;
+
+    /// Names the stored item, so a write through one handle to it invalidates
+    /// reads cached through another. Two handles on one item must agree.
+    fn item_id(&self) -> String;
+
+    /// Whether reads may be served from a cache. A store whose reads are
+    /// cheap, or that must refuse reads the moment it locks, says no.
+    fn cacheable(&self) -> bool {
+        true
+    }
 }
 
 pub mod keychain;

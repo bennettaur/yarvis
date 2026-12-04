@@ -18,12 +18,14 @@ use std::io::Write;
 use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use rand::RngCore;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -195,24 +197,33 @@ impl Sidecar {
         let mut vault_unlocked = deps.vault_unlocked.clone();
         loop {
             rotate_if_large(&log);
-            // Off the async workers: reading the secrets can block on a
-            // 1Password prompt for up to a minute.
-            let secrets = deps.secrets.clone();
-            let read = tokio::task::spawn_blocking(move || secrets.read_root()).await;
+            let read = AssertUnwindSafe(deps.secrets.read_root_async())
+                .catch_unwind()
+                .await;
             let root = match read {
                 Ok(Ok(root)) => root,
                 Ok(Err(e)) => {
                     tracing::warn!("sidecar waiting: the secrets can't be read: {e}");
-                    tokio::select! {
-                        _ = sleep(SECRETS_RETRY_DELAY) => {}
-                        _ = self.inner.restart.notified() => {}
-                        _ = vault_changed(&mut vault_unlocked) => {}
+                    let asked_to_retry = tokio::select! {
+                        _ = sleep(SECRETS_RETRY_DELAY) => false,
+                        _ = self.inner.restart.notified() => true,
+                        _ = vault_changed(&mut vault_unlocked) => true,
+                    };
+                    // A retry the user asked for, such as after unlocking
+                    // 1Password, reads the store rather than the last failure.
+                    if asked_to_retry {
+                        deps.secrets.forget_failed_read();
                     }
                     continue;
                 }
                 // A panic here is a bug, so stop rather than spin on it.
-                Err(e) => {
-                    tracing::error!("sidecar: reading the secrets panicked: {e}");
+                Err(panic) => {
+                    let message = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("no message");
+                    tracing::error!("sidecar: reading the secrets panicked: {message}");
                     return;
                 }
             };

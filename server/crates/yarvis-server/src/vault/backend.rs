@@ -38,6 +38,16 @@ impl SecretBackend for VaultBackend {
             .set_secret(SECRETS_BLOB, blob.as_bytes().to_vec())
             .map_err(to_secret_error)
     }
+
+    fn item_id(&self) -> String {
+        format!("vault:{SECRETS_BLOB}")
+    }
+
+    /// Reads are local and cheap, and locking the vault must refuse the very
+    /// next one.
+    fn cacheable(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

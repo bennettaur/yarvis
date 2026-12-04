@@ -799,6 +799,10 @@ impl SecretBackend for Locked {
     fn write_root(&self, _blob: &str) -> Result<(), SecretError> {
         Err(SecretError::Locked)
     }
+
+    fn item_id(&self) -> String {
+        format!("locked:{:p}", self)
+    }
 }
 
 async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {

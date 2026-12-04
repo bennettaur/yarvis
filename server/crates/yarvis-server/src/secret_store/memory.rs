@@ -6,6 +6,7 @@
 //! Public rather than `cfg(test)` so the integration tests under `tests/` can
 //! build a server on it.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::{SecretBackend, SecretError};
@@ -14,7 +15,8 @@ use super::{SecretBackend, SecretError};
 pub struct MemoryBackend {
     blob: Mutex<Option<String>>,
     writes: Mutex<Vec<String>>,
-    read_fails: bool,
+    reads: AtomicUsize,
+    read_fails: AtomicBool,
     write_fails: bool,
 }
 
@@ -32,7 +34,7 @@ impl MemoryBackend {
 
     pub fn unreadable() -> Arc<Self> {
         Arc::new(Self {
-            read_fails: true,
+            read_fails: AtomicBool::new(true),
             ..Self::default()
         })
     }
@@ -61,11 +63,22 @@ impl MemoryBackend {
     pub fn writes(&self) -> Vec<String> {
         self.writes.lock().unwrap().clone()
     }
+
+    /// How many times `read_root` was called, failed calls included.
+    pub fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+
+    /// Makes every later `read_root` fail, or succeed again.
+    pub fn set_unreadable(&self, unreadable: bool) {
+        self.read_fails.store(unreadable, Ordering::SeqCst);
+    }
 }
 
 impl SecretBackend for MemoryBackend {
     fn read_root(&self) -> Result<Option<String>, SecretError> {
-        if self.read_fails {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.read_fails.load(Ordering::SeqCst) {
             return Err(SecretError::Backend("the fake store is unreadable".into()));
         }
         Ok(self.contents())
@@ -78,5 +91,10 @@ impl SecretBackend for MemoryBackend {
         self.writes.lock().unwrap().push(blob.to_string());
         *self.blob.lock().unwrap() = Some(blob.to_string());
         Ok(())
+    }
+
+    /// Each fake is its own item.
+    fn item_id(&self) -> String {
+        format!("memory:{:p}", self)
     }
 }
