@@ -21,24 +21,24 @@ use yarvis_server::settings::SettingsStore;
 use crate::common::features::Api;
 
 #[derive(Clone, Debug)]
-struct Call {
-    url: String,
-    method: String,
-    body: Value,
+pub(crate) struct Call {
+    pub(crate) url: String,
+    pub(crate) method: String,
+    pub(crate) body: Value,
 }
 
 #[derive(Default)]
-struct FakeAzure {
+pub(crate) struct FakeAzure {
     calls: Mutex<Vec<Call>>,
     status: Mutex<u16>,
 }
 
 impl FakeAzure {
-    fn answer(&self, status: u16) {
+    pub(crate) fn answer(&self, status: u16) {
         *self.status.lock().unwrap() = status;
     }
 
-    fn calls(&self) -> Vec<Call> {
+    pub(crate) fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
     }
 }
@@ -65,7 +65,7 @@ impl Transport for FakeAzure {
 }
 
 /// An app whose Azure is the fake, with `token` and `org_url` set.
-async fn setup(
+pub(crate) async fn setup(
     token: Option<&str>,
     org_url: Option<&str>,
 ) -> (Api, Arc<FakeAzure>, tempfile::TempDir) {
@@ -97,7 +97,7 @@ async fn setup(
     (api, fake, dir)
 }
 
-async fn configured() -> (Api, Arc<FakeAzure>, tempfile::TempDir) {
+pub(crate) async fn configured() -> (Api, Arc<FakeAzure>, tempfile::TempDir) {
     setup(Some("pat"), Some("https://dev.azure.com/acme")).await
 }
 

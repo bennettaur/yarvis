@@ -25,36 +25,37 @@ use yarvis_server::secret_store::memory::MemoryBackend;
 use crate::common::features::Api;
 
 #[derive(Clone, Debug)]
-struct Seen {
-    method: String,
-    path: String,
-    body: Value,
+pub(crate) struct Seen {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) query: String,
+    pub(crate) body: Value,
 }
 
 type Answer = Arc<dyn Fn(&Seen) -> Response + Send + Sync>;
 
 #[derive(Clone)]
-struct Fake {
+pub(crate) struct Fake {
     seen: Arc<Mutex<Vec<Seen>>>,
     answer: Arc<Mutex<Answer>>,
 }
 
 impl Fake {
-    fn answer(&self, answer: impl Fn(&Seen) -> Response + Send + Sync + 'static) {
+    pub(crate) fn answer(&self, answer: impl Fn(&Seen) -> Response + Send + Sync + 'static) {
         *self.answer.lock().unwrap() = Arc::new(answer);
     }
 
     /// Every request gets `body` with a 200.
-    fn always(&self, body: Value) {
+    pub(crate) fn always(&self, body: Value) {
         self.answer(move |_| json_reply(200, &body));
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
 
-fn json_reply(status: u16, body: &Value) -> Response {
+pub(crate) fn json_reply(status: u16, body: &Value) -> Response {
     (
         StatusCode::from_u16(status).unwrap(),
         [("content-type", "application/json")],
@@ -69,6 +70,7 @@ async fn fake_github(State(fake): State<Fake>, request: Request) -> Response {
     let seen = Seen {
         method: parts.method.to_string(),
         path: parts.uri.path().to_string(),
+        query: parts.uri.query().unwrap_or_default().to_string(),
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
     fake.seen.lock().unwrap().push(seen.clone());
@@ -77,7 +79,7 @@ async fn fake_github(State(fake): State<Fake>, request: Request) -> Response {
 }
 
 /// An app whose GitHub is the fake, holding `token` (none when `None`).
-async fn setup(token: Option<&str>) -> (Api, Fake) {
+pub(crate) async fn setup(token: Option<&str>) -> (Api, Fake) {
     let fake = Fake {
         seen: Arc::default(),
         answer: Arc::new(Mutex::new(Arc::new(|_: &Seen| {
@@ -114,7 +116,7 @@ fn with_token(api: &mut Api, token: Option<&str>) {
 
 /// `GITHUB_TOKEN` in the test's environment stands in for a missing saved
 /// token, so a "no token" check means nothing there.
-fn env_has_github_token() -> bool {
+pub(crate) fn env_has_github_token() -> bool {
     std::env::var("GITHUB_TOKEN").is_ok_and(|t| !t.is_empty())
 }
 
