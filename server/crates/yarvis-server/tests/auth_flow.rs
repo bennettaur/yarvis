@@ -1113,7 +1113,7 @@ async fn the_setup_code_file_is_private_and_goes_once_the_code_is_used() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("setup-code");
     let state =
-        yarvis_server::AppState::new(yarvis_server::config::Config::default(), test_store().await);
+        yarvis_server::testing::state(yarvis_server::config::Config::default(), test_store().await);
     let code = state
         .account
         .issue_setup_code_if_needed(Some(&file))

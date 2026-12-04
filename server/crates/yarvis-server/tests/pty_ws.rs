@@ -1031,7 +1031,7 @@ async fn workspace_shells_get_the_sidecars_scoped_tokens() {
 async fn shells_start_with_the_configured_path() {
     let mut config = yarvis_server::config::Config::default();
     config.server.path = Some(" /opt/custom/bin:/usr/bin:/bin ".into());
-    let state = yarvis_server::AppState::new(config, yarvis_server::store::testing::store().await);
+    let state = yarvis_server::testing::state(config, yarvis_server::store::testing::store().await);
     assert_eq!(
         state.pty.options().path.as_deref(),
         Some("/opt/custom/bin:/usr/bin:/bin")
