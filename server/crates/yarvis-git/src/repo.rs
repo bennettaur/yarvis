@@ -1053,7 +1053,7 @@ pub async fn nearest_base_ref(
     let all: Vec<String> = std::iter::once(base_ref.to_string())
         .chain(candidate_refs.iter().cloned())
         .collect();
-    let distances = futures_join_all(all.into_iter().map(commits_ahead)).await?;
+    let distances = futures_util::future::try_join_all(all.into_iter().map(commits_ahead)).await?;
     let mut nearest = base_ref.to_string();
     let mut nearest_distance = distances[0].unwrap_or(u64::MAX);
     for (candidate, distance) in candidate_refs.iter().zip(&distances[1..]) {
@@ -1066,36 +1066,6 @@ pub async fn nearest_base_ref(
         }
     }
     Ok(nearest)
-}
-
-/// Runs the futures concurrently and collects their results in order.
-async fn futures_join_all<T, F>(futures: impl Iterator<Item = F>) -> Result<Vec<T>, GitError>
-where
-    F: std::future::Future<Output = Result<T, GitError>>,
-{
-    let mut pinned: Vec<std::pin::Pin<Box<F>>> = futures.map(Box::pin).collect();
-    let mut results: Vec<Option<Result<T, GitError>>> = (0..pinned.len()).map(|_| None).collect();
-    std::future::poll_fn(|cx| {
-        let mut pending = false;
-        for (slot, fut) in results.iter_mut().zip(pinned.iter_mut()) {
-            if slot.is_none() {
-                match fut.as_mut().poll(cx) {
-                    std::task::Poll::Ready(r) => *slot = Some(r),
-                    std::task::Poll::Pending => pending = true,
-                }
-            }
-        }
-        if pending {
-            std::task::Poll::Pending
-        } else {
-            std::task::Poll::Ready(())
-        }
-    })
-    .await;
-    results
-        .into_iter()
-        .map(|r| r.expect("polled to completion"))
-        .collect()
 }
 
 /// The worktree's HEAD commit, or `None` on a branch with no commits yet.
