@@ -1,0 +1,50 @@
+{
+  "read_yarvis_doc": {
+    "description": "Read one page of Yarvis's user documentation, or only the sections whose heading contains `section`. Page names are the `doc` values search_yarvis_docs returns, such as `configuration` or `features/pr-review`.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "doc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Page name, e.g. `configuration`"
+        },
+        "section": {
+          "description": "Part of a heading to narrow to, e.g. `Token scopes`",
+          "type": "string",
+          "maxLength": 120
+        }
+      },
+      "required": ["doc"],
+      "additionalProperties": false
+    }
+  },
+  "search_yarvis_docs": {
+    "description": "Search Yarvis's own user documentation for how to use or configure the app: where a setting lives, what a page does, how to connect an integration. Returns the best-matching sections with a snippet of each; follow up with read_yarvis_doc for the full text.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "What the user wants to do or find, in plain words"
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  "yarvis_setup_status": {
+    "description": "Which parts of Yarvis this user has configured: the database, each chat provider, and the integrations (GitHub, Azure DevOps, JIRA, Google Calendar, Hugging Face voice, Telegram). Use it to tell the user what is already done and what they still need.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  }
+}

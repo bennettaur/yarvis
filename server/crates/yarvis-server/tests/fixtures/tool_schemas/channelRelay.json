@@ -1,0 +1,19 @@
+{
+  "reply": {
+    "description": "Answer a message that arrived from Yarvis on this channel. The text leaves this session and is shown to the user in Yarvis, so keep it to what was asked and never include secrets.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "description": "The message_id of the channel event you are answering"
+        },
+        "text": {
+          "type": "string",
+          "description": "Your answer, in plain text"
+        }
+      },
+      "required": ["message_id", "text"]
+    }
+  }
+}

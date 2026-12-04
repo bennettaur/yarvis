@@ -1,0 +1,199 @@
+{
+  "complete_task": {
+    "description": "Mark a task done by its id.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "complete_tasks": {
+    "description": "Mark several tasks done at once, after the user has confirmed which of the find_finished_tasks candidates were really finished.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        }
+      },
+      "required": ["ids"],
+      "additionalProperties": false
+    }
+  },
+  "create_task": {
+    "description": "Create a task the user intends to do. Use scope 'daily' for work due today and 'weekly' for goals due by the end of the week. If an open task already says the same thing, that one is returned instead of a duplicate being made — check `duplicateOf` in the result and tell the user it was already on their list rather than claiming you added it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Short description of the task"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["daily", "weekly"]
+        },
+        "targetDate": {
+          "description": "Due date; for weekly goals, the end-of-week date",
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "projectId": {
+          "description": "Project this task serves, if any",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["title", "scope"],
+      "additionalProperties": false
+    }
+  },
+  "delete_task": {
+    "description": "Permanently delete a task by its id. Use when a task was captured by mistake or is no longer relevant; prefer complete_task for work that actually got done.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "find_finished_tasks": {
+    "description": "Find open tasks that look like they are already done — the workspace they were linked to was archived, or a PR merged whose title reads like the task. Returns evidence, not conclusions: ask the user before completing them, then call complete_tasks with the ids they confirm.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "sinceDays": {
+          "description": "How far back to look for completion signals (default 14)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "find_similar_tasks": {
+    "description": "Check whether the user already has a task like this before capturing a new one, or to find the task a piece of work belongs to. Matches on the words in the title.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The wording to compare against existing tasks"
+        },
+        "includeDone": {
+          "description": "Also search tasks already finished",
+          "type": "boolean"
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  "list_tasks": {
+    "description": "List the user's tasks, optionally filtered by status, scope, or exact target date.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["open", "done"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["daily", "weekly"]
+        },
+        "targetDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "projectId": {
+          "description": "Only tasks for this project",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "rollover_tasks": {
+    "description": "Move still-open tasks from one date to another, e.g. roll yesterday's unfinished work into today.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "fromDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "toDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      },
+      "required": ["fromDate", "toDate"],
+      "additionalProperties": false
+    }
+  },
+  "update_task": {
+    "description": "Update a task's title, scope, status, or target date.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["daily", "weekly"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "done"]
+        },
+        "targetDate": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  }
+}

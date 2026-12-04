@@ -1,0 +1,225 @@
+{
+  "click_browser_element": {
+    "description": "Click a link, tab or sidebar item on a page in the user's Chrome — by ref from list_browser_elements or inspect_browser_page, or by a CSS selector — for example to open another Slack channel. It only works inside the site the tab is already on: a link to another site is refused, and so is anything that sends, posts, deletes or changes something. It cannot type. Returns the tab's URL and title afterwards, and changed: false when neither moved — then the click may not have worked, so read_browser_page before saying it did.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "ref": {
+          "description": "Ref from the latest list_browser_elements or inspect_browser_page",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "selector": {
+          "description": "CSS selector for the element, instead of a ref",
+          "type": "string",
+          "maxLength": 300
+        },
+        "index": {
+          "description": "Which match of selector to click, from 0 (default 0). Ignored with ref.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mode": {
+          "default": "center",
+          "description": "center: click where a person would, the element under its middle (default). direct: send the click to the element itself, for when something covers it. hover: only move the pointer over it, to reveal a menu or buttons.",
+          "type": "string",
+          "enum": ["center", "direct", "hover"]
+        },
+        "waitMs": {
+          "description": "How long to let the page react before reporting, for slow pages (at least 900, the default)",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "inspect_browser_page": {
+    "description": "Look at how part of a page in the user's Chrome is built, to work out why a listing or click didn't do what you expected. Returns up to `limit` elements matching a CSS selector: tag, id/class/role/aria-*/data-* attributes, a text snippet, size and position, whether it sits in something clickable, whether a click would be refused and why, and its children. Each match gets a ref for click_browser_element or scroll_browser_page. Read-only.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "selector": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "CSS selector, e.g. '[role=treeitem]'"
+        },
+        "limit": {
+          "default": 10,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": ["selector"],
+      "additionalProperties": false
+    }
+  },
+  "list_browser_elements": {
+    "description": "List what can be clicked or scrolled on a page in the user's Chrome: links, buttons, tabs, sidebar items (each with a numeric ref), and scrollable panels (kind 'scroll'). Use the refs with click_browser_element and scroll_browser_page. Refs are only valid until the page changes, so list again after a click. Controls that send or change things (send, delete, leave, ...) are left out. Use text to find one thing by name, or selector (CSS) to list what a selector matches when the usual listing misses it. On Slack, conversations carry a channelId and an openUrl that navigate_browser_tab can load.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "maxElements": {
+          "default": 150,
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300
+        },
+        "text": {
+          "description": "Only list elements whose label contains this (case-insensitive)",
+          "type": "string",
+          "maxLength": 100
+        },
+        "selector": {
+          "description": "CSS selector to list instead of the usual links and buttons",
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "list_browser_tabs": {
+    "description": "List the tabs open in the user's Chrome, grouped by Chrome profile (the user names each one in the extension, e.g. 'work' or 'personal'). Each tab has an id, window, title, URL and whether it is active. Use it to find the tab to read, e.g. the Slack tab in the work profile. Omit profile to list every connected profile.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "navigate_browser_tab": {
+    "description": "Load an address in a tab of the user's Chrome. It must be on the same site (origin) the tab is already on; any other site is refused. Prefer clicking a link when there is one.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 2000,
+          "format": "uri"
+        }
+      },
+      "required": ["url"],
+      "additionalProperties": false
+    }
+  },
+  "read_browser_page": {
+    "description": "Read the visible text of a page open in the user's Chrome — the active tab by default, or a tab id from list_browser_tabs. Returns the URL, title, any text the user has selected, and the page text. Long pages such as chat channels only include what is loaded, so scroll_browser_page up to load older messages. Read-only.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "maxChars": {
+          "default": 20000,
+          "description": "Cap on the page text returned",
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 60000
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "scroll_browser_page": {
+    "description": "Scroll the page, or one scrollable panel (a 'scroll' ref from list_browser_elements), in the user's Chrome. Scrolling a chat channel up loads older messages. Reports whether it is now at the top or bottom.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "profile": {
+          "description": "Chrome profile name as list_browser_tabs shows it (e.g. 'work'). Needed only when more than one profile is connected.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "tabId": {
+          "description": "Tab id from list_browser_tabs; default is the active tab",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "ref": {
+          "description": "A 'scroll' ref; omit to scroll the whole page",
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["up", "down", "top", "bottom"]
+        }
+      },
+      "required": ["direction"],
+      "additionalProperties": false
+    }
+  }
+}

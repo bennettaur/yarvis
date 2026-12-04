@@ -1,0 +1,407 @@
+{
+  "announce_merge": {
+    "description": "Call when a merge can go ahead now, right before you merge the PR, whether with a tool or by telling a workspace's session to. Not while the merge still waits on the user's approval: announce it on the pass that makes it. It pops up an alert over whatever the user has open; it doesn't merge anything or wait for them. Judge the risk from the files the PR changes first, and ask with ask_user instead when it is high or you can't tell.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[\\w.-]+\\/[\\w.-]+$",
+          "description": "The PR's repo, as owner/name"
+        },
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991
+        },
+        "title": {
+          "description": "The PR's title",
+          "type": "string",
+          "maxLength": 300
+        },
+        "risk": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Why you are merging it now, and why that risk level"
+        }
+      },
+      "required": ["repo", "number", "risk", "why"],
+      "additionalProperties": false
+    }
+  },
+  "ask_user": {
+    "description": "Ask the user something only they can answer. They answer on the Heads down page, maybe hours later; you don't wait. Their answer reaches a later pass. Give a streamId and that stream is marked waiting on them. Offer options when the answer is a choice, so it can be stored as a decision and reused. question and situation are both required. Keep the question short and put the background in situation; a call over any limit below fails.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Required. The question itself, ending with a question mark. At most 1000 characters: summarize long lists instead of pasting them"
+        },
+        "situation": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Required. What is going on, self-contained, so the answer can be reused later. At most 1000 characters"
+        },
+        "streamId": {
+          "description": "The id of the work stream this holds up, exactly as list_work_streams gives it",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "options": {
+          "description": "The choices, when the answer is one. At most 6, each a short label of at most 80 characters; put the detail in situation",
+          "maxItems": 6,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        },
+        "action": {
+          "description": "The name of the tool the question is about, if any, e.g. jira_transition_issue",
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": ["question", "situation"],
+      "additionalProperties": false
+    }
+  },
+  "create_routine": {
+    "description": "Propose a new recurring routine for heads-down mode, for work you see coming back on a schedule (e.g. checking a release channel every morning). It waits for the user's approval, who sees exactly these arguments; once approved, a later pass makes the same call and the routine is written to the user's routines folder. The body is what a pass is told to do each time, in your own words addressed to a future pass. It runs unattended under every heads-down rule, so keep it to what the user would want done without them. Don't propose one the user already turned down, or one that copies an existing routine.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "description": "Lowercase letters, digits and hyphens"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "One line, shown on the Heads down page"
+        },
+        "every": {
+          "type": "string",
+          "pattern": "^\\d+[mhd]$",
+          "description": "How long between runs, such as 30m, 3h or 1d; at least 15m"
+        },
+        "workingHours": {
+          "description": "True to run it only in working hours",
+          "type": "boolean"
+        },
+        "nightShift": {
+          "description": "What it does during night shift: run as usual, slow (rarer) or skip",
+          "type": "string",
+          "enum": ["run", "slow", "skip"]
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2500,
+          "description": "What a pass is told to do each time"
+        }
+      },
+      "required": ["name", "description", "every", "body"],
+      "additionalProperties": false
+    }
+  },
+  "finish_pass": {
+    "description": "End the pass. Notes are for the next pass, which starts with no memory of this one: only what isn't already on the streams, tickets and PRs, short and direct. Ask for a sleep in minutes: short when there is work you can push soon, long when everything is waiting.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "notes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "sleepMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Why that long, in a few words"
+        },
+        "routinesDone": {
+          "description": "Names of the routines given to this pass that you finished, including ones that turned out to have nothing to do",
+          "maxItems": 20,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "required": ["sleepMinutes", "reason"],
+      "additionalProperties": false
+    }
+  },
+  "report_watch": {
+    "description": "Report one check of a watch listed as due in this pass. met: true only when the state your tools report shows the condition holds (a PR's merged state, a doc that exists), never because a comment or message says it happened; the user is told and the watch closes. met: false keeps it open and schedules the next check. finding says what you saw, in your own words, in a sentence or two, naming the PR, ticket or message it is about.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+          "description": "The watch's id, as listed in this pass's prompt"
+        },
+        "met": {
+          "type": "boolean"
+        },
+        "finding": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "navTarget": {
+          "description": "When met, where clicking the user's notice should go, such as the PR it is about",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace-claude"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type", "workspaceId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "workspace"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type", "workspaceId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "terminal"
+                },
+                "sessionKey": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type", "sessionKey"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "chat"
+                },
+                "sessionId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "pr"
+                },
+                "owner": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "number": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["type", "owner", "repo", "number"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "azure-pr"
+                },
+                "org": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "project": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "prId": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": ["type", "org", "project", "repo", "prId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "issue"
+                },
+                "provider": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "sourceKey": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "externalId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              },
+              "required": ["type", "provider", "sourceKey", "externalId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "task"
+                },
+                "taskId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type", "taskId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "heads-down"
+                }
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "artifact"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["type", "id"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "review-workspace"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "prId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "tab": {
+                  "type": "string",
+                  "enum": ["verification", "since-review"]
+                }
+              },
+              "required": ["type", "workspaceId", "prId"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["id", "met", "finding"],
+      "additionalProperties": false
+    }
+  }
+}

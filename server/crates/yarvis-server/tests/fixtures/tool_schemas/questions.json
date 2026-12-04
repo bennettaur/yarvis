@@ -1,0 +1,92 @@
+{
+  "ask_user": {
+    "description": "Ask the user one or more questions and wait for their answers. The user sees them in a dialog from the attention bell, wherever they are in the app. Use it when you need a decision to carry on with work and the user may not be watching this chat; when they are talking to you here, ask in your reply instead. Never ask for passwords, tokens, keys or other secrets. Blocks for up to four minutes; if the user hasn't answered by then it returns status 'pending' and a questionId to pass to wait_for_answer.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "What you are working on, in one sentence, so the user can answer without opening this conversation"
+        },
+        "reason": {
+          "description": "Why you need the user's input now, and what you'll do with the answer",
+          "type": "string",
+          "maxLength": 1000
+        },
+        "questions": {
+          "minItems": 1,
+          "maxItems": 4,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "question": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000,
+                "description": "The full question, ending with a question mark"
+              },
+              "header": {
+                "description": "A short tag shown above the question, like \"Auth method\"",
+                "type": "string",
+                "maxLength": 40
+              },
+              "options": {
+                "description": "Choices to pick from. Leave out for a free-text question; the user can always add text.",
+                "minItems": 2,
+                "maxItems": 6,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 80,
+                      "description": "The choice as the user will see it, a few words"
+                    },
+                    "description": {
+                      "description": "What picking this means, or its trade-off",
+                      "type": "string",
+                      "maxLength": 300
+                    }
+                  },
+                  "required": ["label"],
+                  "additionalProperties": false
+                }
+              },
+              "multiSelect": {
+                "description": "Let the user pick more than one option",
+                "type": "boolean"
+              }
+            },
+            "required": ["question"],
+            "additionalProperties": false
+          },
+          "description": "The questions, asked together"
+        }
+      },
+      "required": ["task", "questions"],
+      "additionalProperties": false
+    }
+  },
+  "wait_for_answer": {
+    "description": "Keep waiting for the user's answer to an earlier ask_user call that returned status 'pending'. Blocks for up to four minutes, then returns the answers, a decline, or 'pending' again.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$",
+          "description": "The questionId ask_user returned"
+        }
+      },
+      "required": ["questionId"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,78 @@
+{
+  "create_calendar_event": {
+    "description": "Put an event on the user's primary calendar. Only when they asked for it — inviting attendees sends them mail. There is no way to move or cancel an event afterwards, so confirm the time before calling this.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "start": {
+          "type": "string",
+          "description": "ISO timestamp for the start, or a YYYY-MM-DD date for an all-day event"
+        },
+        "end": {
+          "type": "string",
+          "description": "ISO timestamp for the end, or the date for an all-day event"
+        },
+        "allDay": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "attendees": {
+          "description": "Email addresses to invite; each one gets a Google notification",
+          "maxItems": 25,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          }
+        },
+        "conferenceLink": {
+          "description": "Ask Google to attach a Meet link",
+          "type": "boolean"
+        }
+      },
+      "required": ["title", "start", "end"],
+      "additionalProperties": false
+    }
+  },
+  "list_calendar_events": {
+    "description": "The user's upcoming calendar events (primary calendar), soonest first. Use it when a request depends on their schedule — what meetings are coming, when a deadline actually lands, whether there is room for something. Each event carries the user's own RSVP (response, null when the event has no guests), whether their attendance is optional, and its attached files (such as meeting notes). Meetings in progress are always included; set pastDays to include ones that ended in the last few days.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "days": {
+          "description": "How far ahead to look, in days (default 7)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60
+        },
+        "pastDays": {
+          "description": "Also include events that ended up to this many days ago (default 0)",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
