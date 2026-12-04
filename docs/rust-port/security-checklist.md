@@ -79,9 +79,9 @@ How to use it:
 |---|---|---|---|
 | [ ] | A path inside a worktree becomes a filesystem path only through `resolve_in_worktree`: realpath containment, `.git` refused on every segment case-insensitively, writes carry the read hash and go through one file descriptor. | 1B | |
 | [ ] | A worktree path from a request is used only after `resolve_worktree` matches it against a fresh `git worktree list`, and git's path is used. | 1B | |
-| [ ] | Every git and `gh` process runs with `hardened_git_env`. Status and diff pass `--ignore-submodules=all`. | 0A | |
-| [ ] | Remote-tracking refs are named in full (`remote_ref`). | 0A | |
-| [ ] | No git runs on a clone or worktree whose git data holds a symlink (`symlink_refusal` right before each command). | 0A | |
+| [x] | Every git and `gh` process runs with `hardened_git_env`. Status and diff pass `--ignore-submodules=all`. | 0A | `yarvis-git` `runner.rs` tests (`a_callers_env_cant_switch_the_hardening_off`, `a_real_git_sees_the_hardened_config`, `gh_gets_the_hardened_env_and_the_token`); `tests/git.rs` pins the status and diff args. Any runner built outside `yarvis-git` (2B's review runners) still owes the env. |
+| [x] | Remote-tracking refs are named in full (`remote_ref`). | 0A | `yarvis-git` `tests/git.rs` (`tracks_the_remote_branch_named_in_full_when_there_is_no_local_one`, `merges_the_remote_base_branch_never_a_local_ref`, `prunes_then_adds_a_worktree_branched_from_origin_base`) |
+| [x] | No git runs on a clone or worktree whose git data holds a symlink (`symlink_refusal` right before each command). | 0A | `yarvis-git` `tests/symlink_scan.rs` (git and `gh` runners) |
 | [ ] | `sandbox_paths` grants only the leaves of the workspace's own refs, never config, hooks, submodule git folders, `commondir`, replace refs, packed refs or tags. | 1B | |
 | [ ] | `integrity` check runs right before a merge or push and fails closed. | 1B, 2F | |
 | [ ] | The workspace root's `.claude` copy refuses symlinked entries, checks entry shape, validates names from the manifest before removal, and removes only its own entries by name. | 1B | |
