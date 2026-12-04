@@ -7,4 +7,6 @@ mod common;
 
 mod clipboard;
 mod events;
+mod projects;
+mod tasks;
 mod todos;

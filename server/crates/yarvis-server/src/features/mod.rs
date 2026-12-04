@@ -10,6 +10,8 @@
 
 pub mod clipboard;
 pub mod events;
+pub mod projects;
+pub mod tasks;
 pub mod todos;
 
 use axum::Router;
@@ -25,6 +27,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/clipboard", clipboard::router())
         .nest("/events", events::router())
+        .nest("/projects", projects::router())
+        .nest("/tasks", tasks::router())
         .nest("/todos", todos::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -111,6 +115,16 @@ impl<T> Patch<T> {
             Self::Absent => None,
             Self::Null => Some(None),
             Self::Value(v) => Some(Some(v)),
+        }
+    }
+
+    /// For a field zod declared `.optional()` but not `.nullish()`, where
+    /// `null` is invalid rather than a clear.
+    pub fn non_null(self, field: &str) -> Result<Option<T>, ApiError> {
+        match self {
+            Self::Absent => Ok(None),
+            Self::Value(v) => Ok(Some(v)),
+            Self::Null => Err(ApiError::bad_request(format!("{field} can't be null"))),
         }
     }
 }

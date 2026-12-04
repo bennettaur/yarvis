@@ -57,6 +57,20 @@ describe("task deduplication", () => {
   });
 });
 
+describe("similar tasks", () => {
+  it("ranks the closest title first and honours the limit", async () => {
+    await createTask(db, { title: "fix login redirect", scope: "daily" });
+    const exact = await createTask(db, { title: "fix login", scope: "daily" });
+    await createTask(db, { title: "book the dentist", scope: "daily" });
+
+    const found = await findSimilarTasks(db, "fix login");
+    expect(found.length).toBe(2);
+    expect(found[0]!.task.id).toBe(exact.id);
+    expect(found[0]!.score).toBe(1);
+    expect((await findSimilarTasks(db, "fix login", { limit: 1 })).length).toBe(1);
+  });
+});
+
 describe("completion candidates", () => {
   it("flags a task whose linked workspace has been archived", async () => {
     const [workspace] = await sql`
@@ -93,13 +107,41 @@ describe("completion candidates", () => {
   });
 
   it("ignores signals older than the window", async () => {
-    await createTask(db, { title: "add pgvector index", scope: "daily" });
+    // The title has to match well enough to count as evidence at all, or the
+    // empty result below would hold whatever the window was.
+    await createTask(db, { title: "add pgvector index for memories", scope: "daily" });
     await recordEvent(db, {
       type: "pr.merged",
       occurredAt: new Date("2026-01-01T00:00:00Z"),
-      payload: { ref: "gh:me/app/12", title: "Add pgvector index" },
+      payload: { ref: "gh:me/app/12", title: "Add pgvector index for memories" },
     });
     expect(await completionCandidates(db)).toEqual([]);
+    // Widening the window brings the same signal back.
+    const wide = await completionCandidates(db, { since: new Date("2025-12-01T00:00:00Z") });
+    expect(wide.length).toBe(1);
+  });
+
+  it("lists the task with more evidence first", async () => {
+    await createTask(db, { title: "fix the login redirect", scope: "daily" });
+    const strong = await createTask(db, {
+      title: "add pgvector index for memories",
+      scope: "daily",
+    });
+    await recordEvent(db, { type: "pr.merged", payload: { title: "Fix login redirect" } });
+    await recordEvent(db, {
+      type: "pr.merged",
+      payload: { title: "Add pgvector index for memories" },
+    });
+    await recordEvent(db, {
+      type: "pr.merged",
+      payload: { name: "add pgvector index for memories" },
+    });
+
+    const candidates = await completionCandidates(db);
+    expect(candidates.length).toBe(2);
+    expect(candidates[0]!.task.id).toBe(strong.id);
+    expect(candidates[0]!.evidence.length).toBe(2);
+    expect(candidates[1]!.evidence.length).toBe(1);
   });
 
   it("completes a confirmed batch and logs each one", async () => {

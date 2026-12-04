@@ -152,6 +152,8 @@ sandbox, not the code.
 | db (migrations) | done: sqlx baseline, Drizzle catch-up |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
+| tasks | done (service, routes, reconcile, similarity); `tools.ts` moves with chat |
+| projects | done (service, routes); `tools.ts` moves with chat |
 | clipboard | done (service, routes, screening) |
 | llm | not on this branch; `yarvis-llm` comes in its own PR |
 | everything else | not started |
@@ -187,6 +189,33 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
+- `project_overview` reads the project, then its items and open tasks. The
+  sidecar did the same, so a missing project costs one query; running all three
+  at once would save a round trip on the common path and waste two on a 404.
+- `upsert_project` on an existing name reads, then updates, then logs. A
+  single `INSERT ... ON CONFLICT (lower(name)) DO UPDATE SET summary =
+  coalesce(nullif(projects.summary, ''), excluded.summary), ...` would do the
+  gap-filling in one statement, but the created-or-found flag and the
+  `project.updated` event need `xmax = 0` and a changed-columns check; not
+  worth the subtlety for a call that runs once per mention.
+- `completion_candidates` loads every open task and up to 200 events and
+  compares them pairwise in memory. Fine for a personal list; an inverted
+  index from token to task would make it linear in events.
+- `similarity` compares by building a `HashSet<String>` per title. Interning
+  tokens (or hashing them to `u64`) would avoid the allocations, which only
+  matters if the open list grows past a few hundred tasks.
+- `complete_tasks` (a confirmed reconciliation) writes one event per task, one
+  insert each. A multi-row insert would do it in one round trip.
+- The `tasks` table has no index beyond its primary key. Every list scans it;
+  fine for a personal list, but `(status, scope, target_date)` would serve the
+  default listing if it ever grows.
+- Events are written outside the transaction of the change they record, in
+  every ported module, so a crash between the two loses the event. A
+  data-modifying CTE (`WITH changed AS (UPDATE ... RETURNING *) INSERT INTO
+  events ...`) would make them atomic; it is a cross-cutting change.
+- `project_overview` ordered open tasks by `target_date` alone, as the sidecar
+  did, which leaves ties in no stable order. The port adds `created_at` as a
+  tiebreaker (no existing expectation depends on the old order).
 - Clipboard screening's rule set runs at about 660 MB/s on clean text, and
   the entropy fallback's token split costs more than the set, so a literal
   prefilter (`aho-corasick`) isn't needed (`credential-url` has no literal

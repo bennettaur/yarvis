@@ -161,6 +161,36 @@ describe("task service", () => {
     expect((await getTask(db, task.id))?.title).toBe("find me");
     expect(await getTask(db, "00000000-0000-0000-0000-000000000000")).toBeNull();
   });
+
+  it("logs one rollover event with the count, and none when nothing moved", async () => {
+    await createTask(db, { title: "a", scope: "daily", targetDate: "2026-05-23" });
+    await createTask(db, { title: "b", scope: "daily", targetDate: "2026-05-23" });
+    await rolloverTasks(db, "2026-05-23", "2026-05-24");
+    await rolloverTasks(db, "2026-05-23", "2026-05-24");
+
+    const rolled = await listEvents(db, { type: "task.rolled_over" });
+    expect(rolled.length).toBe(1);
+    expect(rolled[0]!.source).toBe("tasks");
+    expect(rolled[0]!.payload).toEqual({
+      fromDate: "2026-05-23",
+      toDate: "2026-05-24",
+      count: 2,
+    });
+  });
+
+  it("lists daily before weekly, then by date with undated last", async () => {
+    await createTask(db, { title: "weekly", scope: "weekly" });
+    await createTask(db, { title: "undated", scope: "daily" });
+    await createTask(db, { title: "later", scope: "daily", targetDate: "2026-05-25" });
+    await createTask(db, { title: "sooner", scope: "daily", targetDate: "2026-05-24" });
+
+    expect((await listTasks(db)).map((t) => t.title)).toEqual([
+      "sooner",
+      "later",
+      "undated",
+      "weekly",
+    ]);
+  });
 });
 
 describe("buildTaskBrief", () => {
