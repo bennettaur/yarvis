@@ -1,0 +1,622 @@
+//! The decision model against fake System One, Ollama and chat servers.
+//! Ports `decision.test.ts` and `ollamaChat.test.ts`.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use common::{FakeServer, Reply, context, custom_provider, model};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use yarvis_llm::catalog::ModelCapability::{Chat, Decision};
+use yarvis_llm::complexity::ModelSelection;
+use yarvis_llm::decision::{
+    DecisionModelConfig, DecisionModelConfigPatch, DecisionRequest, SystemOneDecision, decide,
+    resolve_decision_model,
+};
+use yarvis_llm::error::{LlmError, TransportKind};
+use yarvis_llm::http::{HttpClient, default_http_client};
+use yarvis_llm::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
+use yarvis_llm::registry::{CustomProviderApiKind, CustomProviderSecrets, DirectTarget};
+use yarvis_llm::system_one::NoulQuestion;
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Verdict {
+    ok: bool,
+}
+
+fn schema() -> Value {
+    json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]})
+}
+
+fn selection(provider: &str, model: &str) -> ModelSelection {
+    ModelSelection {
+        provider: provider.into(),
+        model: model.into(),
+        effort: None,
+    }
+}
+
+fn request<'a>(
+    schema: &'a Value,
+    system_one: Option<SystemOneDecision<Verdict>>,
+) -> DecisionRequest<'a, Verdict> {
+    DecisionRequest {
+        system: "sys",
+        prompt: "question",
+        schema,
+        system_one,
+        ollama_max_tokens: None,
+        cancel: CancellationToken::new(),
+    }
+}
+
+fn system_one() -> SystemOneDecision<Verdict> {
+    SystemOneDecision {
+        questions: BTreeMap::from([(
+            "ok".to_string(),
+            NoulQuestion {
+                instructions: "Is it ok?".into(),
+                criteria: None,
+            },
+        )]),
+        to_answer: Box::new(|p| Verdict {
+            ok: p.get("ok").copied().unwrap_or(0.0) > 0.5,
+        }),
+    }
+}
+
+fn secrets() -> CustomProviderSecrets {
+    CustomProviderSecrets {
+        api_key: Some("sk-test".into()),
+        headers: [("X-Team".to_string(), "core".to_string())].into(),
+    }
+}
+
+async fn provider(
+    kind: CustomProviderApiKind,
+    model_id: &str,
+    replies: Vec<Reply>,
+    secrets: CustomProviderSecrets,
+) -> (FakeServer, yarvis_llm::registry::ProviderContext) {
+    let server = FakeServer::start(replies).await;
+    let row = custom_provider(
+        "p",
+        kind,
+        &format!("{}/", server.base),
+        vec![model(model_id, &[Chat])],
+    );
+    (server, context(vec![(row, secrets)]))
+}
+
+#[test]
+fn is_off_with_no_model_before_anything_is_saved() {
+    let config: DecisionModelConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(config, DecisionModelConfig::default());
+    assert!(config.model.is_none() && !config.auto_approve_tools);
+}
+
+#[test]
+fn keeps_the_model_when_only_auto_mode_is_toggled() {
+    let saved = DecisionModelConfig::default()
+        .apply(
+            serde_json::from_value(json!({"model": {"provider": "custom:abc", "model": "jev"}}))
+                .unwrap(),
+        )
+        .apply(DecisionModelConfigPatch {
+            auto_approve_tools: Some(true),
+            ..Default::default()
+        });
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap(),
+        json!({
+            "model": {"provider": "custom:abc", "model": "jev"},
+            "autoApproveTools": true,
+            "autoApproveHeadsDown": false,
+            "routeComplexity": false,
+            "pickSpecialists": false,
+        })
+    );
+    let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());
+    assert!(cleared.model.is_none());
+    assert!(cleared.auto_approve_tools);
+}
+
+#[test]
+fn resolves_only_a_saved_model_tagged_decision_on_an_available_provider() {
+    let row = custom_provider(
+        "s",
+        CustomProviderApiKind::Openai,
+        "https://gateway.example.com",
+        vec![model("judge", &[Decision]), model("chatty", &[Chat])],
+    );
+    let ctx = context(vec![(row, CustomProviderSecrets::default())]);
+    let judge = selection("custom:s", "judge");
+    assert_eq!(resolve_decision_model(&ctx, Some(&judge)), Some(judge));
+    assert_eq!(
+        resolve_decision_model(&ctx, Some(&selection("custom:s", "chatty"))),
+        None
+    );
+    assert_eq!(resolve_decision_model(&ctx, None), None);
+}
+
+#[tokio::test]
+async fn system_one_posts_the_prompt_as_state_with_the_questions_and_maps_the_answers() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Systemone,
+        "nimble",
+        vec![Reply::json(json!({
+            "model": "nimble",
+            "answers": {"ok": {"noul": 0.9}},
+            "usage": {"input_tokens": 10, "output_tokens": 1}
+        }))],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let answer = decide(
+        &ctx,
+        &selection("custom:p", "nimble"),
+        request(&schema, Some(system_one())),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+    let sent = server.request(0);
+    assert_eq!(sent.path, "/v1/systemone");
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": "nimble",
+            "state": "question",
+            "questions": {"ok": {"type": "noul", "instructions": "Is it ok?"}}
+        })
+    );
+}
+
+#[tokio::test]
+async fn system_one_sends_the_providers_api_key_and_custom_headers() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Systemone,
+        "nimble",
+        vec![Reply::json(json!({"answers": {"ok": {"noul": 0.9}}}))],
+        secrets(),
+    )
+    .await;
+    let schema = schema();
+    decide(
+        &ctx,
+        &selection("custom:p", "nimble"),
+        request(&schema, Some(system_one())),
+    )
+    .await
+    .unwrap();
+    let sent = server.request(0);
+    assert_eq!(sent.header("authorization"), Some("Bearer sk-test"));
+    assert_eq!(sent.header("x-team"), Some("core"));
+}
+
+#[tokio::test]
+async fn system_one_errors_when_an_answer_is_missing() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::Systemone,
+        "nimble",
+        vec![Reply::json(json!({"answers": {}}))],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let error = decide(
+        &ctx,
+        &selection("custom:p", "nimble"),
+        request(&schema, Some(system_one())),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("no answer for ok"), "{error}");
+}
+
+#[tokio::test]
+async fn system_one_refuses_a_decision_with_no_questions() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Systemone,
+        "nimble",
+        vec![Reply::json(json!({}))],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let error = decide(
+        &ctx,
+        &selection("custom:p", "nimble"),
+        request(&schema, None),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("System One"), "{error}");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn ollama_posts_to_api_chat_with_the_schema_as_format_and_parses_the_answer() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::json(
+            json!({"message": {"role": "assistant", "content": "{\"ok\":true}"}}),
+        )],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let answer = decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+        .await
+        .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+    let sent = server.request(0);
+    assert_eq!(sent.path, "/api/chat");
+    assert_eq!(
+        sent.json(),
+        json!({
+            "model": "jev",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "question"}
+            ],
+            "format": schema,
+            "stream": false,
+            "options": {"num_ctx": 8192, "num_predict": 256, "temperature": 0.0}
+        })
+    );
+}
+
+#[tokio::test]
+async fn ollama_caps_the_reply_at_a_verdicts_length_unless_the_caller_allows_more() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::json(
+            json!({"message": {"content": "{\"ok\":true}"}}),
+        )],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let pick = selection("custom:p", "jev");
+    decide(&ctx, &pick, request(&schema, None)).await.unwrap();
+    decide(
+        &ctx,
+        &pick,
+        DecisionRequest {
+            ollama_max_tokens: Some(1024),
+            ..request(&schema, None)
+        },
+    )
+    .await
+    .unwrap();
+    let caps: Vec<Value> = server
+        .requests()
+        .iter()
+        .map(|r| r.json()["options"]["num_predict"].clone())
+        .collect();
+    assert_eq!(caps, [json!(256), json!(1024)]);
+}
+
+#[tokio::test]
+async fn ollama_errors_when_the_answer_does_not_fit_the_type() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::json(
+            json!({"message": {"content": "{\"ok\":\"yes\"}"}}),
+        )],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    assert!(
+        decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn ollama_sends_the_providers_api_key_and_custom_headers() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::json(
+            json!({"message": {"content": "{\"ok\":true}"}}),
+        )],
+        secrets(),
+    )
+    .await;
+    let schema = schema();
+    decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+        .await
+        .unwrap();
+    let sent = server.request(0);
+    assert_eq!(sent.header("authorization"), Some("Bearer sk-test"));
+    assert_eq!(sent.header("x-team"), Some("core"));
+}
+
+// The body is the user's conversation, so it never follows a redirect elsewhere.
+#[tokio::test]
+async fn ollama_refuses_a_redirect_to_another_origin() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::redirect(307, "http://localhost:9999/x")],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let error = decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("another origin"), "{error}");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn ollama_follows_a_same_origin_redirect_and_keeps_the_body_on_307() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![
+            Reply::redirect(307, "/moved/api/chat"),
+            Reply::json(json!({"message": {"content": "{\"ok\":false}"}})),
+        ],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let answer = decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+        .await
+        .unwrap();
+    assert_eq!(answer, Verdict { ok: false });
+    let second = server.request(1);
+    assert_eq!(second.path, "/moved/api/chat");
+    assert_eq!(second.method, "POST");
+    assert_eq!(second.json()["model"], "jev");
+}
+
+#[tokio::test]
+async fn ollama_errors_on_an_error_status_with_the_code_and_body() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::Ollama,
+        "jev",
+        vec![Reply::text(404, "model not found")],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let error = decide(&ctx, &selection("custom:p", "jev"), request(&schema, None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(404));
+    assert!(error.to_string().contains("model not found"), "{error}");
+}
+
+#[tokio::test]
+async fn a_chat_model_answers_to_the_schema_through_its_native_structured_output() {
+    let (server, ctx) = provider(
+        CustomProviderApiKind::OpenaiChat,
+        "judge",
+        vec![Reply::json(json!({
+            "id": "c", "object": "chat.completion", "created": 0, "model": "judge",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "{\"ok\":true}"}, "finish_reason": "stop"}]
+        }))],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let answer = decide(
+        &ctx,
+        &selection("custom:p", "judge"),
+        request(&schema, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+    let body = server.request(0).json();
+    assert_eq!(body["response_format"]["type"], "json_schema");
+    assert_eq!(body["response_format"]["json_schema"]["schema"], schema);
+    assert_eq!(
+        body["messages"][0],
+        json!({"role": "system", "content": "sys"})
+    );
+}
+
+fn target(url: String) -> DirectTarget {
+    DirectTarget {
+        url,
+        headers: Vec::new(),
+        model: "jev".into(),
+    }
+}
+
+async fn chat_once(
+    http: &HttpClient,
+    url: String,
+) -> Result<yarvis_llm::ollama::OllamaChatReply, yarvis_llm::error::LlmError> {
+    let target = target(url);
+    let cancel = CancellationToken::new();
+    ollama_chat(
+        http,
+        OllamaChatRequest {
+            target: &target,
+            messages: &[OllamaMessage::new("user", "hi")],
+            format: &json!({"type": "object"}),
+            options: OllamaOptions {
+                num_ctx: 1024,
+                num_predict: 64,
+                temperature: None,
+            },
+            timeout: Duration::from_secs(1),
+            cancel: &cancel,
+        },
+    )
+    .await
+}
+
+// A provider's base URL gets the static check when it is saved and when a
+// chat turn reaches it, so a LAN hostname that works for chat works here too.
+#[tokio::test]
+async fn ollama_chat_reaches_a_host_by_name_without_resolving_it_first() {
+    let server = FakeServer::start(vec![Reply::json(
+        json!({"message": {"content": "{\"ok\":true}"}, "done_reason": "stop"}),
+    )])
+    .await;
+    let http = HttpClient::from_builder(
+        reqwest::Client::builder()
+            // An HTTP proxy in the environment would get the name instead of
+            // the pinned address.
+            .no_proxy()
+            .resolve(
+                "gpu-box.invalid",
+                std::net::SocketAddr::from(([127, 0, 0, 1], server.port)),
+            ),
+    )
+    .unwrap();
+    let reply = chat_once(
+        &http,
+        format!("http://gpu-box.invalid:{}/api/chat", server.port),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply.content, "{\"ok\":true}");
+    assert!(!reply.truncated);
+}
+
+#[tokio::test]
+async fn ollama_chat_still_refuses_a_private_address_written_as_a_literal() {
+    let error = chat_once(
+        &default_http_client(),
+        "http://192.168.1.5:11434/api/chat".into(),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("private address"), "{error}");
+}
+
+#[tokio::test]
+async fn ollama_chat_says_when_the_reply_stopped_at_the_output_limit() {
+    let server = FakeServer::start(vec![Reply::json(
+        json!({"message": {"content": "{"}, "done_reason": "length"}),
+    )])
+    .await;
+    let reply = chat_once(&default_http_client(), format!("{}/api/chat", server.base))
+        .await
+        .unwrap();
+    assert!(reply.truncated);
+}
+
+// The redirect check is only worth anything if reqwest never follows one on
+// its own, whatever the caller's builder said.
+#[tokio::test]
+async fn ollama_chat_refuses_a_cross_origin_redirect_even_from_a_following_client() {
+    let elsewhere =
+        FakeServer::start(vec![Reply::json(json!({"message": {"content": "{}"}}))]).await;
+    let server = FakeServer::start(vec![Reply::redirect(
+        307,
+        &format!(
+            "{}/api/chat",
+            elsewhere.base.replace("127.0.0.1", "localhost")
+        ),
+    )])
+    .await;
+    let http = HttpClient::from_builder(
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::limited(5)),
+    )
+    .unwrap();
+    let error = chat_once(&http, format!("{}/api/chat", server.base))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("another origin"), "{error}");
+    assert!(elsewhere.requests().is_empty());
+}
+
+fn chat_answer(content: &str) -> Reply {
+    Reply::json(json!({
+        "id": "c", "object": "chat.completion", "created": 0, "model": "judge",
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]
+    }))
+}
+
+#[tokio::test]
+async fn takes_an_answer_wrapped_in_one_json_fence() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::OpenaiChat,
+        "judge",
+        vec![chat_answer("```json\n{\"ok\":true}\n```")],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let answer = decide(
+        &ctx,
+        &selection("custom:p", "judge"),
+        request(&schema, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer, Verdict { ok: true });
+}
+
+#[tokio::test]
+async fn still_refuses_a_fenced_answer_of_the_wrong_shape() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::OpenaiChat,
+        "judge",
+        vec![chat_answer("```json\n{\"ok\":\"yes\"}\n```")],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let error = decide(
+        &ctx,
+        &selection("custom:p", "judge"),
+        request(&schema, None),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, LlmError::InvalidResponse { .. }),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_decision_past_its_deadline_is_a_timeout_not_a_cancellation() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::OpenaiChat,
+        "judge",
+        vec![chat_answer("{\"ok\":true}").after(Duration::from_secs(3600))],
+        CustomProviderSecrets::default(),
+    )
+    .await;
+    let schema = schema();
+    let request = request(&schema, None);
+    let caller = request.cancel.clone();
+    let error = decide(&ctx, &selection("custom:p", "judge"), request)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            LlmError::Transport {
+                kind: TransportKind::Timeout,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("decision model"), "{error}");
+    assert!(!caller.is_cancelled());
+}

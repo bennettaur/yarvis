@@ -1,0 +1,253 @@
+//! The decision model: one model, tagged `decision` in the catalogue, that
+//! answers structured judgements for the rest of the app, such as yes/no
+//! reviews and the picks decision specialists make. Its selection and the
+//! features that use it are one object under the `decisionModel` settings
+//! key; reading and writing it is the caller's.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::catalog::ModelCapability;
+use crate::complexity::{ModelSelection, present};
+use crate::error::{LlmError, TransportKind};
+use crate::generate::{GenerateOptions, generate_text};
+use crate::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
+use crate::registry::{
+    ProviderContext, available_providers, resolve_model_with_ollama, system_one_target_for,
+};
+use crate::system_one::{NoulQuestion, SystemOneRequest, system_one_ask};
+use crate::types::{JsonSchemaFormat, Message};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DecisionModelConfig {
+    pub model: Option<ModelSelection>,
+    /// Let the decision model approve an MCP tool call before the user is asked.
+    pub auto_approve_tools: bool,
+    /// Let it approve an MCP tool call a heads-down pass would otherwise queue
+    /// for the user, when the user has approved that tool in related
+    /// situations before. Separate from `auto_approve_tools`: nobody is
+    /// watching a pass.
+    pub auto_approve_heads_down: bool,
+    /// Let it pick the complexity tier for a delegated run whose specialist
+    /// names no model or tier of its own.
+    pub route_complexity: bool,
+    /// Let it pick the specialist for a delegation that names none.
+    pub pick_specialists: bool,
+}
+
+/// A partial save. `model: null` clears the selection; a field left out
+/// keeps its stored value.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionModelConfigPatch {
+    #[serde(default, deserialize_with = "present")]
+    pub model: Option<Option<ModelSelection>>,
+    pub auto_approve_tools: Option<bool>,
+    pub auto_approve_heads_down: Option<bool>,
+    pub route_complexity: Option<bool>,
+    pub pick_specialists: Option<bool>,
+}
+
+impl DecisionModelConfig {
+    pub fn apply(mut self, patch: DecisionModelConfigPatch) -> Self {
+        if let Some(model) = patch.model {
+            self.model = model;
+        }
+        let flags = [
+            (&mut self.auto_approve_tools, patch.auto_approve_tools),
+            (
+                &mut self.auto_approve_heads_down,
+                patch.auto_approve_heads_down,
+            ),
+            (&mut self.route_complexity, patch.route_complexity),
+            (&mut self.pick_specialists, patch.pick_specialists),
+        ];
+        for (field, value) in flags {
+            if let Some(value) = value {
+                *field = value;
+            }
+        }
+        self
+    }
+}
+
+/// Long enough for a small local model to load and answer, short enough that
+/// a stuck one falls back to the user's prompt before they wonder what
+/// happened.
+pub const DECISION_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Ollama's context window for a decision call. Its default can be smaller
+/// than a review prompt, and Ollama drops the overflow from the front without
+/// an error, which is where the instructions sit.
+const OLLAMA_NUM_CTX: u32 = 8192;
+
+/// A verdict is a few booleans and a sentence; anything longer is a model
+/// looping.
+const OLLAMA_NUM_PREDICT: u32 = 256;
+
+/// The saved decision model, or `None` when none is saved or it is no longer
+/// a usable `decision` model: untagged in the catalogue, or its provider lost
+/// its key. A safety check has to run on the model the user chose for the job.
+pub fn resolve_decision_model(
+    ctx: &ProviderContext,
+    selection: Option<&ModelSelection>,
+) -> Option<ModelSelection> {
+    let selection = selection?;
+    let usable = available_providers(ctx, Some(ModelCapability::Decision))
+        .iter()
+        .find(|p| p.id == selection.provider)
+        .is_some_and(|p| p.available && p.models.iter().any(|m| m.id == selection.model));
+    usable.then(|| selection.clone())
+}
+
+/// Maps each question's probability of yes, by name, to the answer.
+pub type ToAnswer<T> = dyn Fn(&BTreeMap<String, f64>) -> T + Send + Sync;
+
+/// The same judgement as yes/no questions, for a System One model, which
+/// can't answer to a schema.
+pub struct SystemOneDecision<T> {
+    pub questions: BTreeMap<String, NoulQuestion>,
+    pub to_answer: Box<ToAnswer<T>>,
+}
+
+pub struct DecisionRequest<'a, T> {
+    pub system: &'a str,
+    pub prompt: &'a str,
+    /// The JSON schema of `T`, sent to the model to hold its answer to.
+    pub schema: &'a Value,
+    /// A request without this fails on a System One model.
+    pub system_one: Option<SystemOneDecision<T>>,
+    /// The most tokens an Ollama model may reply with. Defaults to a
+    /// verdict's worth; a caller whose answer carries free text and URLs
+    /// needs more, or the JSON is cut off mid-answer.
+    pub ollama_max_tokens: Option<u32>,
+    /// Cancels the call along with the turn it serves.
+    pub cancel: CancellationToken,
+}
+
+/// Asks the decision model for an answer of type `T`. Errors on any failure,
+/// including an answer that doesn't fit `T`, so the caller decides what a
+/// missing answer means.
+pub async fn decide<T: DeserializeOwned>(
+    ctx: &ProviderContext,
+    selection: &ModelSelection,
+    request: DecisionRequest<'_, T>,
+) -> Result<T, LlmError> {
+    let cancel = request.cancel.clone();
+    // Dropping the call at the deadline drops its request with it.
+    tokio::time::timeout(
+        DECISION_TIMEOUT,
+        decide_inner(ctx, selection, request, &cancel),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(LlmError::Transport {
+            message: format!(
+                "the decision model gave no answer within {}s",
+                DECISION_TIMEOUT.as_secs()
+            ),
+            kind: TransportKind::Timeout,
+            url: None,
+        })
+    })
+}
+
+async fn decide_inner<T: DeserializeOwned>(
+    ctx: &ProviderContext,
+    selection: &ModelSelection,
+    request: DecisionRequest<'_, T>,
+    cancel: &CancellationToken,
+) -> Result<T, LlmError> {
+    if let Some(target) = system_one_target_for(ctx, &selection.provider, &selection.model) {
+        let Some(system_one) = request.system_one else {
+            return Err(LlmError::Config(
+                "this decision can't be asked of a System One model".into(),
+            ));
+        };
+        let probabilities = system_one_ask(
+            &ctx.http,
+            SystemOneRequest {
+                target: &target,
+                state: request.prompt,
+                questions: &system_one.questions,
+                timeout: DECISION_TIMEOUT,
+                cancel,
+            },
+        )
+        .await?;
+        return Ok((system_one.to_answer)(&probabilities));
+    }
+
+    let resolved =
+        resolve_model_with_ollama(ctx, &selection.provider, &selection.model, selection.effort)?;
+    // Ollama's native API holds the answer to the schema, where its
+    // OpenAI-compatible endpoint only promises JSON. The native API takes no
+    // effort level, so a saved one is dropped.
+    if let Some(target) = resolved.ollama {
+        let reply = ollama_chat(
+            &ctx.http,
+            OllamaChatRequest {
+                target: &target,
+                messages: &[
+                    OllamaMessage::new("system", request.system),
+                    OllamaMessage::new("user", request.prompt),
+                ],
+                format: request.schema,
+                // A judgement should come out the same way twice.
+                options: OllamaOptions {
+                    num_ctx: OLLAMA_NUM_CTX,
+                    num_predict: request.ollama_max_tokens.unwrap_or(OLLAMA_NUM_PREDICT),
+                    temperature: Some(0.0),
+                },
+                timeout: DECISION_TIMEOUT,
+                cancel,
+            },
+        )
+        .await?;
+        return parse_answer(&reply.content);
+    }
+
+    let mut options = GenerateOptions::new(resolved.model);
+    options.system = Some(request.system.to_string());
+    options.messages = vec![Message::user(request.prompt)];
+    options.response_format = Some(JsonSchemaFormat {
+        name: "decision".into(),
+        schema: request.schema.clone(),
+    });
+    options.cancel = cancel.clone();
+    let result = generate_text(options).await?;
+    parse_answer(&result.text)
+}
+
+/// The answer as `T`. A model asked for JSON sometimes wraps it in a markdown
+/// fence anyway, so one fence is unwrapped; serde still checks the shape.
+fn parse_answer<T: DeserializeOwned>(text: &str) -> Result<T, LlmError> {
+    serde_json::from_str(without_fence(text.trim())).map_err(|e| {
+        LlmError::invalid_response(format!("the decision model's answer didn't fit: {e}"))
+    })
+}
+
+/// The inside of a ```` ```json ```` (or bare ```` ``` ````) fence around the
+/// whole text, or the text unchanged.
+fn without_fence(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("```") else {
+        return text;
+    };
+    let Some(inner) = rest.strip_suffix("```") else {
+        return text;
+    };
+    let inner = inner.strip_prefix("json").unwrap_or(inner);
+    match inner
+        .strip_prefix('\n')
+        .or_else(|| inner.strip_prefix("\r\n"))
+    {
+        Some(body) => body.trim(),
+        None => text,
+    }
+}
