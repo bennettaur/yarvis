@@ -530,8 +530,9 @@ export const googleTokens = pgTable("google_tokens", {
  *
  * Legacy — superseded by the `customProviders` section of
  * `~/.yarvis/settings.json` (`sidecar/src/customProviders/service.ts`). Kept
- * only as the source `sidecar/src/settings/migrateStructuralConfig.ts` reads
- * from for its one-time copy; no application code writes here anymore.
+ * only as the source `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
+ * one-time copy; no application code writes here anymore.
  */
 export const customProviders = pgTable("custom_providers", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -562,7 +563,8 @@ export const customProviders = pgTable("custom_providers", {
  *
  * Legacy — superseded by the `providerModels` section of
  * `~/.yarvis/settings.json` (`sidecar/src/llm/catalog.ts`). Kept only as the
- * source `sidecar/src/settings/migrateStructuralConfig.ts` reads from for its
+ * source `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
  * one-time copy; no application code writes here anymore.
  */
 export const providerModels = pgTable(
@@ -922,9 +924,10 @@ export const issueStars = pgTable(
  * Credentials are not here: a Hugging Face token is a Keychain secret, and a
  * custom provider's key rides its own entry. This is the structural half only.
  *
- * Legacy — superseded by the `voiceConfig` section of
- * `~/.yarvis/settings.json` (`sidecar/src/voice/config.ts`). Kept only as the
- * source `sidecar/src/settings/migrateStructuralConfig.ts` reads from for its
+ * Legacy — superseded by the `voiceConfig` section of `~/.yarvis/settings.json`
+ * (`sidecar/src/voice/config.ts`). Kept only as the source
+ * `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
  * one-time copy; no application code writes here anymore.
  */
 export const voiceConfig = pgTable("voice_config", {
@@ -972,8 +975,9 @@ export const voiceConfig = pgTable("voice_config", {
  *
  * Legacy — superseded by the `embeddingsConfig` section of
  * `~/.yarvis/settings.json` (`sidecar/src/memory/embeddingsConfig.ts`). Kept
- * only as the source `sidecar/src/settings/migrateStructuralConfig.ts` reads
- * from for its one-time copy; no application code writes here anymore.
+ * only as the source `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
+ * one-time copy; no application code writes here anymore.
  */
 export const embeddingsConfig = pgTable("embeddings_config", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -1001,11 +1005,13 @@ export const embeddingsConfig = pgTable("embeddings_config", {
  * registration and authorization; absent, the server's advertised scopes are
  * used. Both are inert for stdio, which has no HTTP layer to authorize.
  *
- * Legacy — superseded by the `mcpServers` section of
- * `~/.yarvis/settings.json` (`sidecar/src/mcp/service.ts`). Kept only as the
- * source `sidecar/src/settings/migrateStructuralConfig.ts` reads from for its
- * one-time copy; no application code writes here anymore. `agent_tools.serverId`
- * (below) correlates to an id in that settings.json section, not a row here.
+ * Legacy — superseded by the `mcpServers` section of `~/.yarvis/settings.json`
+ * (`sidecar/src/mcp/service.ts`). Kept only as the source
+ * `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
+ * one-time copy; no application code writes here anymore.
+ * `agent_tools.serverId` (below) correlates to an id in that settings.json
+ * section, not a row here.
  */
 export const mcpServers = pgTable("mcp_servers", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -1349,7 +1355,8 @@ export interface WipSourcesConfig {
  *
  * Legacy — superseded by the `wipConfig` section of `~/.yarvis/settings.json`
  * (`sidecar/src/wip/config.ts`). Kept only as the source
- * `sidecar/src/settings/migrateStructuralConfig.ts` reads from for its
+ * `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
  * one-time copy; no application code writes here anymore.
  */
 export const wipConfig = pgTable("wip_config", {
@@ -1373,9 +1380,10 @@ export type WipConfigRow = typeof wipConfig.$inferSelect;
  * `pr.viewed` event log and in GitHub's own record of their comments/reviews.
  *
  * Legacy — superseded by the `githubPrConfig` section of
- * `~/.yarvis/settings.json` (`sidecar/src/github/config.ts`). Kept only as
- * the source `sidecar/src/settings/migrateStructuralConfig.ts` reads from for
- * its one-time copy; no application code writes here anymore.
+ * `~/.yarvis/settings.json` (`sidecar/src/github/config.ts`). Kept only as the
+ * source `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
+ * one-time copy; no application code writes here anymore.
  */
 export const githubPrConfig = pgTable("github_pr_config", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -2038,7 +2046,8 @@ export const ccSessionDigests = pgTable(
  *
  * Legacy — superseded by the `jobConfig` section of `~/.yarvis/settings.json`
  * (`sidecar/src/jobs/config.ts`). Kept only as the source
- * `sidecar/src/settings/migrateStructuralConfig.ts` reads from for its
+ * `migrate_structural_config`
+ * (`server/crates/yarvis-server/src/features/settings.rs`) reads from for its
  * one-time copy; no application code writes here anymore.
  */
 export const jobConfig = pgTable("job_config", {

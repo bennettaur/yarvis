@@ -15,6 +15,7 @@ pub mod events;
 pub mod google;
 pub mod mcp;
 pub mod projects;
+pub mod settings;
 pub mod tasks;
 pub mod todos;
 

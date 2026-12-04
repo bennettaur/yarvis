@@ -106,4 +106,13 @@ impl From<sqlx::Error> for ApiError {
     }
 }
 
+/// A 500 whose body says nothing about the section. The log gets the
+/// message, which names the key and the kind of problem but never the
+/// section's contents.
+impl From<crate::settings::SectionError> for ApiError {
+    fn from(e: crate::settings::SectionError) -> Self {
+        Self::internal(e)
+    }
+}
+
 pub type ApiResult<T> = Result<T, ApiError>;

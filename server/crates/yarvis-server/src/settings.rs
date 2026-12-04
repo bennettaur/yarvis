@@ -7,10 +7,33 @@
 //! into the sidecar's environment, so a client can change them without the
 //! server having to ask the sidecar.
 //!
-//! The server owns only these fields, not the file: the sidecar keeps its own
-//! top-level sections in the same document (`sidecar/src/settings/store.ts`),
-//! so a save writes the server's fields over the document on disk and carries
-//! every other key across unchanged.
+//! The document also holds sections: top-level keys owned by one module each
+//! (`customProviders`, `mcpServers`, `voiceConfig`, `chatConfig`, ...). A
+//! module ported from the sidecar reads and writes its own through
+//! [`SettingsStore::read_section`] and [`SettingsStore::with_section`], the
+//! twins of `readSection` and `withSection` in `sidecar/src/settings/store.ts`;
+//! modules still in the sidecar use those. Either way a save rewrites the
+//! whole document and carries every key it didn't change across, so the
+//! server's fields and every section survive each other's writes.
+//!
+//! A section is decoded into the caller's type, and a module defines a struct
+//! for its own section. That struct must keep the keys it doesn't model, since
+//! the sidecar or a newer build may have written them, so it carries
+//! `#[serde(flatten)] extra: serde_json::Map<String, Value>` (and so does each
+//! struct nested inside it).
+//!
+//! Deliberate differences from the sidecar's store:
+//! - The sidecar only casts a section. Here one that doesn't fit the type is
+//!   an error on read, and [`SettingsStore::with_section`] then writes nothing
+//!   rather than replace what's there.
+//! - The sidecar reads a file that isn't a JSON object as empty and overwrites
+//!   it on the next save. Here reads still see it as empty, but every write,
+//!   the server's setters included, refuses it with an error naming the file.
+//! - A section write can't touch a key the server's [`Settings`] owns.
+//!
+//! [`crate::features::settings`] writes `structuralSettingsMigrated` and the
+//! sections it copies from Postgres through this store, in one
+//! [`SettingsStore::with_document`] save.
 //!
 //! The file can be shared with a desktop app running beside the server, so
 //! nothing is cached: every read goes to disk, and every setter re-reads the
@@ -24,10 +47,11 @@
 //! again (`keychain_settings_migrated`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::agent_policy::{self, non_blank};
 use crate::config::SecretBackendKind;
@@ -171,14 +195,10 @@ impl SettingsStore {
     /// the server's environment, so both read the same file. So does the
     /// desktop app's move of a pre-#277 file (`src-tauri/src/legacy_settings.rs`).
     pub fn default_path() -> PathBuf {
-        if let Some(path) = std::env::var_os("YARVIS_SETTINGS_PATH").filter(|p| !p.is_empty()) {
-            return PathBuf::from(path);
-        }
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".yarvis")
-            .join("settings.json")
+        settings_path_from(
+            std::env::var_os("YARVIS_SETTINGS_PATH"),
+            std::env::var_os("HOME"),
+        )
     }
 
     /// Creates the settings file's directory with private (0700) permissions.
@@ -229,10 +249,123 @@ impl SettingsStore {
     /// Re-reads the file, lets `edit` change it, and saves, under the
     /// in-process write lock. `edit` runs only after validation by the caller.
     fn update(&self, edit: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let _guard = self.write.lock().map_err(|e| e.to_string())?;
+        let _guard = self.lock();
         let mut settings = read_from_disk(&self.path);
         edit(&mut settings);
         save(&self.path, &settings)
+    }
+
+    /// The in-process write lock. It guards no data, so a caller that panicked
+    /// while holding it left nothing half-changed, and poisoning is ignored
+    /// rather than failing every later write.
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.write.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the file can be read as a document. A missing file counts,
+    /// since that is just nothing saved yet; one that exists but can't be read
+    /// or parsed as a JSON object doesn't. Reads treat such a file as empty,
+    /// and every write refuses it rather than replace what the user may still
+    /// be able to fix.
+    pub fn settings_are_readable(&self) -> bool {
+        load_document(&self.path).is_ok()
+    }
+
+    /// Point-in-time read of section `key`, outside the write lock. Absent or
+    /// `null` reads as `None`, and so does every section of a file that can't
+    /// be parsed. A section that doesn't fit `T` is
+    /// [`SectionError::Mismatch`]. Nothing is logged here, since some sections
+    /// are read on every chat turn: the caller decides whether a mismatch
+    /// means "use the defaults" or an error, and logs it once.
+    ///
+    /// Blocking file I/O: async code calls [`Self::read_section_async`].
+    pub fn read_section<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, SectionError> {
+        decode_section(key, read_document(&self.path).remove(key))
+    }
+
+    /// Reads section `key`, hands it to `mutate`, and applies the
+    /// [`SectionUpdate`] it returns, leaving every other key in the document as
+    /// it is on disk. Returns `mutate`'s result, so a caller can hand back what
+    /// it saved without a second read.
+    ///
+    /// Holds the same lock as the server's own setters from the read to the
+    /// write, so no write in this process lands in between. Nothing is written,
+    /// and `mutate` isn't called, when the stored section doesn't fit `T` or
+    /// the file isn't a JSON object: writing would replace data this build
+    /// can't read. A key that is one of the server's own [`Settings`] fields
+    /// is refused, since those go through setters that validate them.
+    ///
+    /// Blocking file I/O: async code calls [`Self::with_section_async`].
+    pub fn with_section<T, R>(
+        &self,
+        key: &str,
+        mutate: impl FnOnce(Option<T>) -> (SectionUpdate<T>, R),
+    ) -> Result<R, SectionError>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        if is_server_field(key) {
+            return Err(SectionError::ServerField(key.to_string()));
+        }
+        let _guard = self.lock();
+        let mut document = load_document(&self.path)?;
+        // Taken out of the document, which is what makes `Remove` delete it.
+        let current = decode_section(key, document.remove(key))?;
+        let (update, result) = mutate(current);
+        match update {
+            SectionUpdate::Keep => return Ok(result),
+            SectionUpdate::Save(next) => {
+                let next = serde_json::to_value(next).map_err(|error| SectionError::Encode {
+                    key: key.to_string(),
+                    error,
+                })?;
+                document.insert(key.to_string(), next);
+            }
+            SectionUpdate::Remove => {}
+        }
+        write_document(&self.path, &document).map_err(SectionError::Io)?;
+        Ok(result)
+    }
+
+    /// [`Self::read_section`] on the blocking pool. A section read is a small
+    /// file read, but the handlers that call it run on the async workers.
+    pub async fn read_section_async<T>(&self, key: &str) -> Result<Option<T>, SectionError>
+    where
+        T: DeserializeOwned + Send + 'static,
+    {
+        let (store, key) = (self.clone(), key.to_string());
+        tokio::task::spawn_blocking(move || store.read_section(&key))
+            .await
+            .map_err(SectionError::TaskFailed)?
+    }
+
+    /// [`Self::with_section`] on the blocking pool. Besides the file I/O, it
+    /// waits on a `std` mutex, which must never block an async worker.
+    pub async fn with_section_async<T, R, F>(&self, key: &str, mutate: F) -> Result<R, SectionError>
+    where
+        T: Serialize + DeserializeOwned + Send + 'static,
+        R: Send + 'static,
+        F: FnOnce(Option<T>) -> (SectionUpdate<T>, R) + Send + 'static,
+    {
+        let (store, key) = (self.clone(), key.to_string());
+        tokio::task::spawn_blocking(move || store.with_section(&key, mutate))
+            .await
+            .map_err(SectionError::TaskFailed)?
+    }
+
+    /// Edits the whole document in one locked read and one atomic write, for
+    /// a change that spans several sections and must land all at once. No
+    /// server-field guard: only this crate's own startup work uses it.
+    /// Refuses a file that isn't a JSON object, like [`Self::with_section`].
+    pub(crate) fn with_document<R>(
+        &self,
+        edit: impl FnOnce(&mut Map<String, Value>) -> R,
+    ) -> Result<R, SectionError> {
+        let _guard = self.lock();
+        let mut document = load_document(&self.path)?;
+        let result = edit(&mut document);
+        write_document(&self.path, &document).map_err(SectionError::Io)?;
+        Ok(result)
     }
 
     /// Stores the live-PTY-session cap, or clears it back to the default with
@@ -672,6 +805,109 @@ impl std::fmt::Display for BackendSwitchError {
     }
 }
 
+/// What [`SettingsStore::with_section`]'s closure does with the section.
+#[derive(Debug)]
+pub enum SectionUpdate<T> {
+    /// Write nothing, e.g. when the request failed validation.
+    Keep,
+    /// Replace the section with this value.
+    Save(T),
+    /// Remove the section's key from the document.
+    Remove,
+}
+
+/// Why a section couldn't be read or written. The messages name the key and
+/// the kind of problem, never the section's contents: serde's own message
+/// quotes the offending value, so it is only reachable as the source.
+#[derive(Debug, thiserror::Error)]
+pub enum SectionError {
+    /// The stored section doesn't fit the caller's type. Nothing was written.
+    #[error("the {key} section of settings.json isn't in the expected shape ({:?} error)", .error.classify())]
+    Mismatch {
+        key: String,
+        #[source]
+        error: serde_json::Error,
+    },
+    /// The file exists but isn't a JSON object. Nothing was written.
+    #[error("{} isn't a JSON object; fix or remove it", .0.display())]
+    Unreadable(PathBuf),
+    /// The key is one of the server's own [`Settings`] fields.
+    #[error("{0} is a server setting, not a section")]
+    ServerField(String),
+    /// The file couldn't be read or written.
+    #[error("couldn't read or write settings.json: {0}")]
+    Io(#[source] std::io::Error),
+    /// The new section couldn't be turned into JSON.
+    #[error("couldn't encode the {key} section ({:?} error)", .error.classify())]
+    Encode {
+        key: String,
+        #[source]
+        error: serde_json::Error,
+    },
+    /// The blocking task running the read or write panicked or was cancelled.
+    #[error("the settings task failed")]
+    TaskFailed(#[source] tokio::task::JoinError),
+}
+
+fn decode_section<T: DeserializeOwned>(
+    key: &str,
+    value: Option<Value>,
+) -> Result<Option<T>, SectionError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            serde_json::from_value(value)
+                .map(Some)
+                .map_err(|error| SectionError::Mismatch {
+                    key: key.to_string(),
+                    error,
+                })
+        }
+    }
+}
+
+/// The top-level keys [`Settings`] owns. Written out rather than derived from
+/// the struct, so the guard can't fail open; a unit test keeps it in step.
+const SERVER_FIELDS: &[&str] = &[
+    "maxPtySessions",
+    "agentName",
+    "agentCommand",
+    "agentHarnesses",
+    "defaultAgentHarness",
+    "azureDevopsOrgUrl",
+    "jiraBaseUrl",
+    "jiraEmail",
+    "googleClientId",
+    "telegramOtpWindowMinutes",
+    "secretBackend",
+    "onePasswordVault",
+    "onePasswordItem",
+    "colorTheme",
+    "terminalFontSize",
+    "attentionAnimation",
+    "allowedSlashCommands",
+    "channelMessaging",
+    "keychainSettingsMigrated",
+];
+
+fn is_server_field(key: &str) -> bool {
+    SERVER_FIELDS.contains(&key)
+}
+
+/// `YARVIS_SETTINGS_PATH` if set and non-empty, else `~/.yarvis/settings.json`.
+fn settings_path_from(
+    settings_path: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(path) = settings_path.filter(|p| !p.is_empty()) {
+        return PathBuf::from(path);
+    }
+    home.map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".yarvis")
+        .join("settings.json")
+}
+
 fn read_from_disk(path: &Path) -> Settings {
     std::fs::read_to_string(path)
         .ok()
@@ -679,45 +915,99 @@ fn read_from_disk(path: &Path) -> Settings {
         .unwrap_or_default()
 }
 
-/// The whole document, sidecar sections included. A file that isn't a JSON
-/// object reads as empty, so a save replaces it.
-fn read_document(path: &Path) -> serde_json::Map<String, Value> {
-    match std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    {
-        Some(Value::Object(document)) => document,
-        _ => serde_json::Map::new(),
+/// The whole document, sections included, for a read. A file that can't be
+/// read or isn't a JSON object reads as empty.
+fn read_document(path: &Path) -> Map<String, Value> {
+    load_document(path).unwrap_or_default()
+}
+
+/// The whole document, for a write. A missing file is an empty document. One
+/// that exists but isn't a JSON object is refused, so no save replaces a file
+/// the user may still be able to fix. The sidecar reads it as empty and
+/// overwrites it.
+fn load_document(path: &Path) -> Result<Map<String, Value>, SectionError> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Err(SectionError::Unreadable(path.to_path_buf()));
+        }
+        Err(e) => return Err(SectionError::Io(e)),
+    };
+    match serde_json::from_str(&raw) {
+        Ok(Value::Object(document)) => Ok(document),
+        _ => Err(SectionError::Unreadable(path.to_path_buf())),
     }
 }
 
 /// Persists `settings`, reporting failure to the caller: every write is one
 /// the user asked for and is told about.
 ///
-/// The sidecar's sections aren't modeled by [`Settings`], so the save overlays
-/// the server's fields onto the document on disk rather than replacing it.
+/// The sections aren't modeled by [`Settings`], so the save overlays the
+/// server's fields onto the document on disk rather than replacing it.
 /// Every server field is written, `None` as `null`, so clearing one overwrites
 /// the value on disk instead of leaving it behind.
 fn save(path: &Path, settings: &Settings) -> Result<(), String> {
     let Value::Object(fields) = serde_json::to_value(settings).map_err(|e| e.to_string())? else {
         return Err("settings did not serialize to an object".to_string());
     };
-    let mut document = read_document(path);
+    let mut document = load_document(path).map_err(|e| e.to_string())?;
     document.extend(fields);
-    let json = serde_json::to_string_pretty(&document).map_err(|e| e.to_string())?;
-    // Atomic write: a crash mid-write can't leave settings.json truncated.
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // The directory is 0700, but the file carries its own 0600 in case it
-        // is ever copied elsewhere; it can hold a JIRA account email.
-        if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)) {
-            tracing::warn!("couldn't set {} to 0600: {e}", tmp.display());
+    write_document(path, &document).map_err(|e| e.to_string())
+}
+
+/// Writes the whole document atomically (temp file, then rename), so a crash
+/// mid-write can't leave settings.json truncated. The same steps as
+/// `writeDocument` in `sidecar/src/settings/store.ts`.
+///
+/// The temp file's name is unique to this write and it is created fresh
+/// (`O_EXCL`, which never follows a symlink), so two processes saving at once
+/// never write into the same file, and nothing planted or left over at that
+/// name is reused.
+fn write_document(path: &Path, document: &Map<String, Value>) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(document).map_err(std::io::Error::other)?;
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("the settings path names no file"))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(file_name);
+    tmp_name.push(format!(
+        ".{}.{:016x}.tmp",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let tmp = dir.map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    if let Some(dir) = dir {
+        std::fs::create_dir_all(dir)?;
+        // `create_dir_all` leaves an existing directory's mode alone, so a
+        // folder an older build or another tool made too open is tightened
+        // on every save, as the sidecar does. The file can hold a JIRA email.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
     }
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    let written =
+        write_new_private_file(&tmp, json.as_bytes()).and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+fn write_new_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents)
 }
 
 /// Sets `field` to `value` unless it's already populated, reporting whether it
@@ -902,6 +1192,35 @@ mod tests {
 
     fn read_document(store: &SettingsStore) -> Value {
         serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap()
+    }
+
+    /// Fails when a field is added to [`Settings`] without being added to the
+    /// section guard, or when one stops being serialized.
+    #[test]
+    fn the_server_field_list_matches_the_settings_struct() {
+        let Value::Object(fields) = serde_json::to_value(Settings::default()).unwrap() else {
+            panic!("Settings serializes to an object");
+        };
+        let mut serialized: Vec<&str> = fields.keys().map(String::as_str).collect();
+        let mut listed = SERVER_FIELDS.to_vec();
+        serialized.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(serialized, listed);
+    }
+
+    /// Ported from `sidecar/src/settings/store.test.ts`; the rest of that file
+    /// is in `tests/app/settings.rs`. The empty-variable case is the server's
+    /// own: it falls back to `~/.yarvis`, while the sidecar's `??` keeps `""`.
+    #[test]
+    fn resolves_the_override_path() {
+        assert_eq!(
+            settings_path_from(Some("/tmp/x/settings.json".into()), Some("/home/me".into())),
+            Path::new("/tmp/x/settings.json")
+        );
+        assert_eq!(
+            settings_path_from(Some("".into()), Some("/home/me".into())),
+            Path::new("/home/me/.yarvis/settings.json")
+        );
     }
 
     #[test]

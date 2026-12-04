@@ -326,14 +326,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   access-control check, so it stays Keychain-only rather than becoming a
   plain, freely-editable setting. `YARVIS_WORKSPACES_ROOT` and similar stay
   env vars, since they're set once per machine rather than edited from the
-  UI. Small, rarely-changing structural config the sidecar owns — custom LLM
-  providers, the model catalogue, MCP servers, voice/embeddings/work-in-progress/
-  GitHub-PR/job settings — lives directly in that same `~/.yarvis/settings.json`
-  too, read and written by the sidecar itself (`sidecar/src/settings/store.ts`),
-  with no Rust core involvement; the frontend still reaches it over the
-  sidecar's HTTP API exactly as before. Everything else the sidecar owns —
-  actual data (chat history, memories, workspaces, PR/issue caches) — lives in
-  Postgres.
+  UI. Small, rarely-changing structural config — custom LLM providers, the
+  model catalogue, MCP servers, voice/embeddings/work-in-progress/GitHub-PR/job
+  settings — lives in that same `~/.yarvis/settings.json` too, one top-level
+  key per module. Whichever side the module lives on reads and writes it: the
+  sidecar (`sidecar/src/settings/store.ts`) or, once the module is ported,
+  yarvis-server's `SettingsStore` section API (`docs/rust-port.md`). The
+  frontend reaches it through the same `/api/sidecar/api/...` routes either
+  way. Everything else the sidecar owns — actual data (chat history,
+  memories, workspaces, PR/issue caches) — lives in Postgres.
 - Several instances of the app can run at once (`bun run dev:instance`), sharing
   one Keychain item, the same `~/.yarvis/settings.json`, and, unless told
   otherwise, one database. Anything singular to the machine or to that shared

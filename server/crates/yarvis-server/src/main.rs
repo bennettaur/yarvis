@@ -796,6 +796,16 @@ async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
             tracing::error!("the Keychain migrations panicked: {e}");
         }
     }
+    // Only the instance running the background workers, since two instances
+    // racing to write the same settings file is worse than one. Before the
+    // sidecar starts, so none of its modules reads a section mid-copy.
+    if yarvis_server::sidecar::background_workers_enabled() {
+        yarvis_server::features::settings::migrate_structural_config_at_startup(
+            &state.db,
+            &state.settings,
+        )
+        .await;
+    }
     if !state.config.sidecar.enabled {
         tracing::info!("sidecar.enabled is false; not starting the sidecar");
         return None;

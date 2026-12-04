@@ -401,15 +401,6 @@ from the UI rather than by hand.
 `githubPrConfig` and `jobConfig` are read as whole objects. If you edit them by
 hand, include every field, as the example file does.
 
-> **Known issue.** Saving a setting the Rust core owns (the agent command,
-> the terminal cap, the Azure, JIRA, Google or Telegram fields, or the secret
-> store) rewrites the file with only the Rust core's keys. That drops the
-> sidecar's sections in the table above, such as your custom providers and
-> voice setup. It also drops the `structuralSettingsMigrated` flag, so the
-> next sidecar start re-runs a one-time migration that copies older settings
-> from Postgres back into the file. Back up the file before changing those
-> fields.
-
 
 ## Custom LLM providers
 
@@ -543,7 +534,7 @@ copy of the app, or for debugging.
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |
-| `YARVIS_SETTINGS_PATH` | A different settings file, for the sidecar only. The Rust core ignores it. |
+| `YARVIS_SETTINGS_PATH` | A different settings file, for the server and the sidecar (which inherits the server's environment). Every save sets the file's folder to `0700`, so point it at a folder of its own, not your home folder or `/tmp`. |
 | `YARVIS_AGENTS_DIR` | A different directory for your specialist definitions. Default `~/.yarvis/agents`. |
 | `YARVIS_ROUTINES_DIR` | A different directory for your heads-down routines. Default `~/.yarvis/routines`. |
 | `YARVIS_LOG_DEV_TOKEN` | `1` makes a standalone sidecar (`bun run sidecar:dev`) print its API token instead of a fingerprint |

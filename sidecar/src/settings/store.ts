@@ -1,32 +1,64 @@
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 /**
- * Direct sidecar access to `~/.yarvis/settings.json` — the same file the Rust
- * core keeps its own scalar settings in (see `src-tauri/src/settings.rs`).
+ * Direct sidecar access to `~/.yarvis/settings.json` — the same file
+ * yarvis-server keeps its own scalar settings in (see
+ * `server/crates/yarvis-server/src/settings.rs`).
  *
- * The core never changes the keys this module manages (customProviders,
- * providerModels, mcpServers, voiceConfig, embeddingsConfig, wipConfig,
- * githubPrConfig, jobConfig): each is a top-level key in the shared document,
- * touched only by its own section. Both sides do a whole-document
- * read-modify-write, so a save on either side carries the other's keys (and
- * another section's) across even though they live in one file.
+ * Each section (customProviders, providerModels, mcpServers, voiceConfig,
+ * embeddingsConfig, wipConfig, githubPrConfig, jobConfig, ...) is a top-level
+ * key in the shared document, touched only by the module that owns it. A
+ * module ported to the server reads and writes its section through
+ * `SettingsStore::read_section`/`with_section` there, the Rust twins of
+ * `readSection`/`withSection` here; the server also runs the one-time copy of
+ * the old Postgres config tables into these sections. Both sides do a
+ * whole-document read-modify-write, so a save on either side carries the
+ * other's keys (and another section's) across even though they live in one
+ * file.
  *
- * A few core-owned keys are *read* through here and never written:
- * `agentCommand`, so a scheduled Claude Code job launches the same build as the
- * core's PTY sessions (`jobs/runners.ts`) and the channel relay can recognise
- * its session's command line (`channel/relay.ts`), and `channelMessaging`, the
- * switch for messaging sessions over a channel (`channel/send.ts`). A read
- * cannot clobber anything, which is what keeps the rule above intact.
+ * A few yarvis-server keys are *read* through here and never written:
+ * `agentCommand`, so a scheduled Claude Code job launches the same build as
+ * yarvis-server's PTY sessions (`jobs/runners.ts`) and the channel relay can
+ * recognise its session's command line (`channel/relay.ts`), and
+ * `channelMessaging`, the switch for messaging sessions over a channel
+ * (`channel/send.ts`). A read cannot clobber anything, and `withSection`
+ * refuses every key yarvis-server owns (`SERVER_FIELDS`), which keeps the
+ * rule above intact.
  *
- * This is a straight port of the read-modify-write discipline
- * `src-tauri/src/settings.rs` uses for this file and
- * `src-tauri/src/custom_providers.rs` uses for the Keychain blob: read the
- * whole document, mutate only the one
- * section a caller owns, write the whole document back atomically (temp file +
- * rename).
+ * The read-modify-write discipline is the one yarvis-server's `SettingsStore`
+ * uses for this file: read the whole document, mutate only the one section a
+ * caller owns, write the whole document back atomically (temp file + rename).
  */
+
+/**
+ * The top-level keys yarvis-server's `Settings` owns. They go through its
+ * validating setters, so no section write may touch them. Kept in step with
+ * `SERVER_FIELDS` in `server/crates/yarvis-server/src/settings.rs`.
+ */
+export const SERVER_FIELDS: readonly string[] = [
+  "maxPtySessions",
+  "agentName",
+  "agentCommand",
+  "agentHarnesses",
+  "defaultAgentHarness",
+  "azureDevopsOrgUrl",
+  "jiraBaseUrl",
+  "jiraEmail",
+  "googleClientId",
+  "telegramOtpWindowMinutes",
+  "secretBackend",
+  "onePasswordVault",
+  "onePasswordItem",
+  "colorTheme",
+  "terminalFontSize",
+  "attentionAnimation",
+  "allowedSlashCommands",
+  "channelMessaging",
+  "keychainSettingsMigrated",
+];
 
 /** `~/.yarvis/settings.json`, overridable so tests point elsewhere. */
 export function settingsPath(): string {
@@ -53,17 +85,23 @@ async function readDocument(path: string): Promise<Document> {
 
 async function writeDocument(path: string, doc: Document): Promise<void> {
   const dir = dirname(path);
-  // `mode` on mkdir/writeFile only applies at creation time — it does nothing
-  // for a directory or leftover `.tmp` file that already existed with wider
-  // permissions (an older build, a crash between write and rename, a backup
-  // tool that doesn't preserve POSIX bits). Chmod unconditionally, the way
-  // `src-tauri/src/settings.rs` does for the same shared file.
+  // `mode` on mkdir only applies at creation time — it does nothing for a
+  // directory that already existed with wider permissions (an older build, a
+  // backup tool that doesn't preserve POSIX bits). Chmod unconditionally, the
+  // way yarvis-server does for the same shared file.
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700);
-  const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(doc, null, 2), { mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, path);
+  // A name unique to this write, created fresh (`wx` fails on anything already
+  // there, a symlink included), so two processes saving at once never write
+  // into the same temp file and nothing left at that name is reused.
+  const tmp = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(tmp, JSON.stringify(doc, null, 2), { mode: 0o600, flag: "wx" });
+    await rename(tmp, path);
+  } catch (e) {
+    await unlink(tmp).catch(() => undefined);
+    throw e;
+  }
 }
 
 /**
@@ -72,7 +110,7 @@ async function writeDocument(path: string, doc: Document): Promise<void> {
  * concurrent requests writing different sections could otherwise interleave
  * and one write would clobber the other. This only protects against races
  * within this process — a `dev:instance` sidecar sharing the same file is the
- * same accepted, shrunk-not-eliminated race the Rust core already lives with
+ * same accepted, shrunk-not-eliminated race yarvis-server already lives with
  * for its own settings.
  */
 let writeQueue: Promise<void> = Promise.resolve();
@@ -81,12 +119,16 @@ let writeQueue: Promise<void> = Promise.resolve();
  * Reads section `key`, hands it to `mutate`, and writes back whatever `mutate`
  * returns as `next` — leaving every other key in the document untouched.
  * Returns `mutate`'s `result`, so a caller can return the value it wants back
- * (e.g. the newly saved row) without a second read.
+ * (e.g. the newly saved row) without a second read. Rejects a key in
+ * `SERVER_FIELDS` without writing.
  */
 export function withSection<T, R>(
   key: string,
   mutate: (current: T | undefined) => { next: T; result: R },
 ): Promise<R> {
+  if (SERVER_FIELDS.includes(key)) {
+    return Promise.reject(new Error(`${key} is a yarvis-server setting, not a section`));
+  }
   const task = writeQueue.then(async () => {
     const path = settingsPath();
     const doc = await readDocument(path);
