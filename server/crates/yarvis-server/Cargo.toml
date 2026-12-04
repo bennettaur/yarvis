@@ -13,13 +13,16 @@ chacha20poly1305 = "0.10"
 # for alarm and token times; timestamps in responses go through
 # `yarvis_db::Timestamp`.
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+croner = "5"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hkdf = "0.12"
 hmac = "0.12"
+html5gum = "0.9"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 libc = "0.2"
+oauth2 = { version = "5", default-features = false }
 portable-pty = "0.9"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
@@ -28,19 +31,25 @@ rand = "0.9"
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "form", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "auth", "reqwest-tls-no-provider"] }
 rpassword = "7"
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
 signature = "2"
+similar = "3"
 # Runtime queries only, so builds need no database.
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive", "json", "chrono", "uuid"] }
 ssh-agent-lib = "0.6"
 ssh-key = { version = "0.6", features = ["ed25519"] }
+tempfile = "3"
 thiserror = "2"
 tokio-tungstenite = "0.29"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "process", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "process", "io-util", "io-std"] }
+tokio-util = "0.7"
 toml = "0.9"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
@@ -48,7 +57,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["serde"] }
+yarvis-agent-cli = { path = "../yarvis-agent-cli" }
 yarvis-db = { path = "../yarvis-db" }
+yarvis-forge = { path = "../yarvis-forge" }
+yarvis-git = { path = "../yarvis-git" }
 yarvis-llm = { path = "../yarvis-llm" }
 zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 
@@ -56,5 +68,4 @@ zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
-tempfile = "3"
 yarvis-db = { path = "../yarvis-db", features = ["testing"] }
