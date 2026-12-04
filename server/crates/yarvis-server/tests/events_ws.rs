@@ -15,7 +15,7 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn serve() -> (AppState, String) {
-    let state = AppState::new(
+    let state = yarvis_server::testing::state(
         Config::default(),
         yarvis_server::store::testing::store().await,
     );

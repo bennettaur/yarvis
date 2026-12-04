@@ -45,8 +45,18 @@ pub struct ToolDeps {
 impl ToolDeps {
     /// Deps for reading names, descriptions and schemas only. `remote_control`
     /// is false and `at_the_app` true, so every family is present.
-    pub fn for_metadata(_state: &AppState) -> Self {
-        unimplemented!("chat: ToolDeps::for_metadata")
+    pub fn for_metadata(state: &AppState) -> Self {
+        Self {
+            state: state.clone(),
+            session_id: String::new(),
+            attention: Arc::default(),
+            remote_control: false,
+            untrusted_reads: Arc::default(),
+            at_the_app: true,
+            unattended: false,
+            specialist_run: false,
+            scheduled_task: None,
+        }
     }
 
     /// Who an artifact this turn writes is attributed to.
@@ -151,10 +161,15 @@ pub enum Confirm {
     /// Asks on a spoken turn, a scheduled-task turn, or once the turn has
     /// read untrusted content.
     Destructive,
-    /// Asks when `when` holds for the call's arguments. Used for
-    /// `send_workspace_slash_command`, `start_pr_verification_report`,
-    /// `start_pr_guided_review`, `update_artifact`, `update_diagram` and
-    /// `read_web_page`.
+    /// [`Confirm::Destructive`], and on a typed turn it also asks when `when`
+    /// holds for the call's arguments. Used for `send_workspace_slash_command`
+    /// (anything but a bare `/compact`), `start_pr_verification_report`
+    /// (`confirmed`, `model` or `effort` given) and `start_pr_guided_review`
+    /// (`regenerate`).
+    DestructiveOr(ConfirmWhen),
+    /// Asks when `when` holds. Used for `update_artifact`, `update_diagram`
+    /// and `read_web_page`, whose conditions read `spoken` and `reads`
+    /// themselves.
     When(ConfirmWhen),
 }
 
@@ -164,7 +179,8 @@ pub type ConfirmWhen = Arc<dyn Fn(&ConfirmInput<'_>) -> bool + Send + Sync>;
 
 pub struct ConfirmInput<'a> {
     pub args: &'a Value,
-    /// Whether the turn was spoken.
+    /// Whether the user didn't proof-read the turn: spoken, a scheduled
+    /// task's, or from the browser side panel.
     pub spoken: bool,
     pub reads: &'a UntrustedReads,
     /// Whether the user typed this URL in the conversation.

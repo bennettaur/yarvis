@@ -104,7 +104,7 @@ impl Harness {
     }
 
     async fn build(config: Config, store: Store) -> Self {
-        let state = AppState::new(config, store);
+        let state = yarvis_server::testing::state(config, store);
         let setup_code = state
             .account
             .issue_setup_code_if_needed(None)

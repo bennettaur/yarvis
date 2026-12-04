@@ -21,10 +21,39 @@ async fn get(state: &AppState, path: &str, token: Option<&str>) -> (StatusCode, 
 }
 
 async fn state() -> AppState {
-    AppState::new(
+    yarvis_server::testing::state(
         Config::default(),
         yarvis_server::store::testing::store().await,
     )
+}
+
+/// A test that writes a secret or a setting must never reach the user's own
+/// `~/.yarvis` or Keychain item, whichever part of the app does the writing.
+#[tokio::test]
+async fn a_test_state_keeps_settings_and_secrets_off_the_real_ones() {
+    let state = state().await;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    for path in [
+        state.settings.path(),
+        state.secrets.settings().path(),
+        state.pty.secrets().settings().path(),
+        state.config.server.data_dir.as_path(),
+    ] {
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{} isn't in the temp folder",
+            path.display()
+        );
+        if let Some(home) = &home {
+            assert!(
+                !path.starts_with(home.join(".yarvis")),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    assert_eq!(state.secrets.active().unwrap().label, "memory");
+    assert_eq!(state.pty.secrets().active().unwrap().label, "memory");
 }
 
 #[tokio::test]
@@ -44,7 +73,7 @@ async fn before_the_database_is_ready_health_and_auth_status_answer_503() {
         "yarvis_never_migrated",
     )
     .unwrap();
-    let state = AppState::new(Config::default(), store);
+    let state = yarvis_server::testing::state(Config::default(), store);
     let (status, body) = get(&state, "/api/health", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["database"], "unavailable");
