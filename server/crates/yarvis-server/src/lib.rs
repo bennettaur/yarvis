@@ -268,6 +268,8 @@ pub fn app(state: AppState) -> Router {
             get(features::google::callback_route),
         )
         .nest("/api/sidecar/api", features::router(&state))
+        // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
+        .merge(features::startup::router(&state))
         // Still the sidecar's, and `PATCH /api/attention/{id}` would otherwise
         // match it and answer 405.
         .route(

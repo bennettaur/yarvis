@@ -139,6 +139,22 @@ async fn serves_the_status_at_the_sidecars_path() {
     assert!(body["providers"]["anthropic"].is_boolean());
 }
 
+/// Through the whole app, so the `/api/sidecar/api` nest or the proxy can't
+/// shadow these routes.
+#[tokio::test]
+async fn the_app_serves_health_and_status_itself() {
+    let api = Api::new().await;
+    let (status, body) = api.get("/health").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["phase"].is_string(), "{body}");
+    let (status, body) = api.get("/api/status").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["service"], "yarvis-sidecar");
+    let (status, body) = api.get("/api/db/health").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["reachable"].is_boolean(), "{body}");
+}
+
 // /api/db/health
 
 #[tokio::test]

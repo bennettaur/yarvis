@@ -1,19 +1,32 @@
 //! A turn's tool set: the built-in families, the connected MCP servers'
-//! tools, and the approval wrapper that asks the user before a call runs.
+//! tools, the meta tools that search and mount them, and the approval
+//! wrapper that asks the user before a call runs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
-use yarvis_llm::generate::{ActiveTools, Tool, ToolSet};
-use yarvis_llm::types::Message;
+use yarvis_llm::generate::{ActiveTools, Tool, ToolContext, ToolError, ToolSet};
+use yarvis_llm::schema::typed_tool;
+use yarvis_llm::types::{Message, ToolSpec};
 
-use super::approvals::ToolApprovals;
+use super::approvals::{APPROVAL_TIMEOUT, ToolApprovals};
+use super::call_reason::{
+    check_reason, missing_required, split_call_reason, takes_reason, with_call_reason,
+};
+use super::mounted_tools::MountedTools;
 use crate::AppState;
 use crate::error::ApiError;
-use crate::features::chat::tool_family::{ToolFamily, UntrustedReads};
+use crate::features::agent_tools::registry::sync_builtins;
+use crate::features::agent_tools::store::{RegistryTool, ToolApproval, list_registry_tools};
+use crate::features::chat::tool_family::{
+    Confirm, ConfirmInput, ToolFamily, ToolPolicy, UntrustedReads,
+};
 
 /// One call waiting for a decision, as the surface shows it.
 pub struct ApprovalRequest {
@@ -67,38 +80,227 @@ pub type ToolCallReviewer =
 /// Decides per call whether the user must be asked.
 pub type NeedsApproval = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 
+const DENIED_MESSAGE: &str = "The user denied this tool call.";
+const STOPPED_MESSAGE: &str = "The user stopped this turn.";
+const CANT_ASK_MESSAGE: &str = "This call needs the user's approval, which this surface can't ask for. Tell the user to make the request from the Yarvis app instead.";
+
+/// A tool behind the approval gate. Its spec carries `callReason` when the
+/// inner schema can take one.
+struct ApprovalTool {
+    id: String,
+    spec: ToolSpec,
+    takes_reason: bool,
+    inner: Arc<dyn Tool>,
+    hooks: Option<ApprovalHooks>,
+    needs_approval: NeedsApproval,
+    reviewer: Option<ToolCallReviewer>,
+    approvals: ToolApprovals,
+}
+
+impl ApprovalTool {
+    async fn run(&self, input: Value, context: ToolContext) -> Result<Value, ToolError> {
+        let inner_spec = self.inner.spec();
+        let (reason, args) = if self.takes_reason {
+            check_reason(&input).map_err(ToolError::InvalidInput)?;
+            split_call_reason(input)
+        } else {
+            (None, input)
+        };
+        let missing = missing_required(&inner_spec.input_schema, &args);
+        if !missing.is_empty() {
+            return Err(ToolError::InvalidInput(format!(
+                "missing required argument{}: {}",
+                if missing.len() == 1 { "" } else { "s" },
+                missing.join(", ")
+            )));
+        }
+        if !(self.needs_approval)(&args) {
+            return self.inner.execute(args, context).await;
+        }
+        // Not `denied`: the user didn't refuse anything, and the model is told
+        // a denial is the user's answer.
+        let Some(hooks) = &self.hooks else {
+            return Ok(json!({ "needsApproval": true, "message": CANT_ASK_MESSAGE }));
+        };
+        let description = inner_spec.description.clone();
+        let auto_approved = match &self.reviewer {
+            Some(reviewer) => {
+                reviewer(
+                    ReviewCall {
+                        id: self.id.clone(),
+                        description: description.clone(),
+                        args: args.clone(),
+                        reason: reason.clone(),
+                        messages: context.messages.clone(),
+                    },
+                    context.cancel.clone(),
+                )
+                .await
+            }
+            None => false,
+        };
+        // A review takes long enough for the user to stop the turn meanwhile. A
+        // stopped turn neither runs the call nor raises a prompt nobody can answer.
+        if context.cancel.is_cancelled() {
+            return Ok(json!({ "denied": true, "message": STOPPED_MESSAGE }));
+        }
+        if auto_approved {
+            return self.inner.execute(args, context).await;
+        }
+        let requested = (hooks.on_request)(ApprovalRequest {
+            tool_call_id: context.tool_call_id.clone(),
+            id: self.id.clone(),
+            args: args.clone(),
+            reason,
+            description,
+            messages: context.messages.clone(),
+        })
+        .await;
+        let approved = self
+            .approvals
+            .wait(&context.tool_call_id, &context.cancel, APPROVAL_TIMEOUT)
+            .await;
+        if !approved {
+            let message = requested
+                .denied_message
+                .or_else(|| hooks.denied_message.clone())
+                .unwrap_or_else(|| DENIED_MESSAGE.to_string());
+            return Ok(json!({ "denied": true, "message": message }));
+        }
+        self.inner.execute(args, context).await
+    }
+}
+
+impl Tool for ApprovalTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        Box::pin(self.run(input, context))
+    }
+}
+
 /// Wraps `tool` so every call asks the user first. The wrapped spec gains a
 /// required `callReason`, which is removed before `tool` runs. A denial, a
 /// timeout or a stopped turn returns a `{ denied: true, message }` result the
 /// model reads, not an error.
+///
+/// A `reviewer` (auto mode) is asked first and can only approve: anything
+/// short of its yes still asks the user.
 pub fn wrap_tool_with_approval(
-    _id: &str,
-    _tool: Arc<dyn Tool>,
-    _hooks: ApprovalHooks,
-    _reviewer: Option<ToolCallReviewer>,
-    _approvals: ToolApprovals,
+    id: &str,
+    tool: Arc<dyn Tool>,
+    hooks: ApprovalHooks,
+    reviewer: Option<ToolCallReviewer>,
+    approvals: ToolApprovals,
 ) -> Arc<dyn Tool> {
-    unimplemented!("mcp: wrap_tool_with_approval")
+    wrap_tool_with_conditional_approval(
+        id,
+        tool,
+        Some(hooks),
+        Arc::new(|_| true),
+        reviewer,
+        approvals,
+    )
 }
 
 /// Asks only when `needs_approval(args)` holds at call time. With no
 /// `hooks`, a call that needs approval is refused with
-/// `{ needsApproval: true, message }` and never run.
+/// `{ needsApproval: true, message }` and never run: the tool can't be left
+/// out of the turn up front, since most of its calls won't need asking.
 pub fn wrap_tool_with_conditional_approval(
-    _id: &str,
-    _tool: Arc<dyn Tool>,
-    _hooks: Option<ApprovalHooks>,
-    _needs_approval: NeedsApproval,
-    _reviewer: Option<ToolCallReviewer>,
-    _approvals: ToolApprovals,
+    id: &str,
+    tool: Arc<dyn Tool>,
+    hooks: Option<ApprovalHooks>,
+    needs_approval: NeedsApproval,
+    reviewer: Option<ToolCallReviewer>,
+    approvals: ToolApprovals,
 ) -> Arc<dyn Tool> {
-    unimplemented!("mcp: wrap_tool_with_conditional_approval")
+    let takes_reason = takes_reason(&tool.spec().input_schema);
+    Arc::new(ApprovalTool {
+        id: id.to_string(),
+        spec: with_call_reason(tool.spec()),
+        takes_reason,
+        inner: tool,
+        hooks,
+        needs_approval,
+        reviewer,
+        approvals,
+    })
 }
 
+/// Bedrock and OpenAI reject tool names over 64 characters or outside
+/// `[A-Za-z0-9_-]`.
+const MAX_TOOL_KEY_LENGTH: usize = 64;
+
+/// 48 bits, so matching another tool's key takes brute force far beyond what
+/// an MCP server could manage, while leaving 47 characters for the tool's name.
+const KEY_DIGEST_HEX_CHARS: usize = 12;
+
 /// The model-facing key for a registry id: a built-in's bare name, or
-/// `mcp_<12 hex of sha256(id)>_<safe name>` cut to 64 characters.
-pub fn model_tool_key(_id: &str) -> String {
-    unimplemented!("mcp: model_tool_key")
+/// `mcp_<12 hex of sha256(id)>_<safe name>` cut to 64 characters. The hash
+/// is over the whole id and stands in for the server id, so keys stay
+/// distinct across servers and for names that differ only past the cut or in
+/// a replaced character.
+pub fn model_tool_key(id: &str) -> String {
+    if let Some(name) = id.strip_prefix("builtin:") {
+        return name.to_string();
+    }
+    let tool_name = id.splitn(3, ':').nth(2).unwrap_or("");
+    let digest = Sha256::digest(id.as_bytes());
+    let hex: String = digest
+        .iter()
+        .flat_map(|b| [b >> 4, b & 0xf])
+        .take(KEY_DIGEST_HEX_CHARS)
+        .map(|n| char::from_digit(n.into(), 16).unwrap_or('0'))
+        .collect();
+    let safe: String = tool_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut key = format!("mcp_{hex}_{safe}");
+    key.truncate(MAX_TOOL_KEY_LENGTH);
+    key
+}
+
+/// A tool offered under another name: an MCP tool under its model-facing key.
+struct KeyedTool {
+    spec: ToolSpec,
+    inner: Arc<dyn Tool>,
+}
+
+impl Tool for KeyedTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn execute<'a>(
+        &'a self,
+        input: Value,
+        context: ToolContext,
+    ) -> BoxFuture<'a, Result<Value, ToolError>> {
+        self.inner.execute(input, context)
+    }
+}
+
+fn keyed(key: &str, tool: Arc<dyn Tool>) -> Arc<dyn Tool> {
+    if tool.spec().name == key {
+        return tool;
+    }
+    let mut spec = tool.spec().clone();
+    spec.name = key.to_string();
+    Arc::new(KeyedTool { spec, inner: tool })
 }
 
 /// A connected MCP server's tool, as chat mounts it.
@@ -118,20 +320,63 @@ pub trait McpToolSource: Send + Sync {
     fn live_tools(&self) -> Vec<McpLiveTool>;
 }
 
+/// Whether the user's stored "auto" consent for an MCP tool lets a call skip
+/// the prompt. Consent is given in Settings or from the chat bar, about turns
+/// the user typed and read back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StandingConsent {
+    Honour,
+    /// A spoken, scheduled-task or side-panel turn, or a heads-down pass:
+    /// every MCP call asks, and auto mode's reviewer isn't asked either.
+    Ignore,
+    /// Honoured until the turn reads third-party content, checked per call.
+    UntilUntrustedRead,
+}
+
 /// Inputs to one turn's tool set.
 pub struct ToolsetOptions {
     pub session_id: String,
     pub families: Vec<ToolFamily>,
+    /// Tools only this surface offers, active on every step. They go through
+    /// the same disabled check and `confirm_override` as the built-ins.
+    pub extra_tools: Vec<Arc<dyn Tool>>,
     /// `None` on a surface that can't prompt: MCP tools are left out, and a
     /// built-in that must ask is dropped.
     pub approval: Option<ApprovalHooks>,
     /// Spoken, scheduled-task or browser turn. Destructive built-ins ask on
-    /// every call, and stored MCP consent is ignored.
+    /// every call.
     pub unproofread: bool,
+    /// The built-ins that always ask on this turn, in place of the ones each
+    /// tool's `Confirm` names. For a surface with its own policy on who may
+    /// approve what, like the heads-down loop. Conditional asks still apply.
+    pub confirm_override: Option<BTreeSet<String>>,
+    pub standing_consent: StandingConsent,
     pub reads: Arc<UntrustedReads>,
+    /// Whether the user typed this URL in the conversation.
+    pub is_user_given_url: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub reviewer: Option<ToolCallReviewer>,
     /// Overrides `state.mcp.live_tools()`, for tests.
     pub live_tools: Option<Vec<McpLiveTool>>,
+}
+
+impl ToolsetOptions {
+    /// A typed turn at the app with nothing read yet, no reviewer and no
+    /// approval channel. Callers set what differs.
+    pub fn new(session_id: impl Into<String>, families: Vec<ToolFamily>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            families,
+            extra_tools: Vec::new(),
+            approval: None,
+            unproofread: false,
+            confirm_override: None,
+            standing_consent: StandingConsent::UntilUntrustedRead,
+            reads: Arc::new(UntrustedReads::default()),
+            is_user_given_url: Arc::new(|_| false),
+            reviewer: None,
+            live_tools: None,
+        }
+    }
 }
 
 pub struct AgentToolset {
@@ -139,13 +384,442 @@ pub struct AgentToolset {
     /// Model-facing key to registry id, for every MCP tool in `tools`.
     pub registry_id_by_key: HashMap<String, String>,
     /// For `GenerateOptions::active_tools`: always-on, mounted and meta
-    /// tools, recomputed per step.
+    /// tools, recomputed per step so a tool mounted mid-turn is offered on
+    /// the next one.
     pub active_tools: ActiveTools,
 }
 
+/// Assembles the agent's tool set for one turn from the registry: the
+/// built-ins that aren't disabled, the live MCP tools behind approval, and
+/// the meta tools.
 pub async fn assemble_agent_toolset(
-    _state: &AppState,
-    _options: ToolsetOptions,
+    state: &AppState,
+    mut options: ToolsetOptions,
 ) -> Result<AgentToolset, ApiError> {
-    unimplemented!("mcp: assemble_agent_toolset")
+    let registry = read_registry_with_builtins(state, &options.families).await?;
+    let live = options
+        .live_tools
+        .take()
+        .unwrap_or_else(|| state.mcp.live_tools());
+    let meta = meta_tools(state, &options.session_id);
+    Ok(build_toolset(
+        &registry,
+        options,
+        live,
+        meta,
+        state.mounted_tools.clone(),
+        state.tool_approvals.clone(),
+    ))
 }
+
+/// The registry, seeding the built-ins first if any are missing. Startup
+/// seeds them only on an instance that runs background workers, so a
+/// secondary instance with a database of its own would otherwise lack some,
+/// and a built-in with no registry row is assembled but never offered.
+///
+/// A failed seed is logged rather than returned, so chat still works without
+/// the missing built-ins.
+async fn read_registry_with_builtins(
+    state: &AppState,
+    families: &[ToolFamily],
+) -> Result<Vec<RegistryTool>, ApiError> {
+    let registry = list_registry_tools(&state.db).await?;
+    let registered: HashSet<&str> = registry.iter().map(|t| t.id.as_str()).collect();
+    let all_registered = families
+        .iter()
+        .flat_map(|f| &f.tools)
+        .all(|t| registered.contains(format!("builtin:{}", t.tool.spec().name).as_str()));
+    if all_registered {
+        return Ok(registry);
+    }
+    if let Err(e) = sync_builtins(state).await {
+        tracing::error!("[mcp] seeding built-in tools failed: {e}");
+    }
+    Ok(list_registry_tools(&state.db).await?)
+}
+
+/// How one built-in is gated on this turn.
+enum BuiltinGate {
+    Plain,
+    /// Asks on every call; dropped where nobody can ask.
+    Always,
+    /// Asks when the condition holds at call time.
+    When(NeedsApproval),
+}
+
+fn builtin_gate(name: &str, confirm: &Confirm, options: &ToolsetOptions) -> BuiltinGate {
+    let always = match &options.confirm_override {
+        Some(names) => names.contains(name),
+        None => match confirm {
+            Confirm::Always => true,
+            Confirm::Destructive | Confirm::DestructiveOr(_) => options.unproofread,
+            Confirm::Never | Confirm::When(_) => false,
+        },
+    };
+    if always {
+        return BuiltinGate::Always;
+    }
+    let reads = options.reads.clone();
+    let unproofread = options.unproofread;
+    let is_user_given_url = options.is_user_given_url.clone();
+    let check = move |when: &(dyn Fn(&ConfirmInput<'_>) -> bool + Send + Sync), args: &Value| {
+        when(&ConfirmInput {
+            args,
+            spoken: unproofread,
+            reads: &reads,
+            is_user_given_url: &*is_user_given_url,
+        })
+    };
+    match confirm {
+        // On an unproofread turn these already ask on every call, or the
+        // override chose otherwise.
+        Confirm::Destructive if !unproofread => {
+            let reads = options.reads.clone();
+            BuiltinGate::When(Arc::new(move |_| reads.any()))
+        }
+        Confirm::DestructiveOr(when) if !unproofread => {
+            let when = when.clone();
+            let reads = options.reads.clone();
+            BuiltinGate::When(Arc::new(move |args| reads.any() || check(&*when, args)))
+        }
+        Confirm::When(when) => {
+            let when = when.clone();
+            BuiltinGate::When(Arc::new(move |args| check(&*when, args)))
+        }
+        _ => BuiltinGate::Plain,
+    }
+}
+
+/// The reviewer, or none where it must not be asked: while standing consent
+/// is ignored, and from the point a conditional consent stops applying.
+fn reviewer_for_turn(options: &ToolsetOptions) -> Option<ToolCallReviewer> {
+    let reviewer = options.reviewer.clone()?;
+    match options.standing_consent {
+        StandingConsent::Ignore => None,
+        StandingConsent::Honour => Some(reviewer),
+        StandingConsent::UntilUntrustedRead => {
+            let reads = options.reads.clone();
+            Some(Arc::new(move |call, cancel| {
+                if reads.any() {
+                    Box::pin(async { false })
+                } else {
+                    reviewer(call, cancel)
+                }
+            }))
+        }
+    }
+}
+
+/// The sync half of assembly, over a registry already read.
+fn build_toolset(
+    registry: &[RegistryTool],
+    options: ToolsetOptions,
+    live_tools: Vec<McpLiveTool>,
+    meta: Vec<Arc<dyn Tool>>,
+    mounted: MountedTools,
+    approvals: ToolApprovals,
+) -> AgentToolset {
+    let policy_by_id: HashMap<&str, ToolPolicy> =
+        registry.iter().map(|r| (r.id.as_str(), r.policy)).collect();
+    let approval_by_id: HashMap<&str, ToolApproval> = registry
+        .iter()
+        .map(|r| (r.id.as_str(), r.approval))
+        .collect();
+    let disabled = |id: &str| policy_by_id.get(id) == Some(&ToolPolicy::Disabled);
+
+    let mut tools = ToolSet::default();
+    let mut keys: HashSet<String> = HashSet::new();
+    let mut add = |tools: &mut ToolSet, tool: Arc<dyn Tool>| {
+        keys.insert(tool.spec().name.clone());
+        tools.insert(tool);
+    };
+
+    // A built-in this turn wants confirmed is wrapped like an MCP tool, but
+    // only when there is a channel to ask on. With none, it is dropped:
+    // silently running it is the one thing that must not happen. A
+    // conditionally confirmed one stays, and only its calls that need asking
+    // are refused. Built-ins never get the reviewer: the ones that ask are the
+    // ones whose answer has to come from the user.
+    let builtins = options
+        .families
+        .iter()
+        .flat_map(|f| f.tools.iter().map(|t| (t.tool.clone(), t.confirm.clone())))
+        .chain(
+            options
+                .extra_tools
+                .iter()
+                .map(|t| (t.clone(), Confirm::Never)),
+        );
+    let family_tool_count: usize = options.families.iter().map(|f| f.tools.len()).sum();
+    let mut extra_names = Vec::new();
+    for (index, (tool, confirm)) in builtins.enumerate() {
+        let name = tool.spec().name.clone();
+        if disabled(&format!("builtin:{name}")) {
+            continue;
+        }
+        let wrapped = match builtin_gate(&name, &confirm, &options) {
+            BuiltinGate::Always => match &options.approval {
+                Some(hooks) => {
+                    wrap_tool_with_approval(&name, tool, hooks.clone(), None, approvals.clone())
+                }
+                None => continue,
+            },
+            BuiltinGate::When(condition) => wrap_tool_with_conditional_approval(
+                &name,
+                tool,
+                options.approval.clone(),
+                condition,
+                None,
+                approvals.clone(),
+            ),
+            BuiltinGate::Plain => tool,
+        };
+        if index >= family_tool_count {
+            extra_names.push(name);
+        }
+        add(&mut tools, wrapped);
+    }
+
+    // Live MCP tools, keyed by `model_tool_key` and behind approval. A
+    // disconnected server's tools aren't in the list. Standing consent skips
+    // the prompt, but never offers a tool on a surface that could not have
+    // asked, so the whole block needs an approval channel.
+    let mut registry_id_by_key: HashMap<String, String> = HashMap::new();
+    if let Some(hooks) = &options.approval {
+        let reviewer = reviewer_for_turn(&options);
+        let mut collided: HashSet<String> = HashSet::new();
+        let mut mcp_tools: HashMap<String, Arc<dyn Tool>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for live in live_tools {
+            let id = live.registry_id;
+            if disabled(&id) {
+                continue;
+            }
+            let key = model_tool_key(&id);
+            if registry_id_by_key.contains_key(&key) {
+                collided.insert(key.clone());
+            }
+            registry_id_by_key.insert(key.clone(), id.clone());
+            let tool = keyed(&key, live.tool);
+            let auto = approval_by_id.get(id.as_str()) == Some(&ToolApproval::Auto);
+            let wrapped = match (auto, options.standing_consent) {
+                (true, StandingConsent::Honour) => tool,
+                (true, StandingConsent::UntilUntrustedRead) => {
+                    let reads = options.reads.clone();
+                    wrap_tool_with_conditional_approval(
+                        &id,
+                        tool,
+                        Some(hooks.clone()),
+                        Arc::new(move |_| reads.any()),
+                        reviewer.clone(),
+                        approvals.clone(),
+                    )
+                }
+                _ => wrap_tool_with_approval(
+                    &id,
+                    tool,
+                    hooks.clone(),
+                    reviewer.clone(),
+                    approvals.clone(),
+                ),
+            };
+            if !mcp_tools.contains_key(&key) {
+                order.push(key.clone());
+            }
+            mcp_tools.insert(key, wrapped);
+        }
+        // Neither side of a collision is offered: keeping either would let one
+        // server's tool answer to the name the model has for another's.
+        for key in &collided {
+            tracing::warn!("[mcp] dropping tools that share the model-facing name {key}");
+            mcp_tools.remove(key);
+            registry_id_by_key.remove(key);
+        }
+        for key in order {
+            if let Some(tool) = mcp_tools.remove(&key) {
+                add(&mut tools, tool);
+            }
+        }
+    }
+
+    let meta_names: Vec<String> = meta.iter().map(|t| t.spec().name.clone()).collect();
+    for tool in meta {
+        add(&mut tools, tool);
+    }
+
+    // "always" tools that are in the set: an always-policy MCP tool whose
+    // server is offline is skipped.
+    let always_keys: Vec<String> = registry
+        .iter()
+        .filter(|r| r.policy == ToolPolicy::Always)
+        .map(|r| model_tool_key(&r.id))
+        .filter(|key| keys.contains(key))
+        .collect();
+    let session_id = options.session_id.clone();
+    let keys = Arc::new(keys);
+    let active_tools: ActiveTools = Arc::new(move |_step| {
+        let mounted_keys = mounted
+            .active(&session_id)
+            .iter()
+            .map(|id| model_tool_key(id))
+            .filter(|key| keys.contains(key))
+            .collect::<Vec<_>>();
+        let mut seen = HashSet::new();
+        Some(
+            always_keys
+                .iter()
+                .cloned()
+                .chain(mounted_keys)
+                .chain(meta_names.iter().cloned())
+                .chain(extra_names.iter().cloned())
+                .filter(|key| seen.insert(key.clone()))
+                .collect(),
+        )
+    });
+
+    AgentToolset {
+        tools,
+        registry_id_by_key,
+        active_tools,
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[allow(dead_code)]
+struct SearchToolsInput {
+    /// What you want to accomplish, in natural language
+    query: String,
+    #[schemars(range(min = 1, max = 25))]
+    limit: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MountToolsInput {
+    /// Tool ids to mount, as returned by search_tools
+    #[schemars(length(min = 1))]
+    ids: Vec<String>,
+}
+
+/// Provide either ids or all: true
+#[derive(Deserialize, JsonSchema)]
+struct UnmountToolsInput {
+    ids: Option<Vec<String>>,
+    all: Option<bool>,
+}
+
+const SEARCH_TOOLS_DESCRIPTION: &str = "Search for tools you don't currently have mounted, by what you want to do. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.";
+const MOUNT_TOOLS_DESCRIPTION: &str = "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. Mount only what you need to keep your context focused.";
+const UNMOUNT_TOOLS_DESCRIPTION: &str = "Remove tools from your working set when you're done with them, to keep your context lean. Pass specific ids, or all: true to unmount everything.";
+
+/// The always-present meta tools: search the registry, mount chosen tools so
+/// they become callable, and unmount them. Never user-configurable.
+pub fn meta_tools(state: &AppState, session_id: &str) -> Vec<Arc<dyn Tool>> {
+    let search_state = state.clone();
+    let search = typed_tool::<SearchToolsInput, _>(
+        "search_tools",
+        SEARCH_TOOLS_DESCRIPTION,
+        move |input, _| {
+            let state = search_state.clone();
+            Box::pin(async move {
+                let limit = input.limit.unwrap_or(8).clamp(1, 25) as usize;
+                search_registry(&state, &input.query, limit).await
+            })
+        },
+    );
+
+    let mount_state = state.clone();
+    let mount_session = session_id.to_string();
+    let mount = typed_tool::<MountToolsInput, _>(
+        "mount_tools",
+        MOUNT_TOOLS_DESCRIPTION,
+        move |input, _| {
+            let state = mount_state.clone();
+            let session_id = mount_session.clone();
+            Box::pin(async move {
+                let registry = list_registry_tools(&state.db).await.map_err(|e| {
+                    ToolError::Failed(format!("couldn't read the tool registry: {e}"))
+                })?;
+                Ok(mount(
+                    &state.mounted_tools,
+                    &session_id,
+                    &registry,
+                    input.ids,
+                ))
+            })
+        },
+    );
+
+    let mounted = state.mounted_tools.clone();
+    let unmount_session = session_id.to_string();
+    let unmount = typed_tool::<UnmountToolsInput, _>(
+        "unmount_tools",
+        UNMOUNT_TOOLS_DESCRIPTION,
+        move |input, _| {
+            let mounted = mounted.clone();
+            let session_id = unmount_session.clone();
+            Box::pin(async move {
+                if input.all == Some(true) {
+                    mounted.unmount_all(&session_id);
+                    return Ok(json!({ "unmounted": "all" }));
+                }
+                match input.ids.filter(|ids| !ids.is_empty()) {
+                    Some(ids) => {
+                        mounted.unmount(&session_id, &ids);
+                        Ok(json!({ "unmounted": ids }))
+                    }
+                    None => Ok(json!({ "unmounted": [], "note": "Provide ids or all: true." })),
+                }
+            })
+        },
+    );
+
+    vec![search, mount, unmount]
+}
+
+fn mount(
+    mounted: &MountedTools,
+    session_id: &str,
+    registry: &[RegistryTool],
+    ids: Vec<String>,
+) -> Value {
+    let by_id: HashMap<&str, &RegistryTool> = registry.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut to_mount = Vec::new();
+    let mut skipped = Vec::new();
+    for id in ids {
+        match by_id.get(id.as_str()) {
+            None => skipped.push(json!({ "id": id, "reason": "unknown tool id" })),
+            Some(row) if row.policy == ToolPolicy::Disabled => {
+                skipped.push(json!({ "id": id, "reason": "tool is disabled" }))
+            }
+            Some(_) => to_mount.push(id),
+        }
+    }
+    if !to_mount.is_empty() {
+        mounted.mount(session_id, &to_mount);
+    }
+    json!({
+        "mounted": to_mount
+            .iter()
+            .map(|id| json!({ "id": id, "callAs": model_tool_key(id) }))
+            .collect::<Vec<_>>(),
+        "skipped": skipped,
+        "note": if to_mount.is_empty() {
+            "No tools were mounted."
+        } else {
+            "These tools are now callable, each under its callAs name. An MCP tool call asks the user to approve it first, unless they have marked that tool as auto-approved."
+        },
+    })
+}
+
+async fn search_registry(
+    _state: &AppState,
+    _query: &str,
+    _limit: usize,
+) -> Result<Value, ToolError> {
+    // The registry's ranked search, with the embedder chosen per call, is
+    // the agent-tools store's: `searchRegistry` in the sidecar.
+    unimplemented!("agent_tools: search_registry")
+}
+
+#[cfg(test)]
+mod tests;

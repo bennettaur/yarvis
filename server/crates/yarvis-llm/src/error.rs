@@ -412,6 +412,22 @@ pub fn is_transient_error(error: &LlmError) -> bool {
     }
 }
 
+/// A provider's way of saying the conversation no longer fits the model's
+/// window. Each words it differently, and some report it in the body of a
+/// 400, so the message, status, body and cause are all checked.
+static CONTEXT_WINDOW_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)context window|prompt is too long|maximum context length|too many tokens|input is too long",
+    )
+    .expect("valid regex")
+});
+
+/// Whether the call failed because the conversation is too long for the
+/// model. Retrying it unchanged fails the same way.
+pub fn is_context_window_error(error: &LlmError) -> bool {
+    CONTEXT_WINDOW_MESSAGE.is_match(&detail_parts(error, DETAIL_BODY_CHARS).join(" "))
+}
+
 impl fmt::Display for TransportKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -441,6 +457,31 @@ mod tests {
             kind,
             url: None,
         }
+    }
+
+    #[test]
+    fn recognises_a_context_window_error() {
+        for text in [
+            "prompt is too long: 250000 tokens > 200000 maximum",
+            "This model's maximum context length is 128000 tokens",
+            "litellm.ContextWindowExceededError: Context Window Error",
+            "too many tokens in the request",
+            "input is too long for requested model",
+        ] {
+            assert!(is_context_window_error(&api(text, Some(400))), "{text}");
+        }
+        let in_body = LlmError::Api(ApiError {
+            message: "Bad Request".into(),
+            status: Some(400),
+            body: Some(r#"{"error":"prompt is too long"}"#.into()),
+            ..ApiError::default()
+        });
+        assert!(is_context_window_error(&in_body));
+    }
+
+    #[test]
+    fn does_not_mistake_other_failures_for_a_context_window_error() {
+        assert!(!is_context_window_error(&api("rate limited", Some(429))));
     }
 
     #[test]
