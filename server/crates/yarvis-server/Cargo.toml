@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
@@ -24,6 +25,9 @@ hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 libc = "0.2"
 oauth2 = { version = "5", default-features = false }
 portable-pty = "0.9"
+# Stdio MCP children run in their own process group, so npx grandchildren
+# die with the connection.
+process-wrap = { version = "11", features = ["tokio1", "process-group"] }
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
