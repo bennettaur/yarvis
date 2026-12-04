@@ -1,0 +1,183 @@
+{
+  "list_changed_files": {
+    "description": "List the files this pull request changes, with how many lines each adds and removes. Start here: it is the whole surface of the change.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "list_directory": {
+    "description": "List what sits directly inside a directory at this pull request's head commit. Use it to get oriented in an unfamiliar part of the repository.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Repo-relative directory; empty for the root"
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  "query_graph": {
+    "description": "Read back what you have recorded. Without an id, returns the entry points — the nodes nothing else points at, which are where a review should start. With an id, returns that node and everything it connects to.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "read_diff": {
+    "description": "Read one changed file's unified diff. Use this to see exactly what changed in a file before reading the file around it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Repo-relative path, e.g. src/lib/pr/diff.ts"
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  "read_file": {
+    "description": "Read a file at this pull request's head commit, with line numbers. Works for any file in the repository, changed or not — use it to see the code around a change, or the definition of something a change calls.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Repo-relative path, e.g. src/lib/pr/diff.ts"
+        },
+        "startLine": {
+          "description": "First line to return; defaults to the start of the file",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "endLine": {
+          "description": "Last line to return; at most 400 lines come back at a time",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    }
+  },
+  "record_edge": {
+    "description": "Write down how two recorded pieces of code relate — which calls which, which writes which table. These are what let a review be ordered from the outside in.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "to": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "calls, imports, reads, writes, renders, …"
+        }
+      },
+      "required": ["from", "to", "kind"],
+      "additionalProperties": false
+    }
+  },
+  "record_node": {
+    "description": "Write down a piece of code that matters to this review — an endpoint, a function, a table, a component. Give it a stable id you can refer to from record_edge. Record what you find as you go rather than holding it all in your head.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Stable identifier, e.g. 'POST /api/orders'"
+        },
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "endpoint, function, table, component, …"
+        },
+        "file": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "line": {
+          "description": "First line of the code",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "endLine": {
+          "description": "Last line, for code that spans several, such as a function",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "summary": {
+          "description": "One sentence on what it does",
+          "type": "string",
+          "maxLength": 500
+        },
+        "changed": {
+          "description": "True when this pull request changes it",
+          "type": "boolean"
+        }
+      },
+      "required": ["id", "kind"],
+      "additionalProperties": false
+    }
+  },
+  "search_code": {
+    "description": "Search the repository for a string or symbol — the way to find who else calls something a change touches. Covers the repository, via Azure DevOps code search.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  }
+}

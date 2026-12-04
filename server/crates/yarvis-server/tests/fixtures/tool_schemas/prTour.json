@@ -1,0 +1,117 @@
+{
+  "submit_tour": {
+    "description": "Submit the finished reading order, the sanity checks you made, and anything you flagged. Call this exactly once, after you have explored the change. Steps run from the outermost entry point inward.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "steps": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024,
+                "description": "Repo-relative path of the file to look at"
+              },
+              "startLine": {
+                "description": "First line of the new file this step is about; null for a whole-file step",
+                "type": ["number", "string", "null"]
+              },
+              "endLine": {
+                "description": "Last line of the range; null with startLine",
+                "type": ["number", "string", "null"]
+              },
+              "explanation": {
+                "type": "string",
+                "minLength": 1,
+                "description": "One or two sentences: what this code does and why it is read at this point; under 600 characters"
+              },
+              "context": {
+                "description": "Optional background, shown only if the reviewer expands the step; under 2000 characters",
+                "type": ["string", "null"]
+              },
+              "kind": {
+                "default": "walkthrough",
+                "description": "walkthrough for code to read; data for a sanity check over data files, models or schemas; tests for a sanity check over test files",
+                "type": "string",
+                "enum": ["walkthrough", "data", "tests"]
+              },
+              "covers": {
+                "description": "Further files this step accounts for, beyond `path`; used by sanity-check steps",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "findings": {
+                "description": "Problems worth the reviewer's attention in the files this step covers",
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "default": "other",
+                          "description": "What sort of problem this is",
+                          "type": "string",
+                          "enum": [
+                            "error-handling",
+                            "stale-comment",
+                            "test-gap",
+                            "brittle-test",
+                            "naming",
+                            "convention",
+                            "other"
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024,
+                          "description": "Repo-relative path the problem is in"
+                        },
+                        "startLine": {
+                          "description": "Line the problem is at; null when it is about the file as a whole",
+                          "type": ["number", "string", "null"]
+                        },
+                        "note": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "What is wrong, in one or two sentences, concrete enough to act on; under 400 characters"
+                        }
+                      },
+                      "required": ["kind", "path", "note"],
+                      "additionalProperties": false
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["path", "explanation", "kind"],
+            "additionalProperties": false
+          },
+          "description": "The reading order, outermost entry point first; at most 15 steps"
+        }
+      },
+      "required": ["steps"],
+      "additionalProperties": false
+    }
+  }
+}

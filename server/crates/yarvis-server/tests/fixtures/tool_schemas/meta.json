@@ -1,0 +1,61 @@
+{
+  "mount_tools": {
+    "description": "Make one or more searched tools callable for the rest of this conversation, by their ids (from search_tools). Mounted tools stay available until you unmount them or 30 minutes pass. Mount only what you need to keep your context focused.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Tool ids to mount, as returned by search_tools"
+        }
+      },
+      "required": ["ids"],
+      "additionalProperties": false
+    }
+  },
+  "search_tools": {
+    "description": "Search for tools you don't currently have mounted, by what you want to do. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "What you want to accomplish, in natural language"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 25
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  "unmount_tools": {
+    "description": "Remove tools from your working set when you're done with them, to keep your context lean. Pass specific ids, or all: true to unmount everything.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "all": {
+          "type": "boolean"
+        }
+      },
+      "description": "Provide either ids or all: true",
+      "additionalProperties": false
+    }
+  }
+}

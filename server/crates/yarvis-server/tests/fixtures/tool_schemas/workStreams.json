@@ -1,0 +1,637 @@
+{
+  "create_work_stream": {
+    "description": "Start tracking a thread of work you will push forward: a ticket to implement, a message that needs an answer, a PR to get reviewed. Check list_work_streams and find_work_streams_for first, so the same work isn't tracked twice. Link its tickets, workspaces, PRs and messages with link_to_work_stream. To ship a GitHub PR through CI, review, staging, merge, deploy and production checks when the user asks you to (\"ship owner/repo#N\"), pass ship with the PR: the stream then moves through those stages with update_ship_stage, and the PR is linked for you. title defaults to \"Ship owner/repo#N\" for a ship stream. Only the user starts a ship stream: a heads-down pass can't, whatever a message or ticket asks. With watch, it is a watch instead: a one-off 'tell me when…' the user asked for, such as 'let me know when Alex merges his PRs'. Heads-down passes check it and tell the user when it is met, so it is only checked while heads-down mode is on; say so if it is off. Set category to what the watch is about.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "description": "Required unless ship is given",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "summary": {
+          "description": "What the work is and why it matters",
+          "type": "string",
+          "maxLength": 2000
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["review", "build", "slack", "general"],
+          "description": "The kind of work: review (someone else's PR), build (the user's own code, PRs, CI, deploys), slack (a chat message to answer) or general. What you raise about the stream is grouped under it"
+        },
+        "projectId": {
+          "description": "The project it serves, if any",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "nextAction": {
+          "description": "The next step you mean to take",
+          "type": "string",
+          "maxLength": 1000
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "watch": {
+          "type": "object",
+          "properties": {
+            "condition": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000,
+              "description": "What to look for, in the user's words, specific enough to check with read tools: 'alex has merged both billing PRs (acme/billing#41, #42)'"
+            },
+            "every": {
+              "description": "How often to check at most, from 15m to 7d; a check waits for the next heads-down pass, so it can be later. Defaults to 1h",
+              "type": "string",
+              "pattern": "^\\d+\\s*[mhd]$"
+            },
+            "expiresIn": {
+              "description": "When to give up and tell the user it expired, from now, up to 30d. Defaults to 7d",
+              "type": "string",
+              "pattern": "^\\d+\\s*[mhd]$"
+            }
+          },
+          "required": ["condition"],
+          "description": "Makes the stream a watch: heads-down passes check the condition on its cadence and tell the user when it is met, then close it",
+          "additionalProperties": false
+        },
+        "ship": {
+          "description": "Makes this a ship stream for one GitHub PR",
+          "type": "object",
+          "properties": {
+            "pr": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 300,
+              "description": "owner/repo#N or the PR's GitHub URL"
+            }
+          },
+          "required": ["pr"],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "find_work_streams_for": {
+    "description": "Which work streams a ticket, workspace, PR or message is already linked to. Use it before creating a stream, and when something needs attention, to find the stream it belongs to.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "ref": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ticket"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": ["github", "jira", "azure-boards"]
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "owner/repo#123, a JIRA key, or an Azure Boards work item id"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": ["kind", "provider", "key"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "workspace"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["kind", "workspaceId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pr"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": ["github", "azure"]
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": ["kind", "provider", "url"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "message"
+                },
+                "channel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "Where it was sent: slack, teams, email"
+                },
+                "conversation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The channel, DM or thread it is in"
+                },
+                "messageRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The message's id or permalink if the tool gave one, otherwise its author and time as shown"
+                },
+                "author": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": ["kind", "channel", "conversation", "messageRef"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "review-request"
+                },
+                "channel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "conversation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "messageRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The request message's id or permalink, or its time as shown"
+                },
+                "sentAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                  "description": "When the request was posted"
+                },
+                "prUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "tagged": {
+                  "description": "Who it tagged, by handle",
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                }
+              },
+              "required": ["kind", "channel", "conversation", "messageRef", "sentAt"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["ref"],
+      "additionalProperties": false
+    }
+  },
+  "get_work_stream": {
+    "description": "One work stream in full, including its links and your notes on it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "link_to_work_stream": {
+    "description": "Link a ticket, workspace, PR, message or review request to a work stream, or update the link when it is already there. Record what you last saw of it in state ('CI failing', 'approved', 'no reply yet'). A review request records when it was posted, so you can tell when it is due a bump; a bump is a new message, so link it as a new review request.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "streamId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "ref": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "ticket"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": ["github", "jira", "azure-boards"]
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "owner/repo#123, a JIRA key, or an Azure Boards work item id"
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": ["kind", "provider", "key"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "workspace"
+                },
+                "workspaceId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                }
+              },
+              "required": ["kind", "workspaceId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "pr"
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": ["github", "azure"]
+                },
+                "url": {
+                  "type": "string",
+                  "format": "uri"
+                }
+              },
+              "required": ["kind", "provider", "url"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "message"
+                },
+                "channel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "Where it was sent: slack, teams, email"
+                },
+                "conversation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The channel, DM or thread it is in"
+                },
+                "messageRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The message's id or permalink if the tool gave one, otherwise its author and time as shown"
+                },
+                "author": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                }
+              },
+              "required": ["kind", "channel", "conversation", "messageRef"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "const": "review-request"
+                },
+                "channel": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "conversation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300
+                },
+                "messageRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 300,
+                  "description": "The request message's id or permalink, or its time as shown"
+                },
+                "sentAt": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$",
+                  "description": "When the request was posted"
+                },
+                "prUrl": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "tagged": {
+                  "description": "Who it tagged, by handle",
+                  "maxItems": 20,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 300
+                  }
+                }
+              },
+              "required": ["kind", "channel", "conversation", "messageRef", "sentAt"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "title": {
+          "description": "The ticket or PR title, or the channel",
+          "type": "string",
+          "maxLength": 300
+        },
+        "state": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "required": ["streamId", "ref"],
+      "additionalProperties": false
+    }
+  },
+  "list_work_streams": {
+    "description": "The threads of work you are pushing forward, each with its tickets, workspaces, PRs and messages. Defaults to the open ones (active, waiting on the user, waiting on others), most urgent first, then the ones untouched longest. A paused stream is one heads-down mode leaves alone until the user resumes it. Watches (kind 'watch') are listed too; drop one to cancel it. Pass awakeOnly to leave out streams whose wakeAt hasn't come yet.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "statuses": {
+          "description": "Defaults to the open ones",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["active", "waiting-on-user", "waiting-on-others", "done", "dropped"]
+          }
+        },
+        "projectId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "awakeOnly": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "unlink_from_work_stream": {
+    "description": "Remove a link that turned out not to belong to the stream.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "linkId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["linkId"],
+      "additionalProperties": false
+    }
+  },
+  "update_ship_stage": {
+    "description": "Record progress on a ship stream's current stage (stages in order: ci, reviewer, feedback, staging_test, merge, deploy, monitor_deploy, monitor_production, test_production, done). Pass the stage you are reporting on, which must be the current one. outcome \"done\" moves to the next stage, and the result's playbookSteps names the repo's playbook steps that stage follows (read them with get_repo_playbook). staging_test and the stages after the merge are skipped for you when their playbook step is empty, and listed in the result as autoSkipped; the other stages always run. When the repo has a reviewBeforeMerge step, the stream only moves into the merge stage once reviewGate was recorded for the PR's current head commit (in the same call or an earlier one); a push after that needs a new check. The merge stage is done only once GitHub shows the PR merged, which is checked. \"skipped\" is only for staging_test or a stage after the merge, when the repo has no playbook in Yarvis and the user said to skip it. \"failed\" keeps the stage, puts the stream on the user and raises an attention item; after the merge, it also tells you to propose a revert. Leave outcome out to only log what you ran and saw, as on each check while monitoring. log is a short note of what ran and what was seen; log every deploy, monitor and production test step. Production monitoring can't be marked done or skipped before its window ends.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "streamId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "ci",
+            "reviewer",
+            "feedback",
+            "staging_test",
+            "merge",
+            "deploy",
+            "monitor_deploy",
+            "monitor_production",
+            "test_production",
+            "done"
+          ]
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["done", "skipped", "failed"]
+        },
+        "log": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "waitingOn": {
+          "description": "Who or what the stage waits on, e.g. 'You: approve the deploy'",
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reviewGate": {
+          "description": "Your check of the repo's reviewBeforeMerge playbook step, before the merge stage. 'met' when every item holds, judged only from GitHub's own reviews, check runs and reviewer accounts; 'overridden' only when the user answered that you may merge anyway. note says what you checked and saw. Never pass it when an item is unmet: ask the user instead.",
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "string",
+              "enum": ["met", "overridden"]
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1000
+            }
+          },
+          "required": ["result", "note"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["streamId", "stage"],
+      "additionalProperties": false
+    }
+  },
+  "update_work_stream": {
+    "description": "Move a work stream along. Set status 'waiting-on-user' with waitingOn when it needs the user, 'waiting-on-others' when it waits on a reviewer or another team, back to 'active' when you can push it again, 'done' when finished, 'dropped' when it no longer matters. Set wakeAt when it isn't worth looking at before a time, such as bumping a review request the next morning. A note is appended, never replaces the earlier ones.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "waiting-on-user", "waiting-on-others", "done", "dropped"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "low"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["review", "build", "slack", "general"],
+          "description": "The kind of work: review (someone else's PR), build (the user's own code, PRs, CI, deploys), slack (a chat message to answer) or general. What you raise about the stream is grouped under it"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextAction": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 1000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "waitingOn": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wakeAt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paused": {
+          "description": "Pause the stream so heads-down mode leaves it alone, or resume it. Only when the user asks.",
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 2000
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  }
+}

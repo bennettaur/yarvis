@@ -1,0 +1,111 @@
+{
+  "activity_summary": {
+    "description": "Counts of what the user did, by event type, over a window. Use it to answer 'how much have I done this week' and to notice a gap — for example that no PR review activity has been logged for days.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "sinceDays": {
+          "description": "Defaults to 7",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+        },
+        "reviewOnly": {
+          "description": "Count only code-review activity (viewing, commenting, approving)",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "search_events": {
+    "description": "Search the raw activity log — what the user actually did and when (PRs viewed/approved/commented/merged, issues and JIRA tickets created, workspaces started/archived, tasks created/completed). Use it when a question needs detail a summary doesn't carry, or covers a window too recent to have been summarized yet.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "types": {
+          "description": "Restrict to these event types",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "chat.started",
+              "task.created",
+              "task.completed",
+              "task.rolled_over",
+              "pr.viewed",
+              "pr.guide.generated",
+              "pr.guide.viewed",
+              "pr.insight.created",
+              "pr.insight.viewed",
+              "pr.commented",
+              "pr.approved",
+              "pr.changes_requested",
+              "pr.review_commented",
+              "pr.marked_ready",
+              "pr.merged",
+              "issue.created",
+              "issue.updated",
+              "issue.commented",
+              "issue.work_started",
+              "jira.issue.created",
+              "jira.issue.updated",
+              "jira.issue.commented",
+              "jira.work_started",
+              "azure_boards.item.created",
+              "azure_boards.item.updated",
+              "azure_boards.item.commented",
+              "azure_boards.work_started",
+              "workspace.created",
+              "workspace.repo_added",
+              "workspace.session_started",
+              "workspace.instruction_sent",
+              "workspace.synced",
+              "workspace.comment_added",
+              "workspace.archived",
+              "workspace.viewed",
+              "calendar.event_created",
+              "todo.created",
+              "todo.updated",
+              "todo.closed",
+              "artifact.created",
+              "artifact.updated",
+              "work_stream.created",
+              "work_stream.closed",
+              "project.created",
+              "project.updated",
+              "project.item_added",
+              "memory.consolidated",
+              "cc.session_summarized",
+              "suggestion.dismissed",
+              "alarm.created"
+            ]
+          }
+        },
+        "query": {
+          "description": "Substring to match against the type, source, and event details",
+          "type": "string",
+          "maxLength": 200
+        },
+        "sinceHours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2160
+        },
+        "sinceDays": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

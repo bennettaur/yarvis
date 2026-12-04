@@ -1,0 +1,60 @@
+{
+  "cancel_scheduled_task": {
+    "description": "Cancel a pending scheduled task in this chat, for example when the user says to stop watching something or skip a check-in. Get the id from list_scheduled_tasks.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "list_scheduled_tasks": {
+    "description": "List the tasks still waiting to run in this chat, soonest first.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "schedule_task": {
+    "description": "Leave yourself a prompt to run later in this same chat. Use it to check on something that takes time (CI finishing, PRs becoming mergeable, a workspace session getting somewhere) or to come back at a useful moment (a mid-week check-in on the goals the user set on Monday). Write the prompt in your own words: what to look at, with which tool and ids, and what to tell the user. When it runs, the user gets a notification that you have something for them. A task watching something unfinished can schedule the next one, at least 5 minutes out; a chain stops after 24 runs. The future turn runs unattended with read-only tools: it can look things up, report and schedule another task, but it cannot start sessions, write tasks or memories, or use external (MCP) tools. Pick a delay that fits how fast the thing changes rather than the shortest one.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "A few words naming the task, shown in the notification, e.g. 'Check PR status'"
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "description": "Self-contained instructions for your future turn: what to look at, with which tool and ids, and what to report"
+        },
+        "delayMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20160,
+          "description": "How long from now to run it"
+        },
+        "wakePass": {
+          "description": "Heads-down with always-on only. True to wake heads-down mode for a full pass at that time, with this prompt as a reminder of what to look at, instead of running a read-only turn. None of the read-only limits above apply then: the pass runs under its usual rules. At least 5 minutes out.",
+          "type": "boolean"
+        }
+      },
+      "required": ["title", "prompt", "delayMinutes"],
+      "additionalProperties": false
+    }
+  }
+}

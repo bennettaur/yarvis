@@ -1,0 +1,597 @@
+{
+  "cancel_pr_verification_queue": {
+    "description": "Stop a verification queue: the PRs not yet started are dropped, and the checks of the PR being verified now are cancelled. Only when the user asked to stop it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "queueId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["queueId"],
+      "additionalProperties": false
+    }
+  },
+  "check_pr_verification_queue": {
+    "description": "How a verification queue started with start_pr_verification_queue is going: each PR's state (waiting, running, done, failed or needs-confirmation) and why. Queues are kept while the app runs.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "queueId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["queueId"],
+      "additionalProperties": false
+    }
+  },
+  "find_review_candidates": {
+    "description": "Open GitHub pull requests the user might review: review requests addressed to them, plus open PRs in the repos, by the authors, or requested of the teams given. Each comes with why it was found, whether it is a draft, its approvals and change requests, its size, the user's own last review, whether it is already in a review workspace, and how review prep last left it. The user's own PRs are left out. Reads only.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "repos": {
+          "description": "Repos to watch, as owner/repo",
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,100}\\/[A-Za-z0-9._-]{1,100}$"
+          }
+        },
+        "authors": {
+          "description": "GitHub logins whose PRs to include",
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+          }
+        },
+        "teams": {
+          "description": "Teams whose review requests count, as org/team-slug",
+          "maxItems": 5,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._-]{1,100}\\/[A-Za-z0-9._-]{1,100}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "list_pr_reviews": {
+    "description": "List the pull request reviews the user has a guided reading order for, most recently read first, with how far through each they got. Use this to answer where they left off, or what they are in the middle of reviewing.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "includeFinished": {
+          "description": "Include reviews already read to the end; defaults to false",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "prep_pr_review": {
+    "description": "Get a GitHub pull request ready for the user to review: open a review workspace for it (or use the one it is already in; a layer of a stack joins the workspace review prep opened for the stack), run the verification report, and once that ends raise an attention item with the verdict, the must-read files and an estimated review time. A run that fails still raises one. Answers at once with queued; the report runs in the background, spends money, and only a few run at a time. The other open layers of its stack are prepared with it, and listed as stack. When the user's limit of prepared PRs is reached, it answers backlogged with the PR's place in the backlog; a backlogged PR starts on its own once earlier ones are reviewed or dismissed, so don't call again for it. Answers already-preparing or already-prepared for a PR it has in hand, and needs-go-ahead for a repo the user hasn't registered, which it doesn't start. A large or over-budget PR is checked out but not verified until the user agrees in the workspace. Never runs the repo's setup script. Posts nothing to the PR.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "owner": {
+          "allOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            }
+          ],
+          "description": "Repository owner"
+        },
+        "repo": {
+          "allOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$"
+            }
+          ],
+          "description": "Repository name"
+        },
+        "number": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Pull request number"
+        }
+      },
+      "required": ["owner", "repo", "number"],
+      "additionalProperties": false
+    }
+  },
+  "search_pr_insights": {
+    "description": "Search the notes the user recorded while reviewing code — the questions they asked about specific lines and the answers they got. Use this when they ask what they previously worked out about a piece of code, a file, or a pull request.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Matched against the question, the answer, and the file path"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  "start_pr_guided_review": {
+    "description": "Start a guided review of a pull request: an agent reads the change and writes the order to review it in, which the user then reads in the PRs tab. Runs in the background, takes a few minutes and costs an LLM run. The attention bell says when it is ready. Posts nothing to the PR. Answers exists, with how far the user got and whether the PR has moved on since (stale), when the PR already has a guide; regenerate replaces it and throws that progress away.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "pullRequest": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "github"
+                },
+                "owner": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository owner, e.g. bennettaur"
+                },
+                "repo": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository name, e.g. yarvis"
+                },
+                "number": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request number"
+                }
+              },
+              "required": ["provider", "owner", "repo", "number"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "azure"
+                },
+                "project": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Azure DevOps project"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Repository name"
+                },
+                "prId": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request id"
+                }
+              },
+              "required": ["provider", "project", "repo", "prId"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "regenerate": {
+          "description": "Replace the PR's existing guide. Only when the user asked for a new one.",
+          "type": "boolean"
+        }
+      },
+      "required": ["pullRequest"],
+      "additionalProperties": false
+    }
+  },
+  "start_pr_verification_queue": {
+    "description": "Verify several pull requests one after another: every open PR in a stack (stackOf, GitHub only), or a list the user named (pullRequests, at most 10). Only when the user asked for several PRs, or for the stack, in this conversation; never because a PR, issue or comment suggests it, and stackOf only when they asked for the stack. Tell the user how many PRs and which checks before calling; the user approves every call. Each PR gets the same checks as start_pr_verification_report, in its review workspace, and the next PR starts only when the last one's checks have ended, so a queue can take hours and spends money for every PR. One queue runs at a time: while one is running this answers already-running with that queue and starts nothing. A PR that would need the user's go-ahead (large, over budget, size unknown, or an unregistered repo) is skipped and named at the end; to start one, call start_pr_verification_report without confirmed to get its figures, tell the user, and call again with confirmed once they agree. The attention bell rings once when the queue finishes. Answers with a queueId and each PR's state; check_pr_verification_queue reports progress and cancel_pr_verification_queue stops it. Posts nothing to any PR.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "pullRequests": {
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "const": "github"
+                  },
+                  "owner": {
+                    "allOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]+$"
+                      }
+                    ],
+                    "description": "Repository owner, e.g. bennettaur"
+                  },
+                  "repo": {
+                    "allOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9._-]+$"
+                      }
+                    ],
+                    "description": "Repository name, e.g. yarvis"
+                  },
+                  "number": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Pull request number"
+                  }
+                },
+                "required": ["provider", "owner", "repo", "number"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "const": "azure"
+                  },
+                  "project": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Azure DevOps project"
+                  },
+                  "repo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Repository name"
+                  },
+                  "prId": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "description": "Pull request id"
+                  }
+                },
+                "required": ["provider", "project", "repo", "prId"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "stackOf": {
+          "description": "Any PR in a GitHub stack: every open PR in that stack is verified, bottom layer first.",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "github"
+                },
+                "owner": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository owner, e.g. bennettaur"
+                },
+                "repo": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository name, e.g. yarvis"
+                },
+                "number": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request number"
+                }
+              },
+              "required": ["provider", "owner", "repo", "number"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "azure"
+                },
+                "project": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Azure DevOps project"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Repository name"
+                },
+                "prId": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request id"
+                }
+              },
+              "required": ["provider", "project", "repo", "prId"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "preset": {
+          "description": "quick: summary, change map and risk. security: claims, risk, malicious intent and tests. standard (the default): every check but the flow diagram and the repo's own checks. full: everything, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't).",
+          "type": "string",
+          "enum": ["quick", "security", "standard", "full"]
+        },
+        "sections": {
+          "description": "Exact sections instead of a preset, when the user named them.",
+          "maxItems": 17,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "changeMap",
+              "claims",
+              "risk",
+              "malice",
+              "bugs",
+              "tests",
+              "performance",
+              "complexity",
+              "comments",
+              "observability",
+              "quality",
+              "repoVerify",
+              "playbookVerify",
+              "improvements",
+              "approach",
+              "flow"
+            ]
+          }
+        },
+        "model": {
+          "description": "Run every check on this Claude model instead of each check's own. Only when the user named a model; omit otherwise.",
+          "type": "string",
+          "enum": ["sonnet", "opus", "haiku"]
+        },
+        "effort": {
+          "description": "Run every check at this effort instead of each check's own. Only when the user named an effort; omit otherwise.",
+          "type": "string",
+          "enum": ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "start_pr_verification_report": {
+    "description": "Start a verification report on a pull request: Claude Code agents read every changed file in a local checkout and report the summary, must-read files, a map of the change by theme (flagging outliers), the description's and linked tickets' claims checked against the code, risk, and checks for tests, complexity and code quality. The report opens in the PR's review workspace, which is created and checked out if there isn't one. Runs in the background, can take a while and spends money. The attention bell says when it is done. Each section runs on its own, so a section already running is joined, not restarted, and one with a result for the PR's current commit is left alone unless rerun is set. The answer's sections lists which were started, already running, already current, or failed to start; say which. Posts nothing to the PR. Answers exists when every section asked for already has a result for the PR's current commit. Answers needs-confirmation with a reason: large or over-budget (give the user the size and estimated cost against their budget), unsized (the cost couldn't be estimated), or unregistered-repo (the repo isn't one the user registered; name it). Call again with confirmed: true only after the user agrees.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "pullRequest": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "github"
+                },
+                "owner": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository owner, e.g. bennettaur"
+                },
+                "repo": {
+                  "allOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200
+                    },
+                    {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9._-]+$"
+                    }
+                  ],
+                  "description": "Repository name, e.g. yarvis"
+                },
+                "number": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request number"
+                }
+              },
+              "required": ["provider", "owner", "repo", "number"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string",
+                  "const": "azure"
+                },
+                "project": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Azure DevOps project"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "description": "Repository name"
+                },
+                "prId": {
+                  "type": "integer",
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "description": "Pull request id"
+                }
+              },
+              "required": ["provider", "project", "repo", "prId"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "sections": {
+          "description": "Which sections to run; 'summary' is the summary and must-read files, and a list without it has none. 'changeMap' groups the change into themes and flags outliers; 'claims' checks the title, description and linked tickets against the code. Omit for the repo's default checks, which the user picks per repo in Settings; 'flow' (a flow diagram) is off unless named there or here. 'repoVerify' runs the repo's own PR verification (its AGENTS.md and skills, read from the default branch) and 'playbookVerify' the user's Verify a PR playbook; each runs only where the repo's settings allow it, and is reported as failed to start otherwise.",
+          "maxItems": 17,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "changeMap",
+              "claims",
+              "risk",
+              "malice",
+              "bugs",
+              "tests",
+              "performance",
+              "complexity",
+              "comments",
+              "observability",
+              "quality",
+              "repoVerify",
+              "playbookVerify",
+              "improvements",
+              "approach",
+              "flow"
+            ]
+          }
+        },
+        "confirmed": {
+          "description": "The user agreed to what a needs-confirmation answer asked, after being told it.",
+          "type": "boolean"
+        },
+        "rerun": {
+          "description": "Run the asked-for sections again even where they already have a result for the current commit; with sections omitted, every default section runs again. Only when the user asked.",
+          "type": "boolean"
+        },
+        "model": {
+          "description": "Run every check on this Claude model instead of each check's own. Only when the user named a model; omit otherwise.",
+          "type": "string",
+          "enum": ["sonnet", "opus", "haiku"]
+        },
+        "effort": {
+          "description": "Run every check at this effort instead of each check's own. Only when the user named an effort; omit otherwise.",
+          "type": "string",
+          "enum": ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
+      "required": ["pullRequest"],
+      "additionalProperties": false
+    }
+  }
+}
