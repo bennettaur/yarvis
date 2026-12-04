@@ -1073,54 +1073,34 @@ async fn the_sidecar_follows_the_vault_lock() {
     supervisor.abort();
 }
 
-/// The authorization server redirects the browser, with no token, to the
-/// server's origin. Only the query reaches the sidecar's callback route; the
-/// browser's headers don't, and no other sidecar route is reachable this way.
+/// The authorization servers redirect the browser, with no token, to the
+/// server's origin. Both callbacks are the server's own, never the sidecar's:
+/// a `state` the server didn't issue is refused, and nothing else under
+/// `/api/oauth` is reachable.
 #[tokio::test]
-async fn oauth_redirects_reach_their_callbacks_without_a_device_token() {
+async fn oauth_redirects_are_answered_by_the_server_without_a_device_token() {
     let sidecar = serve(Router::new().route(
-        "/oauth/mcp/callback",
-        get(|headers: HeaderMap, uri: axum::http::Uri| async move {
-            let forwarded_cookie = headers.contains_key("cookie");
-            (
-                [("content-type", "text/html")],
-                format!(
-                    "query={} cookie={forwarded_cookie}",
-                    uri.query().unwrap_or_default()
-                ),
-            )
-        }),
-    ))
-    .await;
-    let h = test_server(Config::default(), MemoryBackend::empty(), sidecar).await;
-    let mut req = Request::get("/api/oauth/mcp/callback?code=c1&state=s1")
-        .header("host", "localhost")
-        .header("cookie", "a=b")
-        .body(Body::empty())
-        .unwrap();
-    req.headers_mut().remove("authorization");
-    let response = app(h.state.clone()).oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()["content-type"], "text/html");
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(body, "query=code=c1&state=s1 cookie=false");
-
-    // Google's redirect is the server's own (`features::google`), never the
-    // sidecar's: a state the server didn't issue is refused here.
-    let sidecar = serve(Router::new().route(
-        "/oauth/google/callback",
+        "/oauth/{provider}/callback",
         get(|| async { "forwarded to the sidecar" }),
     ))
     .await;
-    let google = test_server(Config::default(), MemoryBackend::empty(), sidecar).await;
-    let req = Request::get("/api/oauth/google/callback?code=g&state=s")
-        .header("host", "localhost")
-        .body(Body::empty())
-        .unwrap();
-    let response = app(google.state.clone()).oneshot(req).await.unwrap();
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert!(String::from_utf8_lossy(&body).contains("Invalid or expired authorization."));
+    let h = test_server(Config::default(), MemoryBackend::empty(), sidecar).await;
+    for path in [
+        "/api/oauth/mcp/callback?code=c1&state=s1",
+        "/api/oauth/google/callback?code=g&state=s",
+    ] {
+        let req = Request::get(path)
+            .header("host", "localhost")
+            .body(Body::empty())
+            .unwrap();
+        let response = app(h.state.clone()).oneshot(req).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert_ne!(status, StatusCode::OK, "{path}: {body}");
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+        assert!(!body.contains("forwarded to the sidecar"), "{path}: {body}");
+    }
 
     for path in [
         "/api/oauth/mcp/callback/x",

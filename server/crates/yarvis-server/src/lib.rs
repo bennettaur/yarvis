@@ -275,10 +275,13 @@ pub fn app(state: AppState) -> Router {
             "/api/voice/turn-detector/socket",
             get(sidecar_proxy::turn_detector_socket),
         )
-        .merge(sidecar_proxy::oauth_callback_router())
         .route(
             features::google::CALLBACK_PATH,
             get(features::google::callback_route),
+        )
+        .route(
+            features::mcp::oauth::CALLBACK_PATH,
+            get(features::mcp::routes::callback_route),
         )
         .nest("/api/sidecar/api", features::router(&state))
         // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
