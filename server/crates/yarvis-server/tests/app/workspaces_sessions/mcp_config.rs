@@ -1,0 +1,149 @@
+//! Ported from `sidecar/src/workspaces/mcpConfig.test.ts`.
+
+use std::path::PathBuf;
+
+use serde_json::{Map, Value, json};
+use yarvis_server::features::workspaces::mcp_config::*;
+
+const WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+fn obj(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => panic!("not an object"),
+    }
+}
+
+fn relay() -> RelayCommand {
+    RelayCommand {
+        command: PathBuf::from("/Applications/Yarvis.app/Contents/MacOS/yarvis-server"),
+        args: vec!["channel-relay".into()],
+    }
+}
+
+fn server_names(config: &Map<String, Value>) -> Vec<String> {
+    let mut names: Vec<String> = config["mcpServers"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn points_at_the_server_through_the_sessions_environment_never_a_literal_token() {
+    let config = build_mcp_config(WORKSPACE_ID, &Map::new(), None);
+    assert_eq!(
+        config["mcpServers"]["yarvis"],
+        json!({
+            "type": "http",
+            "url": "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp",
+            "headers": {
+                "Authorization": "Bearer ${YARVIS_MCP_TOKEN}",
+                "X-Yarvis-Workspace": WORKSPACE_ID,
+                "X-Yarvis-Session-Key": "${YARVIS_SESSION_KEY:-}",
+                "X-Yarvis-Session-Token": "${YARVIS_SESSION_TOKEN:-}",
+            },
+        })
+    );
+}
+
+#[test]
+fn starts_the_channel_relay_with_the_sessions_own_environment_never_a_literal_token() {
+    let config = build_mcp_config(WORKSPACE_ID, &Map::new(), Some(&relay()));
+    assert_eq!(
+        config["mcpServers"]["yarvis-channel"],
+        json!({
+            "command": "/Applications/Yarvis.app/Contents/MacOS/yarvis-server",
+            "args": ["channel-relay"],
+            "env": {
+                "YARVIS_SIDECAR_PORT": "${YARVIS_SIDECAR_PORT:-}",
+                "YARVIS_ATTENTION_TOKEN": "${YARVIS_ATTENTION_TOKEN:-}",
+                "YARVIS_SESSION_KEY": "${YARVIS_SESSION_KEY:-}",
+                "YARVIS_SESSION_TOKEN": "${YARVIS_SESSION_TOKEN:-}",
+                "YARVIS_CLAUDE_COMMAND": "${YARVIS_CLAUDE_COMMAND:-}",
+            },
+        })
+    );
+}
+
+#[test]
+fn the_relay_is_this_binary_run_with_channel_relay() {
+    let relay = current_relay_command().unwrap();
+    assert_eq!(relay.command, std::env::current_exe().unwrap());
+    assert_eq!(relay.args, vec!["channel-relay"]);
+}
+
+#[test]
+fn keeps_the_users_own_servers_and_unrelated_keys() {
+    let merged = build_mcp_config(
+        WORKSPACE_ID,
+        &obj(json!({
+            "mcpServers": { "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" } },
+            "somethingElse": true,
+        })),
+        None,
+    );
+    assert_eq!(server_names(&merged), vec!["linear", "yarvis"]);
+    assert_eq!(merged["somethingElse"], true);
+}
+
+#[test]
+fn refreshes_a_prior_entry_rather_than_stacking_a_second_one() {
+    let stale = build_mcp_config(
+        WORKSPACE_ID,
+        &obj(
+            json!({ "mcpServers": { "yarvis": { "type": "http", "url": "http://127.0.0.1:1234/mcp" } } }),
+        ),
+        None,
+    );
+    assert_eq!(server_names(&stale), vec!["yarvis"]);
+    assert_eq!(
+        stale["mcpServers"]["yarvis"]["url"],
+        "http://127.0.0.1:${YARVIS_SIDECAR_PORT}/mcp"
+    );
+}
+
+#[test]
+fn keeps_a_users_own_server_when_rewriting_an_existing_file() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join(".mcp.json"),
+        r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#,
+    )
+    .unwrap();
+
+    write_mcp_config(root.path(), WORKSPACE_ID, None);
+
+    let written: Map<String, Value> =
+        serde_json::from_str(&std::fs::read_to_string(root.path().join(".mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(server_names(&written), vec!["linear", "yarvis"]);
+    assert_eq!(
+        written["mcpServers"]["linear"]["url"],
+        "https://mcp.linear.app/mcp"
+    );
+}
+
+#[test]
+fn writes_the_file_at_the_workspace_root_overwriting_a_corrupt_one() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(".mcp.json"), "{ not json").unwrap();
+
+    write_mcp_config(root.path(), WORKSPACE_ID, None);
+
+    let written: Map<String, Value> =
+        serde_json::from_str(&std::fs::read_to_string(root.path().join(".mcp.json")).unwrap())
+            .unwrap();
+    assert_eq!(server_names(&written), vec!["yarvis"]);
+}
+
+#[test]
+fn adds_the_channel_relay_only_while_channel_messaging_is_on_and_drops_it_when_off() {
+    let on = build_mcp_config(WORKSPACE_ID, &Map::new(), Some(&relay()));
+    assert_eq!(server_names(&on), vec!["yarvis", "yarvis-channel"]);
+    let off = build_mcp_config(WORKSPACE_ID, &on, None);
+    assert_eq!(server_names(&off), vec!["yarvis"]);
+}

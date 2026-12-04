@@ -27,8 +27,8 @@ const INGEST_MARKERS: [&str; 4] = [
 ];
 
 /// The header names as the sidecar wrote them into the hook commands, so a
-/// rewrite leaves an unchanged settings file byte for byte the same. They are
-/// `SESSION_KEY_HEADER` and friends, capitalized.
+/// rewrite of an existing workspace leaves our hook commands unchanged. They
+/// are `SESSION_KEY_HEADER` and friends, capitalized.
 const SESSION_KEY_HEADER_NAME: &str = "X-Yarvis-Session-Key";
 const SESSION_TOKEN_HEADER_NAME: &str = "X-Yarvis-Session-Token";
 const HARNESS_TOKEN_HEADER_NAME: &str = "X-Yarvis-Harness-Token";
