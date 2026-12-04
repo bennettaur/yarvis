@@ -51,6 +51,13 @@ pub enum TaskScope {
 }
 
 impl TaskScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+
     fn parse(raw: &str) -> Option<Self> {
         match raw {
             "daily" => Some(Self::Daily),

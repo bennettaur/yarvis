@@ -12,6 +12,10 @@ fn texts(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("text {i}")).collect()
 }
 
+fn refs(texts: &[String]) -> Vec<&str> {
+    texts.iter().map(String::as_str).collect()
+}
+
 /// An OpenAI-style reply for `count` inputs, listed in reverse to check the
 /// client orders by `index`. Each vector is `[first index, 0.5]`.
 fn openai_reply(first: usize, count: usize) -> Value {
@@ -38,7 +42,7 @@ fn openai(server: &FakeServer) -> OpenAiEmbeddings {
 async fn openai_sends_the_model_inputs_and_dimension_and_orders_by_index() {
     let server = FakeServer::start(vec![Reply::json(openai_reply(0, 2))]).await;
     let vectors = openai(&server)
-        .embed_many(&texts(2), &CancellationToken::new())
+        .embed_many(&refs(&texts(2)), &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(vectors, vec![vec![0.0, 0.5], vec![1.0, 0.5]]);
@@ -66,7 +70,7 @@ async fn openai_batches_a_hundred_texts_at_a_time() {
     ])
     .await;
     let vectors = openai(&server)
-        .embed_many(&texts(250), &CancellationToken::new())
+        .embed_many(&refs(&texts(250)), &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(vectors.len(), 250);
@@ -88,7 +92,7 @@ async fn openai_splits_a_batch_the_backend_refuses_as_too_large() {
     ])
     .await;
     let vectors = openai(&server)
-        .embed_many(&texts(3), &CancellationToken::new())
+        .embed_many(&refs(&texts(3)), &CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
@@ -118,7 +122,7 @@ async fn openai_fails_a_single_text_the_backend_refuses() {
     )])
     .await;
     let error = openai(&server)
-        .embed_many(&texts(1), &CancellationToken::new())
+        .embed_many(&refs(&texts(1)), &CancellationToken::new())
         .await
         .unwrap_err();
     assert_eq!(error.status(), Some(400));
@@ -129,7 +133,7 @@ async fn openai_fails_a_single_text_the_backend_refuses() {
 async fn openai_refuses_a_reply_missing_a_vector() {
     let server = FakeServer::start(vec![Reply::json(openai_reply(0, 1))]).await;
     let error = openai(&server)
-        .embed_many(&texts(2), &CancellationToken::new())
+        .embed_many(&refs(&texts(2)), &CancellationToken::new())
         .await
         .unwrap_err();
     assert!(
@@ -153,7 +157,7 @@ async fn gemini_embeds_a_batch_with_the_task_type_and_dimension() {
     .unwrap();
     let vectors = gemini
         .embed_many(
-            &texts(2),
+            &refs(&texts(2)),
             GeminiTaskType::RetrievalDocument,
             &CancellationToken::new(),
         )

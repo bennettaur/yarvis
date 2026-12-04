@@ -22,9 +22,11 @@ pub struct OutboundUrlOptions {
     pub allow_loopback: bool,
 }
 
-/// Private, loopback, link-local, CGNAT, multicast and the 0.0.0.0/8 catch-all.
+/// Private, loopback, link-local, CGNAT, multicast, the 0.0.0.0/8 catch-all,
+/// and the IETF protocol (192.0.0.0/24) and benchmarking (198.18.0.0/15)
+/// ranges.
 fn is_private_v4(addr: Ipv4Addr) -> bool {
-    let [a, b, ..] = addr.octets();
+    let [a, b, c, _] = addr.octets();
     a == 0
         || a == 10
         || a == 127
@@ -32,6 +34,8 @@ fn is_private_v4(addr: Ipv4Addr) -> bool {
         || (a == 172 && (16..=31).contains(&b))
         || (a == 192 && b == 168)
         || (a == 100 && (64..=127).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
         || a >= 224
 }
 
@@ -39,9 +43,7 @@ fn is_private_v6(addr: Ipv6Addr) -> bool {
     if addr.is_unspecified() || addr.is_loopback() {
         return true;
     }
-    // An IPv4-mapped literal (::ffff:a.b.c.d) gets the v4 check, or it would
-    // skip every IPv4 range.
-    if let Some(v4) = addr.to_ipv4_mapped() {
+    if let Some(v4) = embedded_v4(addr) {
         return is_private_v4(v4);
     }
     let first = addr.segments()[0];
@@ -49,11 +51,37 @@ fn is_private_v6(addr: Ipv6Addr) -> bool {
     (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0
 }
 
+/// The IPv4 address an IPv6 one carries and routes to. Each of these would
+/// otherwise skip every IPv4 range check: IPv4-mapped `::ffff:0:0/96`,
+/// IPv4-compatible `::/96`, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`.
+fn embedded_v4(addr: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = addr.segments();
+    let v4 = |hi: u16, lo: u16| {
+        let [a, b] = hi.to_be_bytes();
+        let [c, d] = lo.to_be_bytes();
+        Ipv4Addr::new(a, b, c, d)
+    };
+    if let Some(mapped) = addr.to_ipv4_mapped() {
+        return Some(mapped);
+    }
+    match s {
+        [0, 0, 0, 0, 0, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => Some(v4(hi, lo)),
+        [0x2002, hi, lo, ..] => Some(v4(hi, lo)),
+        _ => None,
+    }
+}
+
 fn is_private(addr: IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => is_private_v4(v4),
         IpAddr::V6(v6) => is_private_v6(v6),
     }
+}
+
+/// Whether the guard refuses to connect to `addr`: a private address, unless
+/// it is loopback and `options` allows loopback.
+pub fn is_refused_address(addr: IpAddr, options: OutboundUrlOptions) -> bool {
+    is_private(addr) && !(options.allow_loopback && is_loopback(addr))
 }
 
 fn is_loopback(addr: IpAddr) -> bool {
@@ -114,7 +142,7 @@ pub fn validate_outbound_url(
         return refuse("url must have a host");
     };
     if let Some(ip) = host_ip(&host) {
-        if is_private(ip) && !(options.allow_loopback && is_loopback(ip)) {
+        if is_refused_address(ip, options) {
             return refuse("refusing to reach a private address");
         }
     } else if let Host::Domain(name) = host {
@@ -254,6 +282,44 @@ mod tests {
             host("http://[::ffff:8.8.8.8]/", DEFAULT),
             "[::ffff:808:808]"
         );
+    }
+
+    #[test]
+    fn rejects_ipv6_forms_that_route_to_a_private_ipv4_address() {
+        for url in [
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://[64:ff9b::10.0.0.1]/",
+            "http://[2002:a00:1::1]/",
+            "http://[2002:7f00:1::]/",
+            "http://[::10.0.0.1]/",
+            "http://[::127.0.0.1]/",
+        ] {
+            assert!(refused(url, DEFAULT), "{url}");
+        }
+    }
+
+    #[test]
+    fn accepts_the_same_ipv6_forms_for_a_public_ipv4_address() {
+        for url in [
+            "http://[64:ff9b::808:808]/",
+            "http://[2002:808:808::1]/",
+            "http://[::8.8.8.8]/",
+        ] {
+            assert!(!refused(url, DEFAULT), "{url}");
+        }
+    }
+
+    #[test]
+    fn rejects_the_ietf_protocol_and_benchmarking_ranges() {
+        for url in [
+            "http://192.0.0.8/",
+            "http://198.18.0.1/",
+            "http://198.19.255.255/",
+        ] {
+            assert!(refused(url, DEFAULT), "{url}");
+        }
+        assert!(!refused("http://192.0.2.1/", DEFAULT));
+        assert!(!refused("http://198.20.0.1/", DEFAULT));
     }
 
     #[test]

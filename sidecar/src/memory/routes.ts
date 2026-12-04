@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Config } from "../config.ts";
 import { getDb } from "../db/client.ts";
 import { EMBED_DIM, MEMORY_KINDS, type MemoryKind } from "../db/schema.ts";
+import { newNonce } from "../lib/fencing.ts";
 import { reasoningEffortSchema } from "../llm/effort.ts";
 import { clientError } from "../llm/errors.ts";
 import { resolveModel } from "../llm/providers.ts";
@@ -170,10 +171,11 @@ export function createMemoryRoutes(config: Config): Hono {
     if (provider && model) {
       try {
         const llm = await resolveModel(config, provider, model, { effort });
+        const nonce = newNonce();
         const { text } = await generateText({
           model: llm,
-          system: recapSystemPrompt(window.label),
-          messages: [{ role: "user", content: recapMaterial(context) }],
+          system: recapSystemPrompt(window.label, nonce),
+          messages: [{ role: "user", content: recapMaterial(context, nonce) }],
           maxRetries: 2,
           abortSignal: AbortSignal.timeout(RECAP_TIMEOUT_MS),
         });

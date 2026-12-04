@@ -43,6 +43,9 @@ function isPrivateIPv4(addr: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  // IETF protocol assignments 192.0.0.0/24 and benchmarking 198.18.0.0/15.
+  if (a === 192 && b === 0 && parts[2] === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a >= 224) return true;
   return false;
 }
@@ -68,18 +71,69 @@ function mappedIPv4(addr: string): string | null {
   return null;
 }
 
+/** An IPv6 address as its eight 16-bit groups, or null if it doesn't parse. */
+function ipv6Groups(addr: string): number[] | null {
+  let text = addr.toLowerCase();
+  // A trailing dotted quad is the last two groups.
+  const dotted = text.match(/^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) {
+    const octets = dotted[2]!.split(".").map(Number);
+    if (octets.some((n) => n > 255)) return null;
+    const [a, b, c, d] = octets as [number, number, number, number];
+    text = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const parse = (part: string) => (part === "" ? [] : part.split(":"));
+  const head = parse(halves[0]!);
+  const tail = halves.length === 2 ? parse(halves[1]!) : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const groups = [...head, ...Array<string>(missing).fill("0"), ...tail];
+  if (groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+  return groups.map((g) => Number.parseInt(g, 16));
+}
+
+function dottedQuad(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/**
+ * The IPv4 address an IPv6 one carries and routes to, or null. Each of these
+ * would otherwise skip every IPv4 range check: IPv4-mapped `::ffff:0:0/96`,
+ * IPv4-compatible `::/96`, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`.
+ */
+function embeddedIPv4(groups: number[]): string | null {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const zeroTo = (n: number) => groups.slice(0, n).every((g) => g === 0);
+  if (zeroTo(5) && g5 === 0xffff) return dottedQuad(g6, g7);
+  if (zeroTo(6)) return dottedQuad(g6, g7);
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+    return dottedQuad(g6, g7);
+  }
+  if (g0 === 0x2002) return dottedQuad(g1, g2);
+  return null;
+}
+
 function isPrivateIPv6(addr: string): boolean {
-  const lower = addr.toLowerCase();
-  if (lower === "::" || lower === "::1") return true;
-  // Unique-local fc00::/7 and link-local fe80::/10.
-  if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true;
-  if (/^fe[89ab][0-9a-f]:/.test(lower)) return true;
-  // IPv4-mapped (::ffff:a.b.c.d) — apply the v4 check to the embedded address.
-  const mapped = mappedIPv4(lower);
-  if (mapped) return isPrivateIPv4(mapped);
-  // Site-local fec0::/10 — deprecated, still treated as private.
-  if (/^fe[c-f][0-9a-f]:/.test(lower)) return true;
-  return false;
+  const groups = ipv6Groups(addr);
+  if (!groups) return true;
+  // The unspecified address :: and loopback ::1.
+  if (groups.slice(0, 7).every((g) => g === 0) && groups[7]! <= 1) return true;
+  const embedded = embeddedIPv4(groups);
+  if (embedded) return isPrivateIPv4(embedded);
+  const first = groups[0]!;
+  // Unique-local fc00::/7, link-local fe80::/10 and deprecated site-local fec0::/10.
+  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0;
 }
 
 function isPrivateAddress(addr: string): boolean {

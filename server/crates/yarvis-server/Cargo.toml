@@ -24,8 +24,9 @@ portable-pty = "0.9"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
-# Credential screening's patterns; no lookaround, so linear time.
-regex = { version = "1", default-features = false, features = ["std", "perf"] }
+# Credential screening's and memory ingest's patterns; no lookaround, so
+# linear time.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
@@ -38,6 +39,7 @@ sqlx = { version = "0.9", default-features = false, features = ["postgres", "run
 ssh-agent-lib = "0.6"
 ssh-key = { version = "0.6", features = ["ed25519"] }
 thiserror = "2"
+tokio-util = "0.7"
 tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "process", "io-util"] }
 toml = "0.9"

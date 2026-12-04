@@ -12,6 +12,7 @@ mod clipboard;
 mod custom_providers;
 mod events;
 mod google;
+mod memory;
 mod omni;
 mod projects;
 mod provider_context;
