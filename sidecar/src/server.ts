@@ -30,7 +30,6 @@ import {
   VERIFICATION_CONTEXT_DIR_PREFIX,
   VERIFICATION_RUN_TIMEOUT_MS,
 } from "./reviewWorkspaces/verification.ts";
-import { migrateStructuralConfig } from "./settings/migrateStructuralConfig.ts";
 import { startTelegramBot } from "./telegram/index.ts";
 import { resumeAgentSessions } from "./workspaces/claudeSession.ts";
 import { startWorkspacePoller } from "./workspaces/poller.ts";
@@ -172,22 +171,6 @@ if (config.databaseUrl) {
         await resumeAgentSessions(getDb(config.databaseUrl as string).db);
       } catch (e) {
         console.error("[sidecar] could not resume workspace agent sessions:", e);
-      }
-      // One-time copy of the small structural config tables (custom providers,
-      // MCP servers, voice/embeddings/wip/github-pr/job config) into the shared
-      // ~/.yarvis/settings.json. Gated behind `structuralSettingsMigrated` in
-      // that file, so this is a no-op on every startup after the first —
-      // restricted to this instance the same way the work below is, since two
-      // instances racing to write the same settings file is worse than one.
-      //
-      // Runs before `readiness.set("ready")`: nothing gates routes on readiness
-      // besides /health's own loading screen, so a request served mid-migration
-      // could read a section the copy hasn't reached yet, or have its own write
-      // clobbered by the migration's snapshot-based overwrite of that section.
-      try {
-        await migrateStructuralConfig(getDb(config.databaseUrl as string).db);
-      } catch (e) {
-        console.error("[sidecar] structural config migration failed:", redactSecrets(String(e)));
       }
       readiness.set("ready");
       // Seed the built-in tools into the unified registry so the Tool Manager

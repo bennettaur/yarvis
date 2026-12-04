@@ -139,6 +139,38 @@ their tests.
   process's own writes refresh it; another process's write shows up within
   the minute. Async code calls `read_root_async`, which runs the read on the
   blocking pool, rather than wrapping `read_root` in `spawn_blocking` itself.
+  A module whose sidecar code used `readSection`/`withSection` keeps the same
+  top-level key in `settings.json` and goes through `SettingsStore`:
+  `read_section::<T>(key)`, and `with_section(key, |current: Option<T>|
+  (update, result))`, where `update` is a `SectionUpdate`: `Save(section)`,
+  `Remove` (the sidecar's `next: undefined`) or `Keep`, which writes nothing
+  (a request that failed validation). From a handler, call the `_async`
+  versions; they run on the blocking pool. A `SectionError` converts into
+  `ApiError` as a 500 that leaves the section's contents out of the body and
+  the log. Define a struct `T` for the section with
+  `#[serde(rename_all = "camelCase")]` and a
+  `#[serde(flatten)] extra: serde_json::Map<String, Value>` field, on every
+  nested struct too, so keys this build doesn't model survive a save.
+  Deliberate differences from the sidecar:
+  - The sidecar only casts. Here a section that doesn't fit `T` is
+    `SectionError::Mismatch`, and `with_section` writes nothing. Decide per
+    module whether that means "use the defaults" or a 500, log it once
+    there (`read_section` doesn't log, since chat reads `chatConfig` every
+    turn), and never save over it.
+  - A file that isn't a JSON object reads as empty on both sides, but here
+    every write refuses it (`SectionError::Unreadable`, and the setters'
+    error names the file) instead of replacing it.
+    `settings_are_readable()` tells a missing file (fine) from such a file.
+  - `with_section` refuses a key the server's own `Settings` owns
+    (`SERVER_FIELDS`); the sidecar's `withSection` refuses the same list.
+  - An empty `YARVIS_SETTINGS_PATH` falls back to `~/.yarvis/settings.json`
+    here; the sidecar's `??` keeps the empty string.
+
+  The startup copy of the old Postgres config tables into these sections
+  (`features::settings`) runs in `start_core`, after the server is already
+  listening. On a first start, the first ported module that reads one of
+  those sections can run before the copy lands, so it must wait for the
+  migration or treat a missing section as "nothing saved yet".
 - **Security rules in `AGENTS.md`** (fencing third-party text in prompts,
   `resolveInWorktree`, hardened git env, symlink refusal, the approval rules
   for tools, SSRF-guarded fetches) are part of the behavior being ported. Port
@@ -188,6 +220,7 @@ sandbox, not the code.
 | cc | done (routes, parsers, file readers). Any `read`-scope device can read every transcript and the whole prompt history, as through the proxy; narrowing that is a product decision |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
+| settings | done: the section API on `SettingsStore` (`store.ts` stays for unported modules) and `migrateStructuralConfig`, which runs at server startup |
 | alarms | done (service, routes, stream, scheduler); `tools.ts` moves with chat. The sidecar's tools still write alarms; the server hears of it through `db_notify` |
 | google | calendar routes, token store and refresh, OAuth callback done; `tools.ts` and `getEvent` (only the tools use it) move with chat |
 | tasks | done (service, routes, reconcile, similarity); `tools.ts` moves with chat |
@@ -227,6 +260,28 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
+- `settings.json` has no cross-process lock. The server and the sidecar each
+  serialize their own writes, but a save from one can still land between the
+  other's read and write and undo it. Both sides have always accepted that.
+  Each save writes its own uniquely named temp file, so two saves can't mix
+  their bytes, but the later rename still wins.
+- Every section read parses the whole file, and every write re-reads it.
+  Nothing is cached because another process may write it. A cache keyed on
+  the file's mtime and size would skip most parses on the hot paths (chat
+  reads `chatConfig` every turn).
+- `serde_json` here is built without `preserve_order`, so the server writes
+  `settings.json` with its keys sorted, while the sidecar keeps insertion
+  order. Harmless, but a save from either side reorders the file.
+- A save doesn't fsync the temp file before the rename, on either side, so a
+  power loss right after a save can leave an empty `settings.json`.
+- A server setter (`SettingsStore::update`) parses the file twice: once into
+  `Settings`, then again as a document to overlay the fields onto. One parse
+  into a `Map`, with `Settings` decoded from it, would do.
+- `read_section` parses the whole document into `Value`s to pull one key out.
+  If sections grow, parsing into `Map<String, Box<RawValue>>` (serde_json's
+  `raw_value` feature) and decoding only the one wanted would skip the rest.
+- Read a module's section once per turn or request and pass it down, rather
+  than calling `read_section` per token, event or tool call.
 - The alarm scheduler sleeps until the next alarm is due, but never past 30 s
   (`MAX_WAIT` in `features/alarms.rs`): a timer can come back late after the
   machine sleeps. Changes from other processes arrive through `db_notify`,

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readSection, settingsPath, withSection } from "./store.ts";
+import { readSection, settingsAreReadable, settingsPath, withSection } from "./store.ts";
 
 let dir: string;
 let originalPath: string | undefined;
@@ -107,5 +107,58 @@ describe("settings/store", () => {
     const { writeFile } = await import("node:fs/promises");
     await writeFile(settingsPath(), "not json");
     expect(await readSection("alpha")).toBeUndefined();
+  });
+
+  it("removes a section when the mutator returns undefined", async () => {
+    await withSection<{ a: number }, void>("alpha", () => ({ next: { a: 1 }, result: undefined }));
+    await withSection<{ b: number }, void>("beta", () => ({ next: { b: 2 }, result: undefined }));
+    await withSection<{ a: number } | undefined, void>("alpha", () => ({
+      next: undefined,
+      result: undefined,
+    }));
+    const final = JSON.parse(await readFile(settingsPath(), "utf8"));
+    expect(Object.hasOwn(final, "alpha")).toBe(false);
+    expect(final.beta).toEqual({ b: 2 });
+  });
+
+  it("tightens a directory that is too open", async () => {
+    const { chmod, stat } = await import("node:fs/promises");
+    await chmod(dir, 0o755);
+    await withSection<{ a: number }, void>("alpha", () => ({ next: { a: 1 }, result: undefined }));
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(settingsPath())).mode & 0o777).toBe(0o600);
+  });
+
+  it("leaves no temp file behind", async () => {
+    const { readdir } = await import("node:fs/promises");
+    await withSection<{ a: number }, void>("alpha", () => ({ next: { a: 1 }, result: undefined }));
+    expect(await readdir(dir)).toEqual(["settings.json"]);
+  });
+
+  it("refuses a key yarvis-server owns and writes nothing", async () => {
+    for (const key of ["maxPtySessions", "agentCommand", "channelMessaging", "secretBackend"]) {
+      await expect(
+        withSection<unknown, void>(key, () => ({ next: true, result: undefined })),
+      ).rejects.toThrow("not a section");
+    }
+    const { stat } = await import("node:fs/promises");
+    await expect(stat(settingsPath())).rejects.toThrow();
+  });
+
+  it("counts a missing file as readable", async () => {
+    expect(await settingsAreReadable()).toBe(true);
+  });
+
+  it("counts a file holding a JSON object as readable", async () => {
+    await withSection<{ a: number }, void>("alpha", () => ({ next: { a: 1 }, result: undefined }));
+    expect(await settingsAreReadable()).toBe(true);
+  });
+
+  it("counts malformed JSON or a non-object document as unreadable", async () => {
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(settingsPath(), "not json");
+    expect(await settingsAreReadable()).toBe(false);
+    await writeFile(settingsPath(), "[1, 2]");
+    expect(await settingsAreReadable()).toBe(false);
   });
 });

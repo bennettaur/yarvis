@@ -11,5 +11,6 @@ mod clipboard;
 mod events;
 mod google;
 mod projects;
+mod settings;
 mod tasks;
 mod todos;
