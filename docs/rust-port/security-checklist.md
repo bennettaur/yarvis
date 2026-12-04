@@ -19,7 +19,7 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | Secrets flow one way into the server. Nothing in a ported module writes a secret except through a narrowed path: MCP OAuth writes only the `oauth` subtree of one server's entry. | 0E | |
+| [ ] | Secrets flow one way into the server. Nothing in a ported module writes a secret except through a narrowed path: MCP OAuth writes only the `oauth` subtree of one server's entry. | 0E | 0E side: every MCP OAuth save goes through `OAuthWriter::save(server_id, oauth)`, one server and the `oauth` value only (`features/mcp/oauth.rs` `a_token_save_from_rmcp_reaches_the_writer`; `tests/app/mcp.rs` `disconnecting_forgets_the_bundle_in_the_secret_store`). Left unticked until 0A implements `Core::save_mcp_oauth`, which holds the subtree narrowing. |
 | [ ] | The GitHub device flow runs server-side. The token lands in `github_token` and nothing else, and never passes through the webview. | 0B | |
 | [ ] | Google Calendar tokens stay in Postgres, not in the secret store. | 1G | |
 | [ ] | A GitHub or Google client is built through its factory (`create_github_client(config, token)`, `Google::new`), never a bare constructor. Endpoint overrides come from env vars, are accepted only for loopback URLs, and only in pairs. | 0B (GitHub), 1G (Google tools) | |
@@ -60,9 +60,9 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | One builder for built-in tools (`chat::builtin_tool_families`), read by both the turn and the registry sync. | 0D, 0E | |
+| [ ] | One builder for built-in tools (`chat::builtin_tool_families`), read by both the turn and the registry sync. | 0D, 0E | 0E side: `agent_tools::registry` reads only `builtin_tool_families` (`seeds_each_built_in_with_its_familys_policy` in `tests/app/agent_tools.rs`). The end-to-end tests are ignored until `ToolDeps::for_metadata` (0D) lands. |
 | [ ] | A `voice`, `browser` or `scheduled-task` turn puts the destructive tools behind the approval prompt. A surface that can't prompt gets them dropped. | 0D | |
-| [ ] | `agent_tools.approval` is standing consent for MCP tools only. A spoken turn ignores it. A resync that finds a changed description or schema resets it to "ask". | 0D, 0E | |
+| [ ] | `agent_tools.approval` is standing consent for MCP tools only. A spoken turn ignores it. A resync that finds a changed description or schema resets it to "ask". | 0D, 0E | 0E side: `tests/app/agent_tools.rs` `a_changed_mcp_tool_goes_back_to_asking`; `tests/app/mcp.rs` `refuses_standing_consent_on_a_built_in`. The spoken-turn half is 0D's. |
 | [ ] | Auto mode can only approve. Anything short of a clear approval raises the prompt. It never reviews a built-in and is off on a spoken turn. | 0D | |
 | [ ] | Every approved call carries a required `callReason`, stripped before the tool runs, and treated as the model's claim. | 0D | |
 | [ ] | `conditionalConfirmations`: a URL the user didn't type asks before fetch, and reading a page makes the destructive set and auto-approved MCP tools ask for the rest of the turn. | 0D, 1H | |
