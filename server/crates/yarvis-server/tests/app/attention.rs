@@ -516,11 +516,11 @@ async fn leaves_a_scopes_questions_pending_when_it_is_marked_read() {
 }
 
 #[tokio::test]
-async fn leaves_the_permission_routes_to_the_sidecar() {
+async fn serves_the_permission_routes_rather_than_matching_patch() {
     let api = Api::new().await;
-    // The proxy answers, not `PATCH /{id}`'s 405: no sidecar runs here.
-    let (status, _) = api.get("/api/attention/permissions").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Not `PATCH /{id}`'s 405, and not the proxy's 503.
+    let (status, body) = api.get("/api/attention/permissions").await;
+    assert_eq!((status, body), (StatusCode::OK, json!([])));
     let (status, _) = api
         .call(
             "POST",
@@ -528,7 +528,7 @@ async fn leaves_the_permission_routes_to_the_sidecar() {
             Some(json!({ "behavior": "allow" })),
         )
         .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::GONE);
 }
 
 #[tokio::test]
