@@ -1,5 +1,8 @@
+//! Every job the scheduler knows: the ones that ship as code, then the
+//! user's own, which are rows.
 //! Ported from `sidecar/src/jobs/registry.ts`.
 
+use super::agent_jobs;
 use super::scheduler::JobDefinition;
 use crate::AppState;
 
@@ -20,12 +23,37 @@ pub fn all_jobs() -> Vec<JobDefinition> {
     .concat()
 }
 
-/// The built-in jobs, then the user's enabled jobs.
-pub async fn all_jobs_with_agent_jobs(_state: &AppState) -> Vec<JobDefinition> {
-    unimplemented!("jobs: all_jobs_with_agent_jobs")
+/// A built-in job by name.
+pub fn find_job(name: &str) -> Option<JobDefinition> {
+    all_jobs().into_iter().find(|job| job.name == name)
 }
 
-/// A job by name, including a disabled user job, for "run now".
-pub async fn find_any_job(_state: &AppState, _name: &str) -> Option<JobDefinition> {
-    unimplemented!("jobs: find_any_job")
+/// The built-in jobs, then the user's enabled jobs. Read per tick so a job
+/// saved in the panel runs on the next one. The user's come last: the
+/// built-in jobs write the memories a user's job may well be asking about.
+pub async fn all_jobs_with_agent_jobs(state: &AppState) -> Vec<JobDefinition> {
+    let agent_jobs = agent_jobs::enabled_job_definitions(state)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("[jobs] couldn't load the scheduled agent jobs: {e}");
+            Vec::new()
+        });
+    [all_jobs(), agent_jobs].concat()
+}
+
+/// A job by name, a user's job by its id included.
+///
+/// A disabled user job resolves here even though a tick leaves it out: run
+/// now is the user asking for this one run, which is how a job gets tried
+/// before it goes on a schedule.
+pub async fn find_any_job(state: &AppState, name: &str) -> Option<JobDefinition> {
+    if let Some(job) = find_job(name) {
+        return Some(job);
+    }
+    agent_jobs::job_definition_by_scheduler_name(state, name)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("[jobs] couldn't look up {name}: {e}");
+            None
+        })
 }
