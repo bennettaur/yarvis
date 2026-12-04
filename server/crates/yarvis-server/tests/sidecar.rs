@@ -39,7 +39,8 @@ struct TestServer {
 /// and whose sidecar is whatever listens on `port`.
 async fn test_server(config: Config, backend: Arc<dyn SecretBackend>, port: u16) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
-    let mut state = AppState::new(config, yarvis_server::store::testing::store().await);
+    let mut state =
+        yarvis_server::testing::state(config, yarvis_server::store::testing::store().await);
     state.settings = SettingsStore::new(dir.path().join("settings.json"));
     state.secrets = SecretBlob::with_store(
         SecretStore {
@@ -1021,7 +1022,8 @@ async fn the_sidecar_follows_the_vault_lock() {
     config.server.data_dir = dir.path().to_path_buf();
     config.secrets.backend = Some(SecretBackendKind::Vault);
     config.sidecar.command = Some(vec!["sh".into(), "-c".into(), "exec sleep 30".into()]);
-    let mut state = AppState::new(config, yarvis_server::store::testing::store().await);
+    let mut state =
+        yarvis_server::testing::state(config, yarvis_server::store::testing::store().await);
     state.settings = SettingsStore::new(dir.path().join("settings.json"));
     state.secrets = SecretBlob::from_config(
         Some(SecretBackendKind::Vault),
