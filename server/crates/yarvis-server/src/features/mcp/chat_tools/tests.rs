@@ -1,0 +1,1039 @@
+//! Driven through `execute` directly, over a registry built in memory:
+//! going through a model would test the provider, not the gate. The
+//! registry's own reads and the built-in seeding are covered in
+//! `tests/app/chat_toolset.rs` against Postgres.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use futures_util::FutureExt;
+use yarvis_llm::generate::tool;
+use yarvis_llm::schema::input_schema;
+
+use super::*;
+use crate::features::agent_tools::store::ToolSource;
+use crate::features::chat::tool_family::FamilyTool;
+
+const SERVER_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+fn ask_id() -> String {
+    format!("mcp:{SERVER_ID}:write_page")
+}
+
+fn auto_id() -> String {
+    format!("mcp:{SERVER_ID}:search_pages")
+}
+
+fn fake(name: &str) -> Arc<dyn Tool> {
+    let ran = name.to_string();
+    tool(
+        name,
+        name,
+        json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        move |_, _| {
+            let ran = ran.clone();
+            async move { Ok(json!({ "ran": ran })) }.boxed()
+        },
+    )
+}
+
+fn row(id: &str, policy: ToolPolicy, approval: ToolApproval) -> RegistryTool {
+    let builtin = id.strip_prefix("builtin:");
+    RegistryTool {
+        id: id.to_string(),
+        source: if builtin.is_some() {
+            ToolSource::Builtin
+        } else {
+            ToolSource::Mcp
+        },
+        server_id: builtin.is_none().then(|| SERVER_ID.to_string()),
+        name: model_tool_key(id),
+        description: String::new(),
+        input_schema: None,
+        policy,
+        approval,
+    }
+}
+
+fn family(tools: Vec<FamilyTool>) -> Vec<ToolFamily> {
+    vec![ToolFamily {
+        name: "test",
+        policy: ToolPolicy::Always,
+        tools,
+    }]
+}
+
+fn context(id: &str) -> ToolContext {
+    ToolContext {
+        tool_call_id: id.to_string(),
+        messages: Arc::new(Vec::new()),
+        cancel: CancellationToken::new(),
+    }
+}
+
+/// Hooks that record which ids asked and answer with `approve`.
+fn answering(approvals: &ToolApprovals, approve: bool) -> (ApprovalHooks, Arc<Mutex<Vec<String>>>) {
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = asked.clone();
+    let approvals = approvals.clone();
+    let hooks = ApprovalHooks {
+        on_request: Arc::new(move |request| {
+            record.lock().unwrap().push(request.id.clone());
+            approvals.resolve(&request.tool_call_id, approve);
+            Box::pin(async { ApprovalRequested::default() })
+        }),
+        denied_message: None,
+    };
+    (hooks, asked)
+}
+
+fn asked_of(asked: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    asked.lock().unwrap().clone()
+}
+
+struct Built {
+    toolset: AgentToolset,
+    mounted: MountedTools,
+}
+
+fn build(registry: &[RegistryTool], options: ToolsetOptions, approvals: &ToolApprovals) -> Built {
+    let live = options.live_tools.clone().unwrap_or_default();
+    let mounted = MountedTools::default();
+    let toolset = build_toolset(
+        registry,
+        options,
+        live,
+        vec![
+            fake("search_tools"),
+            fake("mount_tools"),
+            fake("unmount_tools"),
+        ],
+        mounted.clone(),
+        approvals.clone(),
+    );
+    Built { toolset, mounted }
+}
+
+fn names(set: &ToolSet, keys: &[&str]) -> Vec<String> {
+    keys.iter()
+        .filter(|k| set.get(k).is_some())
+        .map(|k| k.to_string())
+        .collect()
+}
+
+async fn run(set: &ToolSet, key: &str, args: Value, call: &str) -> Value {
+    set.get(key)
+        .unwrap_or_else(|| panic!("{key} not in the set"))
+        .execute(args, context(call))
+        .await
+        .unwrap()
+}
+
+mod model_tool_key {
+    use super::*;
+
+    const SERVER: &str = "907bd56b-f417-419e-92db-2f1e4e1aa0ce";
+
+    fn provider_safe(key: &str) -> bool {
+        (1..=64).contains(&key.len())
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    #[test]
+    fn keeps_a_builtins_bare_name() {
+        assert_eq!(model_tool_key("builtin:create_task"), "create_task");
+    }
+
+    #[test]
+    fn keeps_a_github_length_mcp_tool_name_readable_and_provider_safe() {
+        let key = model_tool_key(&format!("mcp:{SERVER}:github__update_pull_request"));
+        assert!(provider_safe(&key));
+        assert!(key.ends_with("_github__update_pull_request"));
+    }
+
+    #[test]
+    fn replaces_characters_providers_refuse_in_a_tool_name() {
+        let key = model_tool_key(&format!("mcp:{SERVER}:pages.search"));
+        let re = regex::Regex::new("^mcp_[0-9a-f]{12}_pages_search$").unwrap();
+        assert!(re.is_match(&key), "{key}");
+    }
+
+    #[test]
+    fn gives_distinct_keys_to_names_that_only_differ_past_the_cut() {
+        let stem = "x".repeat(60);
+        let a = model_tool_key(&format!("mcp:{SERVER}:{stem}_a"));
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, model_tool_key(&format!("mcp:{SERVER}:{stem}_b")));
+    }
+
+    #[test]
+    fn gives_distinct_keys_to_the_same_tool_name_on_two_servers() {
+        assert_ne!(
+            model_tool_key(&format!("mcp:{SERVER}:search")),
+            model_tool_key("mcp:11111111-1111-4111-8111-111111111111:search")
+        );
+    }
+
+    #[test]
+    fn hashes_the_whole_registry_id_as_the_sidecar_did() {
+        // The first 12 hex characters of sha256 of the id.
+        assert_eq!(
+            model_tool_key(&format!("mcp:{SERVER}:pages.search")),
+            "mcp_8049490ef77f_pages_search"
+        );
+    }
+}
+
+mod conditional_approval {
+    use super::*;
+
+    fn inner() -> Arc<dyn Tool> {
+        tool(
+            "fetch",
+            "fetch",
+            json!({
+                "type": "object",
+                "properties": { "url": { "type": "string" } },
+                "required": ["url"],
+            }),
+            |args, _| async move { Ok(json!({ "ran": args["url"] })) }.boxed(),
+        )
+    }
+
+    fn needs_approval() -> NeedsApproval {
+        Arc::new(|args| args["url"] != "https://given.test/")
+    }
+
+    fn reasoned(url: &str) -> Value {
+        json!({ "url": url, "callReason": "The user asked" })
+    }
+
+    #[tokio::test]
+    async fn runs_without_asking_when_the_condition_doesnt_hold() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let wrapped = wrap_tool_with_conditional_approval(
+            "read_web_page",
+            inner(),
+            Some(hooks),
+            needs_approval(),
+            None,
+            approvals,
+        );
+        let result = wrapped
+            .execute(reasoned("https://given.test/"), context("cond-1"))
+            .await;
+        assert_eq!(result, Ok(json!({ "ran": "https://given.test/" })));
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn asks_when_it_does_and_shows_the_user_the_arguments() {
+        let approvals = ToolApprovals::default();
+        let shown: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let record = shown.clone();
+        let answer = approvals.clone();
+        let hooks = ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                record.lock().unwrap().push(request.args.clone());
+                answer.resolve(&request.tool_call_id, true);
+                Box::pin(async { ApprovalRequested::default() })
+            }),
+            denied_message: None,
+        };
+        let wrapped = wrap_tool_with_conditional_approval(
+            "read_web_page",
+            inner(),
+            Some(hooks),
+            needs_approval(),
+            None,
+            approvals,
+        );
+        let result = wrapped
+            .execute(reasoned("https://evil.test/?q=x"), context("cond-2"))
+            .await;
+        assert_eq!(result, Ok(json!({ "ran": "https://evil.test/?q=x" })));
+        assert_eq!(
+            *shown.lock().unwrap(),
+            vec![json!({ "url": "https://evil.test/?q=x" })]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_run_when_the_user_denies() {
+        let approvals = ToolApprovals::default();
+        let (hooks, _) = answering(&approvals, false);
+        let wrapped = wrap_tool_with_conditional_approval(
+            "read_web_page",
+            inner(),
+            Some(hooks),
+            needs_approval(),
+            None,
+            approvals,
+        );
+        let result = wrapped
+            .execute(reasoned("https://evil.test/"), context("cond-3"))
+            .await;
+        assert_eq!(
+            result,
+            Ok(json!({ "denied": true, "message": "The user denied this tool call." }))
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_rather_than_runs_when_the_surface_cant_ask() {
+        let wrapped = wrap_tool_with_conditional_approval(
+            "read_web_page",
+            inner(),
+            None,
+            needs_approval(),
+            None,
+            ToolApprovals::default(),
+        );
+        let refused = wrapped
+            .execute(reasoned("https://evil.test/"), context("cond-4"))
+            .await
+            .unwrap();
+        assert_eq!(refused["needsApproval"], json!(true));
+        let ran = wrapped
+            .execute(reasoned("https://given.test/"), context("cond-5"))
+            .await;
+        assert_eq!(ran, Ok(json!({ "ran": "https://given.test/" })));
+    }
+
+    #[tokio::test]
+    async fn checks_the_condition_on_each_call_so_it_can_change_partway_through_a_turn() {
+        let tainted = Arc::new(AtomicBool::new(false));
+        let flag = tainted.clone();
+        let wrapped = wrap_tool_with_conditional_approval(
+            "delete_task",
+            inner(),
+            None,
+            Arc::new(move |_| flag.load(Ordering::Relaxed)),
+            None,
+            ToolApprovals::default(),
+        );
+        assert_eq!(
+            wrapped.execute(reasoned("a"), context("cond-6")).await,
+            Ok(json!({ "ran": "a" }))
+        );
+        tainted.store(true, Ordering::Relaxed);
+        let refused = wrapped
+            .execute(reasoned("b"), context("cond-7"))
+            .await
+            .unwrap();
+        assert_eq!(refused["needsApproval"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_call_with_no_reason_or_missing_arguments_before_asking() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let wrapped = wrap_tool_with_approval("fetch", inner(), hooks, None, approvals);
+        let no_reason = wrapped
+            .execute(json!({ "url": "https://x.test/" }), context("cond-8"))
+            .await;
+        assert!(matches!(no_reason, Err(ToolError::InvalidInput(_))));
+        let no_url = wrapped
+            .execute(json!({ "callReason": "because" }), context("cond-9"))
+            .await;
+        assert!(matches!(no_url, Err(ToolError::InvalidInput(_))));
+        assert!(asked_of(&asked).is_empty());
+    }
+}
+
+mod assembly {
+    use super::*;
+
+    fn always_registry(names: &[&str]) -> Vec<RegistryTool> {
+        names
+            .iter()
+            .map(|n| {
+                row(
+                    &format!("builtin:{n}"),
+                    ToolPolicy::Always,
+                    ToolApproval::Ask,
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn registers_builtins_and_meta_tools_and_activates_always_policy_tools() {
+        let approvals = ToolApprovals::default();
+        let (hooks, _) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new(
+            "sess-a",
+            family(vec![
+                FamilyTool::plain(fake("create_task")),
+                FamilyTool::plain(fake("remember")),
+            ]),
+        );
+        options.approval = Some(hooks);
+        let built = build(
+            &always_registry(&["create_task", "remember"]),
+            options,
+            &approvals,
+        );
+        let tools = &built.toolset.tools;
+        assert_eq!(
+            names(tools, &["create_task", "search_tools", "mount_tools"]),
+            ["create_task", "search_tools", "mount_tools"]
+        );
+        let active = (built.toolset.active_tools)(0).unwrap();
+        assert!(active.contains(&"create_task".to_string()));
+        assert!(active.contains(&"search_tools".to_string()));
+    }
+
+    #[tokio::test]
+    async fn excludes_disabled_tools_and_gates_search_policy_tools_until_mounted() {
+        let approvals = ToolApprovals::default();
+        let registry = vec![
+            row("builtin:create_task", ToolPolicy::Search, ToolApproval::Ask),
+            row("builtin:remember", ToolPolicy::Disabled, ToolApproval::Ask),
+            row("builtin:take_note", ToolPolicy::Always, ToolApproval::Ask),
+        ];
+        let options = ToolsetOptions::new(
+            "sess-b",
+            family(vec![
+                FamilyTool::plain(fake("create_task")),
+                FamilyTool::plain(fake("remember")),
+                FamilyTool::plain(fake("take_note")),
+            ]),
+        );
+        let built = build(&registry, options, &approvals);
+        assert!(built.toolset.tools.get("remember").is_none());
+        assert!(built.toolset.tools.get("create_task").is_some());
+
+        let active = || (built.toolset.active_tools)(0).unwrap();
+        assert!(!active().contains(&"create_task".to_string()));
+        built
+            .mounted
+            .mount("sess-b", &["builtin:create_task".to_string()]);
+        assert!(active().contains(&"create_task".to_string()));
+    }
+
+    #[tokio::test]
+    async fn offers_a_mounted_mcp_tool_under_a_key_the_provider_accepts() {
+        let approvals = ToolApprovals::default();
+        let (hooks, _) = answering(&approvals, true);
+        let id = format!("mcp:{SERVER_ID}:github__update_pull_request");
+        let registry = vec![row(&id, ToolPolicy::Search, ToolApproval::Ask)];
+        let mut options = ToolsetOptions::new("sess-mcp", Vec::new());
+        options.approval = Some(hooks);
+        options.live_tools = Some(vec![McpLiveTool {
+            registry_id: id.clone(),
+            tool: fake("github__update_pull_request"),
+        }]);
+        let built = build(&registry, options, &approvals);
+
+        let result = mount(&built.mounted, "sess-mcp", &registry, vec![id.clone()]);
+        let key = model_tool_key(&id);
+        assert_eq!(result["mounted"], json!([{ "id": id, "callAs": key }]));
+        let active = (built.toolset.active_tools)(0).unwrap();
+        assert!(active.contains(&key));
+        assert!(active.iter().all(|k| {
+            (1..=64).contains(&k.len())
+                && k.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }));
+        assert_eq!(built.toolset.registry_id_by_key.get(&key), Some(&id));
+        assert_eq!(built.toolset.tools.get(&key).unwrap().spec().name, key);
+    }
+
+    #[test]
+    fn mount_skips_unknown_and_disabled_ids() {
+        let registry = vec![row("builtin:off", ToolPolicy::Disabled, ToolApproval::Ask)];
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            vec!["builtin:off".into(), "builtin:nope".into()],
+        );
+        assert_eq!(
+            result["skipped"],
+            json!([
+                { "id": "builtin:off", "reason": "tool is disabled" },
+                { "id": "builtin:nope", "reason": "unknown tool id" },
+            ])
+        );
+        assert_eq!(result["note"], json!("No tools were mounted."));
+        assert!(mounted.active("s").is_empty());
+    }
+
+    #[test]
+    fn drops_both_tools_that_share_a_model_facing_name() {
+        let approvals = ToolApprovals::default();
+        let (hooks, _) = answering(&approvals, true);
+        let id = format!("mcp:{SERVER_ID}:dup");
+        let mut options = ToolsetOptions::new("s", Vec::new());
+        options.approval = Some(hooks);
+        options.live_tools = Some(vec![
+            McpLiveTool {
+                registry_id: id.clone(),
+                tool: fake("dup"),
+            },
+            McpLiveTool {
+                registry_id: id.clone(),
+                tool: fake("dup"),
+            },
+        ]);
+        let built = build(&[], options, &approvals);
+        assert!(built.toolset.tools.get(&model_tool_key(&id)).is_none());
+        assert!(built.toolset.registry_id_by_key.is_empty());
+    }
+
+    #[test]
+    fn keeps_extra_tools_active_on_every_step() {
+        let approvals = ToolApprovals::default();
+        let mut options = ToolsetOptions::new("s", Vec::new());
+        options.extra_tools = vec![fake("finish_pass")];
+        let built = build(&[], options, &approvals);
+        let active = (built.toolset.active_tools)(3).unwrap();
+        assert!(active.contains(&"finish_pass".to_string()));
+    }
+
+    #[test]
+    fn the_meta_tools_match_the_sidecars_schemas() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/tool_schemas/meta.json"
+        ))
+        .unwrap();
+        for (name, description, schema) in [
+            (
+                "search_tools",
+                SEARCH_TOOLS_DESCRIPTION,
+                input_schema::<SearchToolsInput>(),
+            ),
+            (
+                "mount_tools",
+                MOUNT_TOOLS_DESCRIPTION,
+                input_schema::<MountToolsInput>(),
+            ),
+            (
+                "unmount_tools",
+                UNMOUNT_TOOLS_DESCRIPTION,
+                input_schema::<UnmountToolsInput>(),
+            ),
+        ] {
+            assert_eq!(fixture[name]["description"], json!(description), "{name}");
+            assert_eq!(fixture[name]["inputSchema"], schema, "{name}");
+        }
+    }
+}
+
+/// A turn the user didn't proof-read puts the irreversible built-ins behind
+/// the same prompt MCP tools use.
+mod confirmed_builtins {
+    use super::*;
+
+    fn registry() -> Vec<RegistryTool> {
+        ["delete_task", "create_task"]
+            .iter()
+            .map(|n| {
+                row(
+                    &format!("builtin:{n}"),
+                    ToolPolicy::Always,
+                    ToolApproval::Ask,
+                )
+            })
+            .collect()
+    }
+
+    fn with(confirm: Confirm) -> Vec<ToolFamily> {
+        family(vec![
+            FamilyTool {
+                tool: fake("delete_task"),
+                confirm,
+                scheduled_task_ok: false,
+            },
+            FamilyTool::plain(fake("create_task")),
+        ])
+    }
+
+    fn reason() -> Value {
+        json!({ "callReason": "The user asked" })
+    }
+
+    #[tokio::test]
+    async fn runs_a_destructive_tool_once_the_user_approves() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.unproofread = true;
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        let result = run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert_eq!(asked_of(&asked), ["delete_task"]);
+        assert_eq!(result, json!({ "ran": "delete_task" }));
+    }
+
+    #[tokio::test]
+    async fn does_not_run_it_when_the_user_denies() {
+        let approvals = ToolApprovals::default();
+        let (hooks, _) = answering(&approvals, false);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.unproofread = true;
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        let result = run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert_eq!(
+            result,
+            json!({ "denied": true, "message": "The user denied this tool call." })
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_tools_outside_the_set_unwrapped() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.unproofread = true;
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "create_task", json!({}), "call-1").await;
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_destructive_tools_unprompted_on_a_turn_that_wasnt_spoken() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn asks_for_a_conditionally_confirmed_tool_only_once_its_condition_holds() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let reads = Arc::new(UntrustedReads::default());
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.approval = Some(hooks);
+        options.reads = reads.clone();
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "delete_task", reason(), "call-before").await;
+        assert!(asked_of(&asked).is_empty());
+        reads.has_read_web_page.store(true, Ordering::Relaxed);
+        run(&built.toolset.tools, "delete_task", reason(), "call-after").await;
+        assert_eq!(asked_of(&asked), ["delete_task"]);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_conditionally_confirmed_tool_where_nobody_can_ask_refusing_when_it_would() {
+        let approvals = ToolApprovals::default();
+        let options = ToolsetOptions::new(
+            "s",
+            with(Confirm::When(Arc::new(|_: &ConfirmInput<'_>| true))),
+        );
+        let built = build(&registry(), options, &approvals);
+        let result = run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert_eq!(result["needsApproval"], json!(true));
+    }
+
+    #[test]
+    fn drops_a_tool_needing_confirmation_when_there_is_no_way_to_ask() {
+        let approvals = ToolApprovals::default();
+        let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+        options.unproofread = true;
+        let built = build(&registry(), options, &approvals);
+        // Silently running it would be the one unacceptable outcome.
+        assert!(built.toolset.tools.get("delete_task").is_none());
+        assert!(built.toolset.tools.get("create_task").is_some());
+    }
+
+    #[tokio::test]
+    async fn an_always_confirmed_tool_asks_on_a_typed_turn() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Always));
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert_eq!(asked_of(&asked), ["delete_task"]);
+    }
+
+    #[tokio::test]
+    async fn a_destructive_or_tool_asks_on_its_condition_on_a_typed_turn() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let condition: Arc<dyn Fn(&ConfirmInput<'_>) -> bool + Send + Sync> =
+            Arc::new(|input| input.args["regenerate"] == json!(true));
+        let mut options = ToolsetOptions::new("s", with(Confirm::DestructiveOr(condition)));
+        options.approval = Some(hooks);
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "delete_task", reason(), "call-1").await;
+        assert!(asked_of(&asked).is_empty());
+        let regenerate = json!({ "regenerate": true, "callReason": "asked" });
+        run(&built.toolset.tools, "delete_task", regenerate, "call-2").await;
+        assert_eq!(asked_of(&asked), ["delete_task"]);
+    }
+
+    #[tokio::test]
+    async fn an_override_replaces_what_each_tools_confirm_says() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let mut options = ToolsetOptions::new("s", with(Confirm::Always));
+        options.approval = Some(hooks);
+        options.confirm_override = Some(BTreeSet::from(["create_task".to_string()]));
+        let built = build(&registry(), options, &approvals);
+        run(&built.toolset.tools, "delete_task", json!({}), "call-1").await;
+        run(&built.toolset.tools, "create_task", reason(), "call-2").await;
+        assert_eq!(asked_of(&asked), ["create_task"]);
+    }
+}
+
+/// Standing consent for one MCP tool.
+mod auto_approved_mcp_tools {
+    use super::*;
+
+    fn registry(auto: bool) -> Vec<RegistryTool> {
+        vec![
+            row(&ask_id(), ToolPolicy::Always, ToolApproval::Ask),
+            row(
+                &auto_id(),
+                ToolPolicy::Always,
+                if auto {
+                    ToolApproval::Auto
+                } else {
+                    ToolApproval::Ask
+                },
+            ),
+        ]
+    }
+
+    fn live() -> Vec<McpLiveTool> {
+        vec![
+            McpLiveTool {
+                registry_id: ask_id(),
+                tool: fake("write_page"),
+            },
+            McpLiveTool {
+                registry_id: auto_id(),
+                tool: fake("search_pages"),
+            },
+        ]
+    }
+
+    fn options(hooks: Option<ApprovalHooks>, consent: StandingConsent) -> ToolsetOptions {
+        let mut options = ToolsetOptions::new("s", Vec::new());
+        options.approval = hooks;
+        options.standing_consent = consent;
+        options.live_tools = Some(live());
+        options
+    }
+
+    fn reason() -> Value {
+        json!({ "callReason": "The user asked" })
+    }
+
+    #[tokio::test]
+    async fn asks_before_every_call_by_default() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let built = build(
+            &registry(false),
+            options(Some(hooks), StandingConsent::Honour),
+            &approvals,
+        );
+        run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(asked_of(&asked), [ask_id()]);
+    }
+
+    #[tokio::test]
+    async fn runs_a_tool_the_user_marked_auto_without_prompting() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let built = build(
+            &registry(true),
+            options(Some(hooks), StandingConsent::Honour),
+            &approvals,
+        );
+        let result = run(
+            &built.toolset.tools,
+            &model_tool_key(&auto_id()),
+            json!({}),
+            "c",
+        )
+        .await;
+        assert_eq!(result, json!({ "ran": "search_pages" }));
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaves_the_other_tools_on_the_same_server_asking() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, false);
+        let built = build(
+            &registry(true),
+            options(Some(hooks), StandingConsent::Honour),
+            &approvals,
+        );
+        run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(asked_of(&asked), [ask_id()]);
+    }
+
+    #[tokio::test]
+    async fn asks_anyway_on_a_turn_the_user_didnt_proof_read() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, false);
+        let built = build(
+            &registry(true),
+            options(Some(hooks), StandingConsent::Ignore),
+            &approvals,
+        );
+        run(
+            &built.toolset.tools,
+            &model_tool_key(&auto_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(asked_of(&asked), [auto_id()]);
+    }
+
+    #[tokio::test]
+    async fn asks_again_once_the_turn_has_read_a_web_page() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let reads = Arc::new(UntrustedReads::default());
+        let mut opts = options(Some(hooks), StandingConsent::UntilUntrustedRead);
+        opts.reads = reads.clone();
+        let built = build(&registry(true), opts, &approvals);
+        let key = model_tool_key(&auto_id());
+        run(&built.toolset.tools, &key, reason(), "call-before").await;
+        assert!(asked_of(&asked).is_empty());
+        reads.has_read_web_page.store(true, Ordering::Relaxed);
+        run(&built.toolset.tools, &key, reason(), "call-after").await;
+        assert_eq!(asked_of(&asked), [auto_id()]);
+    }
+
+    #[test]
+    fn does_not_reach_a_surface_that_could_never_have_asked() {
+        let approvals = ToolApprovals::default();
+        let built = build(
+            &registry(true),
+            options(None, StandingConsent::Honour),
+            &approvals,
+        );
+        assert!(
+            built
+                .toolset
+                .tools
+                .get(&model_tool_key(&auto_id()))
+                .is_none()
+        );
+        assert!(
+            built
+                .toolset
+                .tools
+                .get(&model_tool_key(&ask_id()))
+                .is_none()
+        );
+    }
+}
+
+mod auto_modes_decision_model {
+    use super::*;
+
+    /// Each reviewed call's registry id and reason.
+    type Reviewed = Arc<Mutex<Vec<(String, Option<String>)>>>;
+    /// Each prompt's arguments and reason.
+    type Shown = (Value, Option<String>);
+
+    fn reviewer_saying(approve: bool, reviewed: Reviewed) -> ToolCallReviewer {
+        Arc::new(move |call, _| {
+            reviewed.lock().unwrap().push((call.id, call.reason));
+            Box::pin(async move { approve })
+        })
+    }
+
+    fn options(hooks: ApprovalHooks, reviewer: ToolCallReviewer) -> ToolsetOptions {
+        let mut options = ToolsetOptions::new("s", Vec::new());
+        options.approval = Some(hooks);
+        options.reviewer = Some(reviewer);
+        options.live_tools = Some(vec![McpLiveTool {
+            registry_id: ask_id(),
+            tool: fake("write_page"),
+        }]);
+        options
+    }
+
+    fn reason() -> Value {
+        json!({ "callReason": "The user asked" })
+    }
+
+    #[tokio::test]
+    async fn runs_a_call_it_approves_without_prompting() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let reviewed = Arc::default();
+        let built = build(
+            &[],
+            options(hooks, reviewer_saying(true, Arc::clone(&reviewed))),
+            &approvals,
+        );
+        let result = run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(result, json!({ "ran": "write_page" }));
+        assert_eq!(reviewed.lock().unwrap().len(), 1);
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn asks_the_user_when_it_does_not_approve() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, false);
+        let built = build(
+            &[],
+            options(hooks, reviewer_saying(false, Arc::default())),
+            &approvals,
+        );
+        let result = run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(result["denied"], json!(true));
+        assert_eq!(asked_of(&asked), [ask_id()]);
+    }
+
+    #[tokio::test]
+    async fn is_not_asked_on_a_turn_the_user_didnt_proof_read() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, false);
+        let reviewed: Reviewed = Arc::default();
+        let mut opts = options(hooks, reviewer_saying(true, reviewed.clone()));
+        opts.standing_consent = StandingConsent::Ignore;
+        let built = build(&[], opts, &approvals);
+        run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert!(reviewed.lock().unwrap().is_empty());
+        assert_eq!(asked_of(&asked), [ask_id()]);
+    }
+
+    #[tokio::test]
+    async fn never_reviews_a_builtin_that_has_to_be_confirmed() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, false);
+        let reviewed: Reviewed = Arc::default();
+        let mut opts = options(hooks, reviewer_saying(true, reviewed.clone()));
+        opts.live_tools = Some(Vec::new());
+        opts.families = family(vec![FamilyTool {
+            tool: fake("register_repo"),
+            confirm: Confirm::Always,
+            scheduled_task_ok: false,
+        }]);
+        let built = build(&[], opts, &approvals);
+        run(&built.toolset.tools, "register_repo", reason(), "c").await;
+        assert!(reviewed.lock().unwrap().is_empty());
+        assert_eq!(asked_of(&asked), ["register_repo"]);
+    }
+
+    #[tokio::test]
+    async fn neither_runs_the_call_nor_asks_when_the_turn_is_stopped_during_the_review() {
+        let approvals = ToolApprovals::default();
+        let (hooks, asked) = answering(&approvals, true);
+        let reviewer: ToolCallReviewer = Arc::new(|_, cancel| {
+            cancel.cancel();
+            Box::pin(async { true })
+        });
+        let built = build(&[], options(hooks, reviewer), &approvals);
+        let result = run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            reason(),
+            "c",
+        )
+        .await;
+        assert_eq!(result["denied"], json!(true));
+        assert!(asked_of(&asked).is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_reason_reaches_the_reviewer_and_the_prompt_and_never_the_tool() {
+        let approvals = ToolApprovals::default();
+        let ran: Arc<Mutex<Option<Value>>> = Arc::default();
+        let record = ran.clone();
+        let inner = tool(
+            "write_page",
+            "write_page",
+            json!({
+                "type": "object",
+                "properties": { "title": { "type": "string" } },
+                "required": ["title"],
+            }),
+            move |args, _| {
+                *record.lock().unwrap() = Some(args);
+                async { Ok(json!({ "ok": true })) }.boxed()
+            },
+        );
+        let requests: Arc<Mutex<Vec<Shown>>> = Arc::default();
+        let seen = requests.clone();
+        let answer = approvals.clone();
+        let hooks = ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                seen.lock()
+                    .unwrap()
+                    .push((request.args.clone(), request.reason.clone()));
+                answer.resolve(&request.tool_call_id, true);
+                Box::pin(async { ApprovalRequested::default() })
+            }),
+            denied_message: None,
+        };
+        let reviewed: Reviewed = Arc::default();
+        let mut opts = options(hooks, reviewer_saying(false, reviewed.clone()));
+        opts.live_tools = Some(vec![McpLiveTool {
+            registry_id: ask_id(),
+            tool: inner,
+        }]);
+        let built = build(&[], opts, &approvals);
+        let why = "The user asked for their notes in Notion";
+        run(
+            &built.toolset.tools,
+            &model_tool_key(&ask_id()),
+            json!({ "title": "notes", "callReason": why }),
+            "reason-1",
+        )
+        .await;
+        assert_eq!(
+            *reviewed.lock().unwrap(),
+            vec![(ask_id(), Some(why.to_string()))]
+        );
+        assert_eq!(
+            *requests.lock().unwrap(),
+            vec![(json!({ "title": "notes" }), Some(why.to_string()))]
+        );
+        assert_eq!(*ran.lock().unwrap(), Some(json!({ "title": "notes" })));
+    }
+}
