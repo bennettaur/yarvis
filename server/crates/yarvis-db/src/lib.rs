@@ -52,6 +52,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "notify listeners when alarms change",
         include_str!("../migrations/0002_notify_changes.sql"),
     ),
+    (
+        3,
+        "notify listeners which attention item changed",
+        include_str!("../migrations/0003_attention_notify.sql"),
+    ),
 ];
 
 /// The migration a schema Drizzle built is marked as having applied.

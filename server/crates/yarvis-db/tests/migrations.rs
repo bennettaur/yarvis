@@ -204,7 +204,13 @@ async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
     .fetch_all(pool)
     .await
     .unwrap();
-    assert_eq!(triggers, ["alarms_notify_change"]);
+    // Catalog order isn't defined.
+    let mut triggers = triggers;
+    triggers.sort();
+    assert_eq!(
+        triggers,
+        ["alarms_notify_change", "attention_items_notify_change"]
+    );
     db.migrate().await.unwrap();
 }
 

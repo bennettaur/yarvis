@@ -9,6 +9,7 @@
 //! request's extensions.
 
 pub mod alarms;
+pub mod attention;
 pub mod cc;
 pub mod clipboard;
 pub mod events;
@@ -31,6 +32,7 @@ use crate::error::ApiError;
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/alarms", alarms::router())
+        .nest("/attention", attention::router())
         .nest("/calendar", google::router())
         .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())

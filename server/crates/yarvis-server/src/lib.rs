@@ -87,6 +87,8 @@ pub struct AppState {
     /// Changes to the app data, from any process. `main` starts it once `db`
     /// is migrated.
     pub db_notify: db_notify::DbNotify,
+    /// Live attention updates for `/api/attention/stream`, fed by `db_notify`.
+    pub attention: features::attention::AttentionHub,
     /// The Google client and the OAuth flows in progress.
     pub google: features::google::Google,
     /// Where Claude Code keeps its sessions, plans and history: `CLAUDE_HOME`,
@@ -135,7 +137,11 @@ impl AppState {
             events,
             store,
             database: None,
-            db_notify: db_notify::DbNotify::new(&[features::alarms::CHANNEL]),
+            db_notify: db_notify::DbNotify::new(&[
+                features::alarms::CHANNEL,
+                features::attention::hub::CHANNEL,
+            ]),
+            attention: features::attention::AttentionHub::default(),
             google: features::google::Google::default(),
             claude_home: features::cc::default_claude_home(),
         }
@@ -198,6 +204,12 @@ pub fn app(state: AppState) -> Router {
             get(features::google::callback_route),
         )
         .nest("/api/sidecar/api", features::router(&state))
+        // Still the sidecar's, and `PATCH /api/attention/{id}` would otherwise
+        // match it and answer 405.
+        .route(
+            "/api/sidecar/api/attention/permissions",
+            any(sidecar_proxy::proxy),
+        )
         .route("/api/sidecar/{*path}", any(sidecar_proxy::proxy))
         .route("/api/core/{command}", post(core_api::command))
         .merge(web::fallback(state.config.server.web_dir.as_deref()))
