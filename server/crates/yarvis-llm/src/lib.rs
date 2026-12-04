@@ -33,7 +33,8 @@
 //!   [`error::describe_error`], [`error::redact_secrets`] and
 //!   [`error::is_transient_error`] are for logging and retries.
 //! - **URLs.** [`url_safety::validate_outbound_url`] is the static SSRF check
-//!   a user-supplied base URL gets.
+//!   a user-supplied base URL gets. [`guarded::get_same_origin`] is a GET to
+//!   such a URL that follows only same-origin redirects, checking each hop.
 //!
 //! Nothing here reads the database or settings. The environment is read only
 //! for AWS credentials and region, by [`aws::BedrockAuth::from_env`] and
@@ -61,7 +62,7 @@ pub mod effort;
 pub mod embeddings;
 pub mod error;
 pub mod generate;
-mod guarded;
+pub mod guarded;
 pub mod http;
 pub mod model;
 pub mod ollama;

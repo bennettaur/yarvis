@@ -48,6 +48,31 @@ pub enum CustomProviderApiKind {
     Systemone,
 }
 
+impl CustomProviderApiKind {
+    pub const ALL: [Self; 5] = [
+        Self::Openai,
+        Self::OpenaiChat,
+        Self::Anthropic,
+        Self::Ollama,
+        Self::Systemone,
+    ];
+
+    /// The name saved in settings and sent over the API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Openai => "openai",
+            Self::OpenaiChat => "openai-chat",
+            Self::Anthropic => "anthropic",
+            Self::Ollama => "ollama",
+            Self::Systemone => "systemone",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
 /// A user-configured provider, as saved in the `customProviders` settings
 /// section. Its credentials are in [`CustomProviderSecrets`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -33,7 +33,7 @@ the design):
   schema (`server/crates/yarvis-db`, which migrates the sidecar's `public`
   schema with sqlx before the sidecar starts), the sidecar modules ported so
   far (`src/features/`, served at `/api/sidecar/api/<path>` ahead of the proxy;
-  events, todos, clipboard, alarms and the calendar so far, see `docs/rust-port.md`), and every PTY
+  `docs/rust-port.md` lists which), and every PTY
   session: both the Terminal tab's shells and each workspace's agent session
   live in `src/pty/`, independent of the clients that render them, which attach
   over the `/api/pty/{id}` WebSocket (`docs/client-server.md`). The sidecar

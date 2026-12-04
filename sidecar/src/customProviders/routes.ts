@@ -75,8 +75,14 @@ const baseUrl = z
     }
   });
 
+/** Logged when a test fails, so no control characters that would split the line. */
+const providerName = z
+  .string()
+  .min(1)
+  .refine((v) => [...v].every((ch) => ch >= " "), "name must not contain control characters");
+
 const createSchema = z.object({
-  name: z.string().min(1),
+  name: providerName,
   baseUrl,
   apiKind,
   models: models.default([]),
@@ -84,7 +90,7 @@ const createSchema = z.object({
 });
 
 const updateSchema = z.object({
-  name: z.string().min(1).optional(),
+  name: providerName.optional(),
   baseUrl: baseUrl.optional(),
   apiKind: apiKind.optional(),
   models: models.optional(),

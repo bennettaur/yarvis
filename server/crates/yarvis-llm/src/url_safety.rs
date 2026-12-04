@@ -219,6 +219,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_the_whole_deprecated_site_local_range() {
+        for url in [
+            "http://[fec0::1]/",
+            "http://[fed0::1]/",
+            "http://[feff::1]/",
+        ] {
+            assert!(refused(url, DEFAULT), "{url}");
+        }
+    }
+
+    #[test]
     fn rejects_the_zero_network_and_cgnat() {
         for url in ["http://0.0.0.0/", "http://0.1.2.3/", "http://100.64.0.1/"] {
             assert!(refused(url, DEFAULT), "{url}");

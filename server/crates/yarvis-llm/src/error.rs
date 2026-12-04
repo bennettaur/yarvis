@@ -335,6 +335,16 @@ fn detail_parts(error: &LlmError, body_chars: usize) -> Vec<String> {
     parts
 }
 
+/// A call that got no answer within `timeout`. `url` is the request's, when
+/// there is one to name.
+pub fn timeout_error(url: Option<&str>, timeout: std::time::Duration) -> LlmError {
+    LlmError::Transport {
+        message: format!("no answer within {}s", timeout.as_secs()),
+        kind: TransportKind::Timeout,
+        url: url.map(str::to_string),
+    }
+}
+
 /// A readable description of a provider error for server logs: the message
 /// plus the status, endpoint and response body a bare message omits.
 pub fn describe_error(error: &LlmError) -> String {

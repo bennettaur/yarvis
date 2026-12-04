@@ -12,8 +12,10 @@ pub mod alarms;
 pub mod attention;
 pub mod cc;
 pub mod clipboard;
+pub mod custom_providers;
 pub mod events;
 pub mod google;
+pub mod llm;
 pub mod mcp;
 pub mod projects;
 pub mod settings;
@@ -29,6 +31,16 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::error::ApiError;
 
+/// The whole secrets blob, from the cache when it is fresh. A failed read is
+/// a 500 with the cause logged, never an empty blob.
+pub(crate) async fn secrets_root(state: &AppState) -> Result<serde_json::Value, ApiError> {
+    state
+        .secrets
+        .read_root_async()
+        .await
+        .map_err(ApiError::internal)
+}
+
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .nest("/alarms", alarms::router())
@@ -36,6 +48,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/calendar", google::router())
         .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())
+        .nest("/custom-providers", custom_providers::router())
         .nest("/events", events::router())
         .nest("/projects", projects::router())
         .nest("/tasks", tasks::router())

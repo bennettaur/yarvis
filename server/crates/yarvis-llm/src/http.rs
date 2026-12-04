@@ -117,14 +117,14 @@ pub(crate) fn join_url(base: &str, path: &str) -> String {
 }
 
 /// A body read up to a limit.
-struct LimitedBody {
-    bytes: Vec<u8>,
+pub(crate) struct LimitedBody {
+    pub(crate) bytes: Vec<u8>,
     /// The body went on past the limit; `bytes` holds its first `limit` bytes.
-    truncated: bool,
+    pub(crate) truncated: bool,
 }
 
 /// Reads a body, stopping at `limit` bytes.
-async fn read_limited(
+pub(crate) async fn read_limited(
     response: reqwest::Response,
     limit: usize,
     url: &str,

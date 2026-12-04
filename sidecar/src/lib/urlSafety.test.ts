@@ -41,6 +41,12 @@ describe("validateOutboundUrl", () => {
     expect(() => validateOutboundUrl("http://[fe80::1]/")).toThrow(UrlSafetyError);
   });
 
+  it("rejects the whole deprecated site-local range (fec0::/10)", () => {
+    for (const url of ["http://[fec0::1]/", "http://[fed0::1]/", "http://[feff::1]/"]) {
+      expect(() => validateOutboundUrl(url)).toThrow(UrlSafetyError);
+    }
+  });
+
   it("rejects 0.0.0.0/8 catch-all and 100.64/10 CGNAT", () => {
     expect(() => validateOutboundUrl("http://0.0.0.0/")).toThrow(UrlSafetyError);
     expect(() => validateOutboundUrl("http://0.1.2.3/")).toThrow(UrlSafetyError);
