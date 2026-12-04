@@ -40,6 +40,13 @@ impl Api {
         Self { state, token }
     }
 
+    /// Points the Claude data routes (`/api/cc`) at `dir` instead of
+    /// `~/.claude`.
+    pub fn with_claude_home(mut self, dir: &std::path::Path) -> Self {
+        self.state.claude_home = dir.to_path_buf();
+        self
+    }
+
     pub fn db(&self) -> &PgPool {
         self.state.db.pool().unwrap()
     }
