@@ -61,6 +61,12 @@ impl Api {
         self.call("GET", path, None).await
     }
 
+    /// A request whose body is sent as is, for bodies that aren't JSON.
+    pub async fn call_raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(Some(&self.token), method, path, Body::from(body.to_owned()))
+            .await
+    }
+
     pub async fn call_as(
         &self,
         token: Option<&str>,
@@ -70,12 +76,6 @@ impl Api {
     ) -> (StatusCode, Value) {
         let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         self.send(token, method, path, body).await
-    }
-
-    /// A body sent as it is, for what isn't JSON.
-    pub async fn call_raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
-        let body = Body::from(body.to_owned());
-        self.send(Some(&self.token), method, path, body).await
     }
 
     async fn send(
