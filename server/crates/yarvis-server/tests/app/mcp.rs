@@ -1058,3 +1058,92 @@ mod stdio_environment {
         assert!(!names.contains(&"TEST_DATABASE_URL"));
     }
 }
+
+/// A token save, from rmcp's credential store down to the secret store,
+/// through the real Core writer.
+mod oauth_secret_writes {
+    use rmcp::transport::CredentialStore;
+    use rmcp::transport::auth::{OAuthTokenResponse, StoredCredentials};
+    use yarvis_server::config::Config;
+    use yarvis_server::features::core::Core;
+    use yarvis_server::features::mcp::oauth::{
+        CoreOAuthWriter, McpOAuthProvider, ProviderCredentialStore,
+    };
+
+    use super::*;
+
+    const REDIRECT: &str = "http://127.0.0.1:7777/api/oauth/mcp/callback";
+
+    /// One server with a header and an old token, another with its own
+    /// bundle, and a key outside the MCP subtree.
+    fn seed() -> Value {
+        json!({
+            "anthropic_api_key": "sk-keep",
+            "mcpServers": {
+                "srv-a": {
+                    "headers": {"X-Tenant": "acme"},
+                    "oauth": {"clientId": "cl_old"},
+                },
+                "srv-b": {
+                    "env": {"TOKEN": "b-env"},
+                    "oauth": {"clientId": "cl_b"},
+                },
+            },
+        })
+    }
+
+    async fn state() -> yarvis_server::AppState {
+        yarvis_server::testing::state_with_secrets(
+            Config::default(),
+            crate::common::test_store().await,
+            MemoryBackend::holding(&seed().to_string()),
+        )
+    }
+
+    fn provider(state: &yarvis_server::AppState) -> Arc<McpOAuthProvider> {
+        let writer = Arc::new(CoreOAuthWriter(Core::new(state)));
+        Arc::new(McpOAuthProvider::new("srv-a", REDIRECT, None, None, writer))
+    }
+
+    #[tokio::test]
+    async fn a_token_save_writes_only_that_servers_oauth_subtree() {
+        let state = state().await;
+        let store = ProviderCredentialStore(provider(&state));
+        let token: OAuthTokenResponse =
+            serde_json::from_value(json!({"access_token": "at-new", "token_type": "bearer"}))
+                .unwrap();
+        store
+            .save(StoredCredentials::new(
+                "cl_new".into(),
+                Some(token),
+                vec![],
+                Some(42),
+            ))
+            .await
+            .unwrap();
+
+        let root = state.pty.secrets().read_root().unwrap();
+        let mut expected = seed();
+        let oauth = &root["mcpServers"]["srv-a"]["oauth"];
+        assert_eq!(oauth["clientId"], "cl_new");
+        assert_eq!(oauth["tokens"]["access_token"], "at-new");
+        assert_eq!(oauth["tokensReceivedAt"], 42);
+        // Everything but srv-a's `oauth` is as it was.
+        expected["mcpServers"]["srv-a"]["oauth"] = oauth.clone();
+        assert_eq!(root, expected);
+    }
+
+    #[tokio::test]
+    async fn clearing_removes_only_that_servers_oauth_subtree() {
+        let state = state().await;
+        provider(&state).clear().await;
+
+        let root = state.pty.secrets().read_root().unwrap();
+        let mut expected = seed();
+        expected["mcpServers"]["srv-a"]
+            .as_object_mut()
+            .unwrap()
+            .remove("oauth");
+        assert_eq!(root, expected);
+    }
+}
