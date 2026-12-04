@@ -1,7 +1,9 @@
 //! JIRA issues: routes and agent tools.
 //! Ported from `sidecar/src/jira/`.
 
+pub mod service;
 pub mod tools;
+pub mod validation;
 
 use axum::Router;
 
