@@ -40,7 +40,8 @@ fn emphasis(name: &str) -> Option<&'static str> {
     }
 }
 
-// The open elements a start tag ends, as browsers do for unclosed tags.
+// Whether start tag `opening` ends the still-open element `open`, as browsers
+// do for unclosed tags.
 fn implicitly_closes(opening: &str, open: &str) -> bool {
     match opening {
         "a" | "li" | "option" => open == opening,
@@ -64,7 +65,7 @@ fn implicitly_closes(opening: &str, open: &str) -> bool {
 }
 
 /// The URL to link to, or None for anything but http(s). Brackets are
-/// percent-encoded so it can't close the Markdown `(...)` and start a second link.
+/// percent-encoded so the URL can't close the Markdown `(...)` and start a second link.
 fn web_url(value: &str) -> Option<String> {
     let url = Url::parse(value.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -167,9 +168,11 @@ impl Converter {
             // Browsers read `</br>` as `<br>`.
             self.on_open("br", None);
         } else if VOID.contains(&name) {
+            // A void element has no end tag, so a stray one is ignored.
         } else if self.is_open(name) {
             while self.pop().is_some_and(|closed| closed != name) {}
         } else if name == "p" {
+            // Browsers read a stray `</p>` as an empty paragraph.
             self.start_tag("p", None, false);
             self.pop();
         }
@@ -309,6 +312,7 @@ pub fn html_to_markdown(html: &str) -> String {
         match token {
             Token::StartTag(tag) => {
                 let name = String::from_utf8_lossy(&tag.name);
+                // Browsers read `<image>` as `<img>`.
                 let name = if name == "image" { "img".into() } else { name };
                 let wanted: &[u8] = if name == "a" { b"href" } else { b"src" };
                 let attribute = tag

@@ -394,3 +394,24 @@ async fn lists_projects_issue_types_and_assignable_users() {
         json!([{ "accountId": "acc", "displayName": "J D", "email": null }])
     );
 }
+
+#[tokio::test]
+async fn sends_the_email_and_token_and_rejects_an_empty_read() {
+    let fake = routes(vec![("/search/jql", Value::Null)]);
+    assert!(client(fake.clone()).assigned_to_me().await.is_err());
+    // base64("me@acme.com:token")
+    assert_eq!(
+        fake.requests()[0].headers["authorization"],
+        "Basic bWVAYWNtZS5jb206dG9rZW4="
+    );
+}
+
+#[tokio::test]
+async fn includes_per_field_errors_in_the_message() {
+    let fake = fake(|_| (400, json!({ "errors": { "labels": "no spaces" } })));
+    let error = client(fake).assign("PROJ-1", None).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "jira PUT /issue/PROJ-1/assignee -> 400: no spaces"
+    );
+}

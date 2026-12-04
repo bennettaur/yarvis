@@ -116,12 +116,13 @@ fn block(node: &Value) -> String {
     }
 }
 
-fn collapse_newlines(text: &str, keep: usize, into: &str) -> String {
+/// Replaces each run of more than `max_run` newlines with `replacement`.
+fn collapse_newlines(text: &str, max_run: usize, replacement: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run = 0;
     let flush = |out: &mut String, run: &mut usize| {
-        if *run > keep {
-            out.push_str(into);
+        if *run > max_run {
+            out.push_str(replacement);
         } else {
             out.extend(std::iter::repeat_n('\n', *run));
         }
@@ -283,7 +284,8 @@ mod tests {
 
     #[test]
     fn splits_blank_lines_into_paragraphs_and_newlines_into_breaks() {
-        let adf = text_to_adf("line one\nline two\n\n\nsecond para");
+        let adf = text_to_adf("line one\nline two\n\nsecond para");
+        assert_eq!(text_to_adf("line one\nline two\n\n\nsecond para"), adf);
         assert_eq!(
             adf["content"],
             json!([

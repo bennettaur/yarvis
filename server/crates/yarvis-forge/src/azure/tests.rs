@@ -213,16 +213,12 @@ async fn keeps_build_and_status_policies_and_drops_reviewer_ones() {
             .url
             .contains("vstfs%3A%2F%2F%2FCodeReview%2FCodeReviewId%2Fproj-1%2F7")
     );
-    let got: Vec<_> = checks
-        .iter()
-        .map(|c| (c.name.as_str(), c.status.as_str(), c.conclusion.as_deref()))
-        .collect();
     assert_eq!(
-        got,
-        [
-            ("Build", "COMPLETED", Some("FAILURE")),
-            ("Status", "IN_PROGRESS", None)
-        ]
+        serde_json::to_value(checks).unwrap(),
+        json!([
+            { "name": "Build", "status": "COMPLETED", "conclusion": "FAILURE", "url": null },
+            { "name": "Status", "status": "IN_PROGRESS", "conclusion": null, "url": null },
+        ])
     );
 }
 
@@ -469,8 +465,10 @@ async fn builds_pr_detail_with_mapped_checks_and_threads() {
     assert!(detail.merge_methods.is_empty());
     assert!(!detail.auto_merge_enabled);
     assert!(!detail.can_enable_auto_merge && !detail.can_disable_auto_merge);
-    assert_eq!(detail.checks.len(), 1);
-    assert_eq!(detail.checks[0].conclusion.as_deref(), Some("SUCCESS"));
+    assert_eq!(
+        serde_json::to_value(&detail.checks).unwrap(),
+        json!([{ "name": "Build", "status": "COMPLETED", "conclusion": "SUCCESS", "url": null }])
+    );
     let policy = fake
         .requests()
         .into_iter()
@@ -1078,4 +1076,36 @@ fn builds_no_client_for_a_url_the_pat_must_not_reach() {
         AzureDevOpsClient::new("pat", "https://evil.example.com/acme"),
         Err(ClientError::BaseUrl(_))
     ));
+}
+
+#[tokio::test]
+async fn sends_the_pat_with_an_empty_user() {
+    let fake = routes(vec![any(json!({ "value": [] }))]);
+    AzureDevOpsClient::with_transport("pat", ORG, fake.clone())
+        .unwrap()
+        .pr_ci_checks("Shop", "proj-1", 7)
+        .await
+        .unwrap();
+    // base64(":pat")
+    assert_eq!(
+        fake.requests()[0].headers["authorization"],
+        "Basic OnBhdA=="
+    );
+}
+
+#[tokio::test]
+async fn does_not_report_a_rewrite_when_a_full_page_lacks_the_sha() {
+    let commits: Vec<_> = (0..500)
+        .map(|i| json!({ "commitId": i.to_string() }))
+        .collect();
+    let fake = routes(vec![any(json!({ "value": commits }))]);
+    let since = client(fake.clone())
+        .commits_since(&pr_ref(7), "older")
+        .await
+        .unwrap();
+    assert_eq!(
+        (since.exists, since.commits, since.rewritten),
+        (true, None, false)
+    );
+    assert_eq!(fake.count(), 1);
 }

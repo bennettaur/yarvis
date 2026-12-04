@@ -145,6 +145,7 @@ async fn runs_wiql_then_loads_the_hits_in_order_with_categories() {
             "issueType": "Bug",
         })
     );
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].external_id, "3");
     assert_eq!(rows[1].status_category.as_deref(), Some("todo"));
     let query = fake.requests()[0].json()["query"].clone();
@@ -324,6 +325,8 @@ async fn splits_a_long_id_list_into_batches() {
         .map(|r| r.json()["ids"].as_array().unwrap().len())
         .collect();
     assert_eq!(sizes, [200, 1]);
+    // Without this, one deleted item fails the whole batch.
+    assert_eq!(fake.requests()[0].json()["errorPolicy"], "omit");
 }
 
 #[tokio::test]
@@ -580,4 +583,46 @@ fn builds_a_client_only_for_an_azure_org_url() {
     assert!(build(Some("https://dev.azure.com/acme")).is_some());
     assert!(build(Some("https://evil.example.com")).is_none());
     assert!(build(None).is_none());
+}
+
+#[tokio::test]
+async fn sends_the_pat_with_an_empty_user_and_no_request_for_no_changes() {
+    let (client, fake, _) = patching();
+    client
+        .update_fields(7, &BoardsFieldUpdate::default())
+        .await
+        .unwrap();
+    assert_eq!(fake.count(), 0);
+    client.set_state(7, "Closed").await.unwrap();
+    // base64(":pat")
+    assert_eq!(
+        fake.requests()[0].headers["authorization"],
+        "Basic OnBhdA=="
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_empty_answer_to_a_read_but_not_to_a_patch() {
+    let (client, _, _) = setup(vec![
+        ("POST /_apis/wit/wiql", Value::Null),
+        (ITEM, Value::Null),
+    ]);
+    assert!(client.assigned_to_me().await.is_err());
+    assert!(client.add_comment(7, "hi").await.is_err());
+    client.set_state(7, "Closed").await.unwrap();
+}
+
+#[tokio::test]
+async fn fails_a_create_that_returns_no_item() {
+    let (client, _, _) = setup(vec![("POST /Web/_apis/wit/workitems/$Task", json!({}))]);
+    let input = NewWorkItem {
+        title: "x".into(),
+        ..Default::default()
+    };
+    assert!(
+        client
+            .create_work_item("Web", "Task", &input)
+            .await
+            .is_err()
+    );
 }

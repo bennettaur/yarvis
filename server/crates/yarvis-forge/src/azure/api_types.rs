@@ -39,13 +39,13 @@ pub struct AzureUser {
     pub display_name: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct AzureProject {
     pub id: Option<String>,
     pub name: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzureRepository {
     pub name: Option<String>,
@@ -53,7 +53,7 @@ pub struct AzureRepository {
     pub project: Option<AzureProject>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzureCommitRef {
     pub commit_id: Option<String>,
@@ -88,27 +88,27 @@ pub struct AzurePullRequest {
 }
 
 /// A policy evaluation, which is what Yarvis shows as a check.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct AzurePolicyEvaluation {
     pub status: Option<String>,
     pub configuration: Option<AzurePolicyConfiguration>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct AzurePolicyConfiguration {
     #[serde(rename = "type")]
     pub policy_type: Option<AzurePolicyType>,
     pub settings: Option<AzurePolicySettings>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzurePolicyType {
     pub display_name: Option<String>,
     pub id: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AzurePolicySettings {
     /// Set on a status policy: the status it waits on.

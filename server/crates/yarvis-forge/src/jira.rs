@@ -17,7 +17,9 @@ use serde_json::{Map, Value, json};
 use self::adf::{adf_to_markdown, text_to_adf};
 use self::types::*;
 pub use crate::rest::{ClientError, Request, Response, Transport};
-use crate::rest::{default_transport, encode_component, is_allowed_base_url, json_bytes, request};
+use crate::rest::{
+    default_transport, encode_component, is_allowed_base_url, items, json_bytes, request, string,
+};
 use crate::types::issues::{IssueComment, IssueDetail, IssueLabel, IssueProvider, IssueSummary};
 
 /// Fields fetched for a list row; detail adds the description and links.
@@ -32,19 +34,11 @@ pub fn is_allowed_jira_base_url(base_url: &str) -> bool {
     is_allowed_base_url(base_url, |host| host.ends_with(".atlassian.net"))
 }
 
-fn string(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_string()
-}
-
 /// An id Atlassian may send as a string or a number.
 fn id_string(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_string)
-}
-
-fn items(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
 }
 
 fn status_category(key: &Value) -> JiraStatusCategory {
@@ -156,7 +150,10 @@ impl JiraClient {
     }
 
     async fn get(&self, path: &str) -> Result<Value, ClientError> {
-        self.send(Method::GET, path, None).await
+        match self.send(Method::GET, path, None).await? {
+            Value::Null => Err(ClientError::Response(format!("jira GET {path} was empty"))),
+            value => Ok(value),
+        }
     }
 
     fn browse_url(&self, key: &str) -> String {
@@ -493,6 +490,6 @@ pub fn jira_client_from_config(
     email: Option<&str>,
     token: Option<&str>,
 ) -> Option<JiraClient> {
-    let set = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_string);
-    JiraClient::new(&set(base_url)?, set(email)?, set(token)?).ok()
+    let non_empty = |value: Option<&str>| value.filter(|v| !v.is_empty()).map(str::to_string);
+    JiraClient::new(&non_empty(base_url)?, non_empty(email)?, non_empty(token)?).ok()
 }

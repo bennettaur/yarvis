@@ -21,7 +21,7 @@ use self::html::{html_to_markdown, text_to_html};
 use self::types::*;
 use crate::azure::is_allowed_azure_org_url;
 pub use crate::rest::{ClientError, Request, Response, Transport};
-use crate::rest::{default_transport, encode_component, json_bytes, request};
+use crate::rest::{default_transport, encode_component, items, json_bytes, request, string};
 use crate::types::issues::{IssueComment, IssueDetail, IssueLabel, IssueProvider, IssueSummary};
 
 const API_VERSION: &str = "7.1";
@@ -61,14 +61,6 @@ static STATES_CACHE: LazyLock<Mutex<StatesCache>> = LazyLock::new(Mutex::default
 
 // Fixed for a PAT and org, and needed on every assign-to-me.
 static VIEWERS: LazyLock<Mutex<HashMap<String, BoardsViewer>>> = LazyLock::new(Mutex::default);
-
-fn string(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_string()
-}
-
-fn items(value: &Value) -> impl Iterator<Item = &Value> {
-    value.as_array().into_iter().flatten()
-}
 
 fn field<'a>(item: &'a Value, name: &str) -> &'a Value {
     &item["fields"][name]
@@ -184,7 +176,7 @@ pub struct NewWorkItem {
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoardsStateInfo {
     pub state: String,
     pub states: Vec<BoardsState>,
@@ -219,8 +211,7 @@ impl AzureBoardsClient {
         })
     }
 
-    /// The decoded answer, or null for an empty one. `version` is None for the
-    /// one endpoint that rejects the parameter.
+    /// The decoded answer to a request that must have one.
     async fn call(
         &self,
         method: Method,
@@ -228,6 +219,20 @@ impl AzureBoardsClient {
         version: Option<&str>,
         body: Option<(&'static str, Value)>,
     ) -> Result<Value, ClientError> {
+        self.send(method, url, version, body)
+            .await?
+            .ok_or_else(|| ClientError::Response("azure boards answered with an empty body".into()))
+    }
+
+    /// The decoded answer, or None for an empty one. `version` is None for the
+    /// one endpoint that rejects the parameter.
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        version: Option<&str>,
+        body: Option<(&'static str, Value)>,
+    ) -> Result<Option<Value>, ClientError> {
         let full_url = match version {
             Some(version) => {
                 let separator = if url.contains('?') { '&' } else { '?' };
@@ -250,9 +255,9 @@ impl AzureBoardsClient {
             return Err(self.failed(&method, url, &response));
         }
         if response.body.is_empty() {
-            return Ok(Value::Null);
+            return Ok(None);
         }
-        response.json()
+        response.json().map(Some)
     }
 
     // Azure's `message` says why a field update was rejected.
@@ -290,8 +295,8 @@ impl AzureBoardsClient {
         format!("{}\n{}", self.org_url, self.token)
     }
 
-    /// The signed-in user, from the org-scoped connectionData endpoint, which
-    /// rejects an api-version.
+    /// The signed-in user, cached per org and token. The org-scoped
+    /// connectionData endpoint rejects an api-version.
     pub async fn viewer(&self) -> Result<BoardsViewer, ClientError> {
         let key = self.viewer_key();
         let cached = VIEWERS
@@ -472,12 +477,11 @@ impl AzureBoardsClient {
         let url = format!("{}/_apis/wit/workitemsbatch", self.org_url);
         let mut by_id = HashMap::new();
         for batch in unique.chunks(BATCH_LIMIT) {
-            // A starred item that was since deleted is skipped, not an error.
+            // `omit` returns a deleted item as null instead of failing the batch.
             let body = json!({ "ids": batch, "fields": SUMMARY_FIELDS, "errorPolicy": "omit" });
             let mut data = self
                 .call(Method::POST, &url, Some(API_VERSION), Some((JSON, body)))
                 .await?;
-            // Omitted items come back as nulls.
             if let Value::Array(rows) = data["value"].take() {
                 by_id.extend(rows.into_iter().filter_map(|row| Some((id_of(&row)?, row))));
             }
@@ -528,7 +532,7 @@ impl AzureBoardsClient {
         let item_type = string(field(&item, "System.WorkItemType"));
         let (comments, states, relations) = futures_util::future::join3(
             self.comments(&project, id),
-            // Without the states the state just can't be changed.
+            // If the states fail to load, only changing the state is unavailable.
             self.states_or_warn(&project, &item_type),
             self.relations(&item),
         )
@@ -586,8 +590,8 @@ impl AzureBoardsClient {
             return Vec::new();
         }
         let ids: Vec<i64> = links.iter().map(|(id, _)| *id).collect();
-        // Boxed because loading linked items is itself a `work_items` call.
-        let rows = Box::pin(self.work_items(&ids))
+        let rows = self
+            .work_items(&ids)
             .await
             .inspect_err(|error| {
                 tracing::warn!("[azure-boards] could not load linked work items: {error}");
@@ -660,12 +664,12 @@ impl AzureBoardsClient {
     ) -> Result<IssueSummary, ClientError> {
         let mut ops = vec![add("System.Title", input.title.as_str())];
         if let Some(description) = input.description.as_deref().filter(|d| !d.is_empty()) {
-            let body = if item_type.eq_ignore_ascii_case("bug") {
+            let body_field = if item_type.eq_ignore_ascii_case("bug") {
                 BoardsBodyField::ReproSteps
             } else {
                 BoardsBodyField::Description
             };
-            ops.push(add(body.reference_name(), text_to_html(description)));
+            ops.push(add(body_field.reference_name(), text_to_html(description)));
         }
         if let Some(area) = input.area_path.as_deref().filter(|a| !a.is_empty()) {
             ops.push(add("System.AreaPath", area));
@@ -683,10 +687,13 @@ impl AzureBoardsClient {
         let created = self
             .call(Method::POST, &url, Some(API_VERSION), body)
             .await?;
-        self.summaries(std::slice::from_ref(&created))
-            .await
-            .pop()
-            .ok_or_else(|| ClientError::Response("azure created no work item".into()))
+        if id_of(&created).is_none() {
+            return Err(ClientError::Response("azure created no work item".into()));
+        }
+        Ok(self.to_summary(
+            &created,
+            self.categories(std::slice::from_ref(&created)).await[0],
+        ))
     }
 
     async fn patch(&self, id: i64, ops: Vec<Value>) -> Result<(), ClientError> {
@@ -694,7 +701,7 @@ impl AzureBoardsClient {
             return Ok(());
         }
         let body = Some((JSON_PATCH, Value::Array(ops)));
-        self.call(
+        self.send(
             Method::PATCH,
             &self.work_item_url(id),
             Some(API_VERSION),
@@ -718,12 +725,12 @@ impl AzureBoardsClient {
         if let Some(title) = &input.title {
             ops.push(add("System.Title", title.as_str()));
         }
-        for (body, text) in [
+        for (body_field, text) in [
             (BoardsBodyField::Description, &input.description),
             (BoardsBodyField::ReproSteps, &input.repro_steps),
         ] {
             if let Some(text) = text {
-                ops.push(add(body.reference_name(), text_to_html(text)));
+                ops.push(add(body_field.reference_name(), text_to_html(text)));
             }
         }
         if let Some(tags) = &input.tags {

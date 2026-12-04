@@ -40,7 +40,7 @@ const COMMENT_TYPE_TEXT: i64 = 1;
 const THREAD_STATUS_ACTIVE: i64 = 1;
 const THREAD_STATUS_FIXED: i64 = 2;
 
-/// Commits `commits_since` reads of a PR's list, newest first.
+/// How many of a PR's commits `commits_since` reads, newest first.
 const COMMITS_PAGE: usize = 500;
 
 // Every per-file diff needs the PR's base and head commits, so they are kept
@@ -343,7 +343,7 @@ fn property<'a>(thread: &'a AzureThread, name: &str) -> Option<&'a Value> {
 }
 
 // Azure writes a vote as a number or a string; 0 is a vote that was reset.
-fn is_zero(value: Option<&Value>) -> bool {
+fn is_reset_vote(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Number(n)) => n.as_f64() == Some(0.0),
         Some(Value::String(s)) => {
@@ -569,7 +569,7 @@ impl AzureDevOpsClient {
             .collect())
     }
 
-    /// Up to `top` PRs from `branch`, newest first, merged and abandoned ones included.
+    /// Up to `top` (default 20) PRs from `branch`, newest first, merged and abandoned ones included.
     pub async fn find_prs_by_branch(
         &self,
         project: &str,
@@ -738,7 +738,7 @@ impl AzureDevOpsClient {
         for thread in threads.into_vec() {
             if property(&thread, "CodeReviewThreadType").and_then(Value::as_str)
                 != Some("VoteUpdate")
-                || is_zero(property(&thread, "CodeReviewVoteResult"))
+                || is_reset_vote(property(&thread, "CodeReviewVoteResult"))
             {
                 continue;
             }
@@ -780,8 +780,9 @@ impl AzureDevOpsClient {
     /// How far the PR has moved on from `sha`.
     ///
     /// The PR's commit list answers while `sha` is in it. After a force-push
-    /// drops it, only whether the repo still has the commit can be said. A full
-    /// page without it says nothing either way, since `sha` may just be older.
+    /// drops it, only whether the repo still has the commit can be said. If a
+    /// full page lacks it, `sha` may just be older, so it is reported as
+    /// existing and not rewritten, with an unknown count.
     pub async fn commits_since(
         &self,
         r: &AzureRef,
@@ -796,7 +797,7 @@ impl AzureDevOpsClient {
             .get(&format!("{}/commits?$top={COMMITS_PAGE}", self.pr_base(r)))
             .await?;
         let commits = list.into_vec();
-        let known = |exists, commits, rewritten| CommitsSince {
+        let answer = |exists, commits, rewritten| CommitsSince {
             exists,
             commits,
             rewritten,
@@ -805,10 +806,10 @@ impl AzureDevOpsClient {
             .iter()
             .position(|c| c.commit_id.as_deref() == Some(sha))
         {
-            return Ok(known(true, Some(index as i64), false));
+            return Ok(answer(true, Some(index as i64), false));
         }
         if commits.len() >= COMMITS_PAGE {
-            return Ok(known(true, None, false));
+            return Ok(answer(true, None, false));
         }
         let url = format!("{}/commits/{}", self.repo_base(r), encode_component(sha));
         let response = self
@@ -817,7 +818,7 @@ impl AzureDevOpsClient {
         if !response.is_ok() && response.status != 404 {
             return Err(failed("GET commit", response.status));
         }
-        Ok(known(response.is_ok(), None, true))
+        Ok(answer(response.is_ok(), None, true))
     }
 
     /// Per-row status: one call, no policy evaluations.
@@ -1154,7 +1155,13 @@ impl AzureDevOpsClient {
             self.item_content(&repo_base, &item, &head),
         )
         .await?;
-        let built = build_patch(&before, &after);
+        // A big rewrite takes long enough to stall other requests on this thread.
+        let (before, after, built) = tokio::task::spawn_blocking(move || {
+            let built = build_patch(&before, &after);
+            (before, after, built)
+        })
+        .await
+        .map_err(|e| ClientError::Response(format!("diff failed: {e}")))?;
         let status = if before.is_empty() {
             "added"
         } else if after.is_empty() {

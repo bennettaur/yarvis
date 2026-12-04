@@ -1,8 +1,8 @@
 //! The HTTP plumbing the Azure DevOps, Azure Boards and JIRA clients share.
 //!
-//! Every request carries the user's credential, so the clients check their
-//! base URL against the provider's hosts before building one, and a redirect is
-//! followed only within the origin the request was sent to.
+//! Every request carries the user's credential, so a client can't be built for
+//! a base URL outside the provider's hosts, and a redirect is followed only
+//! within the original origin.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 use reqwest::Method;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use yarvis_llm::url_safety::{OutboundUrlOptions, validate_outbound_url};
 
 const MAX_REDIRECTS: usize = 5;
@@ -91,7 +92,7 @@ impl Transport for HttpTransport {
     fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, ClientError>> {
         Box::pin(async move {
             // The URL is left out of errors: its query can hold the user's search text.
-            let failed = |e: reqwest::Error| ClientError::Transport(e.without_url().to_string());
+            let failed = |e: reqwest::Error| ClientError::Transport(with_causes(&e.without_url()));
             let mut builder = self
                 .0
                 .request(request.method, &request.url)
@@ -107,7 +108,29 @@ impl Transport for HttpTransport {
     }
 }
 
-/// Parses `base_url` and accepts it only when it is https and `host_allowed`.
+// reqwest's own message leaves out the cause (DNS, TLS, refused, timed out).
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    message
+}
+
+/// The string, or empty when `value` isn't one.
+pub(crate) fn string(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+/// The array's entries, or none when `value` isn't an array.
+pub(crate) fn items(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+/// Accepts `base_url` only when it passes the outbound URL guard, is https and
+/// its host is `host_allowed`.
 pub(crate) fn is_allowed_base_url(base_url: &str, host_allowed: impl Fn(&str) -> bool) -> bool {
     validate_outbound_url(base_url, OutboundUrlOptions::default())
         .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some_and(host_allowed))

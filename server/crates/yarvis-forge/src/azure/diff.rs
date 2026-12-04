@@ -73,6 +73,24 @@ fn write_lines(patch: &mut String, sign: char, lines: &[&str]) {
 mod tests {
     use super::*;
 
+    // The expected patches are jsdiff's output for the same inputs.
+    #[test]
+    fn writes_the_same_hunks_as_jsdiff() {
+        let base: String = (1..=20).map(|i| format!("l{i}\n")).collect();
+        let head = base
+            .replace("l2\n", "two\n")
+            .replace("l19\nl20\n", "l19\nlast");
+        assert_eq!(
+            build_patch(&base, &head).patch.unwrap(),
+            "@@ -1,6 +1,6 @@\n l1\n-l2\n+two\n l3\n l4\n l5\n l6\n\
+             @@ -16,5 +16,5 @@\n l16\n l17\n l18\n l19\n-l20\n+last\n\\ No newline at end of file"
+        );
+        assert_eq!(
+            build_patch("", "x\ny\n").patch.unwrap(),
+            "@@ -0,0 +1,2 @@\n+x\n+y"
+        );
+    }
+
     #[test]
     fn returns_null_patch_when_content_is_unchanged() {
         assert_eq!(build_patch("same\n", "same\n"), BuiltDiff::default());
