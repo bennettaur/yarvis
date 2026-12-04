@@ -40,7 +40,12 @@ fn raised_title(kind: RaisableKind) -> &'static str {
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: vec![
-            FamilyTool::plain(request_attention(deps.attention.clone())),
+            // A scheduled task reports back this way, as the sidecar's
+            // SCHEDULED_TASK_TOOLS allows.
+            FamilyTool {
+                scheduled_task_ok: true,
+                ..FamilyTool::plain(request_attention(deps.attention.clone()))
+            },
             FamilyTool::plain(raise(deps.state.clone(), deps.attention.clone())),
         ],
         ..ToolFamily::empty("attention", ToolPolicy::Always)

@@ -23,6 +23,11 @@
 //!   [`generate::Tool`]s, with [`generate::StopCondition`]s, per-step active
 //!   tools, retries of transient failures, and cancellation through a
 //!   `CancellationToken`. Dropping a [`generate::TextStream`] cancels its turn.
+//!   `on_step` reports each step, with the tools it offered, as it ends.
+//! - **Tool schemas.** [`schema::input_schema`] and [`schema::typed_tool`]
+//!   build a tool's input schema from a Rust type, shaped like the zod output
+//!   the sidecar sent. A tool whose schema is someone else's JSON (an MCP
+//!   server's) uses [`generate::tool`] with that `Value`.
 //! - **Decisions.** [`decision::decide`] asks the decision model for a typed
 //!   answer, through System One ([`system_one`]), Ollama's native chat
 //!   ([`ollama`]) or a model's structured output. [`complexity`] maps
@@ -31,7 +36,8 @@
 //!   clients.
 //! - **Errors.** [`error::LlmError`] covers every failure.
 //!   [`error::describe_error`], [`error::redact_secrets`] and
-//!   [`error::is_transient_error`] are for logging and retries.
+//!   [`error::is_transient_error`] are for logging and retries;
+//!   [`error::is_context_window_error`] says a conversation outgrew the model.
 //! - **URLs.** [`url_safety::validate_outbound_url`] is the static SSRF check
 //!   a user-supplied base URL gets. [`guarded::get_same_origin`] is a GET to
 //!   such a URL that follows only same-origin redirects, checking each hop.
@@ -68,6 +74,7 @@ pub mod model;
 pub mod ollama;
 pub mod providers;
 pub mod registry;
+pub mod schema;
 pub mod system_one;
 pub mod types;
 pub mod untrusted;
