@@ -49,16 +49,18 @@ const SPAWN_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// explicit restart request skips the wait.
 const SECRETS_RETRY_DELAY: Duration = Duration::from_secs(5);
 
-/// Env vars that point the sidecar's GitHub and Google clients at local fakes.
-/// They exist for the demo recordings, which start the sidecar themselves. The
-/// server must never pass them on: the sidecar would send the stored GitHub
-/// token and Google credentials wherever they point, and they could be planted
-/// in the shell or launchd environment the server inherits.
-pub const ENDPOINT_OVERRIDE_VARS: [&str; 4] = [
+/// Env vars that point the sidecar's GitHub, Google and JIRA clients at local
+/// fakes. They exist for the demo recordings, which start the sidecar
+/// themselves. The server must never pass them on: the sidecar would send the
+/// stored GitHub token, Google credentials and JIRA token wherever they point,
+/// and they could be planted in the shell or launchd environment the server
+/// inherits.
+pub const ENDPOINT_OVERRIDE_VARS: [&str; 5] = [
     "YARVIS_GITHUB_API_URL",
     "YARVIS_GITHUB_GRAPHQL_URL",
     "YARVIS_GOOGLE_CALENDAR_API_URL",
     "YARVIS_GOOGLE_TOKEN_URL",
+    "YARVIS_JIRA_API_URL",
 ];
 
 /// Where the sidecar listens and the bearer token it expects.
