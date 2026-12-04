@@ -6,6 +6,8 @@
 //! throttled background webview can't be trusted to time one.
 //! [`release_alarm`] puts `alarm.release` there to stop it.
 
+pub mod tools;
+
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;

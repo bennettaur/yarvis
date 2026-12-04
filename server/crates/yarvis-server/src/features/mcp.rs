@@ -7,6 +7,9 @@ pub mod call_reason;
 pub mod chat_tools;
 pub mod connection_manager;
 pub mod mounted_tools;
+pub mod oauth;
+pub mod routes;
+pub mod service;
 
 pub use connection_manager::McpManager;
 

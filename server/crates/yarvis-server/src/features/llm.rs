@@ -6,6 +6,8 @@
 //! turns into a 500. Nothing here writes the section, and `with_section`
 //! would refuse to save over it.
 
+pub mod routes;
+
 use serde_json::Value;
 use yarvis_llm::catalog::{ProviderModelRow, ProviderModelsSection};
 use yarvis_llm::registry::{BuiltInSecrets, Endpoints, ProviderContext};

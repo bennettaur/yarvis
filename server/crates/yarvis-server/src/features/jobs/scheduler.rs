@@ -59,3 +59,8 @@ pub struct JobDefinition {
 /// Read per tick, so a job saved in the panel runs on the next one.
 pub type JobProvider =
     Arc<dyn Fn(AppState) -> BoxFuture<'static, Vec<JobDefinition>> + Send + Sync>;
+
+/// Ticks in its own task and returns at once.
+pub fn start(_state: &AppState, _provider: JobProvider) {
+    // F0-STUB: jobs::scheduler::start
+}

@@ -96,10 +96,63 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/tasks", tasks::router())
         .nest("/todos", todos::router())
         .nest("/voice", voice::router())
+        // Every module below registers no routes until it is ported, so its
+        // paths still reach the sidecar through the proxy.
+        .merge(llm::routes::router())
+        .nest("/activity", activity::router())
+        .nest("/agent-runs", agent_runs::router())
+        .nest("/artifacts", artifacts::router())
+        .nest("/azure", azure::router())
+        .nest("/azure-boards", azure_boards::router())
+        .nest("/chat", chat::router())
+        .nest("/decision-playground", agents::decision_playground_router())
+        .nest("/github", github::router())
+        .nest("/github-auth", github::auth_router())
+        .nest("/heads-down", heads_down::routes::router())
+        .nest("/issues", issues::router())
+        .nest("/jira", jira::router())
+        .nest("/jobs", jobs::routes::router())
+        .nest("/logs", logs::router())
+        .nest("/mcp", mcp::routes::router())
+        .nest("/mcp-endpoint", mcp_server::router())
+        .nest(
+            "/mutation-testing-config",
+            review_workspaces::mutation_routes::config_router(),
+        )
+        .nest("/pr", pr::routes::router())
+        .nest("/pr-models", pr::model_routes::router())
+        .nest("/questions", questions::router())
+        .nest("/repos", workspaces::routes::repos_router())
+        .nest("/review-prep", review_prep::router())
+        .nest("/review-workspaces", review_workspaces::routes::router())
+        .nest("/revert-investigations", revert_investigation::router())
+        .nest("/specialists", agents::router())
+        .nest("/telegram", telegram::router())
+        .nest("/wip", wip::router())
+        .nest("/work-streams", work_streams::router())
+        .nest("/workspaces", workspaces::routes::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::sidecar_proxy::native_guard,
         ))
+}
+
+/// The routes agent sessions, their hooks and the browser host call, outside
+/// `/api`, each behind its own scoped token rather than a device token.
+// cutover: loopback listener. Served on its own loopback listener once the
+// sidecar is gone; until then the sidecar serves these paths and nothing
+// mounts this router.
+pub fn session_router() -> Router<AppState> {
+    Router::new()
+        .nest("/ingest", attention::ingest::router())
+        .nest("/ingest/activity", activity::ingest_router())
+        .nest(
+            "/ingest/agent-session",
+            workspaces::agent_session_ingest::router(),
+        )
+        .nest("/ingest/channel", channel::router())
+        .nest("/browser", browser::router())
+        .nest("/mcp", mcp_server::endpoint_router())
 }
 
 /// The request's query string as its pairs, for routes that take a key more

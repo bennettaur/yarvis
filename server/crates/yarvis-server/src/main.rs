@@ -202,6 +202,8 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
     }
     let bind = config.server.bind;
     let mut state = AppState::new(config, store);
+    // Before binding, so a run a crashed process left behind started earlier.
+    let booted_at = chrono::Utc::now();
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .unwrap_or_else(|e| fail(format!("couldn't listen on {bind}: {e}")));
@@ -211,7 +213,7 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
     let pty = state.pty.clone();
     // Listening first, so `/api/health` answers 503 while Postgres comes up
     // rather than the port refusing connections.
-    let startup = tokio::spawn(start_when_database_ready(state.clone()));
+    let startup = tokio::spawn(start_when_database_ready(state.clone(), booted_at));
     tracing::info!("listening on http://{bind}");
     // The peer address feeds the per-IP limit on the sign-in routes.
     let server = axum::serve(
@@ -242,7 +244,11 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
 /// Waits for Postgres, then does the startup work that needs it and starts
 /// the sidecar, which uses the same database. Returns the sidecar
 /// supervisor's task, if the sidecar runs.
-async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+async fn start_when_database_ready(
+    state: AppState,
+    booted_at: chrono::DateTime<chrono::Utc>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    yarvis_server::features::startup::before_migrations(&state).await;
     if let Err(e) = state.store.migrate_with_retry(None).await {
         fail(format!("couldn't set up the database: {e}"));
     }
@@ -279,12 +285,7 @@ async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinH
     });
     // Every instance listens, so each one's streams hear the others' changes.
     state.db_notify.spawn(state.db.clone());
-    // Work on a schedule against the shared database runs on one instance
-    // only; a second one would race it for each alarm.
-    if state.instance.background_workers {
-        yarvis_server::features::alarms::start_scheduler(&state);
-    }
-    start_core(&state).await
+    start_core(&state, booted_at).await
 }
 
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -779,7 +780,10 @@ fn default_config_path() -> PathBuf {
 
 /// Settings and secrets housekeeping, then the sidecar. Returns the
 /// supervisor's task, if the sidecar runs.
-async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
+async fn start_core(
+    state: &AppState,
+    booted_at: chrono::DateTime<chrono::Utc>,
+) -> Option<tokio::task::JoinHandle<()>> {
     state.settings.ensure_dir();
     // Both migrations move values a past desktop build wrote to the Keychain,
     // so they run unless server.toml picked another store for this server.
@@ -808,6 +812,8 @@ async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
         )
         .await;
     }
+    // After the structural config is copied, since the ported modules read it.
+    yarvis_server::features::startup::run(state.clone(), booted_at).await;
     if !state.config.sidecar.enabled {
         tracing::info!("sidecar.enabled is false; not starting the sidecar");
         return None;

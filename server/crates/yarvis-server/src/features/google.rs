@@ -5,6 +5,8 @@
 //! row at most. The client id is a setting; the client secret is in the
 //! secrets blob.
 
+pub mod tools;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 

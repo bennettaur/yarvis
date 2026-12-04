@@ -2,5 +2,6 @@
 //! Ported from `sidecar/src/help/`.
 
 pub mod state;
+pub mod tools;
 
 pub use state::State;

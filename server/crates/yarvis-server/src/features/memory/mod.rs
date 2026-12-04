@@ -14,6 +14,7 @@ pub mod recap;
 mod routes;
 pub mod state;
 pub mod store;
+pub mod tools;
 pub mod validity;
 mod vector;
 

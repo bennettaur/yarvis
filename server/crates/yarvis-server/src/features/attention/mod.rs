@@ -8,9 +8,14 @@
 //! `/api/attention/permissions`, which shares in-memory state with
 //! `/ingest/permission`. `crate::app` routes that path to the proxy.
 
+pub mod category;
 pub mod hub;
+pub mod ingest;
+pub mod nav_target;
 pub mod permissions;
+pub mod raise;
 pub mod service;
+pub mod tools;
 
 use std::convert::Infallible;
 use std::time::Duration;

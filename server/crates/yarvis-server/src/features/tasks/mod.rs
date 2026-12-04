@@ -4,6 +4,7 @@
 
 pub mod reconcile;
 pub mod similarity;
+pub mod tools;
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

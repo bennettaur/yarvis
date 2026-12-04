@@ -7,6 +7,8 @@
 //! off the MCP endpoint, where a Claude Code session would be one agent
 //! editing another's plan.
 
+pub mod tools;
+
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
