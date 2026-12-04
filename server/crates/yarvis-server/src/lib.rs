@@ -197,7 +197,7 @@ impl AppState {
             claude_home: features::cc::default_claude_home(),
             instance: instance::Instance::from_env(),
             session_tokens,
-            endpoints,
+            endpoints: endpoints.clone(),
             readiness: Default::default(),
             log_tail: Default::default(),
             tool_approvals: Default::default(),
@@ -217,7 +217,7 @@ impl AppState {
             artifacts: Default::default(),
             mcp_server: Default::default(),
             telegram: Default::default(),
-            forge: Default::default(),
+            forge: features::github::State::new(endpoints.github.clone()),
             memory: Default::default(),
             agents: Default::default(),
             help: Default::default(),
@@ -275,10 +275,13 @@ pub fn app(state: AppState) -> Router {
             "/api/voice/turn-detector/socket",
             get(sidecar_proxy::turn_detector_socket),
         )
-        .merge(sidecar_proxy::oauth_callback_router())
         .route(
             features::google::CALLBACK_PATH,
             get(features::google::callback_route),
+        )
+        .route(
+            features::mcp::oauth::CALLBACK_PATH,
+            get(features::mcp::routes::callback_route),
         )
         .nest("/api/sidecar/api", features::router(&state))
         // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
