@@ -75,9 +75,14 @@ impl Api {
     }
 
     /// A request whose body is sent as is, for bodies that aren't JSON.
-    pub async fn call_raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
-        self.send(Some(&self.token), method, path, Body::from(body.to_owned()))
-            .await
+    pub async fn call_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: impl AsRef<[u8]>,
+    ) -> (StatusCode, Value) {
+        let body = Body::from(body.as_ref().to_vec());
+        self.send(Some(&self.token), method, path, body).await
     }
 
     pub async fn call_as(

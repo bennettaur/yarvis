@@ -278,6 +278,7 @@ sandbox, not the code.
 | attention | routes under `/api/attention` (list, stream, patch, clear) and the service; the stream is fed by the `attention_items_notify_change` trigger (through `db_notify`), so rows the sidecar writes reach it. Still in Bun: `/ingest/*` (hooks call the sidecar's port with the attention token), `/api/attention/permissions` (shares in-memory state with `/ingest/permission`), `raise.ts`, `category.ts`, `navTarget.ts`, `permissions.ts`. Changes from the sidecar: the stream also sends the items a `completed` item resolves, which the sidecar stored but never published; `PATCH` with a malformed id is a 404, not a 500; the stream ends when the listener reconnects or falls behind (see "Live updates across processes"); deleting a workspace streams its items, with `workspaceId` null (the foreign key's `ON DELETE SET NULL` fires the trigger), where the sidecar sent nothing. The `sessionKey` length check counts code points, as zod 4's `.max()` does (`"😀"` passes `.max(1)`), so a key of 256 emoji is accepted by both, though it is 512 UTF-16 units in a browser. Any `read`-scope device sees every item, hook payloads included, as through the proxy and as with `cc`; narrowing that is a product decision. Follow-up: the sidecar's own `/api/attention` routes are still mounted, and a trailing-slash path (`/api/attention/`) still reaches them through the proxy; at the end of the port, unmount all of them except `/permissions` |
 | llm | `yarvis-llm` crate in place. `features::llm` reads the `providerModels` section; the llm routes (`/api/model-catalog` and the rest) are not ported yet |
 | customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
+| omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it); the server embeds a generated copy, `features/omni_prompt.md`, which `sidecar/src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB. When the sidecar is deleted, the prompt drift check (`omni/prompt.test.ts` and `omni/catalog.ts`) needs a new home with the web UI |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -438,3 +439,14 @@ sandbox, not the code.
 - `list_custom_providers` deserializes every row into owned `String`s and
   re-encodes it. A borrowed `RawValue` pass-through for the fields the route
   doesn't touch would skip that, if the list grows.
+- `provider_context` parses `settings.json` twice on every Omni generation (the
+  custom providers and the catalogue). One read of both sections would do.
+- `save_layout` takes two round trips and two concurrent saves of a new name can
+  both insert (as in the sidecar). A unique index on `name` and one
+  `INSERT ... ON CONFLICT` would fix both; it needs a migration that first
+  removes any duplicates.
+- Getting a layout decodes `spec` into a `Value` only to re-encode it. A
+  `RawValue` column would pass it through.
+- The Omni event stream sends no SSE keep-alive, so an idle connection can be
+  dropped while a model thinks. Before enabling axum's `KeepAlive`, check that
+  the web `streamSSE` and the macOS `OmniAPI` parsers skip `:` comment lines.
