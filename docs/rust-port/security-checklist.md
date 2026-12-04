@@ -120,8 +120,8 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | Work singular to the machine or the shared database runs only where `instance.background_workers` is set. | 0F, and each module that adds a start hook | |
-| [ ] | Scheduled work is a `JobDefinition` with a database lease, never a bare interval. | 0F | |
+| [ ] | Work singular to the machine or the shared database runs only where `instance.background_workers` is set. | 0F, and each module that adds a start hook | `startup::run` gates the scheduler; no test until the other start hooks land (`notes/0f.md`) |
+| [x] | Scheduled work is a `JobDefinition` with a database lease, never a bare interval. | 0F | `tests/app/jobs.rs` (`two_instances_*`, `refuses_to_start_a_second_copy_*`) |
 | [ ] | Memory kinds a turn may write exclude the ones jobs author. | 1G | |
 
 ## Telegram
