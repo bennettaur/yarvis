@@ -1,7 +1,8 @@
 /**
- * Live updates for the alarm list: the app re-reads it on `changed`, and the
- * scheduler re-checks when the next alarm is due. Process-local, like the
- * heads-down hub; the database holds the record.
+ * Changes to the alarm list made in this process. The app's stream and the
+ * scheduler live in yarvis-server, which hears of a chat tool's change from
+ * a trigger on the `alarms` table (`server/crates/yarvis-server/src/db_notify.rs`),
+ * not from here.
  */
 export type AlarmStreamEvent = { type: "changed" } | { type: "ping" };
 

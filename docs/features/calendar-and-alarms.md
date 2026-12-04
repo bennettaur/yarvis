@@ -25,9 +25,9 @@ You need your own Google Cloud OAuth client. This is a one-time setup.
 7. Back in Yarvis, press **I've connected — refresh**.
 
 The redirect Yarvis uses is
-`http://127.0.0.1:<sidecar-port>/oauth/google/callback`. The sidecar port
-changes every launch, but Desktop-app clients accept any loopback port, so
-there is nothing to update when it does. A server you reach from other
+`http://127.0.0.1:<server-port>/api/oauth/google/callback`, the port
+yarvis-server listens on (7878 by default). Desktop-app clients accept any
+loopback port, so there is nothing to register. A server you reach from other
 machines redirects to its own origin instead and needs a **Web application**
 client; see
 [Google Calendar on a server you reach remotely](../configuration.md#google-calendar-on-a-server-you-reach-remotely).
@@ -127,17 +127,16 @@ click, so the tab usually stays its normal size.
 
 - The **Alarms** tab lists what's **Ringing** (with Snooze, and Dismiss, which acknowledges it) and
   what's **Upcoming** (with Cancel).
-- An alarm whose time passed while Yarvis was closed fires as soon as the app
-  starts.
+- An alarm whose time passed while Yarvis was closed fires as soon as the
+  server starts.
 - Alarms are stored in Postgres, so they need the database. Alarms that
   versions before October 2026 kept in `alarms.json` in the app's data folder
   are not copied over.
-- Alarms ring only while the sidecar is running, since it decides when one is
-  due. If it can't reach the app's core to ring one, it tries again every few
-  seconds.
+- yarvis-server decides when an alarm is due and tells every connected app to
+  ring it. If it can't, it tries again every few seconds.
 - If Yarvis can't record your choice (Acknowledge or Snooze) because the
-  sidecar is down, the ringing still stops and the alarm screen says so. Try
-  again once it's back, or a snooze won't ring again.
+  server or its database is down, the ringing still stops and the alarm screen
+  says so. Try again once it's back, or a snooze won't ring again.
 - Only the instance running background workers rings alarms: the main one, by
   default. A second instance sharing the database lists them and leaves the
   ringing to it. One with its own database doesn't ring them at all unless you

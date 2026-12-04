@@ -1,6 +1,5 @@
 import { failInterruptedAgentRuns, pruneAgentRunEvents } from "./agentRuns/service.ts";
 import { syncBuiltins } from "./agentTools/registry.ts";
-import { startAlarmScheduler } from "./alarms/scheduler.ts";
 import { createApp } from "./app.ts";
 import { browserBridge } from "./browser/bridge.ts";
 import { removeDiscoveryOnExit, writeDiscovery } from "./browser/discovery.ts";
@@ -218,9 +217,8 @@ if (config.databaseUrl) {
       // The heads-down loop runs passes only while the user has it turned on;
       // otherwise it just checks once a minute whether they have.
       startHeadsDownLoop(config);
-      // Rings alarms as they come due, through this instance's window. A
-      // secondary instance sharing the database would only race it for each alarm.
-      startAlarmScheduler(config);
+      // Alarms are rung by yarvis-server's scheduler (`features/alarms.rs`),
+      // not here: two schedulers would race each other for every alarm.
       // A workspace still holding a "Start work" prompt is one whose session was
       // never launched, which only a restart mid-kick-off can leave behind — the
       // sequence otherwise runs to completion here regardless of the UI. Pick

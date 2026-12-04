@@ -34,6 +34,12 @@ impl Api {
     async fn on(store: yarvis_server::store::Store, db: Db) -> Self {
         let mut state = AppState::new(Config::default(), store);
         state.db = db;
+        // As `main` does once the database is up. Waited for, so a change a
+        // test makes right away is heard.
+        if state.db.is_ready() {
+            state.db_notify.spawn(state.db.clone());
+            state.db_notify.listening().await;
+        }
         let (_, token) = create_device(&state.store, "test", "token", &Scope::ALL, None)
             .await
             .unwrap();

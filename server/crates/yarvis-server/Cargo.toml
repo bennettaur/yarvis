@@ -9,9 +9,10 @@ rust-version.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chacha20poly1305 = "0.10"
-# `NaiveDate` for date columns and `Duration` for date arithmetic; timestamps
-# in responses go through `yarvis_db::Timestamp`.
-chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+# `NaiveDate` for date columns, `Duration` for date arithmetic and `Utc::now`
+# for alarm and token times; timestamps in responses go through
+# `yarvis_db::Timestamp`.
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hkdf = "0.12"
 hmac = "0.12"
@@ -25,6 +26,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
 # Credential screening's patterns; no lookaround, so linear time.
 regex = { version = "1", default-features = false, features = ["std", "perf"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

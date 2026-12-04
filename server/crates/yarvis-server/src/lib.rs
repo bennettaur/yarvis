@@ -8,6 +8,7 @@ pub mod control;
 pub mod core_api;
 pub mod custom_providers;
 pub mod database_url;
+pub mod db_notify;
 pub mod devices;
 pub mod embeddings_secrets;
 pub mod error;
@@ -83,6 +84,11 @@ pub struct AppState {
     /// The database URL and where it came from, for Settings to show. `main`
     /// fills it in; `AppState::new` only gets the store.
     pub database: Option<database_url::DatabaseUrl>,
+    /// Changes to the app data, from any process. `main` starts it once `db`
+    /// is migrated.
+    pub db_notify: db_notify::DbNotify,
+    /// The Google client and the OAuth flows in progress.
+    pub google: features::google::Google,
     /// Where Claude Code keeps its sessions, plans and history: `CLAUDE_HOME`,
     /// else `~/.claude`, as the sidecar read it. A field rather than a lookup
     /// per request so a test can point it at a temp directory.
@@ -129,6 +135,8 @@ impl AppState {
             events,
             store,
             database: None,
+            db_notify: db_notify::DbNotify::new(&[features::alarms::CHANNEL]),
+            google: features::google::Google::default(),
             claude_home: features::cc::default_claude_home(),
         }
     }
@@ -185,6 +193,10 @@ pub fn app(state: AppState) -> Router {
             get(sidecar_proxy::turn_detector_socket),
         )
         .merge(sidecar_proxy::oauth_callback_router())
+        .route(
+            features::google::CALLBACK_PATH,
+            get(features::google::callback_route),
+        )
         .nest("/api/sidecar/api", features::router(&state))
         .route("/api/sidecar/{*path}", any(sidecar_proxy::proxy))
         .route("/api/core/{command}", post(core_api::command))

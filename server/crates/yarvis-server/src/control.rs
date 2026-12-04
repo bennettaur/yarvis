@@ -2,8 +2,8 @@
 //! the server to do things it can't do itself: spawning, killing, and typing
 //! an instruction or an allowed slash command into a Claude Code session in a
 //! workspace PTY, writing an MCP server's OAuth credentials or a signed-in
-//! GitHub token into the secrets blob, and ringing an alarm the sidecar found
-//! due (`alarm.fire`) or stopping one (`alarm.release`). It also starts and
+//! GitHub token into the secrets blob, and stopping a ringing alarm
+//! (`alarm.release`). It also starts and
 //! ends the locked-down session over a review workspace's PR checkouts
 //! (`claude.spawnReview`, `claude.killReview`), and hands a Claude Code,
 //! OpenCode or Pi harness's program and environment to a verification run
@@ -42,15 +42,14 @@
 //! secrets through it; that was accepted rather than tying the socket to the
 //! sidecar's pid.
 //!
-//! The alarm methods don't ring anything here: they append `alarm.fire` and
-//! `alarm.release` to the event log, and each client decides how to show
-//! them. Requests and responses are newline-delimited JSON; a reply carries
-//! `result` only for a method that answers with data.
+//! `alarm.release` doesn't touch a window here: it appends `alarm.release` to
+//! the event log ([`crate::features::alarms::release_alarm`]), and each client
+//! stops its own takeover. Ringing never comes through here; the server's
+//! alarm scheduler does it. Requests and responses are newline-delimited
+//! JSON; a reply carries `result` only for a method that answers with data.
 //!
 //! [`PtyManager::send_session_instruction`]: crate::pty::PtyManager::send_session_instruction
 //! [`PtyManager::send_session_slash_command`]: crate::pty::PtyManager::send_session_slash_command
-
-use serde::{Deserialize, Serialize};
 
 /// The socket's file name. It goes where [`crate::socket_dir::socket_path`]
 /// says, and the sidecar gets the full path as `YARVIS_CORE_SOCK`.
@@ -69,54 +68,6 @@ pub fn validate_workspace_id(id: &str) -> Result<(), String> {
     }
 }
 
-/// An alarm as the sidecar sends it (`toAlarm()` in
-/// `sidecar/src/alarms/service.ts`) and clients' takeovers read it.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Alarm {
-    pub id: String,
-    pub label: String,
-    pub fire_at_ms: i64,
-    #[serde(default = "default_true")]
-    pub sound: bool,
-    /// Join URL for a meeting-derived alarm, so the takeover can offer a
-    /// "Join meeting" action. Absent for manually created alarms.
-    #[serde(default)]
-    pub meet_link: Option<String>,
-    /// "scheduled" | "fired" | "acknowledged" | "cancelled"
-    pub status: String,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-/// Alarm ids are UUIDs too; the same bound keeps a junk id out of every
-/// client's ringing state.
-fn validate_alarm_id(id: &str) -> Result<(), String> {
-    validate_workspace_id(id).map_err(|_| "invalid alarm id".to_string())
-}
-
-/// The longest label the takeover and notification show; past it, cut.
-const MAX_ALARM_LABEL_CHARS: usize = 500;
-
-/// An alarm to ring is checked like any input from the socket: a UUID id, a
-/// label short enough for a notification, and only a web link behind the
-/// takeover's Join button.
-fn check_alarm(alarm: &mut Alarm) -> Result<(), String> {
-    validate_alarm_id(&alarm.id)?;
-    if let Some(link) = &alarm.meet_link {
-        let lower = link.to_ascii_lowercase();
-        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-            return Err("meetLink must be an http(s) link".into());
-        }
-    }
-    if alarm.label.chars().count() > MAX_ALARM_LABEL_CHARS {
-        alarm.label = alarm.label.chars().take(MAX_ALARM_LABEL_CHARS).collect();
-    }
-    Ok(())
-}
-
 #[cfg(unix)]
 pub use unix_impl::start;
 
@@ -130,7 +81,7 @@ mod unix_impl {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{UnixListener, UnixStream};
 
-    use super::{Alarm, SOCKET_FILE, check_alarm, validate_alarm_id, validate_workspace_id};
+    use super::{SOCKET_FILE, validate_workspace_id};
     use crate::AppState;
     use crate::pty::{PtyManager, review_session_id};
     use crate::socket_dir;
@@ -269,11 +220,6 @@ mod unix_impl {
     }
 
     #[derive(Deserialize)]
-    pub(super) struct FireAlarmParams {
-        pub(super) alarm: Alarm,
-    }
-
-    #[derive(Deserialize)]
     struct ReleaseAlarmParams {
         id: String,
     }
@@ -365,7 +311,6 @@ mod unix_impl {
             }
         };
         let outcome = match req.method.as_str() {
-            "alarm.fire" => fire_alarm(state, req.params).await.map(|()| None),
             "alarm.release" => release_alarm(state, req.params).await.map(|()| None),
             // Everything else can wait on the secrets write lock, a store
             // prompt, or a PTY, none of which may stall the async runtime.
@@ -393,29 +338,11 @@ mod unix_impl {
         }
     }
 
-    async fn fire_alarm(state: &AppState, params: Value) -> Result<(), String> {
-        let mut p: FireAlarmParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
-        check_alarm(&mut p.alarm)?;
-        // Clients raise their takeover straight off this, so the sidecar must
-        // have marked the alarm fired before asking.
-        let data = serde_json::to_value(&p.alarm).map_err(|e| e.to_string())?;
-        state
-            .events
-            .append(None, "alarm.fire", data)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-
     async fn release_alarm(state: &AppState, params: Value) -> Result<(), String> {
         let p: ReleaseAlarmParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
-        validate_alarm_id(&p.id)?;
-        state
-            .events
-            .append(None, "alarm.release", serde_json::json!({ "id": p.id }))
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        // A junk id would reach every client's ringing state.
+        let id = crate::features::parse_uuid(&p.id).ok_or("invalid alarm id")?;
+        crate::features::alarms::release_alarm(&state.events, id).await
     }
 
     /// The methods that run on the blocking pool. `harness.runEnv` is the one
@@ -585,21 +512,6 @@ mod tests {
         assert!(gate(junk).is_err());
     }
 
-    /// Shaped exactly like `toAlarm()` in `sidecar/src/alarms/service.ts`.
-    fn sidecar_payload(meet_link: Value, label: &str) -> Value {
-        json!({
-            "alarm": {
-                "id": "0f8b5a4e-1c2d-4e3f-9a8b-7c6d5e4f3a2b",
-                "label": label,
-                "fireAtMs": 1_760_000_000_000_i64,
-                "sound": true,
-                "meetLink": meet_link,
-                "status": "fired",
-                "source": "heads-down",
-            }
-        })
-    }
-
     /// Shaped like `harnessRunEnv` in `controlClient.ts`, and answered in
     /// the shape it parses.
     #[test]
@@ -633,22 +545,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(plain).unwrap(),
             json!({ "id": 1, "ok": true })
-        );
-    }
-
-    #[test]
-    fn reads_the_alarm_the_sidecar_sends() {
-        let mut p: FireAlarmParams = serde_json::from_value(sidecar_payload(
-            json!("https://meet.google.com/abc"),
-            "Meeting: Standup",
-        ))
-        .expect("sidecar payload");
-        check_alarm(&mut p.alarm).expect("valid alarm");
-        assert_eq!(p.alarm.label, "Meeting: Standup");
-        assert_eq!(p.alarm.fire_at_ms, 1_760_000_000_000);
-        assert_eq!(
-            p.alarm.meet_link.as_deref(),
-            Some("https://meet.google.com/abc")
         );
     }
 
@@ -707,31 +603,6 @@ mod tests {
                 .expect("payload without arguments");
         assert_eq!(bare.arguments, None);
         assert!(bare.agent_pids.is_empty());
-    }
-
-    #[test]
-    fn refuses_a_join_link_that_isnt_a_web_link() {
-        let mut p: FireAlarmParams =
-            serde_json::from_value(sidecar_payload(json!("file:///etc/passwd"), "x"))
-                .expect("sidecar payload");
-        assert!(check_alarm(&mut p.alarm).is_err());
-    }
-
-    #[test]
-    fn cuts_a_long_label() {
-        let mut p: FireAlarmParams =
-            serde_json::from_value(sidecar_payload(Value::Null, &"é".repeat(2_000)))
-                .expect("sidecar payload");
-        check_alarm(&mut p.alarm).expect("valid alarm");
-        assert_eq!(p.alarm.label.chars().count(), MAX_ALARM_LABEL_CHARS);
-    }
-
-    #[test]
-    fn refuses_a_junk_alarm_id() {
-        assert!(validate_alarm_id("").is_err());
-        assert!(validate_alarm_id("../../etc").is_err());
-        assert!(validate_alarm_id(&"a".repeat(65)).is_err());
-        assert!(validate_alarm_id("0f8b5a4e-1c2d-4e3f-9a8b-7c6d5e4f3a2b").is_ok());
     }
 
     #[test]

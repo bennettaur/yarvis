@@ -45,7 +45,7 @@ Built:
 Not yet:
 
 - A phone app.
-- Porting the rest of the sidecar to Rust. It has started (events and todos); see
+- Porting the rest of the sidecar to Rust. It has started (events, todos, alarms and the calendar); see
   [rust-port.md](rust-port.md).
 - Passkeys, as an optional second way to sign in beside the passphrase.
 - An OpenAPI description.
@@ -76,7 +76,7 @@ native macOS app itself, and the phone app.
 The sidecar is about 83,000 lines of TypeScript. Porting it is the long tail of
 this project, not the first step. So the server supervises the sidecar the way
 the Tauri core does today, and puts it behind a reverse proxy. Modules that
-have been ported are answered by the server itself (events and todos so far),
+have been ported are answered by the server itself (events, todos, alarms and the calendar so far),
 and the proxy carries the rest:
 
 ```
@@ -148,7 +148,7 @@ migrates the `public` schema with sqlx, and it starts the sidecar with
     signatures, after an approval.
   - `sidecar`: spawning, supervising and proxying the Bun sidecar.
   - `features`: sidecar modules ported to Rust, mounted under
-    `/api/sidecar/api` (events and todos so far).
+    `/api/sidecar/api` (events, todos, alarms and the calendar so far).
   - `control`: the sidecar's Unix-socket control channel.
   - `pty`: PTY sessions and the attach WebSocket.
   - `core_api`: HTTP versions of the Tauri commands.
@@ -576,9 +576,11 @@ Events and approvals:
   reload what it shows, then reconnect without `since`. Event `data` never
   holds a token or secret, since every `read` device can see the history.
 - Event kinds clients act on:
-  - `alarm.fire` and `alarm.release`: what the control channel's alarm methods
-    did to the window. For `alarm.fire`, `data` is the alarm, as `alarms.rs`
-    builds it: `{ id, label, fireAtMs, sound, meetLink, status }`. For
+  - `alarm.fire` and `alarm.release`: ring an alarm, or stop it. The server's
+    alarm scheduler sends `alarm.fire` when one comes due; acknowledging,
+    snoozing or cancelling it sends `alarm.release`. For `alarm.fire`, `data`
+    is the alarm, as `features/alarms.rs` builds it:
+    `{ id, label, fireAtMs, sound, meetLink, status }`. For
     `alarm.release` it is `{ id }`. The server doesn't remember which alarms
     are ringing, so a client that sees the same id fire twice rings it once.
   - `approval.requested` and `approval.answered`: see below.
@@ -754,9 +756,10 @@ sockets go in `~/.yarvis/run/<hash of the data dir>/` instead, and
 folder must be a real folder owned by the server's user with mode 0700. The
 server refuses to start if the control socket can't be bound.
 
-The control socket keeps `control.rs`'s method list and checks. Two things
-differ from the desktop app: the alarm methods append `alarm.fire` and
-`alarm.release` events instead of taking over a window, and `mcp.saveOAuth`
+The control socket keeps `control.rs`'s method list and checks. Three things
+differ from the desktop app: `alarm.fire` is gone, since the server's own
+scheduler rings alarms; `alarm.release` appends an `alarm.release` event
+instead of handing a window back; and `mcp.saveOAuth`
 and `github.saveToken` write the secrets blob in whichever backend the server
 uses.
 
@@ -846,13 +849,17 @@ Pairing a device that can't sign in itself:
 
 OAuth redirects (no token: a browser arriving from an authorization server):
 
-- `GET /api/oauth/mcp/callback?code&state` and
-  `GET /api/oauth/google/callback?code&state`, each forwarded to the
-  sidecar's own callback with the query only, none of the browser's headers. The sidecar
+- `GET /api/oauth/mcp/callback?code&state`, forwarded to the sidecar's own
+  callback with the query only, none of the browser's headers. The sidecar
   accepts only a `state` its own flow issued, once. Nothing else on the
   sidecar is reachable this way. The sidecar registers this URL as the
   redirect when `auth.origins` has an `https` origin off loopback (passed to it
   as `YARVIS_PUBLIC_ORIGIN`), and its loopback callback otherwise.
+- `GET /api/oauth/google/callback?code&state`, answered by the server itself
+  (`features/google.rs`). It accepts only a `state` the server issued, once,
+  then exchanges the code and stores the token. The redirect it registers is
+  this URL on the public origin when `auth.origins` has one, and
+  `http://127.0.0.1:<port>/api/oauth/google/callback` otherwise.
 
 Voice:
 
@@ -882,7 +889,7 @@ Sidecar:
   server adds its own. `sidecarFetch("/api/status")` becomes
   `/api/sidecar/api/status`: only `/health` and paths under `/api/` are
   served.
-- Paths the server has ported (events and todos so far, under
+- Paths the server has ported (events, todos, alarms and the calendar so far, under
   `/api/sidecar/api/<path>`) are answered by the server itself, behind
   `native_guard`, which applies the same `SCOPE_RULES`. A path mounted
   natively takes every method on it: a method that isn't ported answers `405`

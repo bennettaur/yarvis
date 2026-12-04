@@ -19,7 +19,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::events::{EventType, NewEvent, emit_event};
-use super::{Patch, QueryPairs, is_uuid, json_body};
+use super::{Patch, QueryPairs, json_body, parse_uuid};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 
@@ -406,12 +406,6 @@ async fn delete_route(
 const MAX_TITLE_LEN: usize = 500;
 const MAX_DETAILS_LEN: usize = 4000;
 const MAX_NOTE_LEN: usize = 2000;
-
-/// The hyphenated form zod's `.uuid()` took; `Uuid::parse_str` alone also
-/// accepts braced and urn forms.
-fn parse_uuid(raw: &str) -> Option<Uuid> {
-    is_uuid(raw).then(|| Uuid::parse_str(raw).ok()).flatten()
-}
 
 /// A malformed id names no todo, so it is a 404 rather than a 400.
 fn existing_id(raw: &str) -> ApiResult<Uuid> {

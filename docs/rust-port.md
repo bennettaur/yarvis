@@ -52,6 +52,40 @@ switching the sidecar's copy off, in the same change, or both will run.
 In-memory state that a route and a loop share (live agent runs, pending
 questions, streaming chat turns) means the routes and the loop move together.
 
+### Live updates across processes
+
+A stream or loop in the server that reacts to changes in a table (the alarm
+list's SSE stream and its scheduler, say) has to hear of writes the sidecar
+makes too, and those of a second instance sharing the database. An
+in-process channel can't. Use `db_notify` instead:
+
+1. In a migration, add the `notify_change()` trigger to the table
+   (`AFTER INSERT OR UPDATE OR DELETE ... FOR EACH ROW`, as
+   `0002_notify_changes.sql` does for `alarms`). It sends a `NOTIFY` on the
+   channel `yarvis_<table>`, carrying the schema. The prefix keeps the
+   channels apart from other apps' on a shared Postgres.
+2. Add the channel to the list `AppState::new` passes to `DbNotify::new`.
+3. Subscribe with `state.db_notify.subscribe("yarvis_<table>")`. Treat
+   `DbNotice::Resync` and a `Lagged` receive like a change: re-read.
+   `Resync` comes after every LISTEN, the first included, so a change made
+   before the listener started isn't missed either. Drain what's queued
+   before re-reading, so a burst costs one re-read. Notices from other
+   schemas (other instances, test schemas) never reach subscribers.
+4. A stream waits for `db_notify.listening()` before it starts, so a change
+   made once the client is connected is never missed. This also keeps tests
+   deterministic.
+
+The listener holds one connection from the app pool for as long as it runs;
+`MAX_CONNECTIONS` in `yarvis-db` counts it.
+
+The server's own writes come back the same way, so don't publish them in
+process as well, or subscribers hear each change twice. `main` starts the
+listener on every instance with a database, background workers or not.
+
+This is the mechanism for the length of the port. Once the sidecar is gone,
+either keep it for multi-instance setups or replace it with in-process
+channels where a single instance is all there is.
+
 ### Calling a module that hasn't moved
 
 Port the functions you need into the Rust module they belong to (the module
@@ -122,6 +156,7 @@ their tests.
 | ai, @ai-sdk/* | `yarvis-llm` |
 | zod | serde + hand-written checks |
 | croner | `croner` crate, or `cron` if it parses the same expressions |
+| fetch (to a fixed, trusted host such as Google) | `reqwest` with rustls; one client per service, kept in `AppState` so connections are reused |
 | yaml | `serde_yaml_ng` (maintained fork) |
 | diff | `similar` |
 | htmlparser2 | `html5ever`/`scraper`, or a hand-rolled tokenizer where the sidecar's extraction depends on its exact behavior |
@@ -153,6 +188,8 @@ sandbox, not the code.
 | cc | done (routes, parsers, file readers). Any `read`-scope device can read every transcript and the whole prompt history, as through the proxy; narrowing that is a product decision |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
+| alarms | done (service, routes, stream, scheduler); `tools.ts` moves with chat. The sidecar's tools still write alarms; the server hears of it through `db_notify` |
+| google | calendar routes, token store and refresh, OAuth callback done; `tools.ts` and `getEvent` (only the tools use it) move with chat |
 | tasks | done (service, routes, reconcile, similarity); `tools.ts` moves with chat |
 | projects | done (service, routes); `tools.ts` moves with chat |
 | clipboard | done (service, routes, screening) |
@@ -190,6 +227,31 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
+- The alarm scheduler sleeps until the next alarm is due, but never past 30 s
+  (`MAX_WAIT` in `features/alarms.rs`): a timer can come back late after the
+  machine sleeps. Changes from other processes arrive through `db_notify`,
+  and a resync covers any missed while its connection was down, so the cap
+  is only there for sleep. Checking the wall clock on wake (a short periodic
+  tick comparing `Instant` and `SystemTime`) would let it go.
+- The scheduler's own claim comes back to it as a notice, which costs one
+  empty check per ring. Skipping notices that arrive during a check would
+  save it, at the risk of missing another process's change made then.
+- The calendar routes read the client secret from the secret store on every
+  request (a Keychain or `op` call, on a blocking thread). The sidecar had it
+  in its environment. A cache needs invalidating across processes, since the
+  desktop app writes the secret too, so it isn't done yet.
+- `get_valid_access_token` can refresh twice when two calendar requests find
+  the token expired at once (the sidecar has the same race). Both write the
+  same row, so it costs a call to Google, not data. A per-process mutex
+  around the refresh would make it one call.
+- The sidecar saves a Google token by deleting the row and inserting a new
+  one, without a lock, so a refresh in the server can find its row gone.
+  `valid_access_token` then re-reads once and uses the new row. This goes
+  away once the sidecar's calendar tools move and only the server writes the
+  table.
+- `find_meeting_alarm` filters by label with no index; `alarms` has only
+  `(status, fire_at)`. Fine at hundreds of rows. An index on `label` would
+  help if the history grows.
 - `cc` `list_sessions` and `list_projects` parse every transcript in a
   project one after another on a single blocking thread. A project with
   hundreds of sessions would finish sooner with the files spread over the

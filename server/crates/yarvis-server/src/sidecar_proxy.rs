@@ -96,7 +96,8 @@ enum Methods {
 /// GitHub sign-in stores a token), standing consent for tools, scheduled job
 /// and specialist definitions, and registered repos with their setup scripts.
 /// The MCP endpoint's connection info carries the MCP token, so even reading
-/// it is `admin`.
+/// it is `admin`. So is the Google consent URL: its `state` lets whoever holds
+/// it connect their own Google account through the unauthenticated callback.
 ///
 /// `approve`: answers to tool approvals, permission prompts and agent
 /// questions, and the grant that lets a PR's setup script run.
@@ -135,7 +136,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/mcp", Methods::Writes, Scope::Admin),
     ("/api/github/config", Methods::Writes, Scope::Admin),
     ("/api/github-auth", Methods::Writes, Scope::Admin),
-    ("/api/google/disconnect", Methods::Writes, Scope::Admin),
+    ("/api/calendar/disconnect", Methods::Writes, Scope::Admin),
+    ("/api/calendar/auth-url", Methods::All, Scope::Admin),
     (
         "/api/memory/embeddings/config",
         Methods::Writes,
@@ -518,17 +520,12 @@ async fn relay_turn_detector(mut socket: WebSocket, state: AppState) {
     }
 }
 
-/// OAuth redirects the server's origin takes for the sidecar: its public path,
-/// and the sidecar's callback route it forwards to. The browser arrives with no
-/// token, so these are unauthenticated; the sidecar accepts only a `state` its
-/// own flow issued.
-const OAUTH_CALLBACKS: &[(&str, &str)] = &[
-    ("/api/oauth/mcp/callback", "/oauth/mcp/callback"),
-    ("/api/oauth/google/callback", "/oauth/google/callback"),
-];
-
-/// A callback's query is a code, a state and maybe an error: small.
-const MAX_CALLBACK_QUERY: usize = 8 * 1024;
+/// OAuth redirects that still go to the sidecar: the public path the server's
+/// origin takes, and the sidecar's callback route it forwards to. The browser
+/// arrives with no token, so these are unauthenticated; the sidecar accepts
+/// only a `state` its own flow issued. Google's callback isn't here: the
+/// server answers it itself ([`crate::features::google::callback_route`]).
+const OAUTH_CALLBACKS: &[(&str, &str)] = &[("/api/oauth/mcp/callback", "/oauth/mcp/callback")];
 
 /// The routes for [`OAUTH_CALLBACKS`].
 pub fn oauth_callback_router() -> axum::Router<AppState> {
@@ -548,7 +545,7 @@ pub fn oauth_callback_router() -> axum::Router<AppState> {
 /// query only, with none of the browser's headers.
 async fn oauth_callback(state: AppState, sidecar_path: &'static str, uri: Uri) -> Response {
     let query = uri.query().unwrap_or_default();
-    if query.len() > MAX_CALLBACK_QUERY {
+    if query.len() > crate::features::MAX_CALLBACK_QUERY {
         return ApiError::bad_request("the callback's query is too long").into_response();
     }
     if !state.sidecar.is_running() {
@@ -826,6 +823,7 @@ mod tests {
             (Method::PUT, "/api/heads-down/allowed-tools/x"),
             (Method::POST, "/api/voice/server/start"),
             (Method::GET, "/api/mcp-endpoint/connection"),
+            (Method::GET, "/api/calendar/auth-url"),
         ] {
             assert_eq!(
                 required_scope(&method, path),

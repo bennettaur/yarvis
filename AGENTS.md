@@ -33,14 +33,14 @@ the design):
   schema (`server/crates/yarvis-db`, which migrates the sidecar's `public`
   schema with sqlx before the sidecar starts), the sidecar modules ported so
   far (`src/features/`, served at `/api/sidecar/api/<path>` ahead of the proxy;
-  events, todos and clipboard so far, see `docs/rust-port.md`), and every PTY
+  events, todos, clipboard, alarms and the calendar so far, see `docs/rust-port.md`), and every PTY
   session: both the Terminal tab's shells and each workspace's agent session
   live in `src/pty/`, independent of the clients that render them, which attach
   over the `/api/pty/{id}` WebSocket (`docs/client-server.md`). The sidecar
   reaches them only through `src/control.rs`, a Unix-domain-socket RPC with a fixed
   method list (`claude.spawn`, `claude.spawnReview`, `claude.kill`,
   `claude.killReview`, `claude.send`, `claude.slash`, `mcp.saveOAuth`,
-  `github.saveToken`, `alarm.fire`, `alarm.release`, `harness.runEnv`)
+  `github.saveToken`, `alarm.release`, `harness.runEnv`)
   driven from `sidecar/src/core/controlClient.ts`. New ways to act on a session
   belong there, as another narrow method — not as a sidecar route that writes to
   a PTY. `harness.runEnv` is the one method that hands a secret back to the
