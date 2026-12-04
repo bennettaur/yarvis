@@ -69,7 +69,7 @@ mod auth_and_guards {
     #[tokio::test]
     async fn answers_400_for_live_queries_when_no_github_token_is_configured() {
         let api = Api::new().await;
-        let (status, body) = api.get("/api/issues/github/detail/octo/repo/1").await;
+        let (status, body) = api.get("/api/issues/github/assigned").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["reason"], "missing_token");
     }
@@ -460,4 +460,317 @@ async fn lists_no_links_for_a_provider_with_none() {
     let (status, body) = api.get("/api/issues/azure/links").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!([]));
+}
+
+/// A GitHub on a loopback port. GraphQL always answers 502, so every read
+/// falls back to REST and `answer` alone decides what GitHub says.
+mod fake_github {
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::Bytes;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use yarvis_forge::github::GithubEndpoints;
+
+    use crate::common::features::Api;
+
+    pub type Answer = dyn Fn(&Method, &str, &str) -> (u16, String) + Send + Sync;
+
+    #[derive(Clone, Default)]
+    pub struct Calls(Arc<Mutex<Vec<(String, String)>>>);
+
+    impl Calls {
+        /// `"METHOD /path"` for each REST call, in order.
+        pub fn lines(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(l, _)| l.clone())
+                .collect()
+        }
+
+        /// The JSON bodies sent with `method`.
+        pub fn bodies(&self, method: &str) -> Vec<serde_json::Value> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(l, _)| l.starts_with(&format!("{method} ")))
+                .map(|(_, b)| serde_json::from_str(b).unwrap())
+                .collect()
+        }
+    }
+
+    /// Points `api`'s GitHub clients at a fake that answers with `answer`.
+    pub async fn install(
+        api: &mut Api,
+        answer: impl Fn(&Method, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    ) -> Calls {
+        let calls = Calls::default();
+        let answer: Arc<Answer> = Arc::new(answer);
+        let recorded = calls.clone();
+        let router = axum::Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let answer = answer.clone();
+            let recorded = recorded.clone();
+            async move {
+                let path = uri.path_and_query().map_or("", |p| p.as_str()).to_string();
+                if path == "/graphql" {
+                    return (StatusCode::BAD_GATEWAY, "graphql is down").into_response();
+                }
+                let body = String::from_utf8_lossy(&body).to_string();
+                recorded
+                    .0
+                    .lock()
+                    .unwrap()
+                    .push((format!("{method} {path}"), body.clone()));
+                let (status, reply) = answer(&method, &path, &body);
+                (StatusCode::from_u16(status).unwrap(), reply).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let endpoints =
+            GithubEndpoints::loopback(&format!("http://{addr}"), &format!("http://{addr}/graphql"))
+                .unwrap();
+        api.state.forge = yarvis_server::features::github::State::new(endpoints);
+        calls
+    }
+}
+
+mod updating_an_issue {
+    use super::*;
+
+    async fn patch_issue(api: &Api, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
+        api.call("PATCH", "/api/issues/github/detail/octo/repo/1", Some(body))
+            .await
+    }
+
+    #[tokio::test]
+    async fn responds_with_detail_fetched_after_the_edit_not_the_callers_input() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, path, _| {
+            if path.contains("/comments") {
+                return (200, "[]".into());
+            }
+            // GitHub's stored title differs from the request on purpose.
+            let issue = json!({ "number": 1, "title": "As stored by GitHub", "body": "b", "state": "closed" });
+            (200, issue.to_string())
+        })
+        .await;
+
+        let (status, body) =
+            patch_issue(&api, json!({ "title": "As sent", "state": "closed" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["externalId"], "1");
+        assert_eq!(body["title"], "As stored by GitHub");
+        assert_eq!(body["state"], "closed");
+        assert_eq!(body["sourceKey"], "octo/repo");
+        assert_eq!(calls.lines()[0], "PATCH /repos/octo/repo/issues/1");
+    }
+
+    #[tokio::test]
+    async fn passes_githubs_refusal_of_the_edit_through_with_its_reason() {
+        let mut api = configured().await;
+        fake_github::install(&mut api, |_, _, _| {
+            (403, json!({ "message": "no write access" }).to_string())
+        })
+        .await;
+        let (status, body) = patch_issue(&api, json!({ "state": "closed" })).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["reason"], "forbidden");
+        assert!(
+            body["error"].as_str().unwrap().contains("no write access"),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_502_when_github_itself_fails() {
+        let mut api = configured().await;
+        fake_github::install(&mut api, |_, _, _| (500, "oops".into())).await;
+        let (status, body) = patch_issue(&api, json!({ "state": "closed" })).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body["reason"], "upstream_error");
+    }
+
+    #[tokio::test]
+    async fn forwards_an_empty_label_set_so_clearing_every_label_reaches_github() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, path, _| {
+            if path.contains("/comments") {
+                return (200, "[]".into());
+            }
+            (
+                200,
+                json!({ "number": 1, "title": "t", "labels": [] }).to_string(),
+            )
+        })
+        .await;
+        let (status, body) =
+            patch_issue(&api, json!({ "labels": [], "assignees": ["alice"] })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            calls.bodies("PATCH"),
+            [json!({ "labels": [], "assignees": ["alice"] })]
+        );
+    }
+}
+
+mod commenting_and_repo_metadata {
+    use axum::http::Method;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn posts_the_comment_and_responds_with_detail_fetched_afterwards() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |method, path, _| {
+            if *method == Method::GET && path.contains("/comments") {
+                let stored = json!([{ "user": { "login": "me" }, "body": "as stored", "created_at": "2026-01-03" }]);
+                return (200, stored.to_string());
+            }
+            if *method == Method::POST {
+                return (201, "{}".into());
+            }
+            (200, json!({ "number": 1, "title": "t" }).to_string())
+        })
+        .await;
+        let (status, body) = api
+            .call(
+                "POST",
+                "/api/issues/github/detail/octo/repo/1/comments",
+                Some(json!({ "body": "  as sent  " })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        // The stored comment comes back, not the draft that was posted.
+        assert_eq!(body["comments"][0]["author"], "me");
+        assert_eq!(body["comments"][0]["body"], "as stored");
+        assert_eq!(body["comments"][0]["createdAt"], "2026-01-03");
+        assert_eq!(calls.lines()[0], "POST /repos/octo/repo/issues/1/comments");
+    }
+
+    #[tokio::test]
+    async fn answers_403_when_github_rejects_the_comment() {
+        let mut api = configured().await;
+        fake_github::install(&mut api, |_, _, _| (403, "locked".into())).await;
+        let (status, _) = api
+            .call(
+                "POST",
+                "/api/issues/github/detail/octo/repo/1/comments",
+                Some(json!({ "body": "hi" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn serves_the_repos_label_and_assignee_sets() {
+        let mut api = configured().await;
+        fake_github::install(&mut api, |_, path, _| {
+            if path.starts_with("/repos/octo/repo/labels") {
+                return (
+                    200,
+                    json!([{ "name": "bug", "color": "d73a4a" }]).to_string(),
+                );
+            }
+            (200, json!([{ "login": "alice" }]).to_string())
+        })
+        .await;
+        let (status, body) = api.get("/api/issues/github/repo-meta/octo/repo").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "labels": [{ "name": "bug", "color": "d73a4a" }],
+                "assignees": ["alice"],
+                "truncated": { "labels": false, "assignees": false },
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_404_with_the_reason_when_github_cant_find_the_repo() {
+        let mut api = configured().await;
+        fake_github::install(&mut api, |_, _, _| (404, "nope".into())).await;
+        let (status, body) = api.get("/api/issues/github/repo-meta/octo/repo").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["reason"], "not_found");
+    }
+}
+
+#[tokio::test]
+async fn creating_opens_the_issue_in_a_repo_configured_to_pull_issues() {
+    let mut api = configured().await;
+    add_repo(&api, "octo", "web", true).await;
+    fake_github::install(&mut api, |_, _, _| {
+        (
+            201,
+            json!({ "number": 12, "title": "Fix the thing", "state": "open" }).to_string(),
+        )
+    })
+    .await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/issues/github/create/octo/web",
+            Some(json!({ "title": "Fix the thing" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["externalId"], "12");
+    assert_eq!(body["sourceKey"], "octo/web");
+}
+
+mod live_lists {
+    use super::*;
+
+    fn issue(number: i64, created_at: &str) -> serde_json::Value {
+        json!({ "number": number, "title": format!("#{number}"), "state": "open", "created_at": created_at })
+    }
+
+    #[tokio::test]
+    async fn lists_the_viewers_issues_across_configured_repos_newest_first() {
+        let mut api = configured().await;
+        add_repo(&api, "octo", "web", true).await;
+        add_repo(&api, "octo", "api", true).await;
+        let calls = fake_github::install(&mut api, |_, path, _| {
+            if path == "/user" {
+                return (200, json!({ "login": "me" }).to_string());
+            }
+            if path.starts_with("/repos/octo/web/issues") {
+                return (200, json!([issue(1, "2026-01-01T00:00:00Z")]).to_string());
+            }
+            (200, json!([issue(2, "2026-02-01T00:00:00Z")]).to_string())
+        })
+        .await;
+        let (status, body) = api.get("/api/issues/github/assigned").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ids: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["externalId"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["2", "1"]);
+        let lists: Vec<String> = calls
+            .lines()
+            .into_iter()
+            .filter(|l| l.contains("/issues?"))
+            .collect();
+        assert_eq!(lists.len(), 2);
+        assert!(lists.iter().all(|l| l.contains("assignee=me")), "{lists:?}");
+    }
+
+    #[tokio::test]
+    async fn answers_an_empty_list_without_calling_github_when_no_repo_pulls_issues() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (500, "unused".into())).await;
+        let (status, body) = api.get("/api/issues/github/all").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!([]));
+        assert!(calls.lines().is_empty(), "{:?}", calls.lines());
+    }
 }

@@ -44,8 +44,8 @@ pub(crate) fn length_within(s: &str, min: usize, max: usize) -> bool {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/{provider}/repos", get(repos_route))
-        // /assigned and /all stay with the sidecar until GithubClient::list_repo_issues
-        // returns a Send future; see repo_issues.
+        .route("/{provider}/assigned", get(assigned_route))
+        .route("/{provider}/all", get(all_route))
         .route("/{provider}/search", get(search_route))
         .route(
             "/{provider}/detail/{owner}/{repo}/{number}",
@@ -198,18 +198,10 @@ async fn repo_issues(state: &AppState, p: &str, mine: bool) -> RouteResult {
         .map_err(|e| Failure::github(route, e))
 }
 
-#[expect(
-    dead_code,
-    reason = "unrouted until GithubClient::list_repo_issues returns a Send future"
-)]
 async fn assigned_route(State(state): State<AppState>, Path(p): Path<String>) -> RouteResult {
     repo_issues(&state, &p, true).await
 }
 
-#[expect(
-    dead_code,
-    reason = "unrouted until GithubClient::list_repo_issues returns a Send future"
-)]
 async fn all_route(State(state): State<AppState>, Path(p): Path<String>) -> RouteResult {
     repo_issues(&state, &p, false).await
 }

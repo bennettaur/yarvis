@@ -54,7 +54,7 @@ impl TrackerCredentials {
 
     pub fn github(&self, state: &AppState) -> Option<GithubClient> {
         let token = self.github_token.as_deref()?;
-        Some(create_github_client(&github_config(state), token))
+        Some(create_github_client(state.forge.github_config(), token))
     }
 
     pub fn jira(&self, state: &AppState) -> Result<JiraClient, JiraUnavailable> {
@@ -74,7 +74,7 @@ impl TrackerCredentials {
         if !is_allowed_jira_base_url(base_url) {
             return Err(JiraUnavailable::InvalidBaseUrl);
         }
-        match rest_transport(state) {
+        match jira_transport(state) {
             Some(transport) => JiraClient::with_transport(base_url, email, token, transport),
             None => JiraClient::new(base_url, email, token),
         }
@@ -94,7 +94,7 @@ impl TrackerCredentials {
         if !is_allowed_azure_org_url(org_url) {
             return Err(BoardsUnavailable::InvalidOrgUrl);
         }
-        match rest_transport(state) {
+        match boards_transport(state) {
             Some(transport) => AzureBoardsClient::with_transport(token, org_url, transport),
             None => AzureBoardsClient::new(token, org_url),
         }
@@ -140,18 +140,17 @@ impl BoardsUnavailable {
     }
 }
 
-/// The process's GitHub config, shared by every client so they share its
-/// rate-limit backoff, cached viewer logins and HTTP clients.
-pub fn github_config(state: &AppState) -> yarvis_forge::github::GithubConfig {
-    let _ = state;
-    unimplemented!("github: State::github_config")
-}
-
-/// What the JIRA and Boards clients send through: the real network, unless a
-/// test put a fake in the app state.
-fn rest_transport(state: &AppState) -> Option<Arc<dyn Transport>> {
+/// What the JIRA client sends through: always the network, since the app
+/// state has no JIRA fake to offer.
+fn jira_transport(state: &AppState) -> Option<Arc<dyn Transport>> {
     let _ = state;
     None
+}
+
+/// What the Boards client sends through: the network, unless a test put an
+/// Azure DevOps fake in the app state.
+fn boards_transport(state: &AppState) -> Option<Arc<dyn Transport>> {
+    state.forge.azure_transport()
 }
 
 /// A route's early answer: an `ApiError`, or a body of the sidecar's own shape
