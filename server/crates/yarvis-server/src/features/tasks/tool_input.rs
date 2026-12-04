@@ -83,3 +83,55 @@ pub fn make_nullable(schema: &mut Value, property: &str) {
 #[schemars(extend("format" = "uuid", "pattern" = yarvis_llm::schema::UUID_PATTERN))]
 #[allow(dead_code)]
 pub struct UuidString(String);
+
+/// zod's `.datetime({ offset: true })`: an ISO 8601 datetime with `Z` or an offset.
+pub const DATETIME_PATTERN: &str = r"^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d)))$";
+
+/// A datetime carrying `Z` or an offset, as [`DATETIME_PATTERN`] requires.
+pub fn offset_datetime(raw: &str, field: &str) -> Result<yarvis_db::Timestamp, ToolError> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .map(|t| yarvis_db::Timestamp(t.with_timezone(&chrono::Utc)))
+        .map_err(|_| {
+            ToolError::InvalidInput(format!("{field}: an ISO 8601 datetime with an offset"))
+        })
+}
+
+/// zod's `.min()`/`.max()` on a string, which count UTF-16 code units.
+pub fn check_len(value: &str, min: usize, max: usize, field: &str) -> Result<(), ToolError> {
+    let len = value.encode_utf16().count();
+    if len < min || len > max {
+        return Err(ToolError::InvalidInput(format!(
+            "{field} must be {min} to {max} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// [`check_len`] for an optional field.
+pub fn check_opt_len(
+    value: Option<&str>,
+    min: usize,
+    max: usize,
+    field: &str,
+) -> Result<(), ToolError> {
+    value.map_or(Ok(()), |v| check_len(v, min, max, field))
+}
+
+/// zod's `.int().min()/.max()` on an optional number.
+pub fn check_range(value: Option<i64>, min: i64, max: i64, field: &str) -> Result<(), ToolError> {
+    match value {
+        Some(v) if v < min || v > max => Err(ToolError::InvalidInput(format!(
+            "{field} must be {min} to {max}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// A schema for a string that is one of `values`, for `#[schemars(schema_with)]`.
+pub fn string_enum(values: &[&str]) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "enum": values })
+}
+
+pub fn priority_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    string_enum(&["urgent", "high", "medium", "low"])
+}

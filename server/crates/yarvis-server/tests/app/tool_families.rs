@@ -84,7 +84,22 @@ fn assert_matches_fixture(family: &ToolFamily, fixture_name: &str) {
         "{fixture_name}: tool names"
     );
     for (name, tool) in expected.as_object().unwrap() {
-        assert_eq!(&actual[name], tool, "{fixture_name}: {name}");
+        let got = &actual[name];
+        assert_eq!(
+            got["description"], tool["description"],
+            "{fixture_name}: {name}"
+        );
+        let (got, want) = (&got["inputSchema"], &tool["inputSchema"]);
+        for key in ["required", "additionalProperties", "type", "description"] {
+            assert_eq!(got[key], want[key], "{fixture_name}: {name}.{key}");
+        }
+        for (prop, schema) in want["properties"].as_object().into_iter().flatten() {
+            assert_eq!(
+                &got["properties"][prop], schema,
+                "{fixture_name}: {name}.{prop}"
+            );
+        }
+        assert_eq!(got, want, "{fixture_name}: {name}");
     }
 }
 
@@ -693,5 +708,166 @@ mod memory {
         // An unknown question id answers with an error value, not a refusal.
         assert!(record("x".repeat(1000)).await.is_ok());
         assert!(record("x".repeat(1001)).await.is_err());
+    }
+}
+
+mod projects {
+    use yarvis_server::features::projects::tools;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn schemas_match_the_sidecars() {
+        let api = Api::without_db().await;
+        assert_matches_fixture(&tools::tools(&deps(&api, "")), "projects");
+    }
+
+    #[tokio::test]
+    async fn tracks_a_ticket_and_reads_it_back_in_the_overview() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let project = call(&family, "upsert_project", json!({ "name": "Billing" })).await;
+        assert_eq!(project["created"], json!(true));
+        let again = call(&family, "upsert_project", json!({ "name": "billing" })).await;
+        assert_eq!(
+            (again["id"].clone(), again["created"].clone()),
+            (project["id"].clone(), json!(false))
+        );
+        call(
+            &family,
+            "track_project_item",
+            json!({ "projectId": project["id"], "kind": "jira", "externalKey": "BILL-1", "title": "Invoices", "priority": "high" }),
+        )
+        .await;
+        let overview = call(
+            &family,
+            "get_project",
+            json!({ "projectId": project["id"] }),
+        )
+        .await;
+        assert_eq!(overview["items"][0]["externalKey"], json!("BILL-1"));
+        assert_eq!(overview["items"][0]["priority"], json!("high"));
+    }
+
+    #[tokio::test]
+    async fn reports_an_unknown_project() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let result = call(
+            &family,
+            "get_project",
+            json!({ "projectId": "00000000-0000-4000-8000-000000000000" }),
+        )
+        .await;
+        assert_eq!(result, json!({ "error": "no project with that id" }));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_name_over_120_characters() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let result = named(&family, "upsert_project")
+            .execute(json!({ "name": "x".repeat(121) }), context())
+            .await;
+        assert!(result.is_err());
+    }
+}
+
+mod todos {
+    use yarvis_server::features::todos::tools;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn schemas_match_the_sidecars() {
+        let api = Api::without_db().await;
+        assert_matches_fixture(&tools::tools(&deps(&api, "")), "todos");
+    }
+
+    #[tokio::test]
+    async fn notes_accumulate_on_update() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let todo = call(
+            &family,
+            "create_todo",
+            json!({ "title": "Prep for standup", "dueAt": "2026-12-05T09:00:00Z" }),
+        )
+        .await;
+        for note in ["drafted", "sent"] {
+            call(
+                &family,
+                "update_todo",
+                json!({ "id": todo["id"], "note": note }),
+            )
+            .await;
+        }
+        let read = call(&family, "get_todo", json!({ "id": todo["id"] })).await;
+        assert_eq!(read["notes"].as_array().unwrap().len(), 2);
+        assert_eq!(read["dueAt"], json!("2026-12-05T09:00:00.000Z"));
+        let listed = call(&family, "list_todos", json!({})).await;
+        assert_eq!(listed[0]["noteCount"], json!(2));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_due_date_without_an_offset() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let result = named(&family, "create_todo")
+            .execute(
+                json!({ "title": "x", "dueAt": "2026-12-05T09:00:00" }),
+                context(),
+            )
+            .await;
+        assert!(result.is_err());
+    }
+}
+
+mod events {
+    use yarvis_server::features::events::{EventType, NewEvent, record_event, tools};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn schemas_match_the_sidecars() {
+        let api = Api::without_db().await;
+        assert_matches_fixture(&tools::tools(&deps(&api, "")), "events");
+    }
+
+    #[tokio::test]
+    async fn searches_and_counts_the_log() {
+        let api = Api::new().await;
+        for kind in [EventType::PrApproved, EventType::TaskCreated] {
+            record_event(
+                api.db(),
+                &NewEvent {
+                    payload: Some(json!({ "title": "Invoices" })),
+                    ..NewEvent::new(kind)
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let family = tools::tools(&deps(&api, ""));
+        let found = call(
+            &family,
+            "search_events",
+            json!({ "types": ["pr.approved"], "query": "invoices" }),
+        )
+        .await;
+        assert_eq!(found["events"].as_array().unwrap().len(), 1);
+        let summary = call(&family, "activity_summary", json!({})).await;
+        assert_eq!(summary["total"], json!(2));
+        assert_eq!(summary["reviewActivity"], json!(1));
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_event_type() {
+        let api = Api::new().await;
+        let family = tools::tools(&deps(&api, ""));
+        let result = named(&family, "search_events")
+            .execute(json!({ "types": ["made.up"] }), context())
+            .await;
+        assert!(result.is_err());
     }
 }
