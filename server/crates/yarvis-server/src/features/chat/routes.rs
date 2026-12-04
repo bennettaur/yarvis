@@ -37,6 +37,7 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::llm::provider_context;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
+use crate::features::mcp::service::list_mcp_servers;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
 /// A turn can send nothing for minutes: a slow tool, an approval nobody has
@@ -261,11 +262,17 @@ fn validate(body: ChatBody) -> ApiResult<ChatRequest> {
     })
 }
 
-/// MCP server id to display name, so a call can name its server.
-// F0-STUB: mcp service list_mcp_servers. Until 0E ports it, a call names its
-// server by id.
-async fn server_names(_state: &AppState) -> HashMap<String, String> {
-    HashMap::new()
+/// MCP server id to display name, so a call can name its server. A
+/// settings file that can't be read names each server by its id instead,
+/// rather than failing the turn.
+async fn server_names(state: &AppState) -> HashMap<String, String> {
+    match list_mcp_servers(state).await {
+        Ok(servers) => servers.into_iter().map(|s| (s.id, s.name)).collect(),
+        Err(error) => {
+            tracing::warn!("[chat] couldn't read the MCP servers: {error}");
+            HashMap::new()
+        }
+    }
 }
 
 /// An approval request as the chat UI reads it. An MCP tool's id is

@@ -46,6 +46,7 @@ use super::types::{
     CUT_SHORT_RESULT, ChatMessageMetadata, MessageSource, ToolActivity, ToolActivityStatus,
 };
 use crate::AppState;
+use crate::features::activity::turn::TurnActivity;
 use crate::features::fencing::new_nonce;
 use crate::features::llm::get_decision_model_config;
 use crate::features::mcp::chat_tools::{
@@ -271,21 +272,6 @@ fn source_name(source: MessageSource) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_else(|| "chat".to_string())
-}
-
-/// Stand-in for the activity module's per-turn reporter, which has the same
-/// methods.
-// F0-STUB: activity::turn::TurnActivity. 0G's reporter replaces this.
-struct TurnActivity;
-
-impl TurnActivity {
-    fn start(_hub: &crate::features::activity::ActivityHub, _source: &str) -> Self {
-        Self
-    }
-    fn tool_call(&mut self, _id: &str, _name: &str) {}
-    fn tool_result(&self, _id: &str, _failed: bool) {}
-    fn error(&self, _stopped: bool) {}
-    fn done(&self) {}
 }
 
 struct Emitter {

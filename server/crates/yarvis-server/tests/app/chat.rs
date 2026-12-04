@@ -1166,10 +1166,8 @@ mod tool_review {
     }
 }
 
-/// Ported from `sidecar/src/chat/agent.test.ts`. Every turn reads the tool
-/// registry, which is `unimplemented!` until 0E ports it, and most of these
-/// drive built-ins whose families other workstreams port. Each test names
-/// what it waits for.
+/// Ported from `sidecar/src/chat/agent.test.ts`. The ignored tests drive
+/// built-ins whose families other workstreams port, and each names them.
 mod agent {
     use std::sync::Arc;
 
@@ -1180,6 +1178,7 @@ mod agent {
     use yarvis_llm::error::{ApiError, LlmError};
     use yarvis_llm::testing::{CallKind, ScriptedModel, Step, call_part, text_part};
     use yarvis_llm::types::{FinishReason, Message, ModelRequest};
+    use yarvis_server::features::activity::ActivityType;
     use yarvis_server::features::chat::agent::*;
     use yarvis_server::features::chat::config::{ChatConfig, DEFAULT_CHAT_CONFIG};
     use yarvis_server::features::chat::service::*;
@@ -1192,9 +1191,6 @@ mod agent {
     };
 
     use crate::common::features::Api;
-
-    const REGISTRY: &str = "waits for 0E's list_registry_tools";
-    const FAMILIES: &str = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families";
 
     /// The replayed record line for a `list_tasks` call that worked.
     const LIST_TASKS_OK: &str = r#"{"tool":"list_tasks","args":{},"status":"ok""#;
@@ -1316,7 +1312,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn streams_and_persists_a_reply() {
         let (api, session) = setup().await;
         let events = collect(&api, ScriptedModel::new(vec![Step::text("hello")]), session).await;
@@ -1339,16 +1334,33 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools and 0G's TurnActivity"]
     async fn reports_the_turn_to_the_agent_field_page_under_the_surface_it_came_from() {
-        // Ported once 0G's ActivityHub::subscribe and TurnActivity are on the
-        // integration branch: a typed turn reports chat prompt and done, a
-        // spoken one voice prompt and done.
-        let _ = REGISTRY;
+        let (api, session) = setup().await;
+        let mut events = api.state.activity.subscribe();
+        collect(&api, ScriptedModel::new(vec![Step::text("hi")]), session).await;
+        let mut spoken = params(&api, ScriptedModel::new(vec![Step::text("hi")]), session);
+        spoken.message = "spoken".into();
+        spoken.user_metadata = Some(ChatMessageMetadata {
+            source: Some(MessageSource::Voice),
+            ..ChatMessageMetadata::default()
+        });
+        run(spoken).await;
+
+        let seen: Vec<(String, ActivityType)> = std::iter::from_fn(|| events.try_recv().ok())
+            .map(|e| (e.source, e.kind))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("chat".to_string(), ActivityType::Prompt),
+                ("chat".to_string(), ActivityType::Done),
+                ("voice".to_string(), ActivityType::Prompt),
+                ("voice".to_string(), ActivityType::Done),
+            ]
+        );
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn tells_the_model_how_to_register_and_add_a_repo() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -1362,7 +1374,6 @@ mod agent {
     /// A turn that spends its last step on a tool call used to store an empty
     /// row and end silently: "the chat just stopped".
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn explains_a_turn_that_ended_with_no_reply_and_persists_nothing_for_it() {
         let (api, session) = setup().await;
         let events = collect(&api, ScriptedModel::new(vec![out_of_steps()]), session).await;
@@ -1374,7 +1385,6 @@ mod agent {
     /// The number is the budget the turn ran with, not a constant, or it sends
     /// the user to raise a limit they already raised.
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn names_the_configured_step_limit_when_a_turn_runs_out_of_steps() {
         let (api, session) = setup().await;
         let mut params = params(&api, ScriptedModel::new(vec![out_of_steps()]), session);
@@ -1387,7 +1397,7 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn reports_each_tool_call_and_its_outcome_and_persists_them_with_the_reply() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1417,7 +1427,7 @@ mod agent {
     /// A denial reaches the model as a normal result so it can move on, but
     /// for the user it must not read as a successful call.
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the calendar (create_calendar_event) tool family"]
     async fn marks_a_denied_tool_call_as_denied_rather_than_as_a_result() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1447,7 +1457,7 @@ mod agent {
     /// A repo name can come from an issue the user just read, so a typed turn
     /// asks too. Denied proves the call reached the approval bar.
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the repos (register_repo) tool family"]
     async fn asks_before_registering_a_repo_on_a_typed_turn() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1467,7 +1477,7 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (delete_task) tool family"]
     async fn asks_before_a_destructive_tool_on_a_turn_from_the_chrome_side_panel() {
         let (api, session) = setup().await;
         let delete_call = || {
@@ -1510,7 +1520,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn names_the_mcp_server_a_tool_belongs_to() {
         let (api, session) = setup().await;
         let id = "mcp:server-uuid:search_pages";
@@ -1553,7 +1562,6 @@ mod agent {
 
     /// Bedrock rejects the whole turn over one tool name it can't accept.
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn offers_every_tool_to_the_provider_under_a_name_it_accepts() {
         let (api, session) = setup().await;
         let server_id = "907bd56b-f417-419e-92db-2f1e4e1aa0ce";
@@ -1590,7 +1598,7 @@ mod agent {
     /// retry do all of it again. The script runs two calling steps against a
     /// two-step budget, where the sidecar's mock repeated its last step.
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn records_what_an_out_of_steps_turn_already_ran() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1614,7 +1622,6 @@ mod agent {
     /// reply; storing it would put a message in the transcript the user was
     /// told did not exist.
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn saves_nothing_for_a_turn_the_user_stopped() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![Step::Hang(vec![text_part("half a th")])]);
@@ -1633,7 +1640,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn streams_reasoning_separately_from_the_reply() {
         let (api, session) = setup().await;
         let reasoning =
@@ -1660,7 +1666,7 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn replays_an_earlier_turns_tool_calls_so_the_next_turn_can_reuse_them() {
         let (api, session) = setup().await;
         collect(
@@ -1695,7 +1701,7 @@ mod agent {
     /// A lookup ran, the send was denied, and the follow-up asking for
     /// another format repeated the lookup.
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (list_tasks) and calendar (create_calendar_event) tool families"]
     async fn tells_the_next_turn_which_earlier_calls_ran_and_which_the_user_denied() {
         let (api, session) = setup().await;
         let mut first = params(
@@ -1730,7 +1736,7 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn replays_the_calls_of_a_turn_that_ran_tools_but_wrote_no_reply() {
         let (api, session) = setup().await;
         let mut first = params(
@@ -1750,7 +1756,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn leaves_a_reply_that_made_no_tool_calls_as_it_was() {
         let (api, session) = setup().await;
         add_message(api.db(), NewMessage::new(session, Role::User, "hello"))
@@ -1772,7 +1777,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn tells_the_model_a_replayed_record_is_never_the_users_approval() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -1786,7 +1790,6 @@ mod agent {
     /// Retrying a failed turn re-sends the same text, which the failed turn
     /// already stored.
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn treats_a_resend_of_the_last_user_message_as_the_same_turn() {
         let (api, session) = setup().await;
         collect(&api, ScriptedModel::new(vec![out_of_steps()]), session).await;
@@ -1807,7 +1810,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for 0E's list_registry_tools"]
     async fn reports_a_provider_failure_with_a_detail_worth_reading() {
         let (api, session) = setup().await;
         let failure = LlmError::Api(ApiError {
@@ -1888,7 +1890,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the tasks, repos, scheduled tasks and heads-down tool families"]
         async fn offers_only_the_read_only_tools_not_ones_that_write_or_act() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("still running")]);
@@ -1914,7 +1916,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the tasks (create_task, delete_task) tool family"]
         async fn still_offers_the_write_tools_on_a_typed_turn() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -1925,7 +1927,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn schedules_the_next_run_one_attempt_on_on_the_same_model() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![
@@ -1957,7 +1959,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn records_a_task_scheduled_from_a_chat_as_reporting_to_that_chat() {
             let (api, session) = setup().await;
             collect(&api, schedules_once(), session).await;
@@ -1966,7 +1968,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn records_a_task_a_heads_down_pass_scheduled_as_reporting_to_the_heads_down_page() {
             let (api, session) = setup().await;
             let mut params =
@@ -1980,7 +1982,7 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's registry and the tasks, calendar, repos, scheduled-task and heads-down families"]
+        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn keeps_a_chain_reporting_where_its_first_task_was_scheduled() {
             let (api, session) = setup().await;
             run(scheduled_params(
@@ -1995,7 +1997,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn replays_a_scheduled_task_on_later_turns_fenced_as_the_assistants_note() {
             let (api, session) = setup().await;
             add_message(
@@ -2073,7 +2074,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn summarizes_a_long_history_before_the_turn_and_replays_the_summary() {
             let api = Api::new().await;
             seed_registry(&api).await;
@@ -2098,7 +2098,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn compacts_at_the_configured_threshold_rather_than_the_default() {
             let api = Api::new().await;
             seed_registry(&api).await;
@@ -2134,7 +2133,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn leaves_a_history_under_a_raised_threshold_alone() {
             let api = Api::new().await;
             seed_registry(&api).await;
@@ -2151,7 +2149,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn still_answers_from_the_full_history_when_the_summarizer_fails() {
             let api = Api::new().await;
             seed_registry(&api).await;
@@ -2166,7 +2163,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn does_not_duplicate_a_resent_message_when_a_summary_follows_it() {
             let (api, session) = setup().await;
             let first = add_message(api.db(), NewMessage::new(session, Role::User, "hi"))
@@ -2198,7 +2194,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for 0E's list_registry_tools"]
         async fn compacts_after_a_context_window_error_so_a_retry_can_go_through() {
             let (api, session) = setup().await;
             for i in 0..12 {
@@ -2224,12 +2219,6 @@ mod agent {
             assert!(error_message(&events).unwrap().contains("summarized"));
             assert!(system_rows(&api, session).await > 0);
         }
-    }
-
-    #[test]
-    fn names_what_each_ignored_test_waits_for() {
-        assert!(REGISTRY.contains("0E"));
-        assert!(FAMILIES.contains("0E"));
     }
 }
 
@@ -2373,8 +2362,8 @@ mod routes {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    /// The turn itself fails to reach the host, but the request passes
-    /// validation and starts the stream rather than being refused.
+    /// The request passes validation and starts the stream rather than
+    /// being refused.
     #[tokio::test]
     async fn accepts_a_custom_provider_id_in_chat_requests() {
         let env = env().await;
@@ -2382,15 +2371,22 @@ mod routes {
             .custom_provider("https://litellm.example.invalid/v1")
             .await;
         let session = env.session().await;
-        let (status, _) = env
-            .api
-            .call(
-                "POST",
-                "/api/chat",
-                Some(json!({ "sessionId": session, "message": "hi", "provider": provider, "model": "gpt-4o" })),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK);
+        let body = json!({ "sessionId": session, "message": "hi", "provider": provider, "model": "gpt-4o" });
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/sidecar/api/chat")
+            .header("content-type", "application/json")
+            .header("host", "localhost")
+            .header("authorization", format!("Bearer {}", env.api.token))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let response =
+            tower::ServiceExt::oneshot(yarvis_server::app(env.api.state.clone()), request)
+                .await
+                .unwrap();
+        // Only the status: reading the stream would wait on a turn that
+        // can't reach its host. Dropping the body stops the turn.
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
