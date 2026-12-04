@@ -129,8 +129,11 @@ their tests.
 - **Timestamps.** Every timestamp in a response is `yarvis_db::Timestamp`. It
   serializes as JavaScript did (`2026-09-01T07:00:00.000Z`), which the native
   apps' decoders expect, and parses what the routes accepted.
-- **Schema changes.** A new sqlx migration in `yarvis-db/migrations/`, appended
-  to `MIGRATIONS` in `yarvis-db/src/lib.rs`. `legacy_drizzle/` is frozen. If
+- **Schema changes.** A new file in `yarvis-db/migrations/`, named
+  `<version>_<what_it_does>.sql`. `sqlx::migrate!` embeds every file in the
+  folder, so there is no list to edit. Take the next free number in your
+  workstream's block (see "Migration numbers" below). Never edit a migration
+  that has run: sqlx checksums its text. `legacy_drizzle/` is frozen. If
   the sidecar's own tests need the change too, also add a Drizzle migration
   under `sidecar/drizzle` (the server skips Drizzle in production, so it only
   runs in the sidecar's test suite).
@@ -231,6 +234,26 @@ their tests.
   simpler.
 - **Comments.** Carry over the sidecar's comments that explain why, rewritten
   for the Rust code. Drop the ones that describe Drizzle or Hono mechanics.
+
+### Migration numbers
+
+While the last modules are ported in parallel, each workstream takes its
+migration versions from its own block of ten, so two branches never pick the
+same number. sqlx applies them in version order, and gaps are fine.
+
+| Versions | Who |
+| --- | --- |
+| `0001`–`0003` | already merged (baseline, alarm and attention notify triggers) |
+| `0004`–`0099` | the integrator |
+| `01N0`–`01N9` | phase 0 workstream N (0A = `0100`, 0B = `0110`, ... 0G = `0160`) |
+| `02N0`–`02N9` | phase 1 workstream N (1A = `0200`, ... 1H = `0270`) |
+| `03N0`–`03N9` | phase 2 workstream N (2A = `0300`, ... 2H = `0370`) |
+| `04N0`–`04N9` | phase 3 workstream N (3A = `0400`, ... 3E = `0440`) |
+| `0500`–`0509` | the cutover |
+
+A workstream that needs more than ten asks the integrator for another block.
+A migration must not depend on one from a block that hasn't merged yet; if it
+does, the integrator orders the merges.
 
 ## Libraries
 

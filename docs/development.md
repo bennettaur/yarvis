@@ -73,9 +73,9 @@ yarvis-server owns the `public` schema. It migrates it with sqlx
 sidecar with `YARVIS_SKIP_MIGRATIONS=1`, so the sidecar doesn't run Drizzle
 then. To change the schema:
 
-1. Add a new file in `server/crates/yarvis-db/migrations/` and append it to
-   `MIGRATIONS` in `server/crates/yarvis-db/src/lib.rs`. The list is
-   append-only: editing a migration that has run breaks its checksum.
+1. Add a new file in `server/crates/yarvis-db/migrations/`, named
+   `<version>_<what_it_does>.sql`. `sqlx::migrate!` embeds every file in the
+   folder. Never edit a migration that has run: that breaks its checksum.
 2. Leave `server/crates/yarvis-db/legacy_drizzle/` alone. It is frozen. It
    only catches up a database Drizzle built before handing it to sqlx (see
    `yarvis-db/src/legacy.rs`).
@@ -549,7 +549,7 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
   crates/yarvis-server/
     src/features/  sidecar modules ported to Rust, served under /api/sidecar/api
   crates/yarvis-db/
-    migrations/    sqlx migrations for the app schema (append to MIGRATIONS in src/lib.rs)
+    migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database
 src-tauri/      thin desktop client (Tauri v2)
   connect/              the app's own page: progress and the local/remote choice
