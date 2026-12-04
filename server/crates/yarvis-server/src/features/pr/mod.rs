@@ -6,6 +6,7 @@ pub mod code_tools;
 pub mod evidence;
 pub mod fix_checks;
 pub mod graph;
+pub mod graph_tools;
 pub mod guide_run;
 pub mod guides;
 pub mod insights;

@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_llm::generate::{Tool, ToolContext};
-use yarvis_server::features::chat::tool_family::{
-    AttentionState, ToolDeps, ToolFamily, UntrustedReads,
-};
+use yarvis_server::features::chat::tool_family::{AttentionState, ToolDeps, UntrustedReads};
 use yarvis_server::features::pr::graph::{GraphEdge, GraphNode, GraphSnapshot};
 use yarvis_server::features::pr::guides::*;
 use yarvis_server::features::pr::insights::*;
@@ -658,18 +656,21 @@ async fn search_pr_insights_respects_the_limit() {
 
 // ---- tool schemas ----
 
-/// The `prReview` fixture's tools that `family` provides, keyed as the
-/// fixture is. The fixture's family also holds review prep's tools.
-fn schemas_of(family: &ToolFamily) -> (Value, Value) {
+/// The tools' schemas beside the `family` fixture's entries for the same
+/// names. A fixture's family can hold tools other modules provide.
+fn schemas_of<'a>(
+    family: &str,
+    tools: impl IntoIterator<Item = &'a Arc<dyn Tool>>,
+) -> (Value, Value) {
     let path = format!(
-        "{}/tests/fixtures/tool_schemas/prReview.json",
+        "{}/tests/fixtures/tool_schemas/{family}.json",
         env!("CARGO_MANIFEST_DIR")
     );
     let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let mut ours = serde_json::Map::new();
     let mut theirs = serde_json::Map::new();
-    for t in &family.tools {
-        let spec = t.tool.spec();
+    for tool in tools {
+        let spec = tool.spec();
         ours.insert(
             spec.name.clone(),
             json!({ "description": spec.description, "inputSchema": spec.input_schema }),
@@ -685,7 +686,15 @@ async fn the_review_tool_schemas_match_the_sidecars() {
     let family = review_tools::tools(&deps(&api));
     assert_eq!(family.name, "prReview");
     assert_eq!(family.tools.len(), 2);
-    let (ours, theirs) = schemas_of(&family);
+    let (ours, theirs) = schemas_of("prReview", family.tools.iter().map(|t| &t.tool));
+    assert_eq!(ours, theirs);
+}
+
+#[test]
+fn the_graph_tool_schemas_match_the_sidecars() {
+    let tools = yarvis_server::features::pr::graph_tools::build_graph_tools(Default::default());
+    assert_eq!(tools.len(), 3);
+    let (ours, theirs) = schemas_of("prCode", &tools);
     assert_eq!(ours, theirs);
 }
 
