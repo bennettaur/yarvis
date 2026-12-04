@@ -19,12 +19,12 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | Secrets flow one way into the server. Nothing in a ported module writes a secret except through a narrowed path: MCP OAuth writes only the `oauth` subtree of one server's entry. | 0E | |
+| [x] | Secrets flow one way into the server. Nothing in a ported module writes a secret except through a narrowed path: MCP OAuth writes only the `oauth` subtree of one server's entry. | 0E | `tests/app/mcp.rs` `oauth_secret_writes` (`a_token_save_writes_only_that_servers_oauth_subtree`, `clearing_removes_only_that_servers_oauth_subtree`): a token save from rmcp's credential store, through `CoreOAuthWriter` and `Core::save_mcp_oauth`, changes only that server's `oauth` and leaves the rest of the blob as it was. |
 | [ ] | The GitHub device flow runs server-side. The token lands in `github_token` and nothing else, and never passes through the webview. | 0B | Forge half: `yarvis-forge/src/github/device_flow_tests.rs` (the token goes only to `save_token`; a cancelled or replaced sign-in never saves). Unticked until 1D wires `save_token` to write `github_token` only. |
 | [ ] | Google Calendar tokens stay in Postgres, not in the secret store. | 1G | |
 | [ ] | A GitHub or Google client is built through its factory (`create_github_client(config, token)`, `Google::new`), never a bare constructor. Endpoint overrides come from env vars, are accepted only for loopback URLs, and only in pairs. | 0B (GitHub), 1G (Google tools) | GitHub: `yarvis-forge/src/github/endpoints.rs` tests (`refuses_any_other_host_so_the_token_never_leaves_the_machine`, `refuses_credentials_a_query_or_a_fragment`) and `transport.rs` (`refuses_a_host_it_was_not_built_for`). The env-var pair check stays in `yarvis-server/src/endpoints.rs`, which builds `GithubEndpoints::loopback` once the lead applies the 0B diff. |
 | [ ] | Scheduled job runs and agent runs get a built environment, never the server's own: no provider keys, no session tokens. | 1F, 3E | |
-| [ ] | Logs are redacted before they reach the in-memory tail and the log file. | 0A | `features::logs::state` tests (`redacts_credentials_before_they_are_held_in_memory`, `redacts_before_truncating_so_a_token_straddling_the_cut_cant_survive`, `the_layer_records_events_with_their_fields`, `the_console_copy_is_redacted_too`). Done once `main` installs `LogTail::global().layer()` and `RedactingWriter` on the `serve` subscriber. |
+| [x] | Logs are redacted before they reach the in-memory tail and the log file. | 0A | `features::logs::state` tests (`redacts_credentials_before_they_are_held_in_memory`, `redacts_before_truncating_so_a_token_straddling_the_cut_cant_survive`, `the_layer_records_events_with_their_fields`, `the_console_copy_is_redacted_too`). `main` installs `LogTail::global().layer()` and `RedactingWriter` on the `serve` subscriber. |
 | [ ] | Job and agent-run output goes through `redact_secrets` and is truncated before it is stored. | 1F, 3E | |
 
 ## Scoped endpoints outside `/api`
@@ -60,9 +60,9 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | One builder for built-in tools (`chat::builtin_tool_families`), read by both the turn and the registry sync. | 0D, 0E | |
+| [ ] | One builder for built-in tools (`chat::builtin_tool_families`), read by both the turn and the registry sync. | 0D, 0E | 0E side done: the registry sync reads only `builtin_tool_families` through `ToolDeps::for_metadata` (`tests/app/mcp.rs` `seeds_the_ported_built_ins_with_their_familys_policy`; `tests/app/agent_tools.rs` `seeds_each_built_in_with_its_familys_policy`, `puts_every_tool_in_exactly_one_family`). Open until `runAgentTurn` is ported: nothing on the turn side calls the builder yet. |
 | [ ] | A `voice`, `browser` or `scheduled-task` turn puts the destructive tools behind the approval prompt. A surface that can't prompt gets them dropped. | 0D | |
-| [ ] | `agent_tools.approval` is standing consent for MCP tools only. A spoken turn ignores it. A resync that finds a changed description or schema resets it to "ask". | 0D, 0E | |
+| [ ] | `agent_tools.approval` is standing consent for MCP tools only. A spoken turn ignores it. A resync that finds a changed description or schema resets it to "ask". | 0D, 0E | 0E side done: `tests/app/agent_tools.rs` `a_changed_mcp_tool_goes_back_to_asking`; `tests/app/mcp.rs` `refuses_standing_consent_on_a_built_in`. The toolset honours `StandingConsent::Ignore` (0D, `chat_tools/tests.rs` `asks_anyway_on_a_turn_the_user_didnt_proof_read`). Open until `runAgentTurn` is ported, since it picks `Ignore` for a spoken turn. |
 | [ ] | Auto mode can only approve. Anything short of a clear approval raises the prompt. It never reviews a built-in and is off on a spoken turn. | 0D | |
 | [ ] | Every approved call carries a required `callReason`, stripped before the tool runs, and treated as the model's claim. | 0D | |
 | [ ] | `conditionalConfirmations`: a URL the user didn't type asks before fetch, and reading a page makes the destructive set and auto-approved MCP tools ask for the rest of the turn. | 0D, 1H | |

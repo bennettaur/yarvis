@@ -2536,22 +2536,24 @@ impl GithubClient {
         repo: &str,
         filter: &RepoIssuesFilter,
     ) -> Result<Vec<IssueSummary>, ClientError> {
-        let mut params = url::form_urlencoded::Serializer::new(String::new());
-        params
-            .append_pair("state", filter.state.as_deref().unwrap_or("open"))
-            .append_pair("per_page", "50")
-            .append_pair("sort", "created")
-            .append_pair("direction", "desc");
-        if let Some(assignee) = filter.assignee.as_deref().filter(|a| !a.is_empty()) {
-            params.append_pair("assignee", assignee);
-        }
-        // A comma-separated label list, which GitHub matches as "carries every one".
-        if let Some(labels) = filter.labels.as_ref().filter(|l| !l.is_empty()) {
-            params.append_pair("labels", &labels.join(","));
-        }
-        let items = self
-            .api(&format!("{path}/issues?{}", params.finish()))
-            .await?;
+        // The serializer isn't Send, so it has to be gone before the await.
+        let query = {
+            let mut params = url::form_urlencoded::Serializer::new(String::new());
+            params
+                .append_pair("state", filter.state.as_deref().unwrap_or("open"))
+                .append_pair("per_page", "50")
+                .append_pair("sort", "created")
+                .append_pair("direction", "desc");
+            if let Some(assignee) = filter.assignee.as_deref().filter(|a| !a.is_empty()) {
+                params.append_pair("assignee", assignee);
+            }
+            // A comma-separated label list, which GitHub matches as "carries every one".
+            if let Some(labels) = filter.labels.as_ref().filter(|l| !l.is_empty()) {
+                params.append_pair("labels", &labels.join(","));
+            }
+            params.finish()
+        };
+        let items = self.api(&format!("{path}/issues?{query}")).await?;
         Ok(arr(&items)
             .iter()
             .filter(|i| !truthy(&i["pull_request"]))
