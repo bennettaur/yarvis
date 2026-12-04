@@ -134,11 +134,88 @@ describe("omni routes", () => {
     const body = await res.text();
     expect(body).toContain('"type":"delta","text":"Here you go."');
     expect(body).toContain('"type":"done"');
+    expect(body).toBe('data: {"type":"delta","text":"Here you go."}\n\ndata: {"type":"done"}\n\n');
+    expect(model.doStreamCalls[0]?.maxOutputTokens).toBe(8000);
     const prompt = model.doStreamCalls[0]?.prompt ?? [];
     expect(prompt[0]).toEqual({
       role: "system",
       content: catalog.prompt({ mode: "inline", editModes: ["patch"] }),
     });
+  });
+
+  const turn = { role: "user", content: "show my tasks" };
+  const generate = (body: Record<string, unknown>) =>
+    app.request("/api/omni/generate", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({
+        messages: [turn],
+        provider: "anthropic",
+        model: "claude-sonnet-4-6",
+        ...body,
+      }),
+    });
+  /** Whether the body got past the schema, to fail on the missing provider key. */
+  const accepted = async (body: Record<string, unknown>) => {
+    const res = await generate(body);
+    expect(res.status).toBe(400);
+    const { error } = (await res.json()) as { error: unknown };
+    return typeof error === "string" && error.includes("API key");
+  };
+
+  it("holds a generate request to its message and field limits", async () => {
+    // The length cap counts code points, so an astral character counts once.
+    expect(await accepted({ messages: [{ ...turn, content: "😀".repeat(32 * 1024) }] })).toBe(true);
+    expect(await accepted({ messages: [{ ...turn, content: "a".repeat(32 * 1024 + 1) }] })).toBe(
+      false,
+    );
+    expect(await accepted({ messages: Array(200).fill(turn) })).toBe(true);
+    expect(await accepted({ messages: Array(201).fill(turn) })).toBe(false);
+    expect(await accepted({ messages: [{ ...turn, role: "system" }] })).toBe(false);
+    expect(await accepted({ messages: [{ role: "user" }] })).toBe(false);
+    expect(await accepted({ provider: "" })).toBe(false);
+    expect(await accepted({ model: "" })).toBe(false);
+    expect(await accepted({ effort: null })).toBe(false);
+    // Only the top level is strict.
+    expect(await accepted({ messages: [{ ...turn, id: "m1" }] })).toBe(true);
+  });
+
+  it("accepts the longest conversation the limits allow", async () => {
+    const message = { ...turn, content: "a".repeat(32 * 1024) };
+    expect(await accepted({ messages: Array(200).fill(message) })).toBe(true);
+  });
+
+  it("returns 400 for a provider that doesn't exist", async () => {
+    for (const [provider, expected] of [
+      ["nope", "unknown provider: nope"],
+      ["custom:missing", "unknown custom provider: missing"],
+    ]) {
+      const res = await generate({ provider });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe(expected!);
+    }
+  });
+
+  it("ends the stream with an error event when the provider fails", async () => {
+    const model = new MockLanguageModelV3({
+      doStream: async () => {
+        throw Object.assign(new Error("model not found"), { statusCode: 404 });
+      },
+    });
+    const omni = new Hono().route(
+      "/",
+      createOmniRoutes(config, { resolveModel: async () => model }),
+    );
+    const res = await omni.request("/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [turn], provider: "anthropic", model: "m" }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    expect(await res.text()).toBe(
+      'data: {"type":"error","message":"model not found (status 404)"}\n\n',
+    );
   });
 
   it("rejects an effort level the SDK doesn't name", async () => {
@@ -304,6 +381,73 @@ describe("omni layout routes (with database)", () => {
     });
     expect(get.status).toBe(200);
     expect(((await get.json()) as { spec: unknown }).spec).toEqual(sampleSpec);
+  });
+
+  const save = (body: unknown) =>
+    dbApp.request("/api/omni/layouts", {
+      method: "POST",
+      headers: jsonAuth,
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  it("answers a save with the whole row, and re-saving a name keeps its id", async () => {
+    const first = await save({ name: "Daily", spec: sampleSpec });
+    expect(first.status).toBe(201);
+    const row = (await first.json()) as Record<string, unknown>;
+    expect(Object.keys(row).sort()).toEqual(["createdAt", "id", "name", "spec", "updatedAt"]);
+    expect(row.spec).toEqual(sampleSpec);
+
+    const again = await save({ name: "Daily", spec: { root: "r", elements: {} } });
+    expect(again.status).toBe(201);
+    const updated = (await again.json()) as Record<string, unknown>;
+    expect(updated.id).toBe(row.id);
+    expect(updated.createdAt).toBe(row.createdAt);
+    expect(updated.spec).toEqual({ root: "r", elements: {} });
+  });
+
+  it("keeps spec keys it doesn't name and ignores other body keys", async () => {
+    const spec = { ...sampleSpec, state: { tab: 1 } };
+    const res = await save({ name: "x", spec, extra: true });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { spec: unknown }).spec).toEqual(spec);
+  });
+
+  it("holds a saved layout to its name and spec rules", async () => {
+    expect((await save({ name: "😀".repeat(120), spec: sampleSpec })).status).toBe(201);
+    for (const body of [
+      { name: "", spec: sampleSpec },
+      { name: "a".repeat(121), spec: sampleSpec },
+      { spec: sampleSpec },
+      { name: "x" },
+      { name: "x", spec: { root: "", elements: {} } },
+      { name: "x", spec: { root: "r" } },
+      { name: "x", spec: { root: "r", elements: [] } },
+      { name: "x", spec: [] },
+      "not json",
+    ]) {
+      expect((await save(body)).status).toBe(400);
+    }
+  });
+
+  it("answers a delete with ok", async () => {
+    const { id } = (await (await save({ name: "Temp", spec: sampleSpec })).json()) as {
+      id: string;
+    };
+    const del = await dbApp.request(`/api/omni/layouts/${id}`, {
+      method: "DELETE",
+      headers: jsonAuth,
+    });
+    expect(await del.json()).toEqual({ ok: true });
+  });
+
+  it("refuses an id that isn't an RFC UUID", async () => {
+    const status = async (id: string) =>
+      (await dbApp.request(`/api/omni/layouts/${id}`, { headers: jsonAuth })).status;
+    // Right shape, but no such version or variant.
+    expect(await status("11111111-1111-1111-1111-111111111111")).toBe(400);
+    expect(await status("11111111-1111-9111-8111-111111111111")).toBe(400);
+    expect(await status("ffffffff-ffff-ffff-ffff-ffffffffffff")).toBe(404);
+    expect(await status("ABCDEF00-0000-4000-A000-000000000000")).toBe(404);
   });
 
   it("rejects a layout with a malformed spec", async () => {

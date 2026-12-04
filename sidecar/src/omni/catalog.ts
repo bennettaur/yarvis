@@ -9,7 +9,11 @@ import { z } from "zod";
  * is typed against it, so a renderer missing a component or reading a prop the
  * catalog doesn't declare fails the frontend typecheck.
  *
- * It lives in the sidecar so every client gets the same prompt. It has no React
+ * yarvis-server answers the generate route with a generated copy of the prompt,
+ * so after a change here run
+ * `UPDATE_OMNI_PROMPT=1 bun test src/omni/prompt.test.ts` in `sidecar/`.
+ *
+ * It lives here so every client gets the same prompt. It has no React
  * dependency: `@json-render/react/schema` only wraps `@json-render/core`.
  *
  * Two kinds of components:
