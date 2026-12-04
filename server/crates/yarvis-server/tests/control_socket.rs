@@ -72,20 +72,6 @@ async fn start_with(setup: Setup) -> (Server, PathBuf) {
     (server, path)
 }
 
-fn alarm(meet_link: Value) -> Value {
-    json!({
-        "alarm": {
-            "id": "0f8b5a4e-1c2d-4e3f-9a8b-7c6d5e4f3a2b",
-            "label": "Meeting: Standup",
-            "fireAtMs": 1_760_000_000_000_i64,
-            "sound": true,
-            "meetLink": meet_link,
-            "status": "fired",
-            "source": "heads-down",
-        }
-    })
-}
-
 #[tokio::test]
 async fn the_socket_is_private_to_the_user() {
     use std::os::unix::fs::PermissionsExt;
@@ -167,33 +153,10 @@ async fn a_socket_dir_too_long_stops_the_hand_off() {
 }
 
 #[tokio::test]
-async fn firing_and_releasing_an_alarm_become_events() {
+async fn releasing_an_alarm_becomes_an_event() {
     let (server, path) = start().await;
     let mut events = server.state.events.subscribe();
     let mut control = Control::connect(&path).await;
-
-    let reply = control
-        .call("alarm.fire", alarm(json!("https://meet.google.com/abc")))
-        .await;
-    assert_eq!(reply, json!({"id": 1, "ok": true}));
-    let fired = tokio::time::timeout(WAIT, events.recv())
-        .await
-        .expect("no event in time")
-        .unwrap();
-    assert_eq!(fired.kind, "alarm.fire");
-    assert_eq!(fired.device_id, None);
-    // The alarm as clients read it, without fields only the sidecar uses.
-    assert_eq!(
-        fired.data,
-        json!({
-            "id": "0f8b5a4e-1c2d-4e3f-9a8b-7c6d5e4f3a2b",
-            "label": "Meeting: Standup",
-            "fireAtMs": 1_760_000_000_000_i64,
-            "sound": true,
-            "meetLink": "https://meet.google.com/abc",
-            "status": "fired",
-        })
-    );
 
     let reply = control
         .call(
@@ -201,7 +164,7 @@ async fn firing_and_releasing_an_alarm_become_events() {
             json!({"id": "0f8b5a4e-1c2d-4e3f-9a8b-7c6d5e4f3a2b"}),
         )
         .await;
-    assert_eq!(reply["ok"], true);
+    assert_eq!(reply, json!({"id": 1, "ok": true}));
     let released = tokio::time::timeout(WAIT, events.recv())
         .await
         .expect("no event in time")
@@ -213,15 +176,23 @@ async fn firing_and_releasing_an_alarm_become_events() {
     );
 }
 
+/// Alarm changes reach the server through the database (`db_notify`), and
+/// ringing is the server's own job, so the socket has no alarm method but
+/// `alarm.release`.
 #[tokio::test]
-async fn a_refused_alarm_records_nothing() {
+async fn the_socket_takes_no_alarm_changes_or_rings() {
+    let (_server, path) = start().await;
+    let mut control = Control::connect(&path).await;
+    for method in ["alarm.changed", "alarm.fire"] {
+        let reply = control.call(method, json!({})).await;
+        assert_eq!(reply["ok"], false, "{method}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_release_records_nothing() {
     let (server, path) = start().await;
     let mut control = Control::connect(&path).await;
-    let reply = control
-        .call("alarm.fire", alarm(json!("file:///etc/passwd")))
-        .await;
-    assert_eq!(reply["ok"], false);
-    assert_eq!(reply["error"], "meetLink must be an http(s) link");
     let reply = control.call("alarm.release", json!({"id": "../x"})).await;
     assert_eq!(reply["ok"], false);
     assert!(server.state.events.since(0).await.unwrap().is_empty());

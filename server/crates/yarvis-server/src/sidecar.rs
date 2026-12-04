@@ -589,7 +589,7 @@ fn instance_name() -> String {
 /// The primary instance (no `YARVIS_INSTANCE`) runs the background workers
 /// unless `YARVIS_BACKGROUND_WORKERS` says otherwise. Only an explicit `1`,
 /// `true`, `0` or `false` overrides, so a typo leaves the default in place.
-fn background_workers_enabled() -> bool {
+pub fn background_workers_enabled() -> bool {
     resolve_background_workers(
         env_value("YARVIS_INSTANCE").is_none(),
         env_value("YARVIS_BACKGROUND_WORKERS").as_deref(),

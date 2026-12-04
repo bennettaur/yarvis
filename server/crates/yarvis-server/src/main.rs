@@ -275,6 +275,13 @@ async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinH
             tracing::error!("stopped closing sockets of devices revoked by the CLI: {e}");
         }
     });
+    // Every instance listens, so each one's streams hear the others' changes.
+    state.db_notify.spawn(state.db.clone());
+    // Work on a schedule against the shared database runs on one instance
+    // only; a second one would race it for each alarm.
+    if yarvis_server::sidecar::background_workers_enabled() {
+        yarvis_server::features::alarms::start_scheduler(&state);
+    }
     start_core(&state).await
 }
 

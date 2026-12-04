@@ -2216,9 +2216,9 @@ export const alarmStatus = pgEnum("alarm_status", [
 export const alarmSource = pgEnum("alarm_source", ["app", "chat", "heads-down"]);
 
 /**
- * An alarm that takes over the screen when it fires. The sidecar decides when
- * one is due; the Rust core rings it and takes over the window, since only it
- * can (see `alarms/scheduler.ts` and `src-tauri/src/alarms.rs`).
+ * An alarm that takes over the screen when it fires. yarvis-server decides
+ * when one is due (`server/crates/yarvis-server/src/features/alarms.rs`), and
+ * each client rings it (`src-tauri/src/alarms.rs` for the desktop app).
  */
 export const alarms = pgTable(
   "alarms",

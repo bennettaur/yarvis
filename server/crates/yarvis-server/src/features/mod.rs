@@ -8,9 +8,12 @@
 //! the scope the proxy would have asked for and puts the device in the
 //! request's extensions.
 
+pub mod alarms;
 pub mod cc;
 pub mod clipboard;
 pub mod events;
+pub mod google;
+pub mod mcp;
 pub mod projects;
 pub mod tasks;
 pub mod todos;
@@ -26,6 +29,8 @@ use crate::error::ApiError;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
+        .nest("/alarms", alarms::router())
+        .nest("/calendar", google::router())
         .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())
         .nest("/events", events::router())
@@ -99,6 +104,25 @@ pub fn parse_uuid(raw: &str) -> Option<Uuid> {
     is_uuid(raw).then(|| Uuid::parse_str(raw).ok()).flatten()
 }
 
+/// Whether `url` is an http(s) link: the only kind a client opens from a
+/// Join button or an attachment, so a `file:` or `javascript:` URL never is.
+pub fn is_web_link(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// 16 random bytes as 32 hex characters, for nonces and request ids.
+pub fn random_hex() -> String {
+    rand::random::<[u8; 16]>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The longest query an OAuth callback takes. Its query is a code, a state
+/// and maybe an error, so anything bigger isn't one.
+pub const MAX_CALLBACK_QUERY: usize = 8 * 1024;
+
 /// A field a PATCH body may set, clear (`null`) or leave alone (absent).
 /// A plain `Option<Option<T>>` reads both absent and `null` as `None`. Mark
 /// the field `#[serde(default)]` so an absent one stays `Absent`.
@@ -150,6 +174,15 @@ mod tests {
         assert!(is_uuid("ABCDEF00-0000-0000-0000-000000000000"));
         assert!(!is_uuid("not-a-uuid"));
         assert!(!is_uuid("00000000-0000-4000-8000-00000000000g"));
+    }
+
+    #[test]
+    fn web_links_are_http_or_https_only() {
+        assert!(is_web_link("https://meet.google.com/abc"));
+        assert!(is_web_link("HTTP://example.com"));
+        assert!(!is_web_link("file:///etc/passwd"));
+        assert!(!is_web_link("javascript:alert(1)"));
+        assert!(!is_web_link("http"));
     }
 
     #[test]

@@ -1075,7 +1075,7 @@ async fn the_sidecar_follows_the_vault_lock() {
 /// server's origin. Only the query reaches the sidecar's callback route; the
 /// browser's headers don't, and no other sidecar route is reachable this way.
 #[tokio::test]
-async fn an_oauth_redirect_on_the_servers_origin_reaches_the_sidecars_callback() {
+async fn oauth_redirects_reach_their_callbacks_without_a_device_token() {
     let sidecar = serve(Router::new().route(
         "/oauth/mcp/callback",
         get(|headers: HeaderMap, uri: axum::http::Uri| async move {
@@ -1103,23 +1103,22 @@ async fn an_oauth_redirect_on_the_servers_origin_reaches_the_sidecars_callback()
     let body = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(body, "query=code=c1&state=s1 cookie=false");
 
-    // Google's redirect goes to the sidecar's Google callback.
-    let sidecar =
-        serve(Router::new().route(
-            "/oauth/google/callback",
-            get(|uri: axum::http::Uri| async move {
-                format!("google {}", uri.query().unwrap_or_default())
-            }),
-        ))
-        .await;
+    // Google's redirect is the server's own (`features::google`), never the
+    // sidecar's: a state the server didn't issue is refused here.
+    let sidecar = serve(Router::new().route(
+        "/oauth/google/callback",
+        get(|| async { "forwarded to the sidecar" }),
+    ))
+    .await;
     let google = test_server(Config::default(), MemoryBackend::empty(), sidecar).await;
     let req = Request::get("/api/oauth/google/callback?code=g&state=s")
         .header("host", "localhost")
         .body(Body::empty())
         .unwrap();
     let response = app(google.state.clone()).oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(body, "google code=g&state=s");
+    assert!(String::from_utf8_lossy(&body).contains("Invalid or expired authorization."));
 
     for path in [
         "/api/oauth/mcp/callback/x",

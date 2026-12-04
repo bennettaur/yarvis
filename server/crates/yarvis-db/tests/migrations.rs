@@ -5,8 +5,9 @@ use sqlx::Executor;
 use sqlx::postgres::PgPool;
 use yarvis_db::{Db, testing};
 
-/// Every table's columns and every index, schema names stripped, sorted, so
-/// two schemas built different ways can be compared.
+/// Every table's columns, indexes, constraints, enums, sequences, triggers and
+/// functions, schema names stripped, sorted, so two schemas built different
+/// ways can be compared.
 async fn describe(pool: &PgPool, schema: &str) -> Vec<String> {
     let columns: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
         "SELECT table_name::text, column_name::text, udt_name::text, is_nullable::text, \
@@ -51,6 +52,25 @@ async fn describe(pool: &PgPool, schema: &str) -> Vec<String> {
     .fetch_all(pool)
     .await
     .unwrap();
+    let triggers: Vec<(String, String)> = sqlx::query_as(
+        "SELECT tgrelid::regclass::text, pg_get_triggerdef(t.oid) \
+         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND NOT t.tgisinternal",
+    )
+    .bind(schema)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let functions: Vec<String> = sqlx::query_scalar(
+        "SELECT pg_get_functiondef(p.oid) FROM pg_proc p \
+         JOIN pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = $1 AND p.prokind IN ('f', 'p')",
+    )
+    .bind(schema)
+    .fetch_all(pool)
+    .await
+    .unwrap();
     let strip = |s: &str| {
         s.replace(&format!("\"{schema}\"."), "")
             .replace(&format!("{schema}."), "")
@@ -81,6 +101,12 @@ async fn describe(pool: &PgPool, schema: &str) -> Vec<String> {
         .chain(sequences.iter().map(|(name, ty, start, min, max, inc)| {
             strip(&format!("sequence {name} {ty} {start} {min} {max} {inc}"))
         }))
+        .chain(
+            triggers
+                .iter()
+                .map(|(t, def)| strip(&format!("trigger {t} {def}"))),
+        )
+        .chain(functions.iter().map(|f| strip(&format!("function {f}"))))
         .filter(|line| !line.contains("_sqlx_migrations"))
         .collect();
     all.sort();
@@ -169,6 +195,16 @@ async fn a_new_schema_gets_the_baseline_and_migrating_again_is_a_no_op() {
     .unwrap();
     // The baseline's table count. Update it when a migration adds a table.
     assert_eq!(tables, 65);
+    let triggers: Vec<String> = sqlx::query_scalar(
+        "SELECT t.tgname::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+         JOIN pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = $1 AND NOT t.tgisinternal",
+    )
+    .bind(db.schema())
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(triggers, ["alarms_notify_change"]);
     db.migrate().await.unwrap();
 }
 
@@ -261,7 +297,7 @@ async fn two_servers_starting_together_on_a_database_partway_through_drizzle() {
     )
     .await;
     assert_eq!(recorded as usize, total);
-    assert_baseline_recorded_once(&legacy_pool).await;
+    assert_each_migration_recorded_once(&legacy_pool).await;
 
     legacy_pool.close().await;
     drop((a, b, fresh));
@@ -282,26 +318,36 @@ async fn two_servers_starting_together_on_an_empty_database() {
     second.unwrap();
 
     assert_eq!(describe(a.pool().unwrap(), "public").await, want);
-    assert_baseline_recorded_once(a.pool().unwrap()).await;
+    assert_each_migration_recorded_once(a.pool().unwrap()).await;
 
     drop((a, b, fresh));
     database.cleanup().await;
     fresh_database.cleanup().await;
 }
 
-async fn assert_baseline_recorded_once(pool: &PgPool) {
-    assert_eq!(
-        count(pool, "SELECT count(*) FROM public._sqlx_migrations").await,
-        1
-    );
-    assert_eq!(
-        count(
-            pool,
-            "SELECT count(*) FROM public._sqlx_migrations WHERE version = 1"
-        )
-        .await,
-        1
-    );
+/// Every migration in `migrations/` is recorded, each once, and nothing else.
+async fn assert_each_migration_recorded_once(pool: &PgPool) {
+    let recorded: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM public._sqlx_migrations ORDER BY version")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, migration_versions());
+}
+
+/// The versions of the files in `migrations/`, from their `NNNN_` prefixes.
+fn migration_versions() -> Vec<i64> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
+    let mut versions: Vec<i64> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            let (version, _) = name.strip_suffix(".sql")?.split_once('_')?;
+            version.parse().ok()
+        })
+        .collect();
+    versions.sort();
+    versions
 }
 
 #[tokio::test]

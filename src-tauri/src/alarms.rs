@@ -1,7 +1,7 @@
 //! Ringing alarms with a full-screen takeover.
 //!
-//! yarvis-server decides when an alarm is due (its sidecar's
-//! `sidecar/src/alarms/scheduler.ts`) and sends `alarm.fire` and
+//! yarvis-server decides when an alarm is due
+//! (`server/crates/yarvis-server/src/features/alarms.rs`) and sends `alarm.fire` and
 //! `alarm.release` events to every client. The page in this window answers
 //! them with [`fire_alarm`] and [`release_alarm`]. Ringing lives here
 //! because only native code can take over the window and play sound reliably

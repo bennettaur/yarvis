@@ -5,21 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { fireAlarm, releaseAlarm } from "../core/controlClient.ts";
+import { releaseAlarm } from "../core/controlClient.ts";
 import * as schema from "../db/schema.ts";
 import { subscribe } from "./hub.ts";
-import { createAlarmScheduler, FIRE_RETRY_MS, MAX_WAIT_MS } from "./scheduler.ts";
 import {
   acknowledgeAlarm,
   cancelAlarm,
-  claimDueAlarms,
   createAlarm,
   findMeetingAlarm,
   getAlarm,
   isAlarmChangeError,
-  listAlarms,
   listPendingAlarms,
-  nextDueAt,
   snoozeAlarm,
 } from "./service.ts";
 
@@ -35,6 +31,11 @@ function changed(result: Awaited<ReturnType<typeof acknowledgeAlarm>>): schema.A
   return result;
 }
 
+/** Marks every due alarm fired, as yarvis-server's scheduler does. */
+async function ringDue(): Promise<void> {
+  await sql`UPDATE alarms SET status = 'fired' WHERE status = 'scheduled' AND fire_at <= now()`;
+}
+
 beforeEach(async () => {
   await sql`TRUNCATE alarms`;
 });
@@ -44,30 +45,9 @@ afterAll(async () => {
 });
 
 describe("alarm service", () => {
-  it("fires each due alarm once, even when claimed twice", async () => {
-    const due = await createAlarm(db, { label: "due", fireAt: inMinutes(-1), source: "app" });
-    await createAlarm(db, { label: "later", fireAt: inMinutes(10), source: "app" });
-
-    const first = await claimDueAlarms(db, new Date());
-    const second = await claimDueAlarms(db, new Date());
-
-    expect(first.map((a) => a.id)).toEqual([due.id]);
-    expect(first[0]?.status).toBe("fired");
-    expect(second).toEqual([]);
-  });
-
-  it("reports the next scheduled alarm, ignoring ones already dealt with", async () => {
-    const soon = await createAlarm(db, { label: "soon", fireAt: inMinutes(5), source: "app" });
-    const later = await createAlarm(db, { label: "later", fireAt: inMinutes(20), source: "app" });
-    expect((await nextDueAt(db))?.getTime()).toBe(soon.fireAt.getTime());
-
-    await cancelAlarm(db, soon.id);
-    expect((await nextDueAt(db))?.getTime()).toBe(later.fireAt.getTime());
-  });
-
   it("puts a snoozed alarm back on the schedule", async () => {
     const alarm = await createAlarm(db, { label: "a", fireAt: inMinutes(-1), source: "app" });
-    await claimDueAlarms(db, new Date());
+    await ringDue();
 
     const snoozed = changed(await snoozeAlarm(db, alarm.id, 5));
 
@@ -83,7 +63,7 @@ describe("alarm service", () => {
 
   it("won't bring back an alarm the user already dealt with", async () => {
     const alarm = await createAlarm(db, { label: "a", fireAt: inMinutes(-1), source: "app" });
-    await claimDueAlarms(db, new Date());
+    await ringDue();
     changed(await cancelAlarm(db, alarm.id));
 
     // A stale overlay's snooze or acknowledge, after a cancel in another window.
@@ -149,68 +129,6 @@ describe("alarm service", () => {
   });
 });
 
-describe("alarm scheduler", () => {
-  function scheduler(fired: string[], timers: number[]) {
-    return createAlarmScheduler({
-      db,
-      fire: async (alarm) => {
-        fired.push(alarm.label);
-      },
-      setTimer: (_fn, ms) => {
-        timers.push(ms);
-        return 0 as unknown as ReturnType<typeof setTimeout>;
-      },
-    });
-  }
-
-  it("rings due alarms and waits until the next one", async () => {
-    await createAlarm(db, { label: "due", fireAt: inMinutes(-1), source: "app" });
-    await createAlarm(db, { label: "soon", fireAt: new Date(Date.now() + 10_000), source: "app" });
-    const fired: string[] = [];
-    const timers: number[] = [];
-
-    await scheduler(fired, timers).tick();
-
-    expect(fired).toEqual(["due"]);
-    expect(timers.at(-1)).toBeLessThanOrEqual(10_000);
-    expect(timers.at(-1)).toBeGreaterThan(5_000);
-  });
-
-  it("checks again within the longest wait when nothing is scheduled", async () => {
-    const fired: string[] = [];
-    const timers: number[] = [];
-
-    await scheduler(fired, timers).tick();
-
-    expect(fired).toEqual([]);
-    expect(timers.at(-1)).toBe(MAX_WAIT_MS);
-  });
-
-  it("puts an alarm the core couldn't ring back on the schedule, and tries again soon", async () => {
-    await createAlarm(db, { label: "due", fireAt: inMinutes(-1), source: "app" });
-    const timers: number[] = [];
-    let attempts = 0;
-    const s = createAlarmScheduler({
-      db,
-      fire: async () => {
-        attempts++;
-        throw new Error("core restarting");
-      },
-      setTimer: (_fn, ms) => {
-        timers.push(ms);
-        return 0 as unknown as ReturnType<typeof setTimeout>;
-      },
-    });
-
-    await s.tick();
-    expect((await listAlarms(db))[0]?.status).toBe("scheduled");
-    expect(timers.at(-1)).toBe(FIRE_RETRY_MS);
-
-    await s.tick();
-    expect(attempts).toBe(2);
-  });
-});
-
 describe("alarms on the core", () => {
   const requests: { method: string; params: Record<string, unknown> }[] = [];
   let dir: string;
@@ -252,30 +170,13 @@ describe("alarms on the core", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("asks the core to ring a due alarm, then to stop once the user deals with it", async () => {
-    const alarm = await createAlarm(db, {
-      label: "Standup",
-      fireAt: inMinutes(-1),
-      meetLink: "https://meet.google.com/abc",
-      source: "app",
-    });
-    const scheduler = createAlarmScheduler({
-      db,
-      fire: fireAlarm,
-      setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>,
-    });
+  it("asks the core to stop a ringing alarm once the user deals with it", async () => {
+    const alarm = await createAlarm(db, { label: "Standup", fireAt: inMinutes(-1), source: "app" });
+    await ringDue();
 
-    await scheduler.tick();
     changed(await acknowledgeAlarm(db, alarm.id));
 
-    expect(requests.map((r) => r.method)).toEqual(["alarm.fire", "alarm.release"]);
-    expect(requests[0]?.params.alarm).toMatchObject({
-      id: alarm.id,
-      label: "Standup",
-      meetLink: "https://meet.google.com/abc",
-      status: "fired",
-    });
-    expect(requests[1]?.params).toEqual({ id: alarm.id });
+    expect(requests).toEqual([{ method: "alarm.release", params: { id: alarm.id } }]);
   });
 
   it("reaches the core once its socket is set, after a call made without one failed", async () => {

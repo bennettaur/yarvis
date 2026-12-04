@@ -5,9 +5,11 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod alarms;
 mod cc;
 mod clipboard;
 mod events;
+mod google;
 mod projects;
 mod tasks;
 mod todos;

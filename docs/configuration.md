@@ -498,8 +498,8 @@ regenerates every vector.
 When yarvis-server's `auth.origins` lists an `https` origin that isn't
 `localhost` (a server behind `tailscale serve`, say), Google's sign-in
 redirects to `https://<that origin>/api/oauth/google/callback` instead of the
-sidecar's loopback port. The server forwards it to the sidecar, which accepts
-only a sign-in it started. A "Desktop app" client can't use that redirect, so
+server's loopback port. The server accepts only a sign-in it started. A
+"Desktop app" client can't use that redirect, so
 such a server needs a "Web application" client:
 
 1. In the [Google Cloud Console](https://console.cloud.google.com), open

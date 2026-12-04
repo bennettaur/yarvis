@@ -22,8 +22,9 @@ use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Connection, Executor, SqlSafeStr};
 
 /// The sidecar opened 10 by default; every route and background job shares
-/// these, and most queries are short.
-const MAX_CONNECTIONS: u32 = 16;
+/// these, and most queries are short. 16 of them, plus the one yarvis-server's
+/// `db_notify` holds for as long as it LISTENs.
+const MAX_CONNECTIONS: u32 = 17;
 
 /// A connection idle longer than this is pinged before it is handed out, in
 /// case Postgres restarted under it. Pinging every one would add a round trip
@@ -40,11 +41,18 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// Each entry is `(version, description, sql)`. Append only: an applied
 /// migration's text is checksummed, so editing one fails every database that
 /// ran it.
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "baseline from the Drizzle schema",
-    include_str!("../migrations/0001_baseline.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (
+        1,
+        "baseline from the Drizzle schema",
+        include_str!("../migrations/0001_baseline.sql"),
+    ),
+    (
+        2,
+        "notify listeners when alarms change",
+        include_str!("../migrations/0002_notify_changes.sql"),
+    ),
+];
 
 /// The migration a schema Drizzle built is marked as having applied.
 const BASELINE_VERSION: i64 = 1;

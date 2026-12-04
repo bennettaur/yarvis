@@ -1,12 +1,13 @@
-import { and, asc, desc, eq, inArray, lte, min } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { hasCoreChannel, releaseAlarm } from "../core/controlClient.ts";
 import type { Db } from "../db/client.ts";
 import { type AlarmRow, alarms } from "../db/schema.ts";
 import { publish } from "./hub.ts";
 
 /**
- * Alarm state. The sidecar owns the list and decides when an alarm is due
- * (`scheduler.ts`); the Rust core rings it and takes over the window.
+ * Alarm state, for the sidecar's chat tools. yarvis-server serves the alarm
+ * routes and decides when an alarm is due
+ * (`server/crates/yarvis-server/src/features/alarms.rs`); each client rings it.
  */
 
 /** An alarm as the app and the core see it, with the fire time in epoch ms. */
@@ -170,37 +171,4 @@ export function snoozeAlarm(db: Db, id: string, minutes: number) {
     status: "scheduled",
     fireAt: new Date(Date.now() + minutes * 60_000),
   });
-}
-
-/**
- * Marks every scheduled alarm due by `now` as fired and returns them. One
- * update, so two sidecars sharing a database can't both ring the same alarm.
- */
-export async function claimDueAlarms(db: Db, now: Date): Promise<AlarmRow[]> {
-  return db
-    .update(alarms)
-    .set({ status: "fired", updatedAt: now })
-    .where(and(eq(alarms.status, "scheduled"), lte(alarms.fireAt, now)))
-    .returning();
-}
-
-/**
- * Puts a fired alarm the core couldn't ring back on the schedule, so the next
- * check tries again. Only while it is still fired: the user may have dealt
- * with it in the meantime.
- */
-export async function unclaimAlarm(db: Db, id: string): Promise<void> {
-  await db
-    .update(alarms)
-    .set({ status: "scheduled", updatedAt: new Date() })
-    .where(and(eq(alarms.id, id), eq(alarms.status, "fired")));
-}
-
-/** When the next scheduled alarm is due, or null when none is. */
-export async function nextDueAt(db: Db): Promise<Date | null> {
-  const [row] = await db
-    .select({ at: min(alarms.fireAt) })
-    .from(alarms)
-    .where(eq(alarms.status, "scheduled"));
-  return row?.at ?? null;
 }
