@@ -3981,6 +3981,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "uuid",
  "yarvis-llm",
 ]
 
