@@ -31,6 +31,7 @@ pub mod sidecar_proxy;
 pub mod socket_dir;
 pub mod ssh_agent;
 pub mod store;
+pub mod testing;
 pub mod vault;
 pub mod web;
 
@@ -133,12 +134,24 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config, store: Store) -> Self {
-        let events = EventLog::new(store.clone());
         // No I/O: settings are read on use, and the sidecar only starts when
         // `main` runs its supervisor.
         let settings = SettingsStore::new(SettingsStore::default_path());
         let vault = Vault::new(&config.server.data_dir);
         let secrets = SecretBlob::from_config(config.secrets.backend, settings.clone(), &vault);
+        Self::with_stores(config, store, settings, secrets, vault)
+    }
+
+    /// The app over the given settings file and secrets blob. Every part that
+    /// reads either, the PTY manager included, gets these.
+    pub fn with_stores(
+        config: Config,
+        store: Store,
+        settings: SettingsStore,
+        secrets: SecretBlob,
+        vault: Vault,
+    ) -> Self {
+        let events = EventLog::new(store.clone());
         // The sidecar's bearer doubles as the session-token signing key, so the
         // sidecar's own check of a session token still passes.
         let session_tokens = Arc::new(SessionTokens::new(session_tokens::random_token()));
@@ -268,6 +281,8 @@ pub fn app(state: AppState) -> Router {
             get(features::google::callback_route),
         )
         .nest("/api/sidecar/api", features::router(&state))
+        // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
+        .merge(features::startup::router(&state))
         // Still the sidecar's, and `PATCH /api/attention/{id}` would otherwise
         // match it and answer 405.
         .route(

@@ -145,6 +145,26 @@ impl ToolSet {
         self.tools.is_empty()
     }
 
+    /// The specs for a step. `previous` is the last step's list: when the
+    /// same tools are offered again it is reused rather than cloned anew.
+    fn step_specs(&self, active: Option<&[String]>, previous: Vec<ToolSpec>) -> Vec<ToolSpec> {
+        let unchanged = match active {
+            None => previous.len() == self.tools.len(),
+            Some(names) => {
+                previous.len()
+                    == names
+                        .iter()
+                        .filter(|n| self.by_name.contains_key(*n))
+                        .count()
+                    && previous.iter().all(|spec| names.contains(&spec.name))
+            }
+        };
+        if unchanged && !previous.is_empty() {
+            return previous;
+        }
+        self.specs(active)
+    }
+
     fn specs(&self, active: Option<&[String]>) -> Vec<ToolSpec> {
         self.tools
             .iter()
@@ -174,6 +194,9 @@ pub const MAX_STEPS: usize = 100;
 /// `None` offers every tool.
 pub type ActiveTools = Arc<dyn Fn(usize) -> Option<Vec<String>> + Send + Sync>;
 
+/// Called after each step, once its tools have finished, in step order.
+pub type OnStep = Arc<dyn Fn(&StepResult) + Send + Sync>;
+
 /// Everything a turn needs. Build with [`GenerateOptions::new`] and set the
 /// fields that differ from the defaults.
 #[derive(Clone)]
@@ -187,6 +210,7 @@ pub struct GenerateOptions {
     /// [`StopCondition::StepCount`], [`MAX_STEPS`] still applies.
     pub stop_when: Vec<StopCondition>,
     pub active_tools: Option<ActiveTools>,
+    pub on_step: Option<OnStep>,
     pub max_output_tokens: Option<u32>,
     pub temperature: Option<f32>,
     pub response_format: Option<JsonSchemaFormat>,
@@ -208,6 +232,7 @@ impl GenerateOptions {
             tool_choice: ToolChoice::Auto,
             stop_when: Vec::new(),
             active_tools: None,
+            on_step: None,
             max_output_tokens: None,
             temperature: None,
             response_format: None,
@@ -272,6 +297,8 @@ pub struct StepResult {
     pub tool_results: Vec<StepToolResult>,
     pub finish_reason: FinishReason,
     pub usage: Usage,
+    /// The tools the model was offered on this step, in request order.
+    pub tools: Vec<String>,
 }
 
 impl StepResult {
@@ -433,7 +460,10 @@ pub async fn generate_text(mut options: GenerateOptions) -> Result<GenerateResul
     let mut steps: Vec<StepResult> = Vec::new();
     loop {
         let active = options.active_tools.as_ref().and_then(|f| f(steps.len()));
-        request.tools = options.tools.specs(active.as_deref());
+        request.tools = options
+            .tools
+            .step_specs(active.as_deref(), std::mem::take(&mut request.tools));
+        let offered: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
         let model = options.model.clone();
         let response = with_retries(options.max_retries, &cancel, || {
             model.generate(&request, &cancel)
@@ -480,7 +510,11 @@ pub async fn generate_text(mut options: GenerateOptions) -> Result<GenerateResul
             tool_results: results,
             finish_reason: response.finish_reason,
             usage: response.usage,
+            tools: offered,
         });
+        if let (Some(on_step), Some(step)) = (&options.on_step, steps.last()) {
+            on_step(step);
+        }
         if calls.is_empty() || options.should_stop(&steps) {
             return Ok(finish_result(request, initial_len, steps));
         }
@@ -507,6 +541,8 @@ pub enum StreamEvent {
     StepFinish {
         finish_reason: FinishReason,
         usage: Usage,
+        /// The tools the model was offered on this step.
+        tools: Vec<String>,
     },
     /// The turn ended normally. Always the last event.
     Finish(Box<GenerateResult>),
@@ -582,7 +618,10 @@ async fn run_stream(
     let mut steps: Vec<StepResult> = Vec::new();
     loop {
         let active = options.active_tools.as_ref().and_then(|f| f(steps.len()));
-        request.tools = options.tools.specs(active.as_deref());
+        request.tools = options
+            .tools
+            .step_specs(active.as_deref(), std::mem::take(&mut request.tools));
+        let offered: Vec<String> = request.tools.iter().map(|t| t.name.clone()).collect();
         let model = options.model.clone();
         let mut stream = tokio::select! {
             _ = tx.closed() => return Err(LlmError::Cancelled),
@@ -688,6 +727,7 @@ async fn run_stream(
             StreamEvent::StepFinish {
                 finish_reason,
                 usage,
+                tools: offered.clone(),
             },
         )
         .await?;
@@ -698,7 +738,11 @@ async fn run_stream(
             tool_results: results,
             finish_reason,
             usage,
+            tools: offered,
         });
+        if let (Some(on_step), Some(step)) = (&options.on_step, steps.last()) {
+            on_step(step);
+        }
         if !had_calls || options.should_stop(&steps) {
             return Ok(finish_result(request, initial_len, steps));
         }
