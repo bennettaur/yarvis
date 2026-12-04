@@ -109,7 +109,7 @@ pub struct SyncScope {
 /// A search hit: enough to name and describe a tool to the agent.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolSearchHit {
+pub struct RegistryHit {
     pub id: String,
     pub name: String,
     pub source: ToolSource,
@@ -409,12 +409,12 @@ pub async fn set_tool_settings(
 
 /// Semantic search over the tools whose policy is `search`: the ones the
 /// agent finds and mounts on demand. Similarity is `1 - cosine distance`.
-pub async fn search_registry(
+pub async fn search_registry_in(
     db: &PgPool,
     embedder: &Embedder,
     query: &str,
     limit: Option<i64>,
-) -> Result<Vec<ToolSearchHit>, StoreError> {
+) -> Result<Vec<RegistryHit>, StoreError> {
     let vector = embedder.embed_query(query).await?;
     let rows: Vec<(String, String, String, Option<Uuid>, String, f64)> = sqlx::query_as(
         "SELECT id, name, source::text, server_id, description, embedding <=> $1::vector AS distance \
@@ -428,7 +428,7 @@ pub async fn search_registry(
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, source, server_id, description, distance)| ToolSearchHit {
+            |(id, name, source, server_id, description, distance)| RegistryHit {
                 id,
                 name,
                 source: parse_source(&source),

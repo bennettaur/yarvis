@@ -9,8 +9,8 @@
 
 use std::sync::OnceLock;
 
-pub use super::store::ToolDescriptor;
-use super::store::{StoreError, SyncScope, ToolSource, sync_tool_set};
+pub use super::store::{RegistryHit, ToolDescriptor};
+use super::store::{StoreError, SyncScope, ToolSource, search_registry_in, sync_tool_set};
 use crate::AppState;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::tool_family::{ToolDeps, ToolFamily, ToolPolicy};
@@ -125,6 +125,24 @@ pub async fn sync_builtins(state: &AppState) -> Result<SyncCounts, AgentToolsErr
         .await
         .map_err(|e| AgentToolsError::Embedding(e.to_string()))?;
     Ok(sync_families(db, &embedder, &metadata_families(state)).await?)
+}
+
+/// The `search`-policy tools closest to `query`, best first. What the agent's
+/// `search_tools` reads.
+pub async fn search_registry(
+    state: &AppState,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<RegistryHit>, AgentToolsError> {
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| AgentToolsError::Db(sqlx::Error::Configuration(e.to_string().into())))?;
+    let embedder = choose_embedder(state)
+        .await
+        .map_err(|e| AgentToolsError::Embedding(e.to_string()))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    Ok(search_registry_in(db, &embedder, query, Some(limit)).await?)
 }
 
 /// [`sync_builtins`] over the given families, for a test that brings its own.

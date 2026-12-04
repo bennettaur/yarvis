@@ -9,10 +9,15 @@ use yarvis_server::features::agent_tools::registry::{
 };
 use yarvis_server::features::agent_tools::store::{
     RegistryTool, SyncScope, ToolApproval, ToolDescriptor, ToolSettings, ToolSource,
-    list_registry_tools_in, search_registry, set_tool_settings, sync_tool_set,
+    list_registry_tools_in, search_registry_in, set_tool_settings, sync_tool_set,
 };
 use yarvis_server::features::chat::tool_family::{FamilyTool, ToolFamily, ToolPolicy};
 use yarvis_server::features::memory::embedder::Embedder;
+
+use yarvis_server::features::agent_tools::registry::search_registry as registry_search;
+use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
+use yarvis_server::secret_store::memory::MemoryBackend;
+use yarvis_server::settings::SettingsStore;
 
 use crate::common::features::Api;
 
@@ -307,12 +312,45 @@ mod search_registry {
             .await
             .unwrap();
 
-        let hits = search_registry(api.db(), &Embedder::Hash, "anything", Some(10))
+        let hits = search_registry_in(api.db(), &Embedder::Hash, "anything", Some(10))
             .await
             .unwrap();
         let got: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
         assert_eq!(got, ["builtin:search_tool"]);
         assert!(hits[0].score >= 0.0);
+    }
+
+    /// The state-level search the agent's `search_tools` calls. With no
+    /// embeddings provider configured it embeds offline, as the sync did.
+    #[tokio::test]
+    async fn searches_through_the_apps_own_embedder_and_caps_the_hits() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.path().join("settings.json"));
+        api.state.secrets = SecretBlob::with_store(
+            SecretStore {
+                label: "the fake store",
+                backend: MemoryBackend::empty(),
+            },
+            settings.clone(),
+        );
+        api.state.settings = settings;
+        let scope = SyncScope {
+            default_policy: ToolPolicy::Search,
+            ..builtin_scope()
+        };
+        sync_tool_set(
+            api.db(),
+            &Embedder::Hash,
+            &[builtin("a", "alpha"), builtin("b", "beta")],
+            &scope,
+        )
+        .await
+        .unwrap();
+
+        let hits = registry_search(&api.state, "alpha", 1).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "builtin:a");
     }
 }
 
