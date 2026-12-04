@@ -1,0 +1,651 @@
+//! Provider errors, and the three ways they are shown: a log line
+//! ([`describe_error`]), the one line a user reads ([`client_error`]) and the
+//! detail view they copy into a bug report ([`error_detail`]). All three are
+//! redacted with [`redact_secrets`].
+
+use std::fmt;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::url_safety::UrlSafetyError;
+
+/// What went wrong talking to a model or embeddings provider.
+#[derive(Clone, thiserror::Error)]
+pub enum LlmError {
+    /// The provider answered, and the answer was an error: a non-2xx status, or
+    /// an error event inside an open stream (which has no status).
+    #[error("{}", .0.message)]
+    Api(ApiError),
+    /// No usable answer arrived: the connection failed, dropped or timed out.
+    #[error("{message}")]
+    Transport {
+        message: String,
+        kind: TransportKind,
+        /// The request URL, for the log line and detail view.
+        url: Option<String>,
+    },
+    /// The provider answered 2xx with something that isn't its documented shape.
+    #[error("{message}")]
+    InvalidResponse {
+        message: String,
+        url: Option<String>,
+        body: Option<String>,
+    },
+    /// The call was cancelled by its caller.
+    #[error("the call was cancelled")]
+    Cancelled,
+    /// The provider or model isn't set up to be called, such as a missing key.
+    #[error("{0}")]
+    Config(String),
+    /// The request couldn't be encoded as JSON. A bug in this crate or in a
+    /// tool's schema, not something the user configured.
+    #[error("couldn't encode the request: {0}")]
+    Encode(String),
+    #[error(transparent)]
+    UrlSafety(#[from] UrlSafetyError),
+    /// The retries ran out. `last` is the final attempt's error.
+    #[error("Failed after {attempts} attempts. Last error: {last}")]
+    RetriesExhausted { attempts: u32, last: Box<LlmError> },
+}
+
+/// A provider's own error answer.
+#[derive(Clone, Default, PartialEq)]
+pub struct ApiError {
+    pub message: String,
+    pub status: Option<u16>,
+    pub url: Option<String>,
+    /// The response body as received, for the detail view.
+    pub body: Option<String>,
+    /// The provider's error type, such as Anthropic's `overloaded_error`.
+    pub error_type: Option<String>,
+    /// How long the provider asked callers to wait before retrying.
+    pub retry_after: Option<std::time::Duration>,
+}
+
+/// A response body's size in place of its text, which can echo the request.
+struct BodySize<'a>(&'a Option<String>);
+
+impl fmt::Debug for BodySize<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(body) => write!(f, "<{} bytes>", body.len()),
+            None => f.write_str("None"),
+        }
+    }
+}
+
+/// `Debug` output ends up in logs, so it leaves out what a provider may
+/// echo back: the body, and the URL's query.
+impl fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApiError")
+            .field("message", &redact_secrets(&self.message))
+            .field("status", &self.status)
+            .field("url", &self.url.as_deref().map(without_query))
+            .field("body", &BodySize(&self.body))
+            .field("error_type", &self.error_type)
+            .field("retry_after", &self.retry_after)
+            .finish()
+    }
+}
+
+impl fmt::Debug for LlmError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(api) => f.debug_tuple("Api").field(api).finish(),
+            Self::Transport { message, kind, url } => f
+                .debug_struct("Transport")
+                .field("message", &redact_secrets(message))
+                .field("kind", kind)
+                .field("url", &url.as_deref().map(without_query))
+                .finish(),
+            Self::InvalidResponse { message, url, body } => f
+                .debug_struct("InvalidResponse")
+                .field("message", &redact_secrets(message))
+                .field("url", &url.as_deref().map(without_query))
+                .field("body", &BodySize(body))
+                .finish(),
+            Self::Cancelled => f.write_str("Cancelled"),
+            Self::Encode(message) => f.debug_tuple("Encode").field(message).finish(),
+            Self::Config(message) => f
+                .debug_tuple("Config")
+                .field(&redact_secrets(message))
+                .finish(),
+            Self::UrlSafety(error) => f.debug_tuple("UrlSafety").field(error).finish(),
+            Self::RetriesExhausted { attempts, last } => f
+                .debug_struct("RetriesExhausted")
+                .field("attempts", attempts)
+                .field("last", last)
+                .finish(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportKind {
+    /// The host didn't resolve or refused the connection: a wrong base URL,
+    /// which waiting won't fix.
+    Unreachable,
+    Timeout,
+    /// The connection dropped before the answer was complete.
+    Interrupted,
+    Other,
+}
+
+impl LlmError {
+    pub(crate) fn invalid_response(message: impl Into<String>) -> Self {
+        Self::InvalidResponse {
+            message: message.into(),
+            url: None,
+            body: None,
+        }
+    }
+
+    pub(crate) fn from_reqwest(error: reqwest::Error, url: &str) -> Self {
+        let kind = if error.is_timeout() {
+            TransportKind::Timeout
+        } else if error.is_connect() {
+            TransportKind::Unreachable
+        } else if error.is_body() || error.is_decode() || error.is_request() {
+            TransportKind::Interrupted
+        } else {
+            TransportKind::Other
+        };
+        // reqwest's own message is generic; the source chain says what happened.
+        let error = error.without_url();
+        let mut message = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(inner) = source {
+            message.push_str(": ");
+            message.push_str(&inner.to_string());
+            source = inner.source();
+        }
+        Self::Transport {
+            message,
+            kind,
+            url: Some(url.to_string()),
+        }
+    }
+
+    /// The HTTP status the provider answered with, if any.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Api(api) => api.status,
+            Self::RetriesExhausted { last, .. } => last.status(),
+            _ => None,
+        }
+    }
+
+    fn url(&self) -> Option<&str> {
+        match self {
+            Self::Api(api) => api.url.as_deref(),
+            Self::Transport { url, .. } | Self::InvalidResponse { url, .. } => url.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn body(&self) -> Option<&str> {
+        match self {
+            Self::Api(api) => api.body.as_deref(),
+            Self::InvalidResponse { body, .. } => body.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn cause(&self) -> Option<&LlmError> {
+        match self {
+            Self::RetriesExhausted { last, .. } => Some(last),
+            _ => None,
+        }
+    }
+
+    /// The most readable one-line message: what the provider said, without
+    /// the status or the retry wrapper's prefix.
+    pub fn message(&self) -> String {
+        match self {
+            Self::RetriesExhausted { last, .. } => last.message(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// Patterns redacted from error text before it reaches a log, the UI, or the
+/// detail a user copies into a bug report. Covers Authorization headers (raw or
+/// JSON-encoded, which is how a gateway echoes back the request it rejected),
+/// common API-key shapes, anything named like a credential whatever its format,
+/// a credential in a query string, Set-Cookie, and a Postgres connection string
+/// with embedded credentials.
+static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    let patterns: [(&str, &str); 12] = [
+        (
+            r#"(?i)(authorization"?\s*[:=]\s*"?\s*bearer\s+)[^\s",}]+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r#"(?i)(authorization"?\s*[:=]\s*"?\s*basic\s+)[^\s",}]+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r#"(?i)("?x-api-key"?\s*[:=]\s*"?)[^\s",}]+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r#"(?i)("?api[_-]?key"?\s*[:=]\s*"?)[^\s",}]+"#,
+            "${1}[redacted]",
+        ),
+        // A provider token need not look like `sk-…` to be one (Google's
+        // `ya29.…`, a bare JWT), so anything named like a credential goes.
+        (
+            r#"(?i)("?(?:access_token|refresh_token|id_token|token|secret|password)"?\s*[:=]\s*"?)[^\s",}]{8,}"#,
+            "${1}[redacted]",
+        ),
+        // Several gateways authenticate with a query parameter.
+        (
+            r#"(?i)([?&][^=&\s]*(?:key|token|secret|password)[^=&\s]*=)[^&\s"]+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r#"(?i)(set-cookie"?\s*[:=]\s*"?)[^\r\n]+"#,
+            "${1}[redacted]",
+        ),
+        (
+            r"(?i)(postgres(?:ql)?://[^:@/\s]+:)[^@\s]+(@)",
+            "${1}[redacted]${2}",
+        ),
+        // The optional `c` covers Cerebras keys: `\b` won't fire between `c` and
+        // `sk-`, so a bare `sk-` pattern silently misses them.
+        (
+            r"\b(c?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,})\b",
+            "[redacted-token]",
+        ),
+        (r"\b(hf_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
+        (r"\b(ghp_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
+        (r"\b(github_pat_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
+    ];
+    patterns
+        .into_iter()
+        .map(|(pattern, replacement)| (Regex::new(pattern).expect("valid regex"), replacement))
+        .collect()
+});
+
+/// Strips known credential shapes from a string before it lands in a log line.
+pub fn redact_secrets(text: &str) -> String {
+    let mut out = text.to_string();
+    for (pattern, replacement) in REDACT_PATTERNS.iter() {
+        if let std::borrow::Cow::Owned(replaced) = pattern.replace_all(&out, *replacement) {
+            out = replaced;
+        }
+    }
+    out
+}
+
+/// How much of a provider response body a log line keeps.
+const LOG_BODY_CHARS: usize = 500;
+/// How much the detail view keeps: enough to read a gateway's JSON error.
+const DETAIL_BODY_CHARS: usize = 4000;
+
+fn truncate(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+
+/// Origin and path only: several gateways authenticate with a query
+/// parameter, and the endpoint is the diagnostic, not the query string.
+pub(crate) fn without_query(url: &str) -> String {
+    match url.find(['?', '#']) {
+        Some(cut) => format!("{}?[redacted]", &url[..cut]),
+        None => url.to_string(),
+    }
+}
+
+fn detail_parts(error: &LlmError, body_chars: usize) -> Vec<String> {
+    let mut parts = vec![error.message()];
+    let (error, wrapper) = match error {
+        LlmError::RetriesExhausted { last, .. } => (last.as_ref(), Some(error)),
+        other => (other, None),
+    };
+    if let LlmError::Api(ApiError {
+        error_type: Some(kind),
+        ..
+    }) = error
+    {
+        parts.push(format!("type={kind}"));
+    }
+    if let Some(status) = error.status() {
+        parts.push(format!("status={status}"));
+    }
+    if let Some(url) = error.url() {
+        parts.push(format!("url={}", without_query(url)));
+    }
+    if let Some(body) = error.body().filter(|b| !b.is_empty()) {
+        parts.push(format!("body={}", truncate(body, body_chars)));
+    }
+    if let Some(LlmError::RetriesExhausted { attempts, .. }) = wrapper {
+        parts.push(format!("attempts={attempts}"));
+    }
+    if let Some(cause) = error.cause() {
+        parts.push(format!(
+            "cause={}",
+            detail_parts(cause, body_chars).join(" ")
+        ));
+    }
+    parts
+}
+
+/// A readable description of a provider error for server logs: the message
+/// plus the status, endpoint and response body a bare message omits.
+pub fn describe_error(error: &LlmError) -> String {
+    redact_secrets(&detail_parts(error, LOG_BODY_CHARS).join(" "))
+}
+
+/// The one-line error shown inline in the UI: the message plus the HTTP
+/// status. Everything else is in [`error_detail`], behind an expander, so a
+/// failure reads as a sentence first and a diagnosis second.
+pub fn client_error(error: &LlmError) -> String {
+    let message = redact_secrets(&error.message());
+    match error.status() {
+        Some(status) => format!("{message} (status {status})"),
+        None => message,
+    }
+}
+
+/// The full redacted diagnosis for the UI's error detail view: status,
+/// endpoint, the provider's own response body and the cause. A gateway's
+/// "model not found" body is what turns an unexplained failure into a config
+/// fix, and every credential shape [`redact_secrets`] knows is stripped first.
+pub fn error_detail(error: &LlmError) -> String {
+    redact_secrets(&detail_parts(error, DETAIL_BODY_CHARS).join("\n"))
+}
+
+/// What a provider says on a bad moment rather than a bad request. Anthropic
+/// reports overload inside an open stream, with no HTTP status.
+static TRANSIENT_MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)overloaded|rate.?limit|too many requests|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|network error|\bterminated\b|temporarily unavailable|service unavailable|bad gateway|connection reset|connection closed",
+    )
+    .expect("valid regex")
+});
+
+/// A timeout, a conflict, rate limiting, or the server's own fault.
+fn is_transient_status(status: u16) -> bool {
+    status == 408 || status == 409 || status == 429 || status >= 500
+}
+
+/// Whether the same call could succeed if tried again later.
+pub fn is_transient_error(error: &LlmError) -> bool {
+    match error {
+        LlmError::Api(api) => match api.status {
+            Some(status) if is_transient_status(status) => true,
+            // Any other 4xx is a request the provider refused, whatever its
+            // message says.
+            Some(status) if (400..500).contains(&status) => false,
+            _ => TRANSIENT_MESSAGE.is_match(&format!(
+                "{} {}",
+                api.error_type.as_deref().unwrap_or(""),
+                api.message
+            )),
+        },
+        LlmError::Transport { kind, message, .. } => match kind {
+            TransportKind::Unreachable => false,
+            TransportKind::Timeout | TransportKind::Interrupted => true,
+            TransportKind::Other => TRANSIENT_MESSAGE.is_match(message),
+        },
+        LlmError::RetriesExhausted { last, .. } => is_transient_error(last),
+        LlmError::InvalidResponse { .. }
+        | LlmError::Cancelled
+        | LlmError::Config(_)
+        | LlmError::Encode(_)
+        | LlmError::UrlSafety(_) => false,
+    }
+}
+
+impl fmt::Display for TransportKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unreachable => "unreachable",
+            Self::Timeout => "timeout",
+            Self::Interrupted => "interrupted",
+            Self::Other => "other",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api(message: &str, status: Option<u16>) -> LlmError {
+        LlmError::Api(ApiError {
+            message: message.into(),
+            status,
+            ..ApiError::default()
+        })
+    }
+
+    fn transport(message: &str, kind: TransportKind) -> LlmError {
+        LlmError::Transport {
+            message: message.into(),
+            kind,
+            url: None,
+        }
+    }
+
+    #[test]
+    fn redacts_api_key_tokens_echoed_back_in_a_provider_error_body() {
+        // Cerebras keys are `csk-`-prefixed, which a bare `\bsk-` pattern misses.
+        for token in [
+            "csk-abcdef0123456789abcdef",
+            "sk-ant-abcdef0123456789abcdef",
+        ] {
+            let out = redact_secrets(&format!("Wrong API key provided: {token}."));
+            assert_eq!(out, "Wrong API key provided: [redacted-token].");
+        }
+    }
+
+    #[test]
+    fn describe_returns_just_the_message_for_a_plain_error() {
+        assert_eq!(describe_error(&LlmError::Config("nope".into())), "nope");
+    }
+
+    #[test]
+    fn describe_appends_status_url_and_truncated_body() {
+        let error = LlmError::Api(ApiError {
+            message: "bad request".into(),
+            status: Some(400),
+            url: Some("https://api.example.com/v1/messages".into()),
+            body: Some("x".repeat(600)),
+            ..ApiError::default()
+        });
+        let out = describe_error(&error);
+        assert!(out.contains("bad request"));
+        assert!(out.contains("status=400"));
+        assert!(out.contains("url=https://api.example.com/v1/messages"));
+        assert!(out.contains(&format!("body={}", "x".repeat(500))));
+        assert!(!out.contains(&"x".repeat(501)));
+    }
+
+    #[test]
+    fn describe_omits_an_empty_response_body() {
+        let error = LlmError::Api(ApiError {
+            message: "e".into(),
+            body: Some(String::new()),
+            ..ApiError::default()
+        });
+        assert_eq!(describe_error(&error), "e");
+    }
+
+    #[test]
+    fn describe_appends_the_last_attempt_as_the_cause() {
+        let error = LlmError::RetriesExhausted {
+            attempts: 3,
+            last: Box::new(api("inner", Some(429))),
+        };
+        let out = describe_error(&error);
+        assert!(out.starts_with("inner"), "{out}");
+        assert!(out.contains("status=429"), "{out}");
+        assert!(out.contains("attempts=3"), "{out}");
+    }
+
+    #[test]
+    fn client_error_is_the_message_plus_status_never_the_url_or_body() {
+        let error = LlmError::Api(ApiError {
+            message: "model not found".into(),
+            status: Some(404),
+            url: Some("https://api.example.com/secret-endpoint".into()),
+            body: Some("sensitive provider detail".into()),
+            ..ApiError::default()
+        });
+        assert_eq!(client_error(&error), "model not found (status 404)");
+    }
+
+    #[test]
+    fn client_error_is_just_the_message_with_no_status() {
+        assert_eq!(client_error(&api("plain", None)), "plain");
+    }
+
+    #[test]
+    fn error_detail_carries_status_endpoint_and_body() {
+        let error = LlmError::Api(ApiError {
+            message: "bad request".into(),
+            status: Some(400),
+            url: Some("https://litellm.internal/v1/responses".into()),
+            body: Some(r#"{"error":"unsupported endpoint"}"#.into()),
+            ..ApiError::default()
+        });
+        let out = error_detail(&error);
+        assert!(out.contains("status=400"));
+        assert!(out.contains("url=https://litellm.internal/v1/responses"));
+        assert!(out.contains("unsupported endpoint"));
+    }
+
+    #[test]
+    fn error_detail_redacts_credentials_a_provider_echoed_back() {
+        let error = LlmError::Api(ApiError {
+            message: "unauthorized".into(),
+            body: Some("Wrong API key provided: sk-ant-abcdef0123456789abcdef.".into()),
+            ..ApiError::default()
+        });
+        let out = error_detail(&error);
+        assert!(out.contains("[redacted-token]"));
+        assert!(!out.contains("abcdef0123456789"));
+    }
+
+    #[test]
+    fn redacts_a_json_encoded_authorization_header() {
+        let out =
+            redact_secrets(r#"{"headers":{"authorization":"Bearer ya29.a0AfH6SMBxxxxxxxx"}}"#);
+        assert!(!out.contains("ya29"));
+        assert!(out.contains("[redacted]"));
+    }
+
+    #[test]
+    fn redacts_a_credential_named_as_one_whatever_its_shape() {
+        assert!(
+            !redact_secrets(r#""access_token": "eyJhbGciOiJIUzI1NiJ9.payload""#).contains("eyJ")
+        );
+        assert!(!redact_secrets("x-api-key: 9f3c1d2e4b5a6789").contains("9f3c1d2e"));
+    }
+
+    #[test]
+    fn keeps_the_endpoint_but_not_a_credential_in_its_query_string() {
+        let error = LlmError::Api(ApiError {
+            message: "bad request".into(),
+            status: Some(400),
+            url: Some(
+                "https://gateway.internal/v1beta/models/x:stream?key=AIzaSyFAKEKEY123456".into(),
+            ),
+            ..ApiError::default()
+        });
+        let detail = error_detail(&error);
+        assert!(detail.contains("https://gateway.internal/v1beta/models/x:stream"));
+        assert!(!detail.contains("AIzaSy"));
+    }
+
+    #[test]
+    fn transient_for_rate_limits_overload_and_server_errors() {
+        assert!(is_transient_error(&api("slow down", Some(429))));
+        assert!(is_transient_error(&api("oops", Some(503))));
+        assert!(is_transient_error(&LlmError::Api(ApiError {
+            message: "Overloaded".into(),
+            error_type: Some("overloaded_error".into()),
+            ..ApiError::default()
+        })));
+    }
+
+    #[test]
+    fn transient_for_a_connection_dropped_mid_stream() {
+        assert!(is_transient_error(&transport(
+            "terminated",
+            TransportKind::Interrupted
+        )));
+        assert!(is_transient_error(&transport(
+            "error sending request: connection reset by peer",
+            TransportKind::Other
+        )));
+    }
+
+    #[test]
+    fn transient_looks_inside_exhausted_retries() {
+        let error = LlmError::RetriesExhausted {
+            attempts: 3,
+            last: Box::new(api("Too Many Requests", Some(429))),
+        };
+        assert!(is_transient_error(&error));
+    }
+
+    #[test]
+    fn transient_for_a_request_timeout_or_conflict() {
+        assert!(is_transient_error(&api("timeout", Some(408))));
+        assert!(is_transient_error(&api("conflict", Some(409))));
+    }
+
+    #[test]
+    fn not_transient_for_a_refused_request_that_mentions_a_rate_limit() {
+        assert!(!is_transient_error(&api(
+            "rate limit settings invalid",
+            Some(400)
+        )));
+    }
+
+    #[test]
+    fn not_transient_for_a_host_that_does_not_resolve_or_listen() {
+        assert!(!is_transient_error(&transport(
+            "dns error: failed to lookup address",
+            TransportKind::Unreachable
+        )));
+        assert!(!is_transient_error(&transport(
+            "tcp connect error: Connection refused",
+            TransportKind::Unreachable
+        )));
+    }
+
+    #[test]
+    fn debug_output_leaves_out_the_body_and_the_url_query() {
+        let error = LlmError::Api(ApiError {
+            message: "bad key sk-ant-api03-abcdefghijklmnopqrstuvwxyz".into(),
+            status: Some(401),
+            url: Some("https://gw.example.com/v1/models?key=AIzaSecret".into()),
+            body: Some("{\"echo\":\"the whole conversation\"}".into()),
+            ..ApiError::default()
+        });
+        let debug = format!("{error:?}");
+        assert!(!debug.contains("AIzaSecret"), "{debug}");
+        assert!(!debug.contains("whole conversation"), "{debug}");
+        assert!(!debug.contains("abcdefghijklmnop"), "{debug}");
+        assert!(debug.contains("<33 bytes>"), "{debug}");
+        assert!(
+            debug.contains("https://gw.example.com/v1/models"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn not_transient_for_a_request_the_provider_will_never_accept() {
+        assert!(!is_transient_error(&api("invalid model", Some(400))));
+        assert!(!is_transient_error(&api("bad key", Some(401))));
+        assert!(!is_transient_error(&api("prompt is too long", None)));
+    }
+}

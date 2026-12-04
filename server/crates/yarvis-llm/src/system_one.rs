@@ -1,0 +1,98 @@
+//! The System One API (spec: <https://docs.ollama.com/api/systemone>), which
+//! answers typed questions about a shared state instead of generating text.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use crate::error::LlmError;
+use crate::guarded::post_same_origin;
+use crate::http::{HttpClient, json_body, read_json};
+use crate::registry::DirectTarget;
+
+/// A yes/no question (the API calls it `noul`), answered with the probability
+/// of yes. `criteria` says what each answer means, so the model doesn't guess.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename = "noul")]
+pub struct NoulQuestion {
+    pub instructions: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<NoulCriteria>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NoulCriteria {
+    #[serde(rename = "true")]
+    pub yes: String,
+    #[serde(rename = "false")]
+    pub no: String,
+}
+
+pub struct SystemOneRequest<'a> {
+    pub target: &'a DirectTarget,
+    /// The context every question is asked about.
+    pub state: &'a str,
+    /// Keyed by name: letters, digits, `_`, `.` or `-`.
+    pub questions: &'a BTreeMap<String, NoulQuestion>,
+    pub timeout: Duration,
+    pub cancel: &'a CancellationToken,
+}
+
+#[derive(Serialize)]
+struct Body<'a> {
+    model: &'a str,
+    state: &'a str,
+    questions: &'a BTreeMap<String, NoulQuestion>,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    answers: HashMap<String, Answer>,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    noul: f64,
+}
+
+/// Asks every question in one call and returns each one's probability of
+/// yes, by name. Errors on a non-2xx status, a reply that is not System One's
+/// shape, or a missing answer.
+pub async fn system_one_ask(
+    http: &HttpClient,
+    request: SystemOneRequest<'_>,
+) -> Result<BTreeMap<String, f64>, LlmError> {
+    let body = json_body(&Body {
+        model: &request.target.model,
+        state: request.state,
+        questions: request.questions,
+    })?;
+    let url = &request.target.url;
+    let response = post_same_origin(
+        http,
+        url,
+        &request.target.headers,
+        body,
+        request.timeout,
+        request.cancel,
+    )
+    .await?;
+    let mut parsed: Response = read_json(response, url, request.cancel).await?;
+    request
+        .questions
+        .keys()
+        .map(|name| {
+            let answer = parsed.answers.remove(name).ok_or_else(|| {
+                LlmError::invalid_response(format!("System One returned no answer for {name}"))
+            })?;
+            if !(0.0..=1.0).contains(&answer.noul) {
+                return Err(LlmError::invalid_response(format!(
+                    "System One returned a probability outside 0..1 for {name}"
+                )));
+            }
+            Ok((name.clone(), answer.noul))
+        })
+        .collect()
+}
