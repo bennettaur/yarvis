@@ -24,7 +24,7 @@ How to use it:
 | [ ] | Google Calendar tokens stay in Postgres, not in the secret store. | 1G | |
 | [ ] | A GitHub or Google client is built through its factory (`create_github_client(config, token)`, `Google::new`), never a bare constructor. Endpoint overrides come from env vars, are accepted only for loopback URLs, and only in pairs. | 0B (GitHub), 1G (Google tools) | |
 | [ ] | Scheduled job runs and agent runs get a built environment, never the server's own: no provider keys, no session tokens. | 1F, 3E | |
-| [ ] | Logs are redacted before they reach the in-memory tail and the log file. | 0A | |
+| [ ] | Logs are redacted before they reach the in-memory tail and the log file. | 0A | `features::logs::state` tests (`redacts_credentials_before_they_are_held_in_memory`, `redacts_before_truncating_so_a_token_straddling_the_cut_cant_survive`, `the_layer_records_events_with_their_fields`, `the_console_copy_is_redacted_too`). Done once `main` installs `LogTail::global().layer()` and `RedactingWriter` on the `serve` subscriber. |
 | [ ] | Job and agent-run output goes through `redact_secrets` and is truncated before it is stored. | 1F, 3E | |
 
 ## Scoped endpoints outside `/api`
@@ -50,7 +50,7 @@ How to use it:
 | [ ] | `PrCodeSource` is the only way agent tools read PR code. A capability a provider lacks resolves to `None`, not an error. | 1D | |
 | [ ] | Browser tool results are nonce-fenced. The side-panel tab context is fenced like any screen context. | 1H | |
 | [ ] | `read_web_page`: no cookies, SSRF guard on every redirect hop, deadline covers the body read, invisible Unicode stripped, `detect_injection` flags, output nonce-fenced, extraction regexes linear. | 1H | |
-| [ ] | Outbound calls to a URL the server doesn't fully trust go through the guarded fetch: SSRF check on every redirect hop, the checked address is the connected address, `same_origin_only` for private bodies, `static_check_only` for user-configured providers. | 0A (guarded fetch), 1H (web), 0D (decision calls) | |
+| [ ] | Outbound calls to a URL the server doesn't fully trust go through the guarded fetch: SSRF check on every redirect hop, the checked address is the connected address, `same_origin_only` for private bodies, `static_check_only` for user-configured providers. | 0A (guarded fetch), 1H (web), 0D (decision calls) | Guarded fetch (0A) holds. `yarvis_llm::untrusted::get_untrusted` checks every hop and connects only to addresses `SafeResolver` checked; a cross-origin hop keeps only `accept`, `accept-language` and `user-agent`; one deadline covers the chain and the body (`yarvis-llm/tests/untrusted.rs`: `refuses_a_redirect_to_a_private_address`, `drops_all_but_portable_headers_on_a_cross_origin_redirect`, `stops_after_five_redirects`; `untrusted.rs` resolver tests). `yarvis_llm::guarded` is the `same_origin_only` + `static_check_only` mode for user-configured providers: a cross-origin redirect is refused and every hop gets the static check (`guarded.rs` tests, `tests/decision.rs` Ollama redirect tests). Neither takes a cancellation signal for the body read; the deadline bounds it. Callers (1H, 0D) still to tick. |
 | [ ] | Channel replies reach the chat agent fenced, and reading one makes the destructive tools ask for the rest of the turn. | 1B | |
 | [ ] | A scheduled task's prompt reaches the model fenced as the assistant's own note. The bell item's title is ours, the model's text goes in the body. | 2H | |
 | [ ] | Heads-down wake prompts and routine `config:` reach the pass fenced. | 3B, 3C | |
