@@ -320,8 +320,38 @@ async fn refuses_to_start_a_second_copy_of_a_job_already_in_flight() {
 }
 
 #[tokio::test]
-#[ignore = "needs ActivityHub's publisher from 0G; the scheduler's report_activity is an F0-STUB"]
-async fn reports_each_run_to_the_agent_field_page_ending_in_done_or_error() {}
+async fn reports_each_run_to_the_agent_field_page_ending_in_done_or_error() {
+    let api = Api::new().await;
+    let ok = job("test-ok", every_hours(4), |_| async {
+        Ok(JobResult::default())
+    });
+    let fails = job("test-fails", every_hours(4), |_| async {
+        Err("boom".to_string())
+    });
+    let mut seen = api.state.activity.subscribe();
+    run_job(&ok, &api.state, Utc::now(), JobTrigger::Manual)
+        .await
+        .unwrap();
+    run_job(&fails, &api.state, Utc::now(), JobTrigger::Schedule)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Ok(event) = seen.try_recv() {
+        events.push((
+            event.source,
+            serde_json::to_value(event.kind).unwrap(),
+            event.label,
+        ));
+    }
+    let expected = [
+        ("job test-ok", "spawn", "manual"),
+        ("job test-ok", "done", "ok"),
+        ("job test-fails", "spawn", "schedule"),
+        ("job test-fails", "error", "job failed"),
+    ]
+    .map(|(source, kind, label)| (source.to_string(), json!(kind), label.to_string()));
+    assert_eq!(events, expected);
+}
 
 #[tokio::test]
 async fn runs_only_what_is_due() {
