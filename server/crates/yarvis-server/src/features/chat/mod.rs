@@ -2,8 +2,12 @@
 //! Ported from `sidecar/src/chat/`.
 
 pub mod builtin_tools;
+pub mod compaction;
+pub mod config;
 pub mod destructive_tools;
+pub mod service;
 pub mod tool_family;
+pub mod tool_replay;
 pub mod types;
 
 use axum::Router;
