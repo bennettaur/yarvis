@@ -135,6 +135,10 @@ fn tidy_schema(map: &mut Map<String, Value>) {
 
 /// Takes the `null` schemars adds for an `Option` off an optional property.
 fn drop_null(property: &mut Map<String, Value>) {
+    // `#[serde(default)]` on an `Option` adds a `default: null` zod never emitted.
+    if property.get("default").is_some_and(Value::is_null) {
+        property.remove("default");
+    }
     // An `Option` of a unit-variant enum lists `null` among the values too.
     if let Some(Value::Array(values)) = property.get_mut("enum") {
         values.retain(|v| !v.is_null());
