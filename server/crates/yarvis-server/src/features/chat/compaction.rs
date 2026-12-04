@@ -15,6 +15,7 @@ use yarvis_llm::types::{FinishReason, Message};
 use super::service::{ChatMessage, NewMessage, Role, add_message};
 use super::tool_replay::{nonce_from_id, tool_activity_lines};
 use super::types::{ChatMessageMetadata, Compaction, ToolActivity};
+use crate::features::fencing::new_nonce;
 
 /// Recent messages kept verbatim, so the model still has the live exchange.
 const KEEP_RECENT_MESSAGES: usize = 6;
@@ -111,11 +112,6 @@ pub fn select_replay(history: &[ChatMessage]) -> Replay<'_> {
             live: history.iter().filter(is_replayable).collect(),
         },
     }
-}
-
-/// A fence delimiter a crafted message can't guess.
-pub fn new_nonce() -> String {
-    format!("{:012x}", rand::random::<u64>() & 0xffff_ffff_ffff)
 }
 
 /// The stored summary as a message. Model-written from the user's own chat,

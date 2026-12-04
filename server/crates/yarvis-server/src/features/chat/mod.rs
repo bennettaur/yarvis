@@ -8,6 +8,7 @@ pub mod destructive_tools;
 pub mod service;
 pub mod tool_family;
 pub mod tool_replay;
+pub mod tool_review;
 pub mod types;
 
 use axum::Router;
