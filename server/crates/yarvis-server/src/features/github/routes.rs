@@ -198,7 +198,7 @@ impl Pr {
 
 /// A positive whole number, as `Number(raw)` read it: `"1e3"` is 1000 and
 /// `"1.0"` is 1, `"abc"` and `"1.5"` aren't numbers of a PR.
-fn parse_pr_number(raw: &str) -> Option<i64> {
+pub(crate) fn parse_pr_number(raw: &str) -> Option<i64> {
     let value: f64 = raw.trim().parse().ok()?;
     (value.fract() == 0.0 && value >= 1.0 && value <= i64::MAX as f64).then_some(value as i64)
 }
@@ -240,7 +240,7 @@ fn created(body: Value) -> Response {
     (StatusCode::CREATED, Json(body)).into_response()
 }
 
-fn char_len_within(s: &str, min: usize, max: usize) -> bool {
+pub(crate) fn char_len_within(s: &str, min: usize, max: usize) -> bool {
     let n = s.chars().count();
     n >= min && n <= max
 }
