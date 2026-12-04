@@ -86,7 +86,7 @@ impl Drop for Server {
 impl Server {
     /// Writes the server's `settings.json`, which it re-reads on every use.
     pub fn write_settings(&self, settings: serde_json::Value) {
-        std::fs::write(self.dir.path().join("settings.json"), settings.to_string()).unwrap();
+        std::fs::write(self.state.settings.path(), settings.to_string()).unwrap();
     }
 }
 

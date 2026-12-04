@@ -447,3 +447,955 @@ async fn reads_none_for_a_stream_with_no_category_or_none_at_all() {
         Some(AttentionCategory::Slack)
     );
 }
+
+// ---- /ingest ----
+
+mod ingest {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use hmac::{Hmac, Mac};
+    use http_body_util::BodyExt;
+    use serde_json::{Value, json};
+    use sha2::Sha256;
+    use tokio::task::JoinHandle;
+    use tower::ServiceExt;
+    use yarvis_server::features::session_router;
+
+    use crate::common::features::Api;
+
+    const WORKSPACE_ID: &str = "11111111-1111-1111-1111-111111111111";
+
+    fn session_key() -> String {
+        format!("ws:{WORKSPACE_ID}/t1/p1")
+    }
+
+    /// The token the core puts in a PTY's environment for `key`.
+    fn token_for(key: &str, signing_key: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(signing_key.as_bytes()).unwrap();
+        mac.update(format!("session:{key}").as_bytes());
+        mac.finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    async fn seed_workspace(api: &Api, name: &str) {
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path)
+             VALUES ($1::uuid, $2, $2, 'active', '/tmp/ws')",
+        )
+        .bind(WORKSPACE_ID)
+        .bind(name)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    type Headers = Vec<(String, String)>;
+
+    fn ingest_auth(api: &Api) -> Headers {
+        vec![(
+            "authorization".into(),
+            format!("Bearer {}", api.state.session_tokens.attention),
+        )]
+    }
+
+    /// What a permission hook in `key`'s terminal sends.
+    fn permission_auth_for(api: &Api, key: &str) -> Headers {
+        let mut headers = ingest_auth(api);
+        headers.push(("x-yarvis-workspace-id".into(), WORKSPACE_ID.into()));
+        headers.push(("x-yarvis-session-key".into(), key.into()));
+        headers.push((
+            "x-yarvis-session-token".into(),
+            token_for(key, &api.state.session_tokens.signing_key),
+        ));
+        headers
+    }
+
+    fn permission_auth(api: &Api) -> Headers {
+        permission_auth_for(api, &session_key())
+    }
+
+    /// A request to the session listener's routes.
+    fn post(
+        api: &Api,
+        path: &str,
+        headers: &Headers,
+        body: &Value,
+    ) -> impl Future<Output = (StatusCode, String)> + Send + 'static {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let router = session_router().with_state(api.state.clone());
+        async move {
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+    }
+
+    async fn raise(api: &Api, body: Value) -> StatusCode {
+        post(api, "/ingest/attention", &ingest_auth(api), &body)
+            .await
+            .0
+    }
+
+    async fn pending_items(api: &Api) -> Vec<Value> {
+        let (_, rows) = api.get("/api/attention?status=pending").await;
+        rows.as_array().unwrap().clone()
+    }
+
+    async fn pending_kinds(api: &Api) -> Vec<String> {
+        let mut kinds: Vec<String> = pending_items(api)
+            .await
+            .iter()
+            .map(|i| i["kind"].as_str().unwrap().to_string())
+            .collect();
+        kinds.sort();
+        kinds
+    }
+
+    #[tokio::test]
+    async fn creates_an_item_with_the_scoped_attention_token_and_titles_it_from_the_workspace() {
+        let api = Api::new().await;
+        seed_workspace(&api, "Fix the API").await;
+        let status = raise(
+            &api,
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": format!("ws-claude:{WORKSPACE_ID}"), "kind": "permission" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let rows = pending_items(&api).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Fix the API");
+        assert_eq!(rows[0]["kind"], "permission");
+    }
+
+    #[tokio::test]
+    async fn files_a_sessions_item_under_its_workspaces_work_stream_else_build() {
+        let api = Api::new().await;
+        seed_workspace(&api, "Review Sam's PR").await;
+        let ingest = |key: String| {
+            raise(
+                &api,
+                json!({ "workspaceId": WORKSPACE_ID, "sessionKey": key, "kind": "idle" }),
+            )
+        };
+
+        ingest(format!("ws-claude:{WORKSPACE_ID}")).await;
+        let stream: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO work_streams (title, category) VALUES ('Review', 'review') RETURNING id",
+        )
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_stream_links (stream_id, kind, ref_key, ref) VALUES ($1, 'workspace', $2, $3)",
+        )
+        .bind(stream)
+        .bind(json!(["workspace", WORKSPACE_ID]).to_string())
+        .bind(json!({ "kind": "workspace", "workspaceId": WORKSPACE_ID }))
+        .execute(api.db())
+        .await
+        .unwrap();
+        ingest(format!("ws:{WORKSPACE_ID}/t2/p1")).await;
+
+        let by_key: std::collections::HashMap<String, String> = pending_items(&api)
+            .await
+            .iter()
+            .map(|r| {
+                (
+                    r["sessionKey"].as_str().unwrap().into(),
+                    r["category"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        assert_eq!(by_key[&format!("ws-claude:{WORKSPACE_ID}")], "build");
+        assert_eq!(by_key[&format!("ws:{WORKSPACE_ID}/t2/p1")], "review");
+    }
+
+    #[tokio::test]
+    async fn rejects_the_ingest_endpoint_without_the_attention_token() {
+        let api = Api::new().await;
+        let body =
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": "ws-claude:x", "kind": "idle" });
+        let (no_auth, _) = post(&api, "/ingest/attention", &vec![], &body).await;
+        assert_eq!(no_auth, StatusCode::UNAUTHORIZED);
+        // A device token must not be accepted here: that's the point of the scope.
+        let device = vec![("authorization".to_string(), format!("Bearer {}", api.token))];
+        let (wrong, _) = post(&api, "/ingest/attention", &device, &body).await;
+        assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn never_lets_the_ingest_token_reach_the_read_and_mutate_routes() {
+        let api = Api::new().await;
+        let token = api.state.session_tokens.attention.clone();
+        assert_eq!(
+            api.call_as(Some(&token), "GET", "/api/attention", None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            api.call_as(
+                Some(&token),
+                "POST",
+                "/api/attention/clear",
+                Some(json!({ "workspaceId": WORKSPACE_ID, "status": "read" }))
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            api.call_as(
+                Some(&token),
+                "PATCH",
+                &format!("/api/attention/{WORKSPACE_ID}"),
+                Some(json!({ "status": "read" }))
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_workspace_id_that_isnt_a_uuid_rather_than_failing_at_the_database() {
+        let api = Api::new().await;
+        let status = raise(
+            &api,
+            json!({ "workspaceId": "not-a-uuid", "sessionKey": "ws:x/t1/p1", "kind": "idle" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn points_an_item_at_the_terminal_session_that_raised_it() {
+        let api = Api::new().await;
+        seed_workspace(&api, "Fix the API").await;
+        let key = format!("ws:{WORKSPACE_ID}/t2/p1");
+        raise(
+            &api,
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": key, "kind": "permission" }),
+        )
+        .await;
+        let rows = pending_items(&api).await;
+        assert_eq!(rows[0]["sessionKey"], key.as_str());
+        assert_eq!(
+            rows[0]["navTarget"],
+            json!({ "type": "terminal", "sessionKey": key, "workspaceId": WORKSPACE_ID })
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_a_session_outside_any_workspace() {
+        let api = Api::new().await;
+        let status = raise(
+            &api,
+            json!({ "sessionKey": "tab:terminal/t1/p1", "kind": "idle" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let rows = pending_items(&api).await;
+        assert_eq!(rows[0]["workspaceId"], Value::Null);
+        assert_eq!(
+            rows[0]["navTarget"],
+            json!({ "type": "terminal", "sessionKey": "tab:terminal/t1/p1" })
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_503_while_the_database_is_down() {
+        let api = Api::without_db().await;
+        let status = raise(
+            &api,
+            json!({ "sessionKey": "tab:terminal/t1/p1", "kind": "idle" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    // ---- permission requests ----
+
+    fn hook_input() -> Value {
+        json!({
+            "session_id": "s1",
+            "cwd": "/nonexistent/for/test",
+            "tool_name": "Bash",
+            "tool_input": { "command": "rm -rf build", "description": "Clean the build output" },
+        })
+    }
+
+    async fn waiting_requests(api: &Api) -> Vec<Value> {
+        let (_, rows) = api
+            .get(&format!(
+                "/api/attention/permissions?sessionKey={}",
+                session_key()
+            ))
+            .await;
+        rows.as_array().unwrap().clone()
+    }
+
+    struct Asked {
+        response: JoinHandle<(StatusCode, String)>,
+        id: String,
+    }
+
+    /// Starts a hook's request, then waits until the app can see it.
+    async fn ask(api: &Api, input: Value) -> Asked {
+        let before = waiting_requests(api).await.len();
+        let response = tokio::spawn(post(
+            api,
+            "/ingest/permission",
+            &permission_auth(api),
+            &input,
+        ));
+        for _ in 0..400 {
+            let waiting = waiting_requests(api).await;
+            if waiting.len() > before {
+                let id = waiting.last().unwrap()["id"].as_str().unwrap().to_string();
+                return Asked { response, id };
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the request never became visible");
+    }
+
+    /// The item is raised beside the request rather than before it.
+    async fn until_item_raised(api: &Api) {
+        for _ in 0..400 {
+            if !pending_items(api).await.is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn decide(api: &Api, id: &str, decision: Value) -> StatusCode {
+        api.call(
+            "POST",
+            &format!("/api/attention/permissions/{id}"),
+            Some(decision),
+        )
+        .await
+        .0
+    }
+
+    fn reply_json(reply: &(StatusCode, String)) -> Value {
+        serde_json::from_str(&reply.1).unwrap()
+    }
+
+    #[tokio::test]
+    async fn shows_what_is_being_asked_and_answers_the_hook_with_an_approval() {
+        let api = Api::new().await;
+        seed_workspace(&api, "Fix the API").await;
+        let asked = ask(&api, hook_input()).await;
+
+        let (_, all) = api.get("/api/attention/permissions").await;
+        assert_eq!(all[0]["toolName"], "Bash");
+        assert_eq!(all[0]["toolInput"], hook_input()["tool_input"]);
+        assert_eq!(all[0]["workspaceName"], "Fix the API");
+
+        until_item_raised(&api).await;
+        let items = pending_items(&api).await;
+        assert_eq!(items[0]["kind"], "permission");
+        assert_eq!(items[0]["title"], "Fix the API");
+        assert_eq!(items[0]["body"], "Bash: rm -rf build");
+
+        assert_eq!(
+            decide(&api, &asked.id, json!({ "behavior": "allow" })).await,
+            StatusCode::OK
+        );
+        let reply = asked.response.await.unwrap();
+        assert_eq!(
+            reply_json(&reply),
+            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } })
+        );
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn passes_a_denials_message_on_to_claude() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        decide(
+            &api,
+            &asked.id,
+            json!({ "behavior": "deny", "message": "Use the clean script instead" }),
+        )
+        .await;
+        assert_eq!(
+            reply_json(&asked.response.await.unwrap()),
+            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "deny", "message": "Use the clean script instead" } } })
+        );
+    }
+
+    fn question_input() -> Value {
+        let mut input = hook_input();
+        input["tool_name"] = json!("AskUserQuestion");
+        input["tool_input"] = json!({
+            "questions": [
+                { "question": "Which database?", "header": "Database", "options": [{ "label": "Postgres" }, { "label": "SQLite" }], "multiSelect": false },
+                { "question": "Anything else?", "options": [{ "label": "No" }, { "label": "Yes" }] },
+            ],
+        });
+        input
+    }
+
+    fn answers() -> Value {
+        json!({ "Which database?": "Postgres", "Anything else?": "Keep it local" })
+    }
+
+    #[tokio::test]
+    async fn shows_the_first_question_as_the_items_summary() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, question_input()).await;
+        until_item_raised(&api).await;
+        assert_eq!(
+            pending_items(&api).await[0]["body"],
+            "AskUserQuestion: Which database?"
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_the_hook_with_the_questions_and_the_users_answers() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, question_input()).await;
+        assert_eq!(
+            decide(
+                &api,
+                &asked.id,
+                json!({ "behavior": "answer", "answers": answers() })
+            )
+            .await,
+            StatusCode::OK
+        );
+        let mut updated = question_input()["tool_input"].clone();
+        updated["answers"] = answers();
+        assert_eq!(
+            reply_json(&asked.response.await.unwrap()),
+            json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow", "updatedInput": updated } } })
+        );
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn clears_the_idle_item_claude_code_raised_while_the_question_waited() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, question_input()).await;
+        until_item_raised(&api).await;
+        raise(
+            &api,
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": session_key(), "kind": "idle" }),
+        )
+        .await;
+        assert_eq!(pending_kinds(&api).await, vec!["idle", "permission"]);
+
+        decide(
+            &api,
+            &asked.id,
+            json!({ "behavior": "answer", "answers": answers() }),
+        )
+        .await;
+        asked.response.await.unwrap();
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_a_question_longer_than_a_typical_one() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let question = format!("Does this plan look right?\n{}", "- a step\n".repeat(200));
+        let mut input = question_input();
+        input["tool_input"] = json!({ "questions": [{ "question": question, "options": [{ "label": "Yes" }, { "label": "No" }] }] });
+        let asked = ask(&api, input).await;
+        let status = decide(
+            &api,
+            &asked.id,
+            json!({ "behavior": "answer", "answers": { question.clone(): "Yes" } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let reply = reply_json(&asked.response.await.unwrap());
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"]["updatedInput"]["answers"],
+            json!({ question: "Yes" })
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_answers_that_dont_cover_exactly_the_prompts_questions() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, question_input()).await;
+        let missing = json!({ "Which database?": "Postgres" });
+        let mut extra = answers();
+        extra["Something else?"] = json!("x");
+        for answers in [missing, extra] {
+            assert_eq!(
+                decide(
+                    &api,
+                    &asked.id,
+                    json!({ "behavior": "answer", "answers": answers })
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refuses_answers_for_a_prompt_that_isnt_a_question() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        let status = decide(
+            &api,
+            &asked.id,
+            json!({ "behavior": "answer", "answers": { "rm -rf build": "yes" } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn reports_an_answer_to_a_prompt_thats_gone() {
+        let api = Api::new().await;
+        let id = uuid::Uuid::new_v4().to_string();
+        let status = decide(
+            &api,
+            &id,
+            json!({ "behavior": "answer", "answers": answers() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE);
+    }
+
+    // ---- settled in the terminal ----
+
+    async fn settle(api: &Api, body: Value, headers: &Headers) -> StatusCode {
+        post(api, "/ingest/permission/settled", headers, &body)
+            .await
+            .0
+    }
+
+    #[tokio::test]
+    async fn drops_the_request_for_a_call_that_ran_and_clears_its_item() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        until_item_raised(&api).await;
+        let status = settle(
+            &api,
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": hook_input()["tool_input"] }),
+            &permission_auth(&api),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(asked.response.await.unwrap().0, StatusCode::NO_CONTENT);
+        assert!(waiting_requests(&api).await.is_empty());
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_a_request_whose_call_hasnt_run() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        settle(
+            &api,
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": { "command": "bun test" } }),
+            &permission_auth(&api),
+        )
+        .await;
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn matches_a_question_that_ran_with_its_answers_added() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let tool_input =
+            json!({ "questions": [{ "question": "Which?", "options": [{ "label": "A" }] }] });
+        let mut input = hook_input();
+        input["tool_name"] = json!("AskUserQuestion");
+        input["tool_input"] = tool_input.clone();
+        let _asked = ask(&api, input).await;
+        let mut ran = tool_input;
+        ran["answers"] = json!({ "Which?": "A" });
+        settle(
+            &api,
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": ran }),
+            &permission_auth(&api),
+        )
+        .await;
+        assert!(waiting_requests(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn drops_only_the_older_of_two_identical_requests_for_one_call() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let first = ask(&api, hook_input()).await;
+        let second = ask(&api, hook_input()).await;
+        settle(
+            &api,
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": hook_input()["tool_input"] }),
+            &permission_auth(&api),
+        )
+        .await;
+        assert_eq!(first.response.await.unwrap().0, StatusCode::NO_CONTENT);
+        let ids: Vec<Value> = waiting_requests(&api)
+            .await
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect();
+        assert_eq!(ids, vec![json!(second.id)]);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_request_for_another_tool_with_the_same_input() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        settle(
+            &api,
+            json!({ "hook_event_name": "PostToolUse", "tool_name": "Shell", "tool_input": hook_input()["tool_input"] }),
+            &permission_auth(&api),
+        )
+        .await;
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn ignores_events_that_say_nothing_about_a_prompt() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        let auth = permission_auth(&api);
+        assert_eq!(
+            settle(&api, json!({ "hook_event_name": "PostToolUse" }), &auth).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            settle(&api, json!({ "hook_event_name": "Notification" }), &auth).await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn drops_every_request_from_the_session_on_stop_and_user_prompt_submit() {
+        for event in ["Stop", "UserPromptSubmit"] {
+            let api = Api::new().await;
+            seed_workspace(&api, "WS").await;
+            let first = ask(&api, hook_input()).await;
+            let mut other = hook_input();
+            other["tool_input"] = json!({ "command": "bun test" });
+            let second = ask(&api, other).await;
+            until_item_raised(&api).await;
+            settle(
+                &api,
+                json!({ "hook_event_name": event }),
+                &permission_auth(&api),
+            )
+            .await;
+            assert_eq!(
+                first.response.await.unwrap().0,
+                StatusCode::NO_CONTENT,
+                "{event}"
+            );
+            assert_eq!(
+                second.response.await.unwrap().0,
+                StatusCode::NO_CONTENT,
+                "{event}"
+            );
+            assert!(waiting_requests(&api).await.is_empty(), "{event}");
+            assert!(pending_items(&api).await.is_empty(), "{event}");
+        }
+    }
+
+    #[tokio::test]
+    async fn leaves_another_terminals_prompts_alone() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        let other = permission_auth_for(&api, &format!("ws:{WORKSPACE_ID}/t9/p1"));
+        settle(&api, json!({ "hook_event_name": "Stop" }), &other).await;
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_terminal_settling_another_terminals_prompts() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        let mut forged = permission_auth(&api);
+        forged.last_mut().unwrap().1 = "forged".into();
+        assert_eq!(
+            settle(&api, json!({ "hook_event_name": "Stop" }), &forged).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_sessions_prompts_to_its_terminal_once_it_holds_too_many() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            held.push(ask(&api, hook_input()).await);
+        }
+        let (status, _) = post(
+            &api,
+            "/ingest/permission",
+            &permission_auth(&api),
+            &hook_input(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(waiting_requests(&api).await.len(), 8);
+    }
+
+    #[tokio::test]
+    async fn hands_the_prompt_back_to_the_terminal_with_an_empty_reply_and_keeps_the_item() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        decide(&api, &asked.id, json!({ "behavior": "terminal" })).await;
+        let reply = asked.response.await.unwrap();
+        assert_eq!(reply, (StatusCode::NO_CONTENT, String::new()));
+        assert_eq!(pending_items(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn drops_the_request_and_resolves_the_item_when_the_hook_goes_away() {
+        // What happens when the prompt is answered in the terminal: Claude
+        // Code kills the hook, which closes its connection.
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        until_item_raised(&api).await;
+        asked.response.abort();
+        for _ in 0..400 {
+            if pending_items(&api).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(waiting_requests(&api).await.is_empty());
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_item_until_every_request_from_the_session_is_answered() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let first = ask(&api, hook_input()).await;
+        let mut other = hook_input();
+        other["tool_input"] = json!({ "command": "bun test" });
+        let second = ask(&api, other).await;
+        until_item_raised(&api).await;
+
+        decide(&api, &first.id, json!({ "behavior": "allow" })).await;
+        first.response.await.unwrap();
+        assert_eq!(pending_items(&api).await.len(), 1);
+        let ids: Vec<Value> = waiting_requests(&api)
+            .await
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect();
+        assert_eq!(ids, vec![json!(second.id)]);
+
+        decide(&api, &second.id, json!({ "behavior": "allow" })).await;
+        second.response.await.unwrap();
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    // Every terminal holds the ingest token; the session token is what ties a
+    // request to the terminal it claims to come from.
+    #[tokio::test]
+    async fn refuses_a_prompt_whose_session_token_doesnt_prove_its_session() {
+        let api = Api::new().await;
+        let tokens = &api.state.session_tokens;
+        let bad: [(&str, Option<String>); 4] = [
+            (
+                "minted for another terminal",
+                Some(token_for(
+                    &format!("ws:{WORKSPACE_ID}/t9/p1"),
+                    &tokens.signing_key,
+                )),
+            ),
+            (
+                "signed with the ingest token",
+                Some(token_for(&session_key(), &tokens.attention)),
+            ),
+            ("not a token at all", Some("not-hex".into())),
+            ("missing", None),
+        ];
+        for (label, token) in bad {
+            let mut headers: Headers = permission_auth(&api)
+                .into_iter()
+                .filter(|(name, _)| name != "x-yarvis-session-token")
+                .collect();
+            if let Some(token) = token {
+                headers.push(("x-yarvis-session-token".into(), token));
+            }
+            let (status, _) = post(&api, "/ingest/permission", &headers, &hook_input()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{label}");
+            assert!(waiting_requests(&api).await.is_empty(), "{label}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_idle_item_stays_while_another_prompt_from_the_session_still_waits() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let first = ask(&api, hook_input()).await;
+        let mut other = hook_input();
+        other["tool_input"] = json!({ "command": "bun test" });
+        let second = ask(&api, other).await;
+        until_item_raised(&api).await;
+        raise(
+            &api,
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": session_key(), "kind": "idle" }),
+        )
+        .await;
+
+        decide(&api, &first.id, json!({ "behavior": "allow" })).await;
+        first.response.await.unwrap();
+        assert_eq!(pending_kinds(&api).await, vec!["idle", "permission"]);
+
+        decide(&api, &second.id, json!({ "behavior": "allow" })).await;
+        second.response.await.unwrap();
+        assert!(pending_kinds(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_idle_item_stays_when_the_prompt_is_handed_back_to_the_terminal() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        until_item_raised(&api).await;
+        raise(
+            &api,
+            json!({ "workspaceId": WORKSPACE_ID, "sessionKey": session_key(), "kind": "idle" }),
+        )
+        .await;
+        decide(&api, &asked.id, json!({ "behavior": "terminal" })).await;
+        asked.response.await.unwrap();
+        assert_eq!(pending_kinds(&api).await, vec!["idle", "permission"]);
+    }
+
+    #[tokio::test]
+    async fn leaves_another_sessions_idle_item_alone() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(&api, hook_input()).await;
+        until_item_raised(&api).await;
+        raise(&api, json!({ "workspaceId": WORKSPACE_ID, "sessionKey": format!("ws:{WORKSPACE_ID}/t2/p1"), "kind": "idle" })).await;
+        decide(&api, &asked.id, json!({ "behavior": "allow" })).await;
+        asked.response.await.unwrap();
+        assert_eq!(pending_kinds(&api).await, vec!["idle"]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_decision_for_a_request_that_is_no_longer_waiting() {
+        let api = Api::new().await;
+        let status = decide(
+            &api,
+            "00000000-0000-0000-0000-000000000000",
+            json!({ "behavior": "allow" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE);
+    }
+
+    #[tokio::test]
+    async fn needs_the_scoped_token_to_ask_and_a_device_to_answer() {
+        let api = Api::new().await;
+        let mut device = permission_auth(&api);
+        device[0].1 = format!("Bearer {}", api.token);
+        let (asked, _) = post(&api, "/ingest/permission", &device, &hook_input()).await;
+        assert_eq!(asked, StatusCode::UNAUTHORIZED);
+
+        // A session holding the attention token must not be able to approve itself.
+        let token = api.state.session_tokens.attention.clone();
+        let (answered, _) = api
+            .call_as(
+                Some(&token),
+                "POST",
+                "/api/attention/permissions/x",
+                Some(json!({ "behavior": "allow" })),
+            )
+            .await;
+        assert_eq!(answered, StatusCode::UNAUTHORIZED);
+    }
+
+    // ---- context from the session's transcript ----
+
+    /// A Claude home holding one transcript, `s1`, for a session in `cwd`.
+    fn claude_home(cwd: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let project: String = cwd
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = home.path().join("projects").join(project);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines = [
+            json!({ "type": "user", "message": { "role": "user", "content": "rebuild the client" } }),
+            json!({ "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "Clearing build first." }] } }),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(dir.join("s1.jsonl"), text.join("\n")).unwrap();
+        home
+    }
+
+    const CWD: &str = "/Users/me/ws/fix-the-api";
+
+    #[tokio::test]
+    async fn shows_what_claude_said_before_asking_and_the_users_last_prompt() {
+        let home = claude_home(CWD);
+        let api = Api::new().await.with_claude_home(home.path());
+        seed_workspace(&api, "WS").await;
+        let mut input = hook_input();
+        input["cwd"] = json!(CWD);
+        let _asked = ask(&api, input).await;
+        let waiting = waiting_requests(&api).await;
+        assert_eq!(waiting[0]["lastReply"], "Clearing build first.");
+        assert_eq!(waiting[0]["lastPrompt"], "rebuild the client");
+    }
+
+    #[tokio::test]
+    async fn reads_nothing_for_a_session_id_that_tries_to_leave_the_transcripts_folder() {
+        let home = claude_home(CWD);
+        let api = Api::new().await.with_claude_home(home.path());
+        seed_workspace(&api, "WS").await;
+        let mut input = hook_input();
+        input["cwd"] = json!(CWD);
+        input["session_id"] = json!("../../../../etc/passwd");
+        let _asked = ask(&api, input).await;
+        let waiting = waiting_requests(&api).await;
+        assert_eq!(waiting[0]["lastReply"], Value::Null);
+        assert_eq!(waiting[0]["lastPrompt"], Value::Null);
+    }
+}
