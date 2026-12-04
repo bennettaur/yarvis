@@ -191,3 +191,84 @@ mod input_validation {
         }
     }
 }
+
+mod tool_schemas {
+    use yarvis_server::features::chat::tool_family::ToolDeps;
+    use yarvis_server::features::jira::tools;
+
+    use super::*;
+    use crate::issues::assert_family_matches;
+
+    #[tokio::test]
+    async fn match_the_sidecars() {
+        let api = Api::new().await;
+        let deps = ToolDeps::for_metadata(&api.state);
+        assert_family_matches(&tools::tools(&deps), "jira");
+    }
+
+    #[tokio::test]
+    async fn describe_a_remote_controllable_session_when_the_turn_has_remote_control() {
+        let api = Api::new().await;
+        let deps = ToolDeps {
+            remote_control: true,
+            ..ToolDeps::for_metadata(&api.state)
+        };
+        assert_family_matches(&tools::tools(&deps), "jira.remoteControl");
+    }
+}
+
+mod tools_without_jira {
+    use yarvis_llm::generate::ToolError;
+    use yarvis_server::features::chat::tool_family::ToolDeps;
+    use yarvis_server::features::jira::tools;
+
+    use super::*;
+    use crate::issues::run_tool;
+
+    #[tokio::test]
+    async fn return_an_error_not_a_failure_when_jira_is_not_configured() {
+        let api = Api::new().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for (name, input) in [
+            ("jira_search_issues", json!({ "jql": "x" })),
+            ("jira_get_issue", json!({ "key": "PROJ-1" })),
+            (
+                "jira_create_issue",
+                json!({ "projectKey": "PROJ", "summary": "s", "issueTypeName": "Task" }),
+            ),
+        ] {
+            let result = run_tool(&family, name, input).await.unwrap();
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(error.contains("not configured"), "{name}: {result}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuse_a_key_that_could_reach_another_endpoint() {
+        let api = configured().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for name in ["jira_get_issue", "jira_comment_on_issue"] {
+            let result = run_tool(
+                &family,
+                name,
+                json!({ "key": "PROJ-1/../myself", "body": "x" }),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(ToolError::InvalidInput(_))),
+                "{name}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn refuse_an_update_with_no_fields() {
+        let api = configured().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        let result = run_tool(&family, "jira_update_issue", json!({ "key": "PROJ-1" })).await;
+        assert_eq!(
+            result,
+            Err(ToolError::InvalidInput("no fields to update".into()))
+        );
+    }
+}

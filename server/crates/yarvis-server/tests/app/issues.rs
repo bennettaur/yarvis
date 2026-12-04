@@ -774,3 +774,65 @@ mod live_lists {
         assert!(calls.lines().is_empty(), "{:?}", calls.lines());
     }
 }
+
+/// Checks each tool of `family` against the sidecar's snapshot in
+/// `tests/fixtures/tool_schemas/{fixture}.json`, one tool at a time so a
+/// failure names the tool.
+pub fn assert_family_matches(
+    family: &yarvis_server::features::chat::tool_family::ToolFamily,
+    fixture: &str,
+) {
+    let path = format!(
+        "{}/tests/fixtures/tool_schemas/{fixture}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let expected: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let expected = expected.as_object().unwrap();
+    let mut names = Vec::new();
+    for tool in &family.tools {
+        let spec = tool.tool.spec();
+        names.push(spec.name.clone());
+        let Some(want) = expected.get(&spec.name) else {
+            panic!("{} isn't in {fixture}.json", spec.name);
+        };
+        assert_eq!(
+            spec.description.as_deref(),
+            want["description"].as_str(),
+            "{} description",
+            spec.name
+        );
+        assert_eq!(
+            spec.input_schema, want["inputSchema"],
+            "{} inputSchema",
+            spec.name
+        );
+    }
+    names.sort();
+    let mut want_names: Vec<String> = expected.keys().cloned().collect();
+    want_names.sort();
+    assert_eq!(names, want_names, "tool names in {fixture}.json");
+}
+
+/// Runs `name` from `family` with `input`, as a turn would.
+pub async fn run_tool(
+    family: &yarvis_server::features::chat::tool_family::ToolFamily,
+    name: &str,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, yarvis_llm::generate::ToolError> {
+    let tool = family
+        .tools
+        .iter()
+        .find(|t| t.tool.spec().name == name)
+        .unwrap_or_else(|| panic!("no tool {name}"));
+    tool.tool
+        .execute(
+            input,
+            yarvis_llm::generate::ToolContext {
+                tool_call_id: "call-1".into(),
+                messages: std::sync::Arc::default(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+            },
+        )
+        .await
+}
