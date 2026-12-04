@@ -508,3 +508,16 @@ fn asks_an_anthropic_kind_custom_provider_like_anthropic() {
     assert!(wants_reasoning(&ctx, "custom:a", "claude-opus-4-7"));
     assert!(!wants_reasoning(&ctx, "custom:a", "claude-haiku-4-5"));
 }
+
+#[test]
+fn an_api_kinds_name_is_the_one_serde_reads_and_writes() {
+    use yarvis_llm::registry::CustomProviderApiKind;
+    for kind in CustomProviderApiKind::ALL {
+        assert_eq!(
+            serde_json::to_value(kind).unwrap(),
+            serde_json::Value::String(kind.as_str().into())
+        );
+        assert_eq!(CustomProviderApiKind::parse(kind.as_str()), Some(kind));
+    }
+    assert_eq!(CustomProviderApiKind::parse("grpc"), None);
+}

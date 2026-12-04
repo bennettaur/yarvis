@@ -3534,6 +3534,7 @@ dependencies = [
  "url",
  "uuid",
  "yarvis-db",
+ "yarvis-llm",
  "zeroize",
 ]
 

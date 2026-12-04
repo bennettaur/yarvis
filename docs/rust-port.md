@@ -16,7 +16,7 @@ this file.
 | What | Where |
 | --- | --- |
 | App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
-| LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` (not on this branch yet; it comes in its own PR) |
+| LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
 | A ported module's service and routes (`sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
 | Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |
 
@@ -163,6 +163,14 @@ their tests.
   process's own writes refresh it; another process's write shows up within
   the minute. Async code calls `read_root_async`, which runs the read on the
   blocking pool, rather than wrapping `read_root` in `spawn_blocking` itself.
+  From a handler, `features::secrets_root(&state)` does that and maps a
+  failed read to a logged 500. A credential the sidecar read from its
+  environment (it inherited the server's, with the blob's values set over
+  it) keeps that fallback: the blob's non-empty value first, then a
+  non-empty environment variable (`features::llm::secret_or_env`). For the
+  LLM keys that is `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and
+  `CEREBRAS_API_KEY`; `HUGGINGFACE_API_KEY` and the other keys in the
+  sidecar's `config.ts` need it too when their modules move.
   A module whose sidecar code used `readSection`/`withSection` keeps the same
   top-level key in `settings.json` and goes through `SettingsStore`:
   `read_section::<T>(key)`, and `with_section(key, |current: Option<T>|
@@ -195,6 +203,23 @@ their tests.
   listening. On a first start, the first ported module that reads one of
   those sections can run before the copy lands, so it must wait for the
   migration or treat a missing section as "nothing saved yet".
+- **Model resolution.** Build the `ProviderContext` for `resolve_model` with
+  `features::llm::provider_context(&state.secrets, &state.settings)`; it
+  takes no `AppState`, so a background job can call it too. It reads the
+  secrets once, and gathers the built-in keys (with the environment fallback
+  above), the custom providers this build can resolve with their
+  credentials, the `providerModels` rows, `ANTHROPIC_BASE_URL`, and Bedrock
+  from the environment. Its `ProviderContextError` converts into `ApiError`
+  as a 500. `provider_context_with` takes the environment lookup for the
+  keys and `ANTHROPIC_BASE_URL`, for tests. Differences from the sidecar:
+  - An empty `ANTHROPIC_API_KEY=""` (or Gemini or Cerebras key) is unset
+    here. The sidecar listed that provider as available, then failed to
+    resolve its models. A blank `ANTHROPIC_BASE_URL` is likewise unset; the
+    sidecar's SDK threw on it.
+  - Bedrock, on both sides, takes credentials from the environment only
+    (`AWS_BEARER_TOKEN_BEDROCK`, or `AWS_ACCESS_KEY_ID` and
+    `AWS_SECRET_ACCESS_KEY`). `~/.aws` profiles, SSO and instance metadata
+    (IMDS) are not read.
 - **Security rules in `AGENTS.md`** (fencing third-party text in prompts,
   `resolveInWorktree`, hardened git env, symlink refusal, the approval rules
   for tools, SSRF-guarded fetches) are part of the behavior being ported. Port
@@ -251,7 +276,8 @@ sandbox, not the code.
 | projects | done (service, routes); `tools.ts` moves with chat |
 | clipboard | done (service, routes, screening) |
 | attention | routes under `/api/attention` (list, stream, patch, clear) and the service; the stream is fed by the `attention_items_notify_change` trigger (through `db_notify`), so rows the sidecar writes reach it. Still in Bun: `/ingest/*` (hooks call the sidecar's port with the attention token), `/api/attention/permissions` (shares in-memory state with `/ingest/permission`), `raise.ts`, `category.ts`, `navTarget.ts`, `permissions.ts`. Changes from the sidecar: the stream also sends the items a `completed` item resolves, which the sidecar stored but never published; `PATCH` with a malformed id is a 404, not a 500; the stream ends when the listener reconnects or falls behind (see "Live updates across processes"); deleting a workspace streams its items, with `workspaceId` null (the foreign key's `ON DELETE SET NULL` fires the trigger), where the sidecar sent nothing. The `sessionKey` length check counts code points, as zod 4's `.max()` does (`"😀"` passes `.max(1)`), so a key of 256 emoji is accepted by both, though it is 512 UTF-16 units in a browser. Any `read`-scope device sees every item, hook payloads included, as through the proxy and as with `cc`; narrowing that is a product decision. Follow-up: the sidecar's own `/api/attention` routes are still mounted, and a trailing-slash path (`/api/attention/`) still reaches them through the proxy; at the end of the port, unmount all of them except `/permissions` |
-| llm | not on this branch; `yarvis-llm` comes in its own PR |
+| llm | `yarvis-llm` crate in place. `features::llm` reads the `providerModels` section; the llm routes (`/api/model-catalog` and the rest) are not ported yet |
+| customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -407,3 +433,8 @@ sandbox, not the code.
 - `create_attention` opens a transaction even when the item isn't
   `completed` and there is nothing to resolve first. The insert alone would
   do then, saving the `BEGIN`/`COMMIT` round trips.
+- The model test parses `settings.json` twice (`customProviders` and
+  `providerModels`). One read handing back both sections would halve that.
+- `list_custom_providers` deserializes every row into owned `String`s and
+  re-encodes it. A borrowed `RawValue` pass-through for the fields the route
+  doesn't touch would skip that, if the list grows.

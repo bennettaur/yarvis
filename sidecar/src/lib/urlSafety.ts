@@ -78,7 +78,7 @@ function isPrivateIPv6(addr: string): boolean {
   const mapped = mappedIPv4(lower);
   if (mapped) return isPrivateIPv4(mapped);
   // Site-local fec0::/10 — deprecated, still treated as private.
-  if (/^fec[0-9a-f]:/.test(lower)) return true;
+  if (/^fe[c-f][0-9a-f]:/.test(lower)) return true;
   return false;
 }
 

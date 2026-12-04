@@ -1,16 +1,17 @@
 //! Secret-only storage for user-configured proxy providers.
 //!
 //! The structural data (name, baseURL, apiKind, models, headerNames) lives in
-//! the sidecar's Postgres database. Only credential material — the API key
-//! and any custom header values — lives here, in the secrets store. It nests under one key of the
-//! shared secrets blob and holds a JSON map:
+//! the `customProviders` section of `settings.json`
+//! (`crate::features::custom_providers`). Only credential material — the API
+//! key and any custom header values — lives here, in the secrets store. It
+//! nests under one key of the shared secrets blob and holds a JSON map:
 //! `{ "<provider-id>": { "apiKey"?: string, "headers": { "<name>": string } } }`.
-//! That blob is injected into the sidecar at spawn time as the
-//! `YARVIS_CUSTOM_PROVIDER_SECRETS` env var.
+//! The server reads it when it tests a provider, and injects it into the
+//! sidecar at spawn time as the `YARVIS_CUSTOM_PROVIDER_SECRETS` env var.
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::secret_blob::SecretBlob;
@@ -87,7 +88,7 @@ fn is_header_token_char(c: char) -> bool {
         )
 }
 
-fn validate_header_name(name: &str) -> Result<(), String> {
+pub(crate) fn validate_header_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("header name is empty".to_string());
     }
@@ -228,6 +229,18 @@ pub fn delete_custom_provider_all_secrets(
         let root = subtree.as_object_mut().expect("subtree is an object");
         Ok(root.remove(&provider_id).is_some())
     })
+}
+
+/// One provider's credentials from an already-read secrets blob, or none. An
+/// entry in the wrong shape reads as no credentials, as a missing one does.
+pub(crate) fn provider_secrets(
+    root: &Value,
+    id: &str,
+) -> yarvis_llm::registry::CustomProviderSecrets {
+    root.get(CUSTOM_PROVIDERS_KEY)
+        .and_then(|providers| providers.get(id))
+        .and_then(|entry| yarvis_llm::registry::CustomProviderSecrets::deserialize(entry).ok())
+        .unwrap_or_default()
 }
 
 /// Returns the raw JSON blob to inject as `YARVIS_CUSTOM_PROVIDER_SECRETS`, or

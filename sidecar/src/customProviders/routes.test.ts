@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../app.ts";
 import type { Config } from "../config.ts";
+import { withSection } from "../settings/store.ts";
 
 let dir: string;
 let originalPath: string | undefined;
@@ -191,6 +192,133 @@ describe("custom provider routes", () => {
     expect(((await res.json()) as { models: unknown }).models).toEqual(models);
   });
 
+  async function create(body: Record<string, unknown>): Promise<Response> {
+    return app.request("/api/custom-providers", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify(body),
+    });
+  }
+
+  const valid = {
+    name: "litellm",
+    baseUrl: "https://litellm.example.com/v1",
+    apiKind: "openai",
+  };
+
+  it("gets one provider by id", async () => {
+    const created = (await (await create(valid)).json()) as { id: string };
+    const res = await app.request(`/api/custom-providers/${created.id}`, { headers: jsonAuth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ...created });
+    expect(created).toMatchObject({ models: [], headerNames: [] });
+  });
+
+  it("answers 404 updating or deleting an unknown provider", async () => {
+    const patch = await app.request("/api/custom-providers/missing", {
+      method: "PATCH",
+      headers: jsonAuth,
+      body: JSON.stringify({ name: "x" }),
+    });
+    expect(patch.status).toBe(404);
+    expect(await patch.json()).toEqual({ error: "not found" });
+    const del = await app.request("/api/custom-providers/missing", {
+      method: "DELETE",
+      headers: jsonAuth,
+    });
+    expect(del.status).toBe(404);
+  });
+
+  it("validates a patch before looking the provider up", async () => {
+    const res = await app.request("/api/custom-providers/missing", {
+      method: "PATCH",
+      headers: jsonAuth,
+      body: JSON.stringify({ baseUrl: "http://10.0.0.1/v1" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("rejects a patch that nulls a field or empties the name", async () => {
+    const { id } = (await (await create(valid)).json()) as { id: string };
+    for (const body of [{ name: null }, { name: "" }, { models: null }, { apiKind: "grpc" }]) {
+      const res = await app.request(`/api/custom-providers/${id}`, {
+        method: "PATCH",
+        headers: jsonAuth,
+        body: JSON.stringify(body),
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it("rejects a body that isn't JSON, or a null list on create", async () => {
+    const res = await app.request("/api/custom-providers", {
+      method: "POST",
+      headers: jsonAuth,
+      body: "{not json",
+    });
+    expect(res.status).toBe(400);
+    expect((await create({ ...valid, models: null })).status).toBe(400);
+    expect((await create({ ...valid, headerNames: null })).status).toBe(400);
+    expect((await create({ ...valid, name: "" })).status).toBe(400);
+    expect((await create({ ...valid, name: "line\nbreak" })).status).toBe(400);
+    expect((await create({ ...valid, name: "tab\there" })).status).toBe(400);
+  });
+
+  it("refuses reserved and malformed header names", async () => {
+    for (const name of ["Authorization", "cookie", "HOST", "Transfer-Encoding", "bad name", ""]) {
+      expect((await create({ ...valid, headerNames: [name] })).status).toBe(400);
+    }
+    expect((await create({ ...valid, headerNames: ["x".repeat(65)] })).status).toBe(400);
+    expect((await create({ ...valid, headerNames: ["X-Tenant_1.v2~"] })).status).toBe(201);
+  });
+
+  it("trims model ids and refuses ones with spaces, control characters or unknown tags", async () => {
+    const res = await create({
+      ...valid,
+      models: ["  gpt-4o  ", { id: " o3 ", capabilities: ["chat", "chat"] }],
+    });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { models: unknown }).models).toEqual([
+      { id: "gpt-4o", capabilities: ["chat"] },
+      { id: "o3", capabilities: ["chat", "chat"] },
+    ]);
+    for (const models of [
+      ["gpt 4o"],
+      ["gpt\u0007"],
+      ["   "],
+      ["x".repeat(257)],
+      [{ id: "m", capabilities: ["telepathy"] }],
+      [{ id: "m" }],
+      [7],
+    ]) {
+      expect((await create({ ...valid, models })).status).toBe(400);
+    }
+  });
+
+  it("drops extra keys from a model object", async () => {
+    const res = await create({
+      ...valid,
+      models: [{ id: "m", capabilities: ["chat"], compactAtTokens: 50_000 }],
+    });
+    expect(((await res.json()) as { models: unknown }).models).toEqual([
+      { id: "m", capabilities: ["chat"] },
+    ]);
+  });
+
+  it("refuses base urls the SSRF guard refuses", async () => {
+    for (const baseUrl of [
+      "file:///etc/passwd",
+      "http://user:pw@example.com/v1",
+      "http://169.254.169.254/latest",
+      "http://[fd00::1]/v1",
+      "http://printer.local/v1",
+      `https://example.com/${"a".repeat(2048)}`,
+    ]) {
+      expect((await create({ ...valid, baseUrl })).status).toBe(400);
+    }
+    expect((await create({ ...valid, baseUrl: "http://[::1]:11434" })).status).toBe(201);
+  });
+
   it("rejects a model with no capabilities", async () => {
     const res = await app.request("/api/custom-providers", {
       method: "POST",
@@ -364,6 +492,93 @@ describe("custom provider connection tests", () => {
     } finally {
       elsewhere.stop(true);
     }
+  });
+
+  it("follows a redirect on the same origin, keeping the credentials", async () => {
+    const seen: { path: string; auth: string | null }[] = [];
+    const id = await providerAt((req) => {
+      const path = new URL(req.url).pathname;
+      seen.push({ path, auth: req.headers.get("authorization") });
+      if (path === "/v1/models") {
+        return new Response(null, { status: 307, headers: { location: "/v2/models" } });
+      }
+      return Response.json({ data: [{ id: "moved" }] });
+    });
+    const body = (await (await post(`/api/custom-providers/${id}/test`)).json()) as {
+      ok: boolean;
+      models: string[];
+    };
+    expect(body).toMatchObject({ ok: true, models: ["moved"] });
+    expect(seen).toEqual([
+      { path: "/v1/models", auth: `Bearer ${API_KEY}` },
+      { path: "/v2/models", auth: `Bearer ${API_KEY}` },
+    ]);
+  });
+
+  it("gives up after five redirects", async () => {
+    let hits = 0;
+    const id = await providerAt(() => {
+      hits += 1;
+      return new Response(null, { status: 302, headers: { location: `/v1/models?n=${hits}` } });
+    });
+    const body = (await (await post(`/api/custom-providers/${id}/test`)).json()) as {
+      ok: boolean;
+      error: string;
+    };
+    expect(body.ok).toBe(false);
+    expect(body.error).toBe("too many redirects");
+    expect(hits).toBe(6);
+  });
+
+  it("reports a redirect with no Location", async () => {
+    const id = await providerAt(() => new Response("moved", { status: 302 }));
+    const body = (await (await post(`/api/custom-providers/${id}/test`)).json()) as {
+      ok: boolean;
+      error: string;
+      detail: string;
+    };
+    expect(body.ok).toBe(false);
+    expect(body.error).toBe("The provider redirected without saying where (status 302)");
+    expect(body.detail).toContain("body=moved");
+  });
+
+  it("asks for the model list once, at the base url without its trailing slashes", async () => {
+    const paths: string[] = [];
+    const id = await providerAt(
+      (req) => {
+        paths.push(new URL(req.url).pathname);
+        return Response.json({ data: [{ id: "m1" }, { id: "" }, { name: "m2" }, { id: 7 }] });
+      },
+      "openai",
+      { path: "/v1//" },
+    );
+    const body = (await (await post(`/api/custom-providers/${id}/test`)).json()) as {
+      models: string[];
+    };
+    expect(paths).toEqual(["/v1/models"]);
+    expect(body.models).toEqual(["m1", "m2"]);
+  });
+
+  it("refuses a hand-edited base url the SSRF guard refuses, sending nothing", async () => {
+    let hits = 0;
+    const id = await providerAt(() => {
+      hits += 1;
+      return Response.json({ data: [] });
+    });
+    await withSection<Record<string, Record<string, unknown>>, void>("customProviders", (c) => ({
+      next: { ...c, [id]: { ...c?.[id], baseUrl: "http://169.254.169.254/v1" } },
+      result: undefined,
+    }));
+    const test = (await (await post(`/api/custom-providers/${id}/test`)).json()) as {
+      ok: boolean;
+      error: string;
+    };
+    expect(test).toMatchObject({ ok: false, error: "refusing to reach a private address" });
+    const model = (await (
+      await post(`/api/custom-providers/${id}/test-model`, { model: "m1" })
+    ).json()) as { ok: boolean; error: string };
+    expect(model).toMatchObject({ ok: false, error: "refusing to reach a private address" });
+    expect(hits).toBe(0);
   });
 
   it("fails, with the body, when the model list isn't JSON", async () => {
