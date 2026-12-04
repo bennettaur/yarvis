@@ -1268,6 +1268,7 @@ async fn the_sidecar_gets_the_database_the_control_socket_and_the_scoped_tokens(
                 "YARVIS_CORE_SOCK",
                 "YARVIS_ATTENTION_TOKEN",
                 "YARVIS_MCP_TOKEN",
+                "YARVIS_SKIP_MIGRATIONS",
             ],
             &env_file,
         ),
@@ -1312,6 +1313,8 @@ async fn the_sidecar_gets_the_database_the_control_socket_and_the_scoped_tokens(
         h.state.sidecar.attention_token()
     );
     assert_eq!(env["YARVIS_MCP_TOKEN"], h.state.sidecar.mcp_token());
+    // The server owns the schema, so the sidecar must not migrate it again.
+    assert_eq!(env["YARVIS_SKIP_MIGRATIONS"], "1");
     assert_ne!(env["YARVIS_ATTENTION_TOKEN"], env["YARVIS_MCP_TOKEN"]);
     assert_ne!(env["YARVIS_ATTENTION_TOKEN"], SIDECAR_TOKEN);
 }

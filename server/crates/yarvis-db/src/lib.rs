@@ -1,0 +1,366 @@
+//! The app's data: chat, memory, workspaces, PR caches and the rest that the
+//! Bun sidecar used to own. It lives in the `public` schema of the shared
+//! Postgres, beside the server's own `yarvis_server` schema.
+//!
+//! The schema is managed by sqlx migrations in `migrations/`. `0001_baseline`
+//! is the schema Drizzle's 71 migrations had built, dumped once. A database
+//! Drizzle already migrated is caught up on Drizzle's own terms first
+//! ([`legacy`]), then has the baseline marked applied without running it.
+
+pub mod legacy;
+mod legacy_files;
+mod time;
+
+pub use time::Timestamp;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use sqlx::migrate::{Migration, MigrationType, Migrator};
+use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use sqlx::{Connection, Executor, SqlSafeStr};
+
+/// The sidecar opened 10 by default; every route and background job shares
+/// these, and most queries are short.
+const MAX_CONNECTIONS: u32 = 16;
+
+/// A connection idle longer than this is pinged before it is handed out, in
+/// case Postgres restarted under it. Pinging every one would add a round trip
+/// to every query.
+const PING_IF_IDLE_FOR: Duration = Duration::from_secs(30);
+
+/// Long enough to ride out a burst, short enough that a stuck pool shows up
+/// as an error rather than a hung request.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The cap on `migrate_with_retry`'s doubling delay between tries.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Each entry is `(version, description, sql)`. Append only: an applied
+/// migration's text is checksummed, so editing one fails every database that
+/// ran it.
+const MIGRATIONS: &[(i64, &str, &str)] = &[(
+    1,
+    "baseline from the Drizzle schema",
+    include_str!("../migrations/0001_baseline.sql"),
+)];
+
+/// The migration a schema Drizzle built is marked as having applied.
+const BASELINE_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("the database isn't available")]
+    Unavailable,
+    #[error("{0}")]
+    Config(String),
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
+    #[error(transparent)]
+    Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("Drizzle migration {tag} failed: {source}")]
+    Legacy {
+        tag: &'static str,
+        #[source]
+        source: sqlx::Error,
+    },
+}
+
+impl DbError {
+    /// Whether this is Postgres not answering, which is worth retrying.
+    pub fn is_unavailable(&self) -> bool {
+        let is_connection_error =
+            |e: &sqlx::Error| matches!(e, sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut);
+        match self {
+            Self::Unavailable => true,
+            Self::Sqlx(e) | Self::Legacy { source: e, .. } => is_connection_error(e),
+            Self::Migrate(
+                sqlx::migrate::MigrateError::Execute(e)
+                | sqlx::migrate::MigrateError::ExecuteMigration(e, _),
+            ) => is_connection_error(e),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Db {
+    pool: PgPool,
+    /// `None` for `public`, the production schema. Tests get a schema each.
+    schema: Option<Arc<str>>,
+    /// Set once the migrations have run, so nothing reads a half-made schema.
+    ready: Arc<AtomicBool>,
+}
+
+impl Db {
+    /// A pool on the `public` schema that connects on first use, so the
+    /// server can listen before Postgres is up. Run [`Db::migrate`] before
+    /// using it.
+    pub fn connect_lazy(url: &str) -> Result<Self, DbError> {
+        Self::connect_lazy_in(url, None)
+    }
+
+    /// A database that never becomes ready, for a server that has none yet.
+    /// Every query is refused with [`DbError::Unavailable`].
+    pub fn unavailable() -> Self {
+        Self::connect_lazy("postgres://localhost/unconfigured").expect("a fixed, valid URL")
+    }
+
+    fn connect_lazy_in(url: &str, schema: Option<&str>) -> Result<Self, DbError> {
+        let options: PgConnectOptions = url.parse().map_err(|_| {
+            DbError::Config("the database URL isn't a valid postgres:// URL".into())
+        })?;
+        // Pinned even for `public`: the role's default path starts with
+        // `"$user"`, and a role named `yarvis_server` would otherwise resolve
+        // `events` to the server's own table. `public` stays on a test
+        // schema's path for pgvector's type and operators.
+        let set_path = match schema {
+            Some(schema) => {
+                check_schema_name(schema)?;
+                format!("SET search_path TO \"{schema}\", public")
+            }
+            None => "SET search_path TO public".to_string(),
+        };
+        let pool = PgPoolOptions::new()
+            .max_connections(MAX_CONNECTIONS)
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .test_before_acquire(false)
+            .before_acquire(|conn, meta| {
+                Box::pin(async move {
+                    if meta.idle_for > PING_IF_IDLE_FOR {
+                        conn.ping().await?;
+                    }
+                    Ok(true)
+                })
+            })
+            .after_connect(move |conn, _| {
+                let set_path = set_path.clone();
+                Box::pin(async move {
+                    conn.execute(sqlx::AssertSqlSafe(set_path)).await?;
+                    Ok(())
+                })
+            });
+        Ok(Self {
+            pool: pool.connect_lazy_with(options),
+            schema: schema.map(Into::into),
+            ready: Arc::default(),
+        })
+    }
+
+    /// Migrates, retrying with backoff while Postgres is unreachable. Gives up
+    /// after `limit`, or never without one. Any other failure returns at once.
+    pub async fn migrate_with_retry(&self, limit: Option<Duration>) -> Result<(), DbError> {
+        let deadline = limit.map(|limit| tokio::time::Instant::now() + limit);
+        let mut delay = Duration::from_secs(1);
+        loop {
+            match self.migrate().await {
+                Ok(()) => return Ok(()),
+                Err(e) if e.is_unavailable() => {
+                    if deadline.is_some_and(|d| tokio::time::Instant::now() + delay > d) {
+                        return Err(e);
+                    }
+                    tracing::warn!("waiting for the database: {e}; retrying in {delay:?}");
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(MAX_RETRY_DELAY);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Brings the schema up to date. Safe to run from two processes at once.
+    pub async fn migrate(&self) -> Result<(), DbError> {
+        // Every schema's tables use pgvector, and the extension lives in
+        // `public` whichever schema the tables go in. Under the lock because
+        // two concurrent `IF NOT EXISTS` creates can still collide.
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(legacy::LOCK_KEY)
+            .execute(&mut *tx)
+            .await?;
+        tx.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public")
+            .await?;
+        tx.commit().await?;
+        let mut migrator = migrator();
+        // Schema-qualified, so it can never resolve to the server's own
+        // `yarvis_server._sqlx_migrations`.
+        migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema()));
+        if let Some(schema) = &self.schema {
+            migrator.create_schema(schema.to_string());
+        } else if legacy::catch_up(&self.pool).await? {
+            // Drizzle built this schema, so the baseline is already in place.
+            // Two servers can both get here; `skip` takes the migrator's lock
+            // and passes over a version already recorded.
+            migrator.skip(&self.pool, Some(BASELINE_VERSION)).await?;
+        }
+        migrator.run(&self.pool).await?;
+        self.ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// The pool, once migrated.
+    pub fn pool(&self) -> Result<&PgPool, DbError> {
+        if self.is_ready() {
+            Ok(&self.pool)
+        } else {
+            Err(DbError::Unavailable)
+        }
+    }
+
+    /// The schema the tables are in, for the rare query that has to name it.
+    pub fn schema(&self) -> &str {
+        self.schema.as_deref().unwrap_or("public")
+    }
+}
+
+fn migrator() -> Migrator {
+    Migrator::with_migrations(
+        MIGRATIONS
+            .iter()
+            .map(|(version, description, sql)| {
+                Migration::new(
+                    *version,
+                    (*description).into(),
+                    MigrationType::Simple,
+                    sqlx::AssertSqlSafe(*sql).into_sql_str(),
+                    false,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The schema name goes into SQL unescaped, so only plain names are allowed.
+fn check_schema_name(schema: &str) -> Result<(), DbError> {
+    let plain = !schema.is_empty()
+        && schema != "public"
+        && !schema.starts_with("pg_")
+        && schema.len() <= 63
+        && schema.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && schema
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if plain {
+        Ok(())
+    } else {
+        Err(DbError::Config(format!(
+            "{schema:?} isn't a plain schema name"
+        )))
+    }
+}
+
+/// Databases on a schema of their own in `TEST_DATABASE_URL`, for tests.
+/// Behind the `testing` feature so none of it ships in the server.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use super::*;
+
+    pub fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    const PREFIX: &str = "yarvis_dbtest_";
+
+    /// Schemas older than this are dropped when a test starts, so the ones a
+    /// finished run left behind don't pile up.
+    const STALE_AFTER_MS: i64 = 60 * 60 * 1000;
+
+    pub fn test_database_url() -> String {
+        std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| {
+            panic!(
+                "set TEST_DATABASE_URL to a Postgres database the tests may create schemas in, \
+                 such as postgres://localhost:5432/yarvis_test"
+            )
+        })
+    }
+
+    /// A migrated database on a new, empty schema.
+    pub async fn db() -> Db {
+        let schema = new_schema().await;
+        let db = Db::connect_lazy_in(&test_database_url(), Some(&schema)).unwrap();
+        db.migrate()
+            .await
+            .expect("couldn't migrate the test schema");
+        db
+    }
+
+    pub async fn new_schema() -> String {
+        drop_stale_schemas().await;
+        let suffix: String = (0..6)
+            .map(|_| format!("{:02x}", rand::random::<u8>()))
+            .collect();
+        format!("{PREFIX}{}_{suffix}", now_ms())
+    }
+
+    /// Best effort: a schema left behind only costs space.
+    async fn drop_stale_schemas() {
+        let Ok(pool) = PgPool::connect(&test_database_url()).await else {
+            return;
+        };
+        let schemas: Vec<String> = sqlx::query_scalar(
+            "SELECT nspname::text FROM pg_namespace WHERE nspname LIKE 'yarvis\\_dbtest\\_%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap_or_default();
+        let cutoff = now_ms() - STALE_AFTER_MS;
+        for schema in schemas {
+            let created = schema
+                .strip_prefix(PREFIX)
+                .and_then(|rest| rest.split('_').next())
+                .and_then(|ms| ms.parse::<i64>().ok());
+            if created.is_some_and(|ms| ms < cutoff) && check_schema_name(&schema).is_ok() {
+                let _ = pool
+                    .execute(sqlx::AssertSqlSafe(format!(
+                        "DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"
+                    )))
+                    .await;
+            }
+        }
+        pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn migrating_with_retry_gives_up_on_an_unreachable_database() {
+        let db = Db::connect_lazy("postgres://127.0.0.1:1/x").unwrap();
+        let error = db
+            .migrate_with_retry(Some(Duration::from_millis(500)))
+            .await
+            .unwrap_err();
+        assert!(error.is_unavailable(), "{error:?}");
+        assert!(!db.is_ready());
+    }
+
+    #[test]
+    fn only_plain_schema_names_are_accepted() {
+        let too_long = "a".repeat(64);
+        let longest = "a".repeat(63);
+        for (name, ok) in [
+            ("a_1", true),
+            ("_x", true),
+            (longest.as_str(), true),
+            ("public", false),
+            ("pg_x", false),
+            ("A", false),
+            ("a\"b", false),
+            ("1a", false),
+            (too_long.as_str(), false),
+            ("", false),
+        ] {
+            assert_eq!(check_schema_name(name).is_ok(), ok, "{name:?}");
+        }
+    }
+}

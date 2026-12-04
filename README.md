@@ -141,6 +141,7 @@ but it isn't notarized, so macOS blocks its first launch.
 ## How it's built
 
 A Tauri v2 app in three processes. A Rust core owns the window, terminals and
-secrets. A React frontend draws the UI. A Bun sidecar owns Postgres
-(with pgvector), the LLM calls and the background jobs. See
+secrets. A React frontend draws the UI. A Bun sidecar makes the LLM calls and
+runs the background jobs, and yarvis-server owns the Postgres schema (with
+pgvector) while the sidecar's modules move to Rust. See
 [Development](docs/development.md#architecture).

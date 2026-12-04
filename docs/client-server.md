@@ -45,7 +45,8 @@ Built:
 Not yet:
 
 - A phone app.
-- Porting sidecar modules to Rust.
+- Porting the rest of the sidecar to Rust. It has started (events and todos); see
+  [rust-port.md](rust-port.md).
 - Passkeys, as an optional second way to sign in beside the passphrase.
 - An OpenAPI description.
 
@@ -66,14 +67,17 @@ Not yet:
 - The existing UI keeps working, in a browser and in the Tauri app, with no
   feature lost.
 
-Out of scope: porting the sidecar's TypeScript to Rust, the
+Out of scope: finishing the port of the sidecar's TypeScript to Rust (it is
+under way, one module at a time, see [rust-port.md](rust-port.md)), the
 native macOS app itself, and the phone app.
 
 ## The sidecar stays, behind the server
 
 The sidecar is about 83,000 lines of TypeScript. Porting it is the long tail of
 this project, not the first step. So the server supervises the sidecar the way
-the Tauri core does today, and puts it behind a reverse proxy:
+the Tauri core does today, and puts it behind a reverse proxy. Modules that
+have been ported are answered by the server itself (events and todos so far),
+and the proxy carries the rest:
 
 ```
 browser / Tauri / native app
@@ -87,6 +91,7 @@ yarvis-server (Rust, axum)
   ├─ /api/core/*                       what `invoke` did: settings, secrets, PTY control
   ├─ /api/pty/{id} (WS)                PTY attach with resume
   ├─ /api/vault/*                      lock, unlock, wrappers (optional)
+  ├─ /api/sidecar/api/<ported path>    served natively (src/features/)
   ├─ /api/sidecar/*  ──proxy──►  Bun sidecar on 127.0.0.1 (its own bearer token)
   └─ /*                                the built web UI (static files)
 ```
@@ -101,9 +106,15 @@ The sidecar calls back into the server over a Unix-socket control channel
 desktop app's core. Anything the sidecar would trigger in the window, such as ringing an alarm, becomes an event on
 `/api/events`. Each client decides how to show it.
 
-Porting a sidecar module later means adding a native route and deleting its
-proxy path. Clients don't change, because they only see `/api/...` on one
-origin.
+Porting a sidecar module means mounting a native route in
+`features::router` (`server/crates/yarvis-server/src/features/`) at the same
+`/api/sidecar/api/<path>`. `native_guard` applies the proxy's `SCOPE_RULES`
+first. Clients don't change, because they only see `/api/...` on one origin.
+The plan is in [rust-port.md](rust-port.md).
+
+The server also owns the database schema. Before it starts the sidecar it
+migrates the `public` schema with sqlx, and it starts the sidecar with
+`YARVIS_SKIP_MIGRATIONS=1`.
 
 ## Crates
 
@@ -111,6 +122,12 @@ origin.
 
 - `server/crates/yarvis-server`: the binary and the axum app. It reads
   `~/.yarvis/server.toml`, or the file given with `--config`.
+- `server/crates/yarvis-db`: the app schema, which is the sidecar's `public`
+  schema. It holds the sqlx baseline (`migrations/0001_baseline.sql`, dumped
+  from Drizzle's schema) and `legacy_drizzle/`, the frozen Drizzle migrations
+  that catch up a database Drizzle built before it is handed to sqlx
+  (`src/legacy.rs`). New migrations are appended to `MIGRATIONS` in
+  `src/lib.rs`. Its tests create databases, so the test role needs `CREATEDB`.
 - Modules inside it, each owned by one area:
   - `config`: the server config file and command-line flags.
   - `store`: server state (the account, devices, events, approvals) in the
@@ -130,6 +147,8 @@ origin.
   - `ssh_agent`: the optional ssh-agent, which signs only `git` namespace
     signatures, after an approval.
   - `sidecar`: spawning, supervising and proxying the Bun sidecar.
+  - `features`: sidecar modules ported to Rust, mounted under
+    `/api/sidecar/api` (events and todos so far).
   - `control`: the sidecar's Unix-socket control channel.
   - `pty`: PTY sessions and the attach WebSocket.
   - `core_api`: HTTP versions of the Tauri commands.
@@ -262,7 +281,7 @@ enabled = false                 # the server's own ssh-agent; its key is in the 
 [sidecar]
 enabled = true
 # command = ["bun", "run", "..."]
-# migrations_dir = "..."       # for a compiled sidecar: YARVIS_MIGRATIONS_DIR
+# migrations_dir = "..."       # no longer used in production: the server migrates the schema
 
 [database]
 # url = "postgres://localhost:5432/yarvis"   # YARVIS_DATABASE_URL wins over it
@@ -335,7 +354,11 @@ at boot, before anyone logs in, has no keychain. That setup needs `vault`. See
 
 The server and the sidecar share one Postgres database (with pgvector, for the
 sidecar), as the desktop app does (`docs/getting-started.md`). The server keeps
-its tables in the `yarvis_server` schema; the sidecar's are in `public`.
+its tables in the `yarvis_server` schema; the app's are in `public`. The
+server migrates `public` too, with sqlx (`yarvis-db`), before it starts the
+sidecar, so the sidecar doesn't run Drizzle then. A database Drizzle built is
+caught up from the frozen `legacy_drizzle/` files and then handed to sqlx. The
+server's role needs `CREATEDB` in tests.
 
 **The URL** comes from, in order:
 
@@ -859,10 +882,16 @@ Sidecar:
   server adds its own. `sidecarFetch("/api/status")` becomes
   `/api/sidecar/api/status`: only `/health` and paths under `/api/` are
   served.
+- Paths the server has ported (events and todos so far, under
+  `/api/sidecar/api/<path>`) are answered by the server itself, behind
+  `native_guard`, which applies the same `SCOPE_RULES`. A path mounted
+  natively takes every method on it: a method that isn't ported answers `405`
+  and never reaches the sidecar. Native routes answer while the sidecar is
+  down. They return `503` only when the database is.
 - While no sidecar process is up (the supervisor is waiting for the secrets,
   restarting it, or has stopped it because the vault locked), the proxy
-  answers `503` and sends nothing to the sidecar's port, which another local
-  process could have taken.
+  answers `503` for the paths it still carries and sends nothing to the
+  sidecar's port, which another local process could have taken.
 - A response still streaming when its device is revoked ends there.
 - Routes that local processes call on the sidecar with their own scoped
   tokens (Claude Code hooks posting to `/ingest/*`, the browser extension's

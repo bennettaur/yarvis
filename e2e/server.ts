@@ -182,6 +182,18 @@ export function ageDevices(server: TestServer) {
   psql(server.databaseUrl, `UPDATE "${server.schema}".devices SET verified_at = 0`);
 }
 
-/** The one-time code the server wrote when it found no account. */
-export const setupCode = (server: TestServer) =>
-  readFileSync(join(server.dataDir, "setup-code"), "utf8").trim();
+/**
+ * The one-time code the server wrote when it found no account. The server
+ * answers `/api/health` before its database startup writes the file, so this
+ * waits for the whole line.
+ */
+export async function setupCode(server: TestServer): Promise<string> {
+  const file = join(server.dataDir, "setup-code");
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (text.endsWith("\n")) return text.trim();
+    if (Date.now() > deadline) throw new Error(`the server never wrote ${file}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}

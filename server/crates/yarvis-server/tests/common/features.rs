@@ -1,0 +1,91 @@
+//! For tests of the routes ported from the sidecar: an app with the app data
+//! on a fresh schema and a device holding every scope, and requests by the
+//! path the sidecar used (`/api/events`), sent where clients send them
+//! (`/api/sidecar/api/events`).
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use sqlx::PgPool;
+use tower::ServiceExt;
+use yarvis_db::Db;
+use yarvis_server::auth::{Scope, create_device};
+use yarvis_server::config::Config;
+use yarvis_server::{AppState, app};
+
+pub struct Api {
+    pub state: AppState,
+    /// A device with every scope.
+    pub token: String,
+}
+
+impl Api {
+    pub async fn new() -> Self {
+        let (store, db) = tokio::join!(super::test_store(), yarvis_db::testing::db());
+        Self::on(store, db).await
+    }
+
+    /// An app whose database never became ready, as while Postgres is down.
+    pub async fn without_db() -> Self {
+        Self::on(super::test_store().await, Db::unavailable()).await
+    }
+
+    async fn on(store: yarvis_server::store::Store, db: Db) -> Self {
+        let mut state = AppState::new(Config::default(), store);
+        state.db = db;
+        let (_, token) = create_device(&state.store, "test", "token", &Scope::ALL, None)
+            .await
+            .unwrap();
+        Self { state, token }
+    }
+
+    pub fn db(&self) -> &PgPool {
+        self.state.db.pool().unwrap()
+    }
+
+    /// A device with only `scopes`, for checking what a route asks for.
+    pub async fn token_with(&self, scopes: &[Scope]) -> String {
+        create_device(&self.state.store, "scoped", "token", scopes, None)
+            .await
+            .unwrap()
+            .1
+    }
+
+    /// `path` is the sidecar's own, starting `/api/`.
+    pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call_as(Some(&self.token), method, path, body).await
+    }
+
+    pub async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.call("GET", path, None).await
+    }
+
+    pub async fn call_as(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("/api/sidecar{path}"))
+            .header("content-type", "application/json")
+            .header("host", "localhost");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        let response = app(self.state.clone())
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+}

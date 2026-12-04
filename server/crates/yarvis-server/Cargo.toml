@@ -27,7 +27,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 signature = "2"
 # Runtime queries only, so builds need no database.
-sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "derive", "json", "chrono", "uuid"] }
 ssh-agent-lib = "0.6"
 ssh-key = { version = "0.6", features = ["ed25519"] }
 thiserror = "2"
@@ -39,6 +39,8 @@ tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+uuid = { version = "1", features = ["serde"] }
+yarvis-db = { path = "../yarvis-db" }
 zeroize = { version = "1", features = ["zeroize_derive", "serde"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -46,3 +48,4 @@ keyring = { version = "3", features = ["apple-native"] }
 
 [dev-dependencies]
 tempfile = "3"
+yarvis-db = { path = "../yarvis-db", features = ["testing"] }

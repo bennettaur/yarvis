@@ -25,9 +25,12 @@ Four pieces, each with a clear owner:
   terminals over WebSockets. Inside the Tauri window, the clipboard history,
   window focus and alarm takeover go to the Tauri bridge instead. See
   [client-server.md](client-server.md).
-- **Bun sidecar** (`sidecar/`). A Hono HTTP service that owns Postgres (through
-  Drizzle), every LLM call, memory, the background jobs and the Telegram bot.
-  In development it runs `sidecar/src/main.ts` directly with Bun.
+- **Bun sidecar** (`sidecar/`). A Hono HTTP service that reads and writes
+  Postgres (through Drizzle), makes every LLM call, and runs memory, the
+  background jobs and the Telegram bot. It no longer owns the schema:
+  yarvis-server migrates it, and is porting the sidecar's modules to Rust one
+  at a time (see [rust-port.md](rust-port.md)). In development it runs
+  `sidecar/src/main.ts` directly with Bun.
 
 Data lives in PostgreSQL with pgvector. Non-secret settings live in
 `~/.yarvis/settings.json`. See [Configuration](configuration.md).
@@ -54,8 +57,8 @@ bun run build                     # typecheck + vite build
 bun run check                     # biome lint + format check
 bun run check:write               # the same, fixing what it can
 
-bun run --cwd sidecar db:generate # generate a migration from schema changes
-bun run --cwd sidecar db:migrate  # apply migrations (needs DATABASE_URL)
+bun run --cwd sidecar db:generate # generate a Drizzle migration (see "Changing the schema")
+bun run --cwd sidecar db:migrate  # Drizzle migrations, for the sidecar's test database
 
 cargo fmt --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
@@ -63,8 +66,26 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 (cd src-tauri && cargo audit)     # run from src-tauri/ so its accepted-advisory list applies
 ```
 
-The sidecar applies pending migrations every time it starts, so you rarely need
-`db:migrate` by hand.
+### Changing the schema
+
+yarvis-server owns the `public` schema. It migrates it with sqlx
+(`server/crates/yarvis-db`) before it starts the sidecar, and starts the
+sidecar with `YARVIS_SKIP_MIGRATIONS=1`, so the sidecar doesn't run Drizzle
+then. To change the schema:
+
+1. Add a new file in `server/crates/yarvis-db/migrations/` and append it to
+   `MIGRATIONS` in `server/crates/yarvis-db/src/lib.rs`. The list is
+   append-only: editing a migration that has run breaks its checksum.
+2. Leave `server/crates/yarvis-db/legacy_drizzle/` alone. It is frozen. It
+   only catches up a database Drizzle built before handing it to sqlx (see
+   `yarvis-db/src/legacy.rs`).
+3. Add a Drizzle migration (`db:generate`) only if the sidecar's own tests need
+   the change.
+
+`bun run sidecar:dev` on its own still runs Drizzle on start. Against a
+database the server created fresh, it fails: Drizzle has no record of the
+tables, so it tries to create them again. Start the sidecar through the server, or set
+`YARVIS_SKIP_MIGRATIONS=1`.
 
 ## Test database
 
@@ -76,8 +97,8 @@ psql -d yarvis_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
 ```
 
 Tests use `TEST_DATABASE_URL`, which defaults to
-`postgres://localhost:5432/yarvis_test`. Migrations read `DATABASE_URL`, so set
-both when you run the suite:
+`postgres://localhost:5432/yarvis_test`. The sidecar's Drizzle migrations read
+`DATABASE_URL`, so set both when you run the suite:
 
 ```bash
 DATABASE_URL=postgres://localhost:5432/yarvis_test \
@@ -91,7 +112,8 @@ database.
 The server's tests (`cargo test --manifest-path server/Cargo.toml`) also need
 `TEST_DATABASE_URL`, and fail at once without it. Each test makes a schema of
 its own (`yarvis_test_<time>_<random>`) in that database, and a run drops the
-ones older than an hour that earlier runs left. The end-to-end test
+ones older than an hour that earlier runs left. The role needs `CREATEDB`: the
+`yarvis-db` migration tests create databases of their own. The end-to-end test
 (`bun run e2e`) needs it too, and the `psql` CLI.
 
 Settings kept in `settings.json` (custom providers, voice config and so on)
@@ -436,7 +458,8 @@ It layers `src-tauri/tauri.release.conf.json` over the main config, which
 compiles the sidecar into a single binary (`bun run sidecar:compile`), builds
 `server/` in release mode (`bun run server:compile`), bundles both with
 `externalBin`, and ships `sidecar/drizzle` and the built UI (`dist/`) as
-resources. Those entries stay out of `tauri.conf.json` because `tauri-build`
+resources. Production no longer reads `sidecar/drizzle`, since the server
+migrates the schema, so that resource is unused. Those entries stay out of `tauri.conf.json` because `tauri-build`
 checks that an `externalBin` exists on every cargo build, including `cargo
 clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
 into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
@@ -522,6 +545,12 @@ src/            React frontend (Vite + TS + Tailwind)
     find/       find-on-page bar (Cmd+F)
   omni/         json-render registry (typed against sidecar/src/omni/catalog.ts),
                 layout primitives
+server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
+  crates/yarvis-server/
+    src/features/  sidecar modules ported to Rust, served under /api/sidecar/api
+  crates/yarvis-db/
+    migrations/    sqlx migrations for the app schema (append to MIGRATIONS in src/lib.rs)
+    legacy_drizzle/ frozen Drizzle migrations that catch up an older database
 src-tauri/      thin desktop client (Tauri v2)
   connect/              the app's own page: progress and the local/remote choice
   src/server_link.rs    connects the window to a server, grants its origin the bridge
@@ -535,7 +564,8 @@ sidecar/        Bun + TS service (Hono)
   src/core/        client for the Rust core's control socket (sessions, saving
                    OAuth credentials and a signed-in GitHub token, ringing alarms,
                    reading a harness's environment for a verification run)
-  src/db/          Drizzle schema, client, migrations (applied on startup)
+  src/db/          Drizzle schema, client, migrations (the sidecar's tests use
+                   them; yarvis-server migrates the real database)
   src/chat/        streaming multi-provider chat and tools (agent.ts: the shared turn)
   src/llm/         provider resolution, the model catalog (catalog.ts) and
                    the decision model (decision.ts)
@@ -598,7 +628,8 @@ sidecar/        Bun + TS service (Hono)
   src/activity/    live agent activity for the Agent Field page: the hub, the
                    Claude Code hook ingest and the SSE stream
   claude-plugins/  source of the Claude Code plugins headless runs load
-  drizzle/         generated SQL migrations
+  drizzle/         generated SQL migrations (for the sidecar's tests; the
+                   schema's migrations live in server/crates/yarvis-db)
 scripts/        dev tooling (dev-instance.ts)
 demo/           Playwright demo recordings: mocked Rust core, seeded demo DB (see demo/README.md)
 video/          the showcase video: a standalone Remotion package (see video/README.md)
