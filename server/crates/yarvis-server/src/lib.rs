@@ -283,12 +283,6 @@ pub fn app(state: AppState) -> Router {
         .nest("/api/sidecar/api", features::router(&state))
         // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
         .merge(features::startup::router(&state))
-        // Still the sidecar's, and `PATCH /api/attention/{id}` would otherwise
-        // match it and answer 405.
-        .route(
-            "/api/sidecar/api/attention/permissions",
-            any(sidecar_proxy::proxy),
-        )
         .route("/api/sidecar/{*path}", any(sidecar_proxy::proxy))
         .route("/api/core/{command}", post(core_api::command))
         .merge(web::fallback(state.config.server.web_dir.as_deref()))
