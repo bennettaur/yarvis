@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::{Map, Value};
+use yarvis_llm::registry::CustomProviderSecrets;
 
 use crate::secret_blob::{self, SecretBlob, Store};
 
@@ -233,6 +234,28 @@ pub fn delete_embeddings_secret(blob: &SecretBlob, slot: String) -> Result<(), S
     })
 }
 
+/// The embeddings provider's API key and header values from an already-read
+/// secrets blob. Each field is read on its own, as the sidecar's
+/// `parseSecretEntry` did, so one malformed header doesn't drop the key.
+pub(crate) fn embeddings_credentials(root: &Value) -> CustomProviderSecrets {
+    let entry = root.get(EMBEDDINGS_KEY);
+    let api_key = entry
+        .and_then(|e| e.get("apiKey"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let headers = entry
+        .and_then(|e| e.get("headers"))
+        .and_then(Value::as_object)
+        .map(|headers| {
+            headers
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    CustomProviderSecrets { api_key, headers }
+}
+
 /// Returns the raw JSON blob to inject as `YARVIS_EMBEDDINGS_SECRETS`, or `None`
 /// when nothing is stored. Takes the already-read secrets blob so the sidecar
 /// spawn reads the Keychain only once.
@@ -251,6 +274,27 @@ mod tests {
     use crate::secret_store::memory::MemoryBackend;
     use serde_json::json;
     use std::cell::Cell;
+
+    #[test]
+    fn reads_credentials_field_by_field_skipping_a_malformed_header() {
+        let root = json!({ "embeddingsProvider": {
+            "apiKey": "sk-1",
+            "headers": { "X-Team": "core", "X-Bad": 7 },
+        }});
+        let credentials = embeddings_credentials(&root);
+        assert_eq!(credentials.api_key.as_deref(), Some("sk-1"));
+        assert_eq!(
+            credentials.headers.into_iter().collect::<Vec<_>>(),
+            [("X-Team".to_string(), "core".to_string())]
+        );
+
+        let root =
+            json!({ "embeddingsProvider": { "apiKey": 3, "headers": { "X-Team": "core" } } });
+        let credentials = embeddings_credentials(&root);
+        assert_eq!(credentials.api_key, None);
+        assert_eq!(credentials.headers.len(), 1);
+        assert_eq!(embeddings_credentials(&json!({})).api_key, None);
+    }
 
     #[test]
     fn accepts_api_key_and_named_headers() {

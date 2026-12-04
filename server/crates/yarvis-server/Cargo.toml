@@ -27,8 +27,9 @@ portable-pty = "0.9"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.9"
-# Credential screening's patterns; no lookaround, so linear time.
-regex = { version = "1", default-features = false, features = ["std", "perf"] }
+# Credential screening's and memory ingest's patterns; no lookaround, so
+# linear time.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "query", "form", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rmcp = { version = "3.12", default-features = false, features = ["base64", "macros", "server", "client", "transport-child-process", "transport-io", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "auth", "reqwest-tls-no-provider"] }
@@ -47,9 +48,9 @@ ssh-agent-lib = "0.6"
 ssh-key = { version = "0.6", features = ["ed25519"] }
 tempfile = "3"
 thiserror = "2"
+tokio-util = "0.7"
 tokio-tungstenite = "0.29"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "fs", "process", "io-util", "io-std"] }
-tokio-util = "0.7"
 toml = "0.9"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }

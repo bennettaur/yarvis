@@ -237,3 +237,233 @@ describe("POST /api/memory/reembed", () => {
     expect(await res.json()).toEqual({ reembedded: 1 });
   });
 });
+
+describe("memory routes: browse, search, add and delete", () => {
+  async function addMemory(body: Record<string, unknown>) {
+    return app.request("/api/memory", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify(body),
+    });
+  }
+
+  it("adds a memory as a fact by default and finds it by search", async () => {
+    const add = await addMemory({ content: "my favorite database is PostgreSQL" });
+    expect(add.status).toBe(201);
+    const created = (await add.json()) as Record<string, unknown>;
+    expect(created).toMatchObject({
+      content: "my favorite database is PostgreSQL",
+      kind: "fact",
+      sourceRef: null,
+      supersededAt: null,
+      validUntil: null,
+      confirmCount: 0,
+      validity: "current",
+    });
+    await addMemory({ content: "I love hiking in the mountains", kind: "preference" });
+
+    const res = await app.request("/api/memory/search?q=favorite%20database&limit=1", {
+      headers: auth,
+    });
+    expect(res.status).toBe(200);
+    const hits = (await res.json()) as Record<string, unknown>[];
+    expect(hits.length).toBe(1);
+    expect(hits[0]).toMatchObject({ id: created.id, validity: "current" });
+    expect(typeof hits[0]!.score).toBe("number");
+    expect(typeof hits[0]!.similarity).toBe("number");
+    expect(typeof hits[0]!.strength).toBe("number");
+  });
+
+  it("requires a query to search", async () => {
+    expect((await app.request("/api/memory/search", { headers: auth })).status).toBe(400);
+  });
+
+  it("refuses the kinds only the jobs write, and empty content", async () => {
+    expect((await addMemory({ content: "x", kind: "day-summary" })).status).toBe(400);
+    expect((await addMemory({ content: "x", kind: "doc" })).status).toBe(400);
+    expect((await addMemory({ content: "" })).status).toBe(400);
+    expect((await addMemory({ kind: "fact" })).status).toBe(400);
+  });
+
+  it("files a note as a note whatever kind the body names", async () => {
+    const res = await app.request("/api/memory/notes", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ content: "buy milk", kind: "preference" }),
+    });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { kind: string }).kind).toBe("note");
+  });
+
+  it("rejects an unknown kind filter rather than ignoring it", async () => {
+    const res = await app.request("/api/memory?kind=note&kind=nope", { headers: auth });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "unknown kind: nope" });
+  });
+
+  it("filters by several kinds and pages with a total", async () => {
+    await addMemory({ content: "a fact" });
+    await addMemory({ content: "a preference", kind: "preference" });
+    await addMemory({ content: "a project", kind: "project" });
+
+    const res = await app.request("/api/memory?kind=fact&kind=project&limit=1&offset=1", {
+      headers: auth,
+    });
+    const page = (await res.json()) as { items: { content: string }[]; total: number };
+    expect(page).toMatchObject({ total: 2, limit: 1, offset: 1 });
+    // Newest first, so the second of the two is the older fact.
+    expect(page.items.map((m) => m.content)).toEqual(["a fact"]);
+  });
+
+  it("falls back to the default page for a bad limit or offset, and caps the limit", async () => {
+    const bad = (await (
+      await app.request("/api/memory?limit=abc&offset=-3", { headers: auth })
+    ).json()) as { limit: number; offset: number };
+    expect(bad).toMatchObject({ limit: 100, offset: 0 });
+
+    const big = (await (await app.request("/api/memory?limit=9999", { headers: auth })).json()) as {
+      limit: number;
+    };
+    expect(big.limit).toBe(500);
+  });
+
+  it("shows corrected memories only when asked", async () => {
+    await sql`INSERT INTO memories (content, superseded_at) VALUES ('old claim', now())`;
+    await addMemory({ content: "new claim" });
+
+    const live = (await (await app.request("/api/memory", { headers: auth })).json()) as {
+      total: number;
+    };
+    expect(live.total).toBe(1);
+    const all = (await (
+      await app.request("/api/memory?includeSuperseded=true", { headers: auth })
+    ).json()) as { total: number };
+    expect(all.total).toBe(2);
+  });
+
+  it("deletes a memory and reports whether it existed", async () => {
+    const created = (await (await addMemory({ content: "short-lived" })).json()) as { id: string };
+    const del = await app.request(`/api/memory/${created.id}`, { method: "DELETE", headers: auth });
+    expect(await del.json()).toEqual({ deleted: true });
+    const again = await app.request(`/api/memory/${created.id}`, {
+      method: "DELETE",
+      headers: auth,
+    });
+    expect(await again.json()).toEqual({ deleted: false });
+  });
+});
+
+describe("memory routes: ingest and recap edges", () => {
+  it("stores each chunk's source and position, titled by the given title", async () => {
+    const res = await app.request("/api/memory/ingest", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ text: "alpha beta gamma.", title: "my notes" }),
+    });
+    expect(await res.json()).toEqual({ source: "my notes", chunks: 1 });
+    const [row] = await sql<{ kind: string; metadata: Record<string, unknown> }[]>`
+      SELECT kind, metadata FROM memories`;
+    expect(row!.kind).toBe("doc");
+    expect(row!.metadata).toMatchObject({ source: "my notes", title: "my notes", chunk: 0, of: 1 });
+  });
+
+  it("names untitled pasted text as such", async () => {
+    const res = await app.request("/api/memory/ingest", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ text: "alpha beta gamma." }),
+    });
+    expect(await res.json()).toEqual({ source: "pasted text", chunks: 1 });
+  });
+
+  it("refuses to fetch a loopback URL, as a 502", async () => {
+    const res = await app.request("/api/memory/ingest", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ url: "http://127.0.0.1:9/secret" }),
+    });
+    expect(res.status).toBe(502);
+    expect(typeof ((await res.json()) as { error: unknown }).error).toBe("string");
+    expect(Number((await sql`SELECT count(*)::int AS n FROM memories`)[0]!.n)).toBe(0);
+  });
+
+  it("rejects a recap range it doesn't know", async () => {
+    const res = await app.request("/api/memory/recap", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ range: "month" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("falls back to the raw material when the model can't be reached", async () => {
+    await app.request("/api/memory/notes", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ content: "Reviewer asked for recap tests" }),
+    });
+    const res = await app.request("/api/memory/recap", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ range: "week", provider: "no-such-provider", model: "m" }),
+    });
+    expect(res.status).toBe(200);
+    const recap = (await res.json()) as { label: string; recap: string };
+    expect(recap.label).toBe("this week");
+    expect(recap.recap.startsWith("(could not summarize: ")).toBe(true);
+    expect(recap.recap).toContain("Reviewer asked for recap tests");
+  });
+});
+
+describe("embeddings health", () => {
+  it("reports the active embedder and what the stored memories were made by", async () => {
+    await app.request("/api/memory/notes", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ content: "one" }),
+    });
+    await sql`INSERT INTO memories (content, embedding)
+      SELECT 'legacy', embedding FROM memories LIMIT 1`;
+
+    const res = await app.request("/api/memory/embeddings/config", { headers: auth });
+    const body = (await res.json()) as {
+      config: unknown;
+      health: {
+        active: unknown;
+        stored: { embedder: unknown; count: number }[];
+        mismatchedCount: number;
+        ok: boolean;
+      };
+    };
+    expect(body.config).toBeNull();
+    expect(body.health.active).toEqual({ kind: "hash", model: "hash", dim: EMBED_DIM });
+    expect(body.health.mismatchedCount).toBe(1);
+    expect(body.health.ok).toBe(false);
+    // jsonb orders an object's keys its own way, so the groups are compared as values.
+    expect(body.health.stored).toHaveLength(2);
+    expect(body.health.stored).toContainEqual({ embedder: null, count: 1 });
+    expect(body.health.stored).toContainEqual({
+      embedder: { kind: "hash", model: "hash", dim: EMBED_DIM },
+      count: 1,
+    });
+  });
+
+  it("fills in the config's defaults when the body leaves them out", async () => {
+    const res = await app.request("/api/memory/embeddings/config", {
+      method: "PUT",
+      headers: jsonAuth,
+      body: JSON.stringify({
+        baseUrl: "http://localhost:11434/v1",
+        model: "nomic-embed-text",
+        dimensions: EMBED_DIM,
+      }),
+    });
+    expect(await res.json()).toEqual({
+      baseUrl: "http://localhost:11434/v1",
+      model: "nomic-embed-text",
+      apiKind: "openai",
+      dimensions: EMBED_DIM,
+      headerNames: [],
+    });
+  });
+});

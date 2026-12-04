@@ -58,8 +58,13 @@ export interface TranscribeInput {
  */
 export type SynthesisExtras = Record<string, string | number | boolean>;
 
-/** Body fields this client owns; a caller's extras may not overwrite them. */
-export const RESERVED_SYNTHESIS_FIELDS = ["model", "input"] as const;
+/**
+ * Body fields this client owns; a caller's extras may not overwrite them.
+ * `ref_audio` is here because a path in it is sent only to a server on
+ * loopback, and a data URI only after its shape is checked. Extras would skip
+ * both checks.
+ */
+export const RESERVED_SYNTHESIS_FIELDS = ["model", "input", "ref_audio"] as const;
 
 export interface SynthesizeInput {
   text: string;
@@ -549,7 +554,8 @@ export class OpenAICompatibleSpeech implements SpeechClient {
     };
     if (refAudio) body.ref_audio = refAudio;
     // Merged last so a server that wants, say, `response_format: "wav"` can say
-    // so — but never over the model or the text, which are validated above.
+    // so — but never over the model, the text or the reference clip, which are
+    // validated above.
     for (const [key, value] of Object.entries(extras ?? {})) {
       if ((RESERVED_SYNTHESIS_FIELDS as readonly string[]).includes(key)) continue;
       body[key] = value;

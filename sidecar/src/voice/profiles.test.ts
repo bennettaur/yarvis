@@ -5,7 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../app.ts";
 import type { Config } from "../config.ts";
-import { clipPath, getVoiceProfile, refAudioFor, wavSampleRate } from "./profiles.ts";
+import {
+  clipPath,
+  createVoiceProfile,
+  getVoiceProfile,
+  MAX_VOICE_PROFILES,
+  refAudioFor,
+  wavSampleRate,
+} from "./profiles.ts";
 import { createVoiceRoutes } from "./routes.ts";
 
 /**
@@ -353,6 +360,26 @@ describe("voice edits", () => {
     });
   });
 
+  it("refuses a voice past the saved-voice cap", async () => {
+    for (let i = 0; i < MAX_VOICE_PROFILES; i++) {
+      await createVoiceProfile({
+        name: `Voice ${i}`,
+        provider: "gemini",
+        model: "x",
+        voice: "",
+        refAudioMode: "path",
+        extras: {},
+      });
+    }
+    const res = await app.request("/api/voice/voices", {
+      method: "POST",
+      headers: jsonAuth,
+      body: JSON.stringify({ name: "One more", provider: "gemini", model: "x" }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toContain("at most 100");
+  });
+
   it("treats an inherited key as an unknown voice rather than storing it", async () => {
     await createVoice({ name: "A", provider: "gemini", model: "x" });
     await createVoice({ name: "B", provider: "gemini", model: "x" });
@@ -371,6 +398,63 @@ describe("voice edits", () => {
     const { id } = await createVoice({ name: "Me", provider: "gemini", model: "x" });
     const res = await putClip(id, new Uint8Array(3 * 1024 * 1024 + 1));
     expect(res.status).toBe(413);
+  });
+});
+
+describe("voice listing and config", () => {
+  it("lists saved voices oldest first", async () => {
+    const first = await createVoice({ name: "Zed", provider: "gemini", model: "x" });
+    await Bun.sleep(5);
+    const second = await createVoice({ name: "Abe", provider: "gemini", model: "x" });
+    const res = await app.request("/api/voice/voices", { headers: auth });
+    const rows = (await res.json()) as { id: string; hasClip: boolean; extras: unknown }[];
+    expect(rows.map((r) => r.id)).toEqual([first.id, second.id]);
+    expect(rows[0]).toMatchObject({ hasClip: false, extras: {}, voice: "", refAudioMode: "path" });
+  });
+
+  it("answers a PATCH of the config with the whole merged config", async () => {
+    const res = await app.request("/api/voice/config", {
+      method: "PATCH",
+      headers: jsonAuth,
+      body: JSON.stringify({ ttsVoice: "Kore" }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ttsVoice: "Kore", speakReplies: true, sttModel: "" });
+  });
+});
+
+describe("voice studio takes", () => {
+  it("lists the last batch and serves each take's audio", async () => {
+    const { server, baseUrl } = startSpeechServer();
+    try {
+      const provider = await registerProvider(baseUrl);
+      const voice = await createVoice({ name: "Narrator", provider, model: "good/model" });
+      await app.request("/api/voice/studio/generate", {
+        method: "POST",
+        headers: jsonAuth,
+        body: JSON.stringify({ text: "Hello", voiceIds: [voice.id] }),
+      });
+      const takes = (await (
+        await app.request("/api/voice/studio/takes", { headers: auth })
+      ).json()) as { file: string; contentType: string; savedPath: null }[];
+      expect(takes).toHaveLength(1);
+      expect(takes[0]?.file).toMatch(/^take-\d{13}-narrator-[0-9a-f]{8}\.wav$/);
+      expect(takes[0]?.savedPath).toBeNull();
+
+      const res = await app.request(`/api/voice/studio/takes/${takes[0]?.file}`, {
+        headers: auth,
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("audio/wav");
+      expect(Buffer.from(await res.arrayBuffer()).equals(Buffer.from(wav(24_000)))).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it("lists no takes before anything is generated", async () => {
+    const res = await app.request("/api/voice/studio/takes", { headers: auth });
+    expect(await res.json()).toEqual([]);
   });
 });
 

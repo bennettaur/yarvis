@@ -14,13 +14,17 @@ pub mod cc;
 pub mod clipboard;
 pub mod custom_providers;
 pub mod events;
+pub mod fencing;
 pub mod google;
 pub mod llm;
 pub mod mcp;
+pub mod memory;
+pub mod omni;
 pub mod projects;
 pub mod settings;
 pub mod tasks;
 pub mod todos;
+pub mod voice;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -50,9 +54,12 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/clipboard", clipboard::router())
         .nest("/custom-providers", custom_providers::router())
         .nest("/events", events::router())
+        .nest("/memory", memory::router(state))
+        .nest("/omni", omni::router())
         .nest("/projects", projects::router())
         .nest("/tasks", tasks::router())
         .nest("/todos", todos::router())
+        .nest("/voice", voice::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::sidecar_proxy::native_guard,
@@ -91,6 +98,27 @@ impl<S: Send + Sync> FromRequestParts<S> for QueryPairs {
                 .into_owned()
                 .collect(),
         ))
+    }
+}
+
+/// Reads at most `limit` bytes of a request body; more is a 413 with
+/// `message`. For a route whose cap is above axum's 2 MB default body limit,
+/// which applies only to the `Bytes`/`Json` extractors, not to a raw `Body`.
+pub(crate) async fn read_body(
+    body: axum::body::Body,
+    limit: usize,
+    message: &str,
+) -> Result<Bytes, ApiError> {
+    use http_body_util::{BodyExt, LengthLimitError, Limited};
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes()),
+        Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => Err(ApiError::new(
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            message,
+        )),
+        Err(e) => Err(ApiError::bad_request(format!(
+            "couldn't read the request: {e}"
+        ))),
     }
 }
 

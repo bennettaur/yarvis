@@ -143,6 +143,10 @@ their tests.
   so a route that only reads its strings needn't copy them.
   A PATCH field that can be cleared is `features::Patch<T>`, which tells an
   absent field from `null`.
+  For a body cap above axum's 2 MB default, take `axum::body::Body` and read
+  it with `features::read_body`, which goes through `http_body_util::Limited`
+  and answers 413 past the cap. The default limit applies only to the
+  `Bytes` and `Json` extractors.
 - **Query strings.** `features::QueryPairs` for keys that repeat
   (`?type=a&type=b`); `axum::extract::Query` otherwise.
 - **Errors.** Return `ApiError`; it serializes as `{ "error", "detail"? }`,
@@ -243,6 +247,8 @@ their tests.
 | htmlparser2 | `html5ever`/`scraper`, or a hand-rolled tokenizer where the sidecar's extraction depends on its exact behavior |
 | JavaScript regexes without lookahead | `regex` (linear time). Lookaheads are rewritten as alternations; `\s` is spelled out as JavaScript's set and `\b` is ASCII (`(?-u:\b)`), as in a JS regex without the `u` flag. Used by clipboard screening |
 | @modelcontextprotocol/sdk, @ai-sdk/mcp, @hono/mcp | `rmcp` |
+| pgvector (Drizzle's `vector` column) | `features::memory::vector::VectorRef`, a hand-written `Encode` of the binary `vector` format. The `pgvector` crate supports only sqlx 0.8. Swap to it when it supports 0.9 |
+| `lib/guardedFetch.ts` with the pinned transport, for a GET of a URL nobody vetted | `yarvis_llm::untrusted::get_untrusted`: a resolver that refuses private addresses, so the address checked is the one connected to, the check on every redirect hop, a size cap and one deadline |
 
 Pick another crate only with a reason, and write it down here.
 
@@ -278,6 +284,9 @@ sandbox, not the code.
 | attention | routes under `/api/attention` (list, stream, patch, clear) and the service; the stream is fed by the `attention_items_notify_change` trigger (through `db_notify`), so rows the sidecar writes reach it. Still in Bun: `/ingest/*` (hooks call the sidecar's port with the attention token), `/api/attention/permissions` (shares in-memory state with `/ingest/permission`), `raise.ts`, `category.ts`, `navTarget.ts`, `permissions.ts`. Changes from the sidecar: the stream also sends the items a `completed` item resolves, which the sidecar stored but never published; `PATCH` with a malformed id is a 404, not a 500; the stream ends when the listener reconnects or falls behind (see "Live updates across processes"); deleting a workspace streams its items, with `workspaceId` null (the foreign key's `ON DELETE SET NULL` fires the trigger), where the sidecar sent nothing. The `sessionKey` length check counts code points, as zod 4's `.max()` does (`"😀"` passes `.max(1)`), so a key of 256 emoji is accepted by both, though it is 512 UTF-16 units in a browser. Any `read`-scope device sees every item, hook payloads included, as through the proxy and as with `cc`; narrowing that is a product decision. Follow-up: the sidecar's own `/api/attention` routes are still mounted, and a trailing-slash path (`/api/attention/`) still reaches them through the proxy; at the end of the port, unmount all of them except `/permissions` |
 | llm | `yarvis-llm` crate in place. `features::llm` reads the `providerModels` section; the llm routes (`/api/model-catalog` and the rest) are not ported yet |
 | customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
+| omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it); the server embeds a generated copy, `features/omni_prompt.md`, which `sidecar/src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB. When the sidecar is deleted, the prompt drift check (`omni/prompt.test.ts` and `omni/catalog.ts`) needs a new home with the web UI |
+| memory | done (store, embedder, embeddings config, ranking, validity, decisions, ingest, recap, debug, routes). `tools.ts` and `PendingQuestions`' callers move with chat. `tasks_completed_between` is in `features::tasks` for the recap. Differs from the sidecar: routes that don't embed (list, delete, recap without a model) no longer fail on a bad embeddings config. Secrets are read per embedding request, so a provider change needs no restart before a re-embed, and an unreadable secrets store is an error rather than a quiet switch to the hash embedder. A malformed id on `DELETE /{id}` answers `{deleted:false}` instead of a 500. A search `limit` is clamped to 0–100 instead of passed through (a negative or fractional one was a 500). A row with a kind this build doesn't know is a 500 (the sidecar scored it `NaN`), and a memory with a zero vector (hash-embedded text with no ASCII words) scores as unrelated instead of `NaN`. The embeddings `baseUrl` must pass the outbound-URL check (loopback allowed), on save and when the embedder is chosen. An ingest that fails in the database answers 500 without the database's message; a provider or fetch failure is still a 502. The recap fences its material with a nonce (`features::fencing`, from `lib/fencing.ts`), as the sidecar's recap now does too |
+| voice | done for config, providers, `/transcribe`, `/speak`, saved voices and their clips, and the Voice Studio (`features/voice/`). The speech clients use `yarvis-llm`'s guarded same-origin requests, and `/speak` streams the provider's audio as it arrives. The speech server (`/voice/server…`) and the turn detector (`/voice/turn-detector…`) stay in the sidecar, which supervises both processes, so those paths still go through the proxy. The turn-detector WebSocket relay was already the server's. Differs from the sidecar: a redirect to another origin is refused rather than re-checked and followed, and the address is checked statically, not pinned at connect (as for custom providers); JSON bodies are capped at 5 MiB and a studio take at 64 MiB; a secrets read that fails lists the built-in providers as unavailable but fails a speech call with a 500; a malformed `voiceConfig` or `voiceProfiles` section, or a clip file that can't be written, is a 500 rather than a 400 |
 | everything else | not started |
 
 ## Optimizations noticed, not taken
@@ -433,8 +442,55 @@ sandbox, not the code.
 - `create_attention` opens a transaction even when the item isn't
   `completed` and there is nothing to resolve first. The insert alone would
   do then, saving the `BEGIN`/`COMMIT` round trips.
+- `/speak` streams the provider's audio without a `Content-Length`. Passing
+  the provider's length through when it sends one would let the player know
+  the clip's duration up front.
+- The OpenAI-audio transcription copies the recording once into a single
+  multipart buffer. Sending the parts as a chained stream would skip that
+  copy (recordings are capped at 25 MiB).
+- Follow-up: move the speech server and turn detector supervisors
+  (`voice/server.ts`, `voice/turnDetector.ts`) into the server. This fits the
+  end of the port, when the sidecar stops running at all. The hazard is
+  ownership of the speech server: only the instance that started it may stop
+  it, and a sidecar from an older build and the new server could both claim
+  it. The move needs a handoff plan through the shared record file beside
+  `settings.json` that says which instance started it, so exactly one side
+  owns the process at any time.
+  - A possible first step is moving only the turn detector. Each sidecar
+    starts its own on an OS-picked port, so there is nothing to hand off. It
+    would also let the server relay to it without asking the sidecar for its
+    URL on every socket.
 - The model test parses `settings.json` twice (`customProviders` and
   `providerModels`). One read handing back both sections would halve that.
 - `list_custom_providers` deserializes every row into owned `String`s and
   re-encodes it. A borrowed `RawValue` pass-through for the fields the route
   doesn't touch would skip that, if the list grows.
+- `provider_context` parses `settings.json` twice on every Omni generation (the
+  custom providers and the catalogue). One read of both sections would do.
+- `save_layout` takes two round trips and two concurrent saves of a new name can
+  both insert (as in the sidecar). A unique index on `name` and one
+  `INSERT ... ON CONFLICT` would fix both; it needs a migration that first
+  removes any duplicates.
+- Getting a layout decodes `spec` into a `Value` only to re-encode it. A
+  `RawValue` column would pass it through.
+- The Omni event stream sends no SSE keep-alive, so an idle connection can be
+  dropped while a model thinks. Before enabling axum's `KeepAlive`, check that
+  the web `streamSSE` and the macOS `OmniAPI` parsers skip `:` comment lines.
+- Every memory route that embeds reads `settings.json` and the secrets blob
+  to pick the embedder; the sidecar picked once at startup. The blob read is
+  cached (see `SecretBlob::read_root` above), so only the settings parse is
+  paid per search or write.
+- `MemoryStore::confirm` reads the row, then updates it: two round trips. The
+  new `valid_until` could be computed in the `UPDATE` itself.
+- The memory list runs the page and the count as two concurrent queries. The
+  same `count(*) OVER ()` note as `page_events` applies.
+- A re-embed sends 64 texts per embedding call, as the sidecar did. The
+  OpenAI client already batches 100 at a time, so 100 would halve the calls
+  for a big store. It now pages by id and writes each batch with one
+  `UPDATE ... FROM unnest(...)`, where the sidecar loaded every row first
+  and sent one `UPDATE` per memory.
+- Search reads `max(limit, min(limit * 4, 40))` candidates by distance and
+  re-ranks them in Rust by strength and validity. Ranking in SQL would need
+  the decay formula there too. Not worth it at these sizes.
+- The hash embedder's 1536-float vector is built fresh per call. Fine, since
+  it is only the no-provider fallback.
