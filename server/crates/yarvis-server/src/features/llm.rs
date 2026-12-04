@@ -2,23 +2,29 @@
 //! settings section, and gathering what model resolution needs. The catalogue
 //! and resolution logic is in `yarvis-llm`, which reads no storage.
 //!
-//! A section that doesn't fit `ProviderModelsSection` is an error the caller
-//! turns into a 500. Nothing here writes the section, and `with_section`
-//! would refuse to save over it.
+//! A section that doesn't fit its type is an error the caller turns into a
+//! 500, and `with_section` refuses to save over one.
 
 pub mod routes;
 
 use serde_json::Value;
-use yarvis_llm::catalog::{ProviderModelRow, ProviderModelsSection};
+use yarvis_llm::catalog::{
+    ProviderModelInput, ProviderModelRow, ProviderModelsSection, delete_provider_model,
+    reset_provider_models, save_provider_model,
+};
+use yarvis_llm::complexity::{ComplexityModelConfig, ComplexityModelConfigPatch};
+use yarvis_llm::decision::{DecisionModelConfig, DecisionModelConfigPatch};
 use yarvis_llm::registry::{BuiltInSecrets, Endpoints, ProviderContext};
 
 use super::custom_providers::{list_custom_providers, llm_provider};
 use crate::custom_providers::provider_secrets;
 use crate::error::ApiError;
 use crate::secret_blob::{SecretBlob, secret_from_root};
-use crate::settings::{SectionError, SettingsStore};
+use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 const PROVIDER_MODELS_KEY: &str = "providerModels";
+const DECISION_MODEL_KEY: &str = "decisionModel";
+const COMPLEXITY_MODELS_KEY: &str = "complexityModels";
 
 /// Every configured catalogue row, in the order the pickers show them. A
 /// missing section is no rows: nothing saved yet, or the startup copy from
@@ -133,4 +139,100 @@ impl From<ProviderContextError> for ApiError {
             ProviderContextError::Settings(e) => e.into(),
         }
     }
+}
+
+/// The decision model and the features that use it, with a missing field at
+/// its default.
+pub async fn get_decision_model_config(
+    settings: &SettingsStore,
+) -> Result<DecisionModelConfig, SectionError> {
+    Ok(settings
+        .read_section_async::<DecisionModelConfig>(DECISION_MODEL_KEY)
+        .await?
+        .unwrap_or_default())
+}
+
+/// Applies `patch` to the stored config and saves the result.
+pub async fn save_decision_model_config(
+    settings: &SettingsStore,
+    patch: DecisionModelConfigPatch,
+) -> Result<DecisionModelConfig, SectionError> {
+    settings
+        .with_section_async::<DecisionModelConfig, _, _>(DECISION_MODEL_KEY, move |current| {
+            let next = current.unwrap_or_default().apply(patch);
+            (SectionUpdate::Save(next.clone()), next)
+        })
+        .await
+}
+
+/// Upserts one catalogue model and answers the row as saved.
+pub async fn save_catalog_model(
+    settings: &SettingsStore,
+    input: ProviderModelInput,
+) -> Result<ProviderModelRow, SectionError> {
+    settings
+        .with_section_async::<ProviderModelsSection, _, _>(PROVIDER_MODELS_KEY, move |current| {
+            let mut section = current.unwrap_or_default();
+            let row = save_provider_model(&mut section, input);
+            (SectionUpdate::Save(section), row)
+        })
+        .await
+}
+
+/// Removes one catalogue model, answering whether it was there.
+pub async fn delete_catalog_model(
+    settings: &SettingsStore,
+    provider_id: String,
+    model_id: String,
+) -> Result<bool, SectionError> {
+    settings
+        .with_section_async::<ProviderModelsSection, _, _>(PROVIDER_MODELS_KEY, move |current| {
+            let mut section = current.unwrap_or_default();
+            if delete_provider_model(&mut section, &provider_id, &model_id) {
+                (SectionUpdate::Save(section), true)
+            } else {
+                (SectionUpdate::Keep, false)
+            }
+        })
+        .await
+}
+
+/// Clears a provider's catalogue rows, returning it to its defaults. Answers
+/// how many rows were removed.
+pub async fn reset_catalog_provider(
+    settings: &SettingsStore,
+    provider_id: String,
+) -> Result<usize, SectionError> {
+    settings
+        .with_section_async::<ProviderModelsSection, _, _>(PROVIDER_MODELS_KEY, move |current| {
+            let mut section = current.unwrap_or_default();
+            match reset_provider_models(&mut section, &provider_id) {
+                0 => (SectionUpdate::Keep, 0),
+                removed => (SectionUpdate::Save(section), removed),
+            }
+        })
+        .await
+}
+
+/// Which model backs each complexity tier, with an unsaved tier unset.
+pub async fn get_complexity_model_config(
+    settings: &SettingsStore,
+) -> Result<ComplexityModelConfig, SectionError> {
+    Ok(settings
+        .read_section_async::<ComplexityModelConfig>(COMPLEXITY_MODELS_KEY)
+        .await?
+        .unwrap_or_default())
+}
+
+/// Applies `patch` to the stored tiers and saves the result.
+pub async fn save_complexity_model_config(
+    settings: &SettingsStore,
+    patch: ComplexityModelConfigPatch,
+) -> Result<ComplexityModelConfig, SectionError> {
+    settings
+        .with_section_async::<ComplexityModelConfig, _, _>(COMPLEXITY_MODELS_KEY, move |current| {
+            let next = current.unwrap_or_default().apply(patch);
+            (SectionUpdate::Save(next.clone()), next)
+        })
+        .await
 }
