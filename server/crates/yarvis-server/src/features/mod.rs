@@ -8,6 +8,7 @@
 //! the scope the proxy would have asked for and puts the device in the
 //! request's extensions.
 
+pub mod clipboard;
 pub mod events;
 pub mod todos;
 
@@ -15,13 +16,14 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
-use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
+        .nest("/clipboard", clipboard::router())
         .nest("/events", events::router())
         .nest("/todos", todos::router())
         .layer(axum::middleware::from_fn_with_state(
@@ -68,7 +70,8 @@ impl<S: Send + Sync> FromRequestParts<S> for QueryPairs {
 /// Parses a JSON body the way the sidecar's routes did: a body that isn't
 /// JSON, or doesn't match `T`, is a 400 naming what was wrong. The sidecar
 /// sent zod's error object; the web UI reads a string `error` just as well.
-pub fn json_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+/// `T` may borrow from the body.
+pub fn json_body<'a, T: serde::Deserialize<'a>>(body: &'a Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
@@ -82,6 +85,12 @@ pub fn is_uuid(id: &str) -> bool {
             8 | 13 | 18 | 23 => *b == b'-',
             _ => b.is_ascii_hexdigit(),
         })
+}
+
+/// [`is_uuid`], then parsed: `Uuid::parse_str` alone also accepts the braced,
+/// simple and urn forms, which zod's `.uuid()` refused.
+pub fn parse_uuid(raw: &str) -> Option<Uuid> {
+    is_uuid(raw).then(|| Uuid::parse_str(raw).ok()).flatten()
 }
 
 /// A field a PATCH body may set, clear (`null`) or leave alone (absent).
