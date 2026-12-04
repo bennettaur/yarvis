@@ -47,6 +47,19 @@ pub enum MemoryKind {
     Decision,
 }
 
+/// A bare string enum of every kind, as the tool schemas list it. Written by
+/// hand so the type's doc comment doesn't become a schema description.
+impl schemars::JsonSchema for MemoryKind {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MemoryKind".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let names: Vec<&str> = Self::ALL.iter().map(|k| k.as_str()).collect();
+        schemars::json_schema!({ "type": "string", "enum": names })
+    }
+}
+
 impl MemoryKind {
     pub const ALL: [Self; 10] = [
         Self::Fact,
