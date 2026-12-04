@@ -8,25 +8,9 @@
 //! override is used only when it names this machine.
 
 use crate::features::google;
+pub use yarvis_forge::github::GithubEndpoints;
 
 const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GithubEndpoints {
-    /// REST base, in place of `https://api.github.com`.
-    pub api: String,
-    /// GraphQL endpoint, in place of `https://api.github.com/graphql`.
-    pub graphql: String,
-}
-
-impl Default for GithubEndpoints {
-    fn default() -> Self {
-        Self {
-            api: "https://api.github.com".into(),
-            graphql: "https://api.github.com/graphql".into(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct ServiceEndpoints {
@@ -49,7 +33,12 @@ impl ServiceEndpoints {
             ["YARVIS_GITHUB_API_URL", "YARVIS_GITHUB_GRAPHQL_URL"],
             &lookup,
         ) {
-            endpoints.github = GithubEndpoints { api, graphql };
+            // Both halves already passed `parse_override`, which holds them to the
+            // same rule `loopback` checks, so this only fails if the two drift apart.
+            match GithubEndpoints::loopback(&api, &graphql) {
+                Ok(github) => endpoints.github = github,
+                Err(e) => tracing::warn!("[config] ignoring the GitHub overrides: {e}"),
+            }
         }
         if let Some([calendar, token]) = pair(
             "Google",
@@ -184,8 +173,8 @@ mod tests {
             ),
             ("YARVIS_GOOGLE_TOKEN_URL", "http://127.0.0.1:2/token"),
         ]);
-        assert_eq!(endpoints.github.api, "http://127.0.0.1:1");
-        assert_eq!(endpoints.github.graphql, "http://127.0.0.1:1/graphql");
+        assert_eq!(endpoints.github.api(), "http://127.0.0.1:1");
+        assert_eq!(endpoints.github.graphql(), "http://127.0.0.1:1/graphql");
         assert_eq!(endpoints.google.calendar, "http://127.0.0.1:2/calendar/v3");
         assert_eq!(endpoints.google.token, "http://127.0.0.1:2/token");
     }

@@ -32,7 +32,7 @@ impl Api {
     }
 
     async fn on(store: yarvis_server::store::Store, db: Db) -> Self {
-        let mut state = AppState::new(Config::default(), store);
+        let mut state = yarvis_server::testing::state(Config::default(), store);
         state.db = db;
         // As `main` does once the database is up. Waited for, so a change a
         // test makes right away is heard.

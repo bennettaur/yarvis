@@ -320,8 +320,38 @@ async fn refuses_to_start_a_second_copy_of_a_job_already_in_flight() {
 }
 
 #[tokio::test]
-#[ignore = "needs ActivityHub's publisher from 0G; the scheduler's report_activity is an F0-STUB"]
-async fn reports_each_run_to_the_agent_field_page_ending_in_done_or_error() {}
+async fn reports_each_run_to_the_agent_field_page_ending_in_done_or_error() {
+    let api = Api::new().await;
+    let ok = job("test-ok", every_hours(4), |_| async {
+        Ok(JobResult::default())
+    });
+    let fails = job("test-fails", every_hours(4), |_| async {
+        Err("boom".to_string())
+    });
+    let mut seen = api.state.activity.subscribe();
+    run_job(&ok, &api.state, Utc::now(), JobTrigger::Manual)
+        .await
+        .unwrap();
+    run_job(&fails, &api.state, Utc::now(), JobTrigger::Schedule)
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Ok(event) = seen.try_recv() {
+        events.push((
+            event.source,
+            serde_json::to_value(event.kind).unwrap(),
+            event.label,
+        ));
+    }
+    let expected = [
+        ("job test-ok", "spawn", "manual"),
+        ("job test-ok", "done", "ok"),
+        ("job test-fails", "spawn", "schedule"),
+        ("job test-fails", "error", "job failed"),
+    ]
+    .map(|(source, kind, label)| (source.to_string(), json!(kind), label.to_string()));
+    assert_eq!(events, expected);
+}
 
 #[tokio::test]
 async fn runs_only_what_is_due() {
@@ -558,4 +588,769 @@ fn serializes_a_run_outcome_as_the_sidecar_did() {
         serde_json::to_value(ok).unwrap(),
         json!({ "ran": true, "status": "ok" })
     );
+}
+
+// config.test.ts
+
+mod config {
+    use yarvis_server::features::jobs::config::{JobConfig, get_job_config, save_job_config};
+    use yarvis_server::settings::SettingsStore;
+
+    fn settings(dir: &tempfile::TempDir) -> SettingsStore {
+        SettingsStore::new(dir.path().join("settings.json"))
+    }
+
+    #[tokio::test]
+    async fn returns_the_built_in_defaults_when_nothing_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = get_job_config(&settings(&dir)).await.unwrap();
+        assert_eq!(config, JobConfig::default());
+        assert!(!config.cc_digest_enabled);
+        assert!(config.cc_digest_project_dirs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saves_and_reads_back_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = settings(&dir);
+        let saved = save_job_config(
+            &store,
+            JobConfig {
+                cc_digest_enabled: true,
+                cc_digest_project_dirs: vec!["-Users-me-project".into()],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(saved.cc_digest_enabled);
+        assert_eq!(saved.cc_digest_project_dirs, vec!["-Users-me-project"]);
+        assert_eq!(get_job_config(&store).await.unwrap(), saved);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_single_stored_config_across_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = settings(&dir);
+        for dirs in [["a"], ["b"]] {
+            save_job_config(
+                &store,
+                JobConfig {
+                    cc_digest_enabled: true,
+                    cc_digest_project_dirs: dirs.map(String::from).to_vec(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            get_job_config(&store).await.unwrap(),
+            JobConfig {
+                cc_digest_enabled: true,
+                cc_digest_project_dirs: vec!["b".into()],
+            }
+        );
+    }
+}
+
+// agentJobs.test.ts: the store. Running a job is 3E's.
+
+mod agent_job_store {
+    use chrono::{Duration as Days, Utc};
+    use yarvis_server::features::jobs::agent_jobs::*;
+    use yarvis_server::features::jobs::scheduler::JobTrigger;
+    use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
+
+    use crate::common::features::Api;
+
+    pub(super) fn input() -> AgentJobInput {
+        AgentJobInput {
+            name: "morning sweep".into(),
+            description: None,
+            cron: "0 9 * * *".into(),
+            prompt: "summarize what is waiting for me".into(),
+            enabled: true,
+            target: AgentJobTarget::Yarvis { specialist: None },
+        }
+    }
+
+    async fn lease_age_secs(api: &Api, id: uuid::Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT extract(epoch FROM now() - last_started_at)::bigint FROM job_runs WHERE name = $1",
+        )
+        .bind(job_scheduler_name(id))
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+    }
+
+    async fn stale_lease(api: &Api, id: uuid::Uuid) {
+        sqlx::query(
+            "INSERT INTO job_runs (name, last_started_at, updated_at)
+             VALUES ($1, now() - interval '30 days', now())",
+        )
+        .bind(job_scheduler_name(id))
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn round_trips_a_yarvis_job() {
+        let api = Api::new().await;
+        let target = AgentJobTarget::Yarvis {
+            specialist: Some("planner".into()),
+        };
+        let job = create_agent_job(
+            api.db(),
+            AgentJobInput {
+                target: target.clone(),
+                ..input()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(job.target, target);
+        assert_eq!(list_agent_jobs(api.db()).await.unwrap()[0].id, job.id);
+    }
+
+    #[tokio::test]
+    async fn round_trips_a_claude_code_job_with_its_directory() {
+        let api = Api::new().await;
+        let target = AgentJobTarget::ClaudeCode {
+            cwd: "/Users/me/dev/app".into(),
+            model: None,
+            permission_mode: Some("plan".into()),
+        };
+        let job = create_agent_job(
+            api.db(),
+            AgentJobInput {
+                target: target.clone(),
+                ..input()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(job.target, target);
+        assert_eq!(
+            get_agent_job(api.db(), job.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .target,
+            target
+        );
+    }
+
+    #[tokio::test]
+    async fn changes_a_jobs_backend_on_update() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let updated = update_agent_job(
+            api.db(),
+            job.id,
+            AgentJobInput {
+                target: AgentJobTarget::ClaudeCode {
+                    cwd: "/tmp".into(),
+                    model: Some("sonnet".into()),
+                    permission_mode: None,
+                },
+                ..input()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(matches!(updated.target, AgentJobTarget::ClaudeCode { .. }));
+    }
+
+    #[tokio::test]
+    async fn takes_the_jobs_runs_with_it_when_it_is_deleted() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        start_agent_job_run(api.db(), job.id, JobTrigger::Manual, Utc::now())
+            .await
+            .unwrap();
+        assert!(delete_agent_job(api.db(), job.id).await.unwrap());
+        assert!(
+            list_agent_job_runs(api.db(), job.id, 50)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_a_config_this_build_cant_read_as_a_job_that_wont_run() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        sqlx::query("UPDATE scheduled_jobs SET agent_kind = 'somebody-elses-agent' WHERE id = $1")
+            .bind(job.id)
+            .execute(api.db())
+            .await
+            .unwrap();
+        let listed = &list_agent_jobs(api.db()).await.unwrap()[0];
+        assert_eq!(
+            listed.target,
+            AgentJobTarget::Yarvis {
+                specialist: Some(UNREADABLE_TARGET.into())
+            }
+        );
+    }
+
+    #[test]
+    fn reads_a_malformed_config_tolerantly() {
+        let target = read_target(
+            "claude-code",
+            &serde_json::json!({ "cwd": 7, "model": "", "permissionMode": "yolo" }),
+        );
+        assert_eq!(
+            target,
+            AgentJobTarget::ClaudeCode {
+                cwd: String::new(),
+                model: None,
+                permission_mode: None,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn re_anchors_the_schedule_when_a_paused_job_is_switched_back_on() {
+        let api = Api::new().await;
+        let paused = AgentJobInput {
+            enabled: false,
+            ..input()
+        };
+        let job = create_agent_job(api.db(), paused).await.unwrap();
+        // A month-old start would otherwise make the 09:00 firing overdue the
+        // moment the job is switched back on.
+        stale_lease(&api, job.id).await;
+        update_agent_job(api.db(), job.id, input()).await.unwrap();
+        assert!(lease_age_secs(&api, job.id).await < 60);
+    }
+
+    #[tokio::test]
+    async fn re_anchors_when_the_schedule_itself_changes() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        stale_lease(&api, job.id).await;
+        let evening = AgentJobInput {
+            cron: "0 18 * * *".into(),
+            ..input()
+        };
+        update_agent_job(api.db(), job.id, evening).await.unwrap();
+        assert!(lease_age_secs(&api, job.id).await < 60);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_anchor_alone_for_an_edit_that_doesnt_change_when_it_runs() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        stale_lease(&api, job.id).await;
+        let renamed = AgentJobInput {
+            name: "renamed".into(),
+            ..input()
+        };
+        update_agent_job(api.db(), job.id, renamed).await.unwrap();
+        assert!(lease_age_secs(&api, job.id).await > 60);
+    }
+
+    #[tokio::test]
+    async fn takes_the_lease_row_with_the_job_when_it_is_deleted() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        claim_job(api.db(), &job_scheduler_name(job.id), DEFAULT_LEASE)
+            .await
+            .unwrap();
+        delete_agent_job(api.db(), job.id).await.unwrap();
+        let leases: i64 = sqlx::query_scalar("SELECT count(*) FROM job_runs WHERE name = $1")
+            .bind(job_scheduler_name(job.id))
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+        assert_eq!(leases, 0);
+    }
+
+    #[tokio::test]
+    async fn closes_a_run_left_open_by_an_app_that_stopped_mid_run() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let hour_ago = Utc::now() - Days::hours(1);
+        start_agent_job_run(api.db(), job.id, JobTrigger::Schedule, hour_ago)
+            .await
+            .unwrap();
+        let failed = fail_stale_runs(api.db(), job.id, Utc::now() - Days::minutes(1))
+            .await
+            .unwrap();
+        assert_eq!(failed, 1);
+        let runs = list_agent_job_runs(api.db(), job.id, 50).await.unwrap();
+        assert_eq!(runs[0].status, "error");
+    }
+
+    #[tokio::test]
+    async fn drops_runs_past_the_age_ceiling_even_when_few_have_been_kept() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let long_ago = Utc::now() - Days::days(200);
+        start_agent_job_run(api.db(), job.id, JobTrigger::Schedule, long_ago)
+            .await
+            .unwrap();
+        start_agent_job_run(api.db(), job.id, JobTrigger::Schedule, Utc::now())
+            .await
+            .unwrap();
+        prune_agent_job_runs(api.db(), job.id, MAX_RUNS_KEPT, Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(
+            list_agent_job_runs(api.db(), job.id, 50)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_only_the_most_recent_runs() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        for i in 0..5 {
+            let at = Utc::now() - Days::seconds(i);
+            start_agent_job_run(api.db(), job.id, JobTrigger::Schedule, at)
+                .await
+                .unwrap();
+        }
+        prune_agent_job_runs(api.db(), job.id, 2, Utc::now())
+            .await
+            .unwrap();
+        let runs = list_agent_job_runs(api.db(), job.id, 50).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs[0].started_at > runs[1].started_at);
+    }
+
+    #[tokio::test]
+    async fn records_a_runs_outcome() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let run = start_agent_job_run(api.db(), job.id, JobTrigger::Manual, Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(run.status, "running");
+        assert_eq!(run.trigger, "manual");
+        finish_agent_job_run(api.db(), run.id, AgentJobRunStatus::Ok, Some("done"), None)
+            .await
+            .unwrap();
+        let run = get_agent_job_run(api.db(), run.id).await.unwrap().unwrap();
+        assert_eq!(run.status, "ok");
+        assert_eq!(run.output.as_deref(), Some("done"));
+        assert!(run.finished_at.is_some());
+    }
+
+    #[test]
+    fn keeps_both_ends_of_an_over_long_answer() {
+        let truncated = truncate_output(&format!("{}{}", "a".repeat(100), "b".repeat(100)), 20);
+        assert!(truncated.starts_with("aaaa"));
+        assert!(truncated.ends_with("bbbb"));
+        assert!(truncated.contains("truncated"));
+        assert_eq!(truncate_output("short", 20), "short");
+    }
+
+    #[test]
+    fn names_a_jobs_lease_after_its_id() {
+        let id = uuid::Uuid::new_v4();
+        let name = job_scheduler_name(id);
+        assert_eq!(name, format!("agent-job:{id}"));
+        assert_eq!(job_id_from_scheduler_name(&name), Some(id));
+        assert_eq!(job_id_from_scheduler_name("consolidate-events"), None);
+        assert_eq!(job_id_from_scheduler_name("agent-job:nope"), None);
+    }
+
+    // "what the panel is shown"
+
+    #[tokio::test]
+    async fn gives_each_job_its_next_firing_and_last_run() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        start_agent_job_run(api.db(), job.id, JobTrigger::Manual, Utc::now())
+            .await
+            .unwrap();
+        let statuses = agent_job_statuses(api.db(), Utc::now()).await.unwrap();
+        let status = &statuses[0];
+        assert!(status.cron_valid);
+        assert!(status.next_run_at.is_some());
+        assert!(status.running);
+        assert_eq!(status.last_run.as_ref().unwrap().job_id, job.id);
+    }
+
+    #[tokio::test]
+    async fn stops_calling_a_run_running_once_it_cannot_still_be_going() {
+        let api = Api::new().await;
+        let job = create_agent_job(api.db(), input()).await.unwrap();
+        let hour_ago = Utc::now() - Days::hours(1);
+        start_agent_job_run(api.db(), job.id, JobTrigger::Schedule, hour_ago)
+            .await
+            .unwrap();
+        let statuses = agent_job_statuses(api.db(), Utc::now()).await.unwrap();
+        assert!(!statuses[0].running);
+    }
+
+    #[tokio::test]
+    async fn has_no_next_firing_for_a_disabled_job() {
+        let api = Api::new().await;
+        let paused = AgentJobInput {
+            enabled: false,
+            ..input()
+        };
+        create_agent_job(api.db(), paused).await.unwrap();
+        let statuses = agent_job_statuses(api.db(), Utc::now()).await.unwrap();
+        assert!(statuses[0].next_run_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn pairs_each_job_with_its_own_latest_run() {
+        let api = Api::new().await;
+        let a = create_agent_job(api.db(), input()).await.unwrap();
+        let b_input = AgentJobInput {
+            name: "b".into(),
+            ..input()
+        };
+        let b = create_agent_job(api.db(), b_input).await.unwrap();
+        let older = Utc::now() - Days::minutes(5);
+        start_agent_job_run(api.db(), a.id, JobTrigger::Schedule, older)
+            .await
+            .unwrap();
+        let newest = start_agent_job_run(api.db(), a.id, JobTrigger::Manual, Utc::now())
+            .await
+            .unwrap();
+        let statuses = agent_job_statuses(api.db(), Utc::now()).await.unwrap();
+        let of = |id| statuses.iter().find(|s| s.job.id == id).unwrap();
+        assert_eq!(of(a.id).last_run.as_ref().unwrap().id, newest.id);
+        assert!(of(b.id).last_run.is_none());
+    }
+}
+
+// routes.test.ts: "scheduled agent job routes" and the config routes.
+
+mod agent_job_routes {
+    use axum::http::StatusCode;
+    use serde_json::{Value, json};
+    use yarvis_server::features::jobs::store::get_job_run;
+    use yarvis_server::settings::SettingsStore;
+
+    use crate::common::features::Api;
+
+    fn body() -> Value {
+        json!({
+            "name": "morning sweep",
+            "cron": "0 9 * * *",
+            "prompt": "summarize what is waiting for me",
+            "enabled": true,
+            "target": { "kind": "yarvis", "specialist": null },
+        })
+    }
+
+    fn body_with(over: Value) -> Value {
+        let mut body = body();
+        for (k, v) in over.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    }
+
+    async fn create(api: &Api, body: Value) -> String {
+        let (status, created) = api.call("POST", "/api/jobs/agent-jobs", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        created["job"]["id"].as_str().unwrap().to_string()
+    }
+
+    async fn status_of(api: &Api, method: &str, path: &str, body: Option<Value>) -> StatusCode {
+        api.call(method, path, body).await.0
+    }
+
+    #[tokio::test]
+    async fn requires_authentication() {
+        let api = Api::new().await;
+        let (status, _) = api.call_as(None, "GET", "/api/jobs/agent-jobs", None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn creates_a_job_and_lists_it_with_its_next_firing() {
+        let api = Api::new().await;
+        create(&api, body()).await;
+        let (status, listed) = api.get("/api/jobs/agent-jobs").await;
+        assert_eq!(status, StatusCode::OK);
+        let jobs = listed["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["job"]["name"], "morning sweep");
+        assert_eq!(
+            jobs[0]["job"]["target"],
+            json!({ "kind": "yarvis", "specialist": null })
+        );
+        assert_eq!(jobs[0]["cronValid"], true);
+        assert!(jobs[0]["nextRunAt"].is_string());
+        assert!(jobs[0]["lastRun"].is_null());
+        assert_eq!(jobs[0]["running"], false);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_schedule_the_runner_could_not_honor() {
+        let api = Api::new().await;
+        let bad = body_with(json!({ "cron": "every other tuesday" }));
+        assert_eq!(
+            status_of(&api, "POST", "/api/jobs/agent-jobs", Some(bad)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_agent_backend() {
+        let api = Api::new().await;
+        let bad = body_with(json!({ "target": { "kind": "somebody-elses-agent", "cwd": "/tmp" } }));
+        assert_eq!(
+            status_of(&api, "POST", "/api/jobs/agent-jobs", Some(bad)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_claude_code_job_with_no_working_directory() {
+        let api = Api::new().await;
+        let bad = body_with(json!({ "target": { "kind": "claude-code", "cwd": "" } }));
+        assert_eq!(
+            status_of(&api, "POST", "/api/jobs/agent-jobs", Some(bad)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_model_that_would_read_as_another_flag() {
+        let api = Api::new().await;
+        let bad = body_with(json!({
+            "target": { "kind": "claude-code", "cwd": "/tmp", "model": "--dangerously-skip-permissions" }
+        }));
+        assert_eq!(
+            status_of(&api, "POST", "/api/jobs/agent-jobs", Some(bad)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn trims_what_it_stores_and_keeps_a_claude_code_target() {
+        let api = Api::new().await;
+        let id = create(
+            &api,
+            body_with(json!({
+                "name": "  spaced  ",
+                "target": { "kind": "claude-code", "cwd": " /tmp ", "model": "sonnet", "permissionMode": "plan" }
+            })),
+        )
+        .await;
+        let (_, listed) = api.get("/api/jobs/agent-jobs").await;
+        let job = &listed["jobs"][0]["job"];
+        assert_eq!(job["id"], id.as_str());
+        assert_eq!(job["name"], "spaced");
+        assert_eq!(
+            job["target"],
+            json!({ "kind": "claude-code", "cwd": "/tmp", "model": "sonnet", "permissionMode": "plan" })
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_permission_mode() {
+        let api = Api::new().await;
+        let bad = body_with(json!({
+            "target": { "kind": "claude-code", "cwd": "/tmp", "permissionMode": "yolo" }
+        }));
+        assert_eq!(
+            status_of(&api, "POST", "/api/jobs/agent-jobs", Some(bad)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn updates_a_job() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        let edit = body_with(json!({ "name": "evening sweep", "enabled": false }));
+        let (status, updated) = api
+            .call("PUT", &format!("/api/jobs/agent-jobs/{id}"), Some(edit))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(updated["job"]["name"], "evening sweep");
+        assert_eq!(updated["job"]["enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn deletes_a_job() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        let (status, deleted) = api
+            .call("DELETE", &format!("/api/jobs/agent-jobs/{id}"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(deleted, json!({ "deleted": true }));
+        let (_, listed) = api.get("/api/jobs/agent-jobs").await;
+        assert!(listed["jobs"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_404_for_a_job_that_isnt_there() {
+        let api = Api::new().await;
+        let missing = "00000000-0000-0000-0000-000000000000";
+        for (method, path, body) in [
+            ("GET", format!("/api/jobs/agent-jobs/{missing}/runs"), None),
+            ("DELETE", format!("/api/jobs/agent-jobs/{missing}"), None),
+            (
+                "PUT",
+                format!("/api/jobs/agent-jobs/{missing}"),
+                Some(body()),
+            ),
+        ] {
+            assert_eq!(
+                status_of(&api, method, &path, body).await,
+                StatusCode::NOT_FOUND,
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_a_jobs_history() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        let (status, history) = api.get(&format!("/api/jobs/agent-jobs/{id}/runs")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(history, json!({ "runs": [] }));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_second_job_with_the_same_name_rather_than_failing_on_the_index() {
+        let api = Api::new().await;
+        create(&api, body()).await;
+        let (status, refused) = api.call("POST", "/api/jobs/agent-jobs", Some(body())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(refused["error"], "a job with that name already exists");
+
+        let other = create(&api, body_with(json!({ "name": "other" }))).await;
+        let (status, _) = api
+            .call(
+                "PUT",
+                &format!("/api/jobs/agent-jobs/{other}"),
+                Some(body()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn answers_400_not_500_for_an_id_that_isnt_a_uuid() {
+        let api = Api::new().await;
+        for (method, path, body) in [
+            ("GET", "/api/jobs/agent-jobs/nope/runs", None),
+            ("DELETE", "/api/jobs/agent-jobs/nope", None),
+            ("PUT", "/api/jobs/agent-jobs/nope", Some(body())),
+        ] {
+            assert_eq!(
+                status_of(&api, method, path, body).await,
+                StatusCode::BAD_REQUEST,
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn re_anchors_through_the_route_when_a_paused_job_is_resumed() {
+        let api = Api::new().await;
+        let id = create(&api, body_with(json!({ "enabled": false }))).await;
+        let name = format!("agent-job:{id}");
+        assert!(get_job_run(api.db(), &name).await.unwrap().is_none());
+        api.call("PUT", &format!("/api/jobs/agent-jobs/{id}"), Some(body()))
+            .await;
+        let run = get_job_run(api.db(), &name).await.unwrap().unwrap();
+        assert!(run.last_started_at.is_some());
+        assert!(run.lease_until.is_none(), "anchoring takes no lease");
+    }
+
+    // The config routes.
+
+    fn with_settings(api: &mut Api, dir: &tempfile::TempDir) {
+        api.state.settings = SettingsStore::new(dir.path().join("settings.json"));
+        api.state.claude_home = dir.path().join("claude");
+    }
+
+    #[tokio::test]
+    async fn serves_the_default_config_and_the_projects_there_are_to_allow() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        let project = dir.path().join("claude/projects/-Users-me-app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+
+        let (status, body) = api.get("/api/jobs/config").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["config"],
+            json!({ "ccDigestEnabled": false, "ccDigestProjectDirs": [] })
+        );
+        let available = body["availableProjectDirs"].as_array().unwrap();
+        assert_eq!(available.len(), 1);
+        assert_eq!(available[0]["dir"], "-Users-me-app");
+    }
+
+    #[tokio::test]
+    async fn saves_the_config() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        let config = json!({ "ccDigestEnabled": true, "ccDigestProjectDirs": ["-Users-me-app"] });
+        let (status, body) = api
+            .call("PUT", "/api/jobs/config", Some(config.clone()))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["config"], config);
+        assert_eq!(api.get("/api/jobs/config").await.1["config"], config);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_project_dir_that_is_a_path() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        for dirs in [json!(["../secrets"]), json!(["a/b"]), json!([""])] {
+            let config = json!({ "ccDigestEnabled": true, "ccDigestProjectDirs": dirs });
+            assert_eq!(
+                status_of(&api, "PUT", "/api/jobs/config", Some(config)).await,
+                StatusCode::BAD_REQUEST,
+                "{dirs}"
+            );
+        }
+        let missing_field = json!({ "ccDigestEnabled": true });
+        assert_eq!(
+            status_of(&api, "PUT", "/api/jobs/config", Some(missing_field)).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn saving_the_config_needs_admin() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        with_settings(&mut api, &dir);
+        let chat = api
+            .token_with(&[
+                yarvis_server::auth::Scope::Read,
+                yarvis_server::auth::Scope::Chat,
+            ])
+            .await;
+        let config = json!({ "ccDigestEnabled": true, "ccDigestProjectDirs": [] });
+        let (status, _) = api
+            .call_as(Some(&chat), "PUT", "/api/jobs/config", Some(config))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = api
+            .call_as(Some(&chat), "POST", "/api/jobs/agent-jobs", Some(body()))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
 }

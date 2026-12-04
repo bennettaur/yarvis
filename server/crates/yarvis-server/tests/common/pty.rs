@@ -7,9 +7,7 @@ use std::sync::Arc;
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::{Config, SshAgentConfig};
 use yarvis_server::pty::{PtyManager, PtyOptions};
-use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_store::memory::MemoryBackend;
-use yarvis_server::settings::SettingsStore;
 use yarvis_server::{AppState, app};
 
 pub struct Server {
@@ -42,17 +40,15 @@ pub async fn serve_with(setup: Setup) -> Server {
     let mut config = Config::default();
     config.server.data_dir = dir.path().to_path_buf();
     config.ssh_agent = setup.ssh_agent;
-    let mut state = AppState::new(config, yarvis_server::store::testing::store().await);
-    let settings = SettingsStore::new(dir.path().join("settings.json"));
     let secrets = setup.secrets.unwrap_or_else(MemoryBackend::empty);
-    let blob = SecretBlob::with_store(
-        SecretStore {
-            label: "memory",
-            backend: secrets.clone(),
-        },
-        settings.clone(),
+    let mut state = yarvis_server::testing::state_with_secrets(
+        config,
+        yarvis_server::store::testing::store().await,
+        secrets.clone(),
     );
-    // Carried over from the manager `AppState::new` built, so a test of what
+    let settings = state.settings.clone();
+    let blob = state.secrets.clone();
+    // Carried over from the manager `testing::state` built, so a test of what
     // shells get also checks that it hands them the sidecar's details.
     let sidecar_env = state.pty.sidecar_env();
     state.pty = PtyManager::new(
@@ -90,7 +86,7 @@ impl Drop for Server {
 impl Server {
     /// Writes the server's `settings.json`, which it re-reads on every use.
     pub fn write_settings(&self, settings: serde_json::Value) {
-        std::fs::write(self.dir.path().join("settings.json"), settings.to_string()).unwrap();
+        std::fs::write(self.state.settings.path(), settings.to_string()).unwrap();
     }
 }
 

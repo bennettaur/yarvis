@@ -52,6 +52,9 @@ fn row(id: &str, policy: ToolPolicy, approval: ToolApproval) -> RegistryTool {
         input_schema: None,
         policy,
         approval,
+        content_hash: String::new(),
+        created_at: yarvis_db::Timestamp::now(),
+        updated_at: yarvis_db::Timestamp::now(),
     }
 }
 

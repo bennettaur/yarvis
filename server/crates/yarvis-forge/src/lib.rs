@@ -6,4 +6,5 @@ pub mod azure;
 pub mod azure_boards;
 pub mod github;
 pub mod jira;
+mod rest;
 pub mod types;

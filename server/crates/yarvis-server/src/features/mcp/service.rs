@@ -1,1 +1,949 @@
-//! Ported from `sidecar/src/mcp/service.ts`.
+//! Ported from `sidecar/src/mcp/service.ts`: MCP server CRUD, and connecting
+//! a server to fill the tool registry from it.
+//!
+//! The server rows live in `settings.json` under `mcpServers`, keyed by id.
+//! Their credentials (headers, environment, OAuth) are in the secret store
+//! under the same id. The tool registry (`agent_tools`) stays in Postgres,
+//! since it holds embeddings.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use rmcp::transport::AuthorizationManager;
+use rmcp::transport::auth::OAuthClientConfig;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use url::Url;
+use yarvis_llm::error::redact_secrets;
+
+use super::connection_manager::{ConnectError, ConnectFailure, McpTransport};
+use super::oauth::{
+    CLIENT_NAME, GuardedOAuthHttp, Invalidate, McpOAuthCredentials, McpOAuthProvider,
+    ProviderCredentialStore, ServerStateStore, discover_protected_resource_scopes, redirect_uri,
+};
+use crate::AppState;
+use crate::features::agent_tools::store::{
+    SyncScope, ToolDescriptor, ToolSource, delete_server_tools, sync_tool_set,
+};
+use crate::features::chat::tool_family::ToolPolicy;
+use crate::features::memory::embedder::choose_embedder;
+use crate::settings::{SectionError, SectionUpdate};
+
+const SETTINGS_KEY: &str = "mcpServers";
+/// How much of a failure's cause the user is shown.
+const CAUSE_CHARS: usize = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Transport {
+    Http,
+    Stdio,
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerRow {
+    pub id: String,
+    pub name: String,
+    pub transport: Transport,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub header_names: Vec<String>,
+    #[serde(default)]
+    pub oauth: bool,
+    pub oauth_scope: Option<String>,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A validated create request.
+#[derive(Debug, Clone)]
+pub struct McpServerInput {
+    pub name: String,
+    pub transport: Transport,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub header_names: Vec<String>,
+    pub oauth: bool,
+    pub oauth_scope: Option<String>,
+    pub enabled: bool,
+}
+
+/// A validated patch. For a nullable field, `Some(None)` clears it.
+#[derive(Debug, Clone, Default)]
+pub struct McpServerUpdate {
+    pub name: Option<String>,
+    pub transport: Option<Transport>,
+    pub url: Option<Option<String>>,
+    pub command: Option<Option<String>>,
+    pub args: Option<Vec<String>>,
+    pub header_names: Option<Vec<String>>,
+    pub oauth: Option<bool>,
+    pub oauth_scope: Option<Option<String>>,
+    pub enabled: Option<bool>,
+}
+
+type Section = BTreeMap<String, McpServerRow>;
+
+/// What `new Date().toISOString()` gives.
+fn now_iso() -> String {
+    yarvis_db::Timestamp::now().to_js_string()
+}
+
+/// Close to `localeCompare`: case doesn't decide the order unless it is the
+/// only difference.
+fn name_order(a: &str, b: &str) -> Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
+pub async fn list_mcp_servers(state: &AppState) -> Result<Vec<McpServerRow>, SectionError> {
+    let section: Section = state
+        .settings
+        .read_section_async(SETTINGS_KEY)
+        .await?
+        .unwrap_or_default();
+    let mut rows: Vec<McpServerRow> = section.into_values().collect();
+    rows.sort_by(|a, b| name_order(&a.name, &b.name));
+    Ok(rows)
+}
+
+pub async fn get_mcp_server(
+    state: &AppState,
+    id: &str,
+) -> Result<Option<McpServerRow>, SectionError> {
+    let section: Option<Section> = state.settings.read_section_async(SETTINGS_KEY).await?;
+    Ok(section.and_then(|mut s| s.remove(id)))
+}
+
+pub async fn create_mcp_server(
+    state: &AppState,
+    input: McpServerInput,
+) -> Result<McpServerRow, SectionError> {
+    let now = now_iso();
+    let row = McpServerRow {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: input.name,
+        transport: input.transport,
+        url: input.url,
+        command: input.command,
+        args: input.args,
+        header_names: input.header_names,
+        oauth: input.oauth,
+        oauth_scope: input.oauth_scope,
+        enabled: input.enabled,
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let saved = row.clone();
+    state
+        .settings
+        .with_section_async(SETTINGS_KEY, move |current: Option<Section>| {
+            let mut section = current.unwrap_or_default();
+            section.insert(saved.id.clone(), saved);
+            (SectionUpdate::Save(section), ())
+        })
+        .await?;
+    Ok(row)
+}
+
+pub async fn update_mcp_server(
+    state: &AppState,
+    id: &str,
+    patch: McpServerUpdate,
+) -> Result<Option<McpServerRow>, SectionError> {
+    let id = id.to_string();
+    state
+        .settings
+        .with_section_async(SETTINGS_KEY, move |current: Option<Section>| {
+            let mut section = current.unwrap_or_default();
+            let Some(row) = section.get_mut(&id) else {
+                return (SectionUpdate::Keep, None);
+            };
+            if let Some(v) = patch.name {
+                row.name = v;
+            }
+            if let Some(v) = patch.transport {
+                row.transport = v;
+            }
+            if let Some(v) = patch.url {
+                row.url = v;
+            }
+            if let Some(v) = patch.command {
+                row.command = v;
+            }
+            if let Some(v) = patch.args {
+                row.args = v;
+            }
+            if let Some(v) = patch.header_names {
+                row.header_names = v;
+            }
+            if let Some(v) = patch.oauth {
+                row.oauth = v;
+            }
+            if let Some(v) = patch.oauth_scope {
+                row.oauth_scope = v;
+            }
+            if let Some(v) = patch.enabled {
+                row.enabled = v;
+            }
+            row.updated_at = now_iso();
+            let updated = row.clone();
+            (SectionUpdate::Save(section), Some(updated))
+        })
+        .await
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DeleteError {
+    #[error(transparent)]
+    Settings(#[from] SectionError),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    DbUnavailable(#[from] yarvis_db::DbError),
+}
+
+/// Deletes a server, its connection, its OAuth state and its registry rows.
+/// The secret store entry is cleared by the frontend's own call.
+///
+/// The rows go before the settings entry: if deleting them fails, the server
+/// is still there and the whole delete can be retried, instead of leaving
+/// rows with no server to clean them up against.
+pub async fn delete_mcp_server(state: &AppState, id: &str) -> Result<bool, DeleteError> {
+    if get_mcp_server(state, id).await?.is_none() {
+        return Ok(false);
+    }
+    state.mcp.disconnect(id).await;
+    state.mcp.oauth().forget(id);
+    delete_server_tools(state.db.pool()?, id).await?;
+    let id = id.to_string();
+    let removed = state
+        .settings
+        .with_section_async(SETTINGS_KEY, move |current: Option<Section>| {
+            let mut section = current.unwrap_or_default();
+            if section.remove(&id).is_none() {
+                return (SectionUpdate::Keep, false);
+            }
+            (SectionUpdate::Save(section), true)
+        })
+        .await?;
+    Ok(removed)
+}
+
+/// One server's credentials from the secret store.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct McpServerSecrets {
+    pub headers: BTreeMap<String, String>,
+    pub env: BTreeMap<String, String>,
+    pub oauth: Option<McpOAuthCredentials>,
+}
+
+fn string_map(value: Option<&Value>) -> BTreeMap<String, String> {
+    value
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reads `mcpServers.<id>` from the secret store's root. A value of the
+/// wrong type is dropped rather than trusted.
+pub fn server_secrets(root: &Value, server_id: &str) -> McpServerSecrets {
+    let entry = root
+        .get("mcpServers")
+        .and_then(|servers| servers.get(server_id));
+    McpServerSecrets {
+        headers: string_map(entry.and_then(|e| e.get("headers"))),
+        env: string_map(entry.and_then(|e| e.get("env"))),
+        oauth: entry
+            .and_then(|e| e.get("oauth"))
+            .and_then(McpOAuthCredentials::from_stored),
+    }
+}
+
+/// A failed read is an error, never an empty set of credentials.
+async fn read_server_secrets(
+    state: &AppState,
+    server_id: &str,
+) -> Result<McpServerSecrets, String> {
+    let root = state
+        .secrets
+        .read_root_async()
+        .await
+        .map_err(|e| format!("could not read the server's credentials: {e}"))?;
+    Ok(server_secrets(&root, server_id))
+}
+
+fn scope_of(server: &McpServerRow) -> Option<String> {
+    server
+        .oauth_scope
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// The server's OAuth provider, or `None` for a server that doesn't use
+/// OAuth. Built once per server and redirect URI, seeded from the secret
+/// store.
+pub async fn oauth_provider_for(
+    state: &AppState,
+    server: &McpServerRow,
+) -> Result<Option<Arc<McpOAuthProvider>>, String> {
+    if !server.oauth || server.transport != Transport::Http {
+        return Ok(None);
+    }
+    let redirect = redirect_uri(state);
+    let scope = scope_of(server);
+    let providers = state.mcp.oauth();
+    if let Some(provider) = providers.cached(&server.id, &redirect, scope.as_deref()) {
+        return Ok(Some(provider));
+    }
+    let seed = read_server_secrets(state, &server.id).await?.oauth;
+    let provider = McpOAuthProvider::new(
+        &server.id,
+        &redirect,
+        scope,
+        seed,
+        state.mcp.oauth_writer(state),
+    );
+    Ok(Some(providers.insert(provider)))
+}
+
+/// What a refresh tells the frontend.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshResult {
+    pub connected: bool,
+    pub tool_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The server answered 401 and OAuth isn't finished. `authorization_url`
+    /// is where the user consents. It is absent only when discovery failed
+    /// before a URL could be built.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_authorization: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_url: Option<String>,
+}
+
+impl RefreshResult {
+    fn failed(error: String) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::default()
+        }
+    }
+}
+
+/// The failure as the user sees it: the message, the HTTP status when there
+/// was one, and the start of the cause.
+///
+/// The cause is shown because a protocol complaint puts what was actually
+/// wrong there. It is a configured server's complaint, not provider account
+/// data, so it belongs in front of the user who has to fix that server.
+pub fn connection_error(failure: &ConnectFailure) -> String {
+    let mut base = redact_secrets(&failure.message);
+    if let Some(status) = failure.status {
+        base.push_str(&format!(" (status {status})"));
+    }
+    match &failure.cause {
+        Some(cause) => {
+            let cause: String = redact_secrets(cause).chars().take(CAUSE_CHARS).collect();
+            format!("{base}: {cause}")
+        }
+        None => base,
+    }
+}
+
+/// A manager wired to the guarded HTTP client, the provider's credentials
+/// and the shared flow states.
+async fn new_manager(
+    state: &AppState,
+    provider: &Arc<McpOAuthProvider>,
+    server_url: &Url,
+) -> Result<AuthorizationManager, String> {
+    let http = Arc::new(GuardedOAuthHttp::new(server_url)?);
+    let mut manager = AuthorizationManager::new_with_oauth_http_client(server_url.as_str(), http)
+        .await
+        .map_err(|e| e.to_string())?;
+    manager.set_credential_store(ProviderCredentialStore(provider.clone()));
+    manager.set_state_store(ServerStateStore {
+        server_id: provider.server_id().to_string(),
+        pending: state.mcp.oauth().pending.clone(),
+    });
+    Ok(manager)
+}
+
+fn client_config(provider: &McpOAuthProvider) -> Option<OAuthClientConfig> {
+    let client = provider.client_information()?;
+    let mut config = OAuthClientConfig::new(client.client_id, provider.redirect_url());
+    if let Some(secret) = client.client_secret {
+        config = config.with_client_secret(secret);
+    }
+    Some(config)
+}
+
+/// The manager a connect authenticates with, when the provider holds a
+/// client and tokens. Without them the connect goes out unauthenticated, and
+/// the server's 401 starts a flow.
+async fn connect_manager(
+    state: &AppState,
+    provider: &Arc<McpOAuthProvider>,
+    server_url: &Url,
+) -> Result<Option<AuthorizationManager>, String> {
+    let Some(config) = client_config(provider) else {
+        return Ok(None);
+    };
+    if provider.tokens().is_none() {
+        return Ok(None);
+    }
+    let mut manager = new_manager(state, provider, server_url).await?;
+    let metadata = match provider.metadata() {
+        Some(metadata) => metadata,
+        None => {
+            let found = manager
+                .resolve_metadata()
+                .await
+                .map_err(|e| e.to_string())?
+                .metadata;
+            provider.set_metadata(found.clone());
+            found
+        }
+    };
+    manager.set_metadata(metadata);
+    manager
+        .configure_client(config)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(manager))
+}
+
+/// Discovery, registration when there is no client yet, and the URL the
+/// user has to open. Run when the server answered 401.
+async fn start_authorization(
+    state: &AppState,
+    provider: &Arc<McpOAuthProvider>,
+    server_url: &Url,
+    challenge: Option<&str>,
+) -> Result<String, String> {
+    let mut manager = new_manager(state, provider, server_url).await?;
+    let metadata = manager
+        .resolve_metadata_from_challenge(challenge)
+        .await
+        .map_err(|e| e.to_string())?
+        .metadata;
+    manager.set_metadata(metadata.clone());
+    provider.set_metadata(metadata.clone());
+    let known = provider.credentials();
+    if known.token_endpoint.as_deref() != Some(metadata.token_endpoint.as_str()) {
+        provider
+            .save_authorization_server(metadata.issuer.clone(), metadata.token_endpoint.clone())
+            .await;
+    }
+
+    let scopes: Vec<String> = match provider.effective_scope() {
+        Some(scope) => scope.split_whitespace().map(str::to_string).collect(),
+        None => manager.select_initial_scopes(&[]).await,
+    };
+    let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
+
+    match client_config(provider) {
+        Some(config) => manager
+            .configure_client(config)
+            .map_err(|e| e.to_string())?,
+        None => {
+            let registered = manager
+                .register_client(CLIENT_NAME, provider.redirect_url(), &scope_refs)
+                .await
+                .map_err(|e| e.to_string())?;
+            provider
+                .save_client_information(
+                    registered.client_id.clone(),
+                    registered.client_secret.clone(),
+                )
+                .await;
+            manager
+                .configure_client(registered)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    let url = manager
+        .get_authorization_url(&scope_refs)
+        .await
+        .map_err(|e| e.to_string())?;
+    provider.set_authorization_url(url.clone());
+    state.mcp.oauth().set_flow(provider.server_id(), manager);
+    Ok(url)
+}
+
+/// Connects (or reconnects) to a server, lists its tools and reconciles them
+/// into the registry. New and changed tools are embedded and default to
+/// `search`; tools the server dropped are removed. A disabled server is
+/// disconnected and its tools are kept, so their policy survives a toggle.
+/// `None` when the id is unknown.
+///
+/// For an OAuth server without a usable token this is also how a flow
+/// starts: the connect gets a 401, and the authorization URL built from it
+/// comes back for the frontend to open.
+pub async fn refresh_server(
+    state: &AppState,
+    server_id: &str,
+) -> Result<Option<RefreshResult>, SectionError> {
+    let Some(server) = get_mcp_server(state, server_id).await? else {
+        return Ok(None);
+    };
+    if !server.enabled {
+        state.mcp.disconnect(server_id).await;
+        return Ok(Some(RefreshResult::default()));
+    }
+    Ok(Some(connect_and_sync(state, &server).await))
+}
+
+async fn connect_and_sync(state: &AppState, server: &McpServerRow) -> RefreshResult {
+    let secrets = match read_server_secrets(state, &server.id).await {
+        Ok(secrets) => secrets,
+        Err(e) => return RefreshResult::failed(e),
+    };
+    let provider = match oauth_provider_for(state, server).await {
+        Ok(provider) => provider,
+        Err(e) => return RefreshResult::failed(e),
+    };
+    let transport = match build_transport(state, server, secrets, provider.as_ref()).await {
+        Ok(transport) => transport,
+        Err(e) => return RefreshResult::failed(e),
+    };
+
+    match state.mcp.connect(&server.id, &server.name, transport).await {
+        Ok(listed) => match sync_server_tools(state, &server.id, listed).await {
+            Ok(tool_count) => RefreshResult {
+                connected: true,
+                tool_count,
+                ..RefreshResult::default()
+            },
+            Err(e) => {
+                tracing::error!(
+                    "[mcp] syncing tools of {} ({}) failed: {e}",
+                    server.name,
+                    server.id
+                );
+                RefreshResult::failed(redact_secrets(&e))
+            }
+        },
+        Err(ConnectError::AuthRequired { challenge }) => match &provider {
+            Some(provider) => authorize_after_401(state, server, provider, challenge).await,
+            None => RefreshResult::failed(
+                "the server requires authorization; turn on OAuth for it".into(),
+            ),
+        },
+        Err(ConnectError::Failed(failure)) => {
+            // The log keeps the whole chain; the result is trimmed for the UI.
+            tracing::error!(
+                "[mcp] connecting to {} ({}) failed: {}",
+                server.name,
+                server.id,
+                failure.describe()
+            );
+            RefreshResult::failed(connection_error(&failure))
+        }
+    }
+}
+
+async fn authorize_after_401(
+    state: &AppState,
+    server: &McpServerRow,
+    provider: &Arc<McpOAuthProvider>,
+    challenge: Option<String>,
+) -> RefreshResult {
+    tracing::warn!("[mcp] {} ({}) needs authorization", server.name, server.id);
+    // A token the server refused, even after a refresh, is no use to keep.
+    if provider.tokens().is_some() {
+        provider.invalidate_credentials(Invalidate::Tokens).await;
+    }
+    let url = server.url.as_deref().and_then(|u| Url::parse(u).ok());
+    let started = match url {
+        Some(url) => start_authorization(state, provider, &url, challenge.as_deref()).await,
+        None => Err("the server has no url".to_string()),
+    };
+    match started {
+        Ok(url) => RefreshResult {
+            needs_authorization: Some(true),
+            authorization_url: Some(url),
+            ..RefreshResult::default()
+        },
+        Err(e) => {
+            tracing::warn!("[mcp] starting authorization for {} failed: {e}", server.id);
+            RefreshResult {
+                needs_authorization: Some(true),
+                error: Some(redact_secrets(&e)),
+                ..RefreshResult::default()
+            }
+        }
+    }
+}
+
+async fn build_transport(
+    state: &AppState,
+    server: &McpServerRow,
+    secrets: McpServerSecrets,
+    provider: Option<&Arc<McpOAuthProvider>>,
+) -> Result<McpTransport, String> {
+    match server.transport {
+        Transport::Stdio => {
+            let command = server
+                .command
+                .clone()
+                .ok_or("stdio MCP server requires a command")?;
+            Ok(McpTransport::Stdio {
+                command,
+                args: server.args.clone(),
+                env: secrets.env,
+            })
+        }
+        Transport::Http => {
+            let url = server.url.clone().ok_or("http MCP server requires a url")?;
+            // The same check a saved URL got, in case the file was edited.
+            let parsed = yarvis_llm::url_safety::validate_outbound_url(
+                &url,
+                yarvis_llm::url_safety::OutboundUrlOptions::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            let auth = match provider {
+                Some(provider) => {
+                    // Learn the server's scopes before a 401 turns into an
+                    // authorization, so the token we get is one it accepts.
+                    if provider.needs_scope_discovery() {
+                        let http = GuardedOAuthHttp::new(&parsed)?;
+                        provider.set_discovered_scope(
+                            discover_protected_resource_scopes(&parsed, &http).await,
+                        );
+                    }
+                    connect_manager(state, provider, &parsed).await?
+                }
+                None => None,
+            };
+            Ok(McpTransport::Http {
+                url,
+                headers: secrets.headers,
+                auth: auth.map(Box::new),
+            })
+        }
+    }
+}
+
+async fn sync_server_tools(
+    state: &AppState,
+    server_id: &str,
+    listed: Vec<super::connection_manager::ToolDescriptor>,
+) -> Result<usize, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let embedder = choose_embedder(state).await.map_err(|e| e.to_string())?;
+    let descriptors: Vec<ToolDescriptor> = listed
+        .into_iter()
+        .map(|d| ToolDescriptor {
+            id: format!("mcp:{server_id}:{}", d.name),
+            source: ToolSource::Mcp,
+            server_id: Some(server_id.to_string()),
+            name: d.name,
+            description: d.description.unwrap_or_default(),
+            input_schema: Some(d.input_schema),
+            default_policy: None,
+        })
+        .collect();
+    let scope = SyncScope {
+        source: ToolSource::Mcp,
+        server_id: Some(server_id.to_string()),
+        default_policy: ToolPolicy::Search,
+    };
+    sync_tool_set(db, &embedder, &descriptors, &scope)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(descriptors.len())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AuthorizeError {
+    #[error(transparent)]
+    Settings(#[from] SectionError),
+    #[error("{0}")]
+    Flow(String),
+}
+
+/// Starts (or restarts) an authorization and returns the URL the user must
+/// open. `None` when the server is unknown or doesn't use OAuth.
+///
+/// A flow already waiting on the user is handed back as is, since the PKCE
+/// verifier the callback needs belongs to that one URL. Otherwise any token
+/// is dropped first: the user pressed Authorize, and a token that still
+/// works would just connect and leave no URL to return.
+pub async fn begin_authorization(
+    state: &AppState,
+    server_id: &str,
+) -> Result<Option<String>, AuthorizeError> {
+    let Some(server) = get_mcp_server(state, server_id).await? else {
+        return Ok(None);
+    };
+    let Some(provider) = oauth_provider_for(state, &server)
+        .await
+        .map_err(AuthorizeError::Flow)?
+    else {
+        return Ok(None);
+    };
+    // A disabled server is never connected to, so the 401 that starts a flow
+    // would never come.
+    if !server.enabled {
+        return Err(AuthorizeError::Flow(
+            "enable the server before authorizing it".into(),
+        ));
+    }
+    if let Some(url) = provider.authorization_url() {
+        return Ok(Some(url));
+    }
+    provider.invalidate_credentials(Invalidate::Tokens).await;
+    let result = connect_and_sync(state, &server).await;
+    match result
+        .authorization_url
+        .or_else(|| provider.authorization_url())
+    {
+        Some(url) => Ok(Some(url)),
+        None => Err(AuthorizeError::Flow(result.error.unwrap_or_else(|| {
+            "the server did not ask for authorization".into()
+        }))),
+    }
+}
+
+/// Finishes an authorization: exchanges the callback's code for tokens, then
+/// connects and syncs the server so its tools are ready without another
+/// press of Connect. Returns the server's name.
+///
+/// `state` ties the callback to a server. It was issued here for one flow
+/// and is single use, so an unknown value is a forgery or a stale tab, and
+/// both are refused the same way.
+pub async fn complete_authorization(
+    state: &AppState,
+    code: &str,
+    csrf: &str,
+    issuer: Option<&str>,
+) -> Result<String, String> {
+    let oauth = state.mcp.oauth();
+    let server_id = oauth
+        .pending
+        .consume(csrf)
+        .ok_or("unknown or expired authorization request")?;
+    let server = get_mcp_server(state, &server_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .filter(|s| s.url.is_some())
+        .ok_or("the server this authorization belongs to is gone")?;
+    oauth_provider_for(state, &server)
+        .await?
+        .ok_or("this server no longer uses OAuth")?;
+    let manager = oauth
+        .take_flow(&server_id)
+        .ok_or("this authorization is no longer in progress; start it again")?;
+    manager
+        .exchange_code_for_token_with_issuer(code, csrf, issuer)
+        .await
+        .map_err(|e| format!("the authorization server did not issue a token: {e}"))?;
+    let result = refresh_server(state, &server_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(error) = result.and_then(|r| r.error) {
+        tracing::warn!("[mcp] {server_id} authorized but did not connect: {error}");
+    }
+    Ok(server.name)
+}
+
+/// Forgets a server's tokens and client registration and drops its
+/// connection. `false` when the server is unknown or doesn't use OAuth.
+pub async fn revoke_authorization(state: &AppState, server_id: &str) -> Result<bool, String> {
+    let Some(server) = get_mcp_server(state, server_id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    let Some(provider) = oauth_provider_for(state, &server).await? else {
+        return Ok(false);
+    };
+    state.mcp.disconnect(server_id).await;
+    state.mcp.oauth().take_flow(server_id);
+    provider.clear().await;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    mod connection_error {
+        use super::*;
+
+        fn failure(message: &str, cause: Option<&str>) -> ConnectFailure {
+            ConnectFailure {
+                message: message.into(),
+                status: None,
+                cause: cause.map(str::to_string),
+            }
+        }
+
+        #[test]
+        fn carries_the_cause_which_is_where_the_useful_half_lives() {
+            let f = failure(
+                "Failed to parse server response",
+                Some("tools.0.inputSchema.type: expected 'object', received undefined"),
+            );
+            assert_eq!(
+                connection_error(&f),
+                "Failed to parse server response: tools.0.inputSchema.type: expected 'object', received undefined"
+            );
+        }
+
+        #[test]
+        fn is_just_the_message_when_there_is_no_cause() {
+            assert_eq!(
+                connection_error(&failure("fetch failed", None)),
+                "fetch failed"
+            );
+        }
+
+        #[test]
+        fn keeps_the_http_status() {
+            let f = ConnectFailure {
+                status: Some(403),
+                ..failure("Forbidden", None)
+            };
+            assert_eq!(connection_error(&f), "Forbidden (status 403)");
+        }
+
+        #[test]
+        fn redacts_credentials_that_a_server_echoed_back_into_its_complaint() {
+            let f = failure(
+                "bad response",
+                Some("rejected authorization: Bearer sk-ant-abcdef0123456789xyz"),
+            );
+            let message = connection_error(&f);
+            assert!(!message.contains("sk-ant-abcdef0123456789xyz"));
+            assert_eq!(
+                message,
+                "bad response: rejected authorization: Bearer [redacted]"
+            );
+        }
+
+        #[test]
+        fn redacts_a_bare_token_that_isnt_behind_an_authorization_header() {
+            let f = failure(
+                "bad response",
+                Some("unknown key ghp_abcdefghij0123456789 in payload"),
+            );
+            assert_eq!(
+                connection_error(&f),
+                "bad response: unknown key [redacted-token] in payload"
+            );
+        }
+
+        #[test]
+        fn bounds_a_cause_long_enough_to_swamp_the_ui() {
+            let long = "x".repeat(1000);
+            let f = failure("bad response", Some(&long));
+            assert_eq!(connection_error(&f).len(), "bad response: ".len() + 300);
+        }
+
+        #[test]
+        fn survives_an_error_with_no_source() {
+            let e = std::io::Error::other("plain string");
+            assert_eq!(
+                connection_error(&ConnectFailure::from_error(&e)),
+                "plain string"
+            );
+        }
+    }
+
+    mod mcp_secrets_parsing {
+        use super::*;
+
+        #[test]
+        fn parses_headers_and_env_keyed_by_server_id() {
+            let root = json!({"mcpServers": {"s1": {
+                "headers": {"X-Api-Key": "secret"}, "env": {"TOKEN": "t"},
+            }}});
+            let s = server_secrets(&root, "s1");
+            assert_eq!(
+                s.headers,
+                BTreeMap::from([("X-Api-Key".into(), "secret".into())])
+            );
+            assert_eq!(s.env, BTreeMap::from([("TOKEN".into(), "t".into())]));
+        }
+
+        #[test]
+        fn defaults_to_nothing_when_unset() {
+            assert_eq!(
+                server_secrets(&json!({}), "s1"),
+                McpServerSecrets::default()
+            );
+        }
+
+        #[test]
+        fn drops_non_string_header_and_env_values() {
+            let root = json!({"mcpServers": {"s1": {
+                "headers": {"good": "ok", "bad": 5}, "env": {"also": "fine", "num": 1},
+            }}});
+            let s = server_secrets(&root, "s1");
+            assert_eq!(s.headers, BTreeMap::from([("good".into(), "ok".into())]));
+            assert_eq!(s.env, BTreeMap::from([("also".into(), "fine".into())]));
+        }
+
+        #[test]
+        fn tolerates_a_missing_env_or_headers_field() {
+            let root = json!({"mcpServers": {"s1": {"headers": {"a": "b"}}}});
+            let s = server_secrets(&root, "s1");
+            assert_eq!(s.headers, BTreeMap::from([("a".into(), "b".into())]));
+            assert!(s.env.is_empty());
+        }
+
+        #[test]
+        fn leaves_oauth_unset_when_absent_and_drops_a_non_object_one() {
+            let root = json!({"mcpServers": {"s1": {"headers": {}}, "s2": {"oauth": "nope"}}});
+            assert!(server_secrets(&root, "s1").oauth.is_none());
+            assert!(server_secrets(&root, "s2").oauth.is_none());
+        }
+
+        #[test]
+        fn reads_the_oauth_subtree() {
+            let root = json!({"mcpServers": {"s1": {"oauth": {"clientId": "cl_1"}}}});
+            assert_eq!(
+                server_secrets(&root, "s1")
+                    .oauth
+                    .unwrap()
+                    .client_id
+                    .as_deref(),
+                Some("cl_1")
+            );
+        }
+    }
+
+    #[test]
+    fn names_sort_without_regard_to_case() {
+        let mut names = vec!["zeta", "Beta", "alpha"];
+        names.sort_by(|a, b| name_order(a, b));
+        assert_eq!(names, ["alpha", "Beta", "zeta"]);
+    }
+}

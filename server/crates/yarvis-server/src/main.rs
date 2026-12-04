@@ -69,13 +69,22 @@ async fn main() {
     };
     // sqlx logs every Postgres notice ("schema already exists") at info.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
-    let logs = tracing_subscriber::fmt().with_env_filter(filter);
+    use tracing_subscriber::prelude::*;
+    let registry = tracing_subscriber::registry().with(filter);
     // A CLI command's stdout is its result (a token, a code), so its logs go
-    // to stderr.
+    // to stderr. Only the server feeds the tail /api/logs serves, and its
+    // console copy is redacted too, since that copy reaches the log file.
     if let Command::Serve = command {
-        logs.init();
+        registry
+            .with(tracing_subscriber::fmt::layer().with_writer(
+                yarvis_server::features::logs::RedactingWriter::new(std::io::stdout),
+            ))
+            .with(yarvis_server::features::logs::LogTail::global().layer())
+            .init();
     } else {
-        logs.with_writer(std::io::stderr).init();
+        registry
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .init();
     }
     let config = Config::load(&config_path).unwrap_or_else(|e| fail(e));
     create_private_dir(&config.server.data_dir).unwrap_or_else(|e| {
