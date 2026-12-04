@@ -119,7 +119,7 @@ A server Yarvis started stops when Yarvis quits.
 ### Voices
 
 A saved voice is a name, a text-to-speech provider and model, an optional voice
-id, and an optional clip to clone from.
+id, and an optional clip to clone from. You can keep up to 100 saved voices.
 
 - **Record clip** records up to 15 seconds from the microphone. Press it again
   to stop. **Upload clip** takes any audio file. Either way, Yarvis converts
@@ -173,8 +173,9 @@ Settings → Voice:
 - **Speech to text:** provider, model, and an optional language.
 - **Text to speech:** provider, model and voice.
 - **Speak replies** and **Continuous** defaults.
-- **Voice cloning & server-specific fields**: a **Reference clip** and **Extra
-  request fields**. See
+- **Voice cloning & server-specific fields**: a **Reference clip** and up to
+  32 **Extra request fields**. An extra field can't set `model`, `input` or
+  `ref_audio`, which come from the request itself. See
   [Cloning a voice](../voice-server.md#cloning-a-voice-with-moss-tts-nano).
 
 These are stored in `voiceConfig` in `~/.yarvis/settings.json`, so every

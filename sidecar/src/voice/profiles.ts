@@ -88,8 +88,18 @@ export async function getVoiceProfile(id: string): Promise<VoiceProfile | null> 
   return ownProfile(await readSection<ProfilesSection>(SETTINGS_KEY), id);
 }
 
-export async function createVoiceProfile(input: VoiceProfileInput): Promise<VoiceProfile> {
-  return withSection<ProfilesSection, VoiceProfile>(SETTINGS_KEY, (current) => {
+/**
+ * Most saved voices kept. The Voice page lists them all and the studio offers
+ * each one, so the cap keeps both usable and the settings file small.
+ */
+export const MAX_VOICE_PROFILES = 100;
+
+/** Saves a new voice, or answers null when {@link MAX_VOICE_PROFILES} are already saved. */
+export async function createVoiceProfile(input: VoiceProfileInput): Promise<VoiceProfile | null> {
+  return withSection<ProfilesSection, VoiceProfile | null>(SETTINGS_KEY, (current) => {
+    if (Object.keys(current ?? {}).length >= MAX_VOICE_PROFILES) {
+      return { next: current ?? {}, result: null };
+    }
     const now = new Date().toISOString();
     const row: VoiceProfile = {
       id: crypto.randomUUID(),

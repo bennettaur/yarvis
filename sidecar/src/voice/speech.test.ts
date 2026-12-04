@@ -290,6 +290,25 @@ describe("OpenAICompatibleSpeech synthesis extras", () => {
     expect(body.model).toBe("kokoro");
     expect(body.input).toBe("the real text");
   });
+
+  it("never lets extras set or replace the reference clip", async () => {
+    // A path is sent only to a loopback server and a data URI only once its
+    // shape is checked; ref_audio in extras would skip both.
+    const { calls, fetchImpl } = captureFetch(new Response(new Uint8Array([1])));
+    await client(fetchImpl).synthesize({
+      text: "hello",
+      model: "kokoro",
+      extras: { ref_audio: "/Users/someone/clip.wav" },
+    });
+    await client(fetchImpl).synthesize({
+      text: "hello",
+      model: "kokoro",
+      refAudio: "data:audio/wav;base64,AAAA",
+      extras: { ref_audio: "/Users/someone/clip.wav" },
+    });
+    expect("ref_audio" in JSON.parse(calls[0]!.init.body as string)).toBe(false);
+    expect(JSON.parse(calls[1]!.init.body as string).ref_audio).toBe("data:audio/wav;base64,AAAA");
+  });
 });
 
 describe("outbound guard", () => {

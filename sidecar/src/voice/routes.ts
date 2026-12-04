@@ -12,6 +12,7 @@ import {
   getVoiceProfile,
   listVoiceProfiles,
   MAX_CLIP_BYTES,
+  MAX_VOICE_PROFILES,
   readVoiceClip,
   saveVoiceClip,
   speakWithProfile,
@@ -67,11 +68,22 @@ const refAudioSchema = z
   .regex(REF_AUDIO_DATA_URI, "reference audio must be a base64 audio data URI");
 
 /**
+ * Most extras fields in one request. No speech server takes anywhere near this
+ * many, and each one is stored with a saved voice. yarvis-server's port
+ * (`features/voice/mod.rs`) holds the same cap.
+ */
+const MAX_EXTRAS = 32;
+
+/**
  * Server-specific body fields. Values stay scalar: a nested object would be
  * unbounded, and no TTS server here needs one.
  */
 const extrasSchema = z
   .record(z.string().min(1).max(64), z.union([z.string().max(4096), z.number(), z.boolean()]))
+  .refine(
+    (fields) => Object.keys(fields).length <= MAX_EXTRAS,
+    `extras may hold at most ${MAX_EXTRAS} fields`,
+  )
   .refine(
     (fields) => !RESERVED_SYNTHESIS_FIELDS.some((key) => key in fields),
     `these fields are set from the request itself: ${RESERVED_SYNTHESIS_FIELDS.join(", ")}`,
@@ -312,7 +324,14 @@ export function createVoiceRoutes(config: Config, options: VoiceRouteOptions = {
   router.post("/voices", async (c) => {
     const parsed = voiceProfileSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: parsed.error.flatten() }, 400);
-    return c.json(await createVoiceProfile(parsed.data), 201);
+    const row = await createVoiceProfile(parsed.data);
+    if (!row) {
+      return c.json(
+        { error: `you can keep at most ${MAX_VOICE_PROFILES} saved voices; delete one first` },
+        400,
+      );
+    }
+    return c.json(row, 201);
   });
 
   router.patch("/voices/:id", async (c) => {
