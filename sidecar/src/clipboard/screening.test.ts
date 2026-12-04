@@ -90,4 +90,83 @@ describe("detectSecret", () => {
     ].join("\n");
     expect(detectSecret(text)?.kind).toBe("github-token");
   });
+
+  it("leaves variable references saveable in every shape the value check allows", () => {
+    const allowed = [
+      "password=$DB_PASSWORD",
+      "password=${DB_PASSWORD}",
+      "password=<your-password>",
+      "password={your-password}",
+      'password="$DB_PASSWORD"',
+      "password='$DB_PASSWORD'",
+      "x-api-key: $KEY_VALUE_HERE",
+      "authorization: <$token-value>",
+      "Authorization: {$token-value}",
+    ];
+    for (const text of allowed) {
+      expect(detectSecret(text)).toBeNull();
+    }
+  });
+
+  it("still flags a value that only looks like a reference", () => {
+    const cases: Array<[string, string]> = [
+      ['password="<hunter2hunter2>"', "credential-assignment"],
+      ["password=hunter$2hunter", "credential-assignment"],
+      ["x-api-key: <hunter2hunter2>", "auth-header"],
+      ["x-api-key: abc$defghij", "auth-header"],
+    ];
+    for (const [text, kind] of cases) {
+      expect(detectSecret(text)?.kind).toBe(kind);
+    }
+  });
+
+  it("leaves short values and keywords inside longer words alone", () => {
+    for (const text of [
+      "password=short",
+      "x-api-key: short",
+      "mypassword=correcthorse",
+      "passwords: correcthorse",
+    ]) {
+      expect(detectSecret(text)).toBeNull();
+    }
+  });
+
+  it("matches keywords case-insensitively", () => {
+    expect(detectSecret("Api_Key = abcdef123456")?.kind).toBe("credential-assignment");
+    expect(detectSecret("AUTHORIZATION: Basic dXNlcjpwYXNz")?.kind).toBe("auth-header");
+    expect(detectSecret("HTTPS://user:secretpw@example.com")?.kind).toBe("credential-url");
+  });
+
+  it("names the most specific rule that matched", () => {
+    expect(detectSecret("password=ghp_abcdefghijklmnopqrstuvwxyz0123456789")?.kind).toBe(
+      "github-token",
+    );
+  });
+
+  it("needs every character class and enough length for the entropy fallback", () => {
+    // No digit.
+    expect(detectSecret("ZmFvYmFyQXhLbWNQcVJtVndZQXNEZkdoSmtMelhh")).toBeNull();
+    // Hex digest: no uppercase.
+    expect(detectSecret("a94a8fe5ccb19ba61c4c0873d391e987982fbbd3")).toBeNull();
+    // Under 32 characters.
+    expect(detectSecret("Zm9vYmFy8QxK2mNpQ7rT4vWyA1sD")).toBeNull();
+    // Split on the punctuation that wraps a token.
+    expect(detectSecret("token=(Zm9vYmFy8QxK2mNpQ7rT4vWyA1sD3fG6hJ0kL9zX)")?.kind).toBe(
+      "high-entropy-token",
+    );
+  });
+
+  it("treats U+FEFF as whitespace", () => {
+    const token = "Zm9vYmFy8QxK2mNpQ7rT4vWyA1sD3fG6hJ0kL9zX";
+    expect(detectSecret(`\uFEFF${token}\uFEFF`)?.kind).toBe("high-entropy-token");
+    // Skipped as whitespace, which leaves a value too short to flag.
+    expect(detectSecret("password=\uFEFFshort")).toBeNull();
+  });
+
+  it("counts a character outside the BMP as two", () => {
+    expect(detectSecret("password=😀😀😀")?.kind).toBe("credential-assignment");
+    expect(detectSecret("password=😀😀")).toBeNull();
+    expect(detectSecret("authorization: 😀😀😀😀")?.kind).toBe("auth-header");
+    expect(detectSecret("authorization: 😀😀😀")).toBeNull();
+  });
 });

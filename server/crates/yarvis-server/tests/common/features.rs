@@ -68,6 +68,23 @@ impl Api {
         path: &str,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+        self.send(token, method, path, body).await
+    }
+
+    /// A body sent as it is, for what isn't JSON.
+    pub async fn call_raw(&self, method: &str, path: &str, body: &str) -> (StatusCode, Value) {
+        let body = Body::from(body.to_owned());
+        self.send(Some(&self.token), method, path, body).await
+    }
+
+    async fn send(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Body,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
             .uri(format!("/api/sidecar{path}"))
@@ -76,7 +93,6 @@ impl Api {
         if let Some(token) = token {
             request = request.header("authorization", format!("Bearer {token}"));
         }
-        let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
         let response = app(self.state.clone())
             .oneshot(request.body(body).unwrap())
             .await

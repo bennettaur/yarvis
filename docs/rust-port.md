@@ -81,6 +81,8 @@ their tests.
   `z.object` ignores unknown keys, so don't use `deny_unknown_fields`. Repeat
   the zod limits (`min`, `max`, enums) by hand. zod 4's `.max()` counts code
   points, so compare `chars().count()`, not the byte or UTF-16 length.
+  `json_body` may borrow from the body (`Cow<str>` with `#[serde(borrow)]`),
+  so a route that only reads its strings needn't copy them.
   A PATCH field that can be cleared is `features::Patch<T>`, which tells an
   absent field from `null`.
 - **Query strings.** `features::QueryPairs` for keys that repeat
@@ -118,6 +120,7 @@ their tests.
 | yaml | `serde_yaml_ng` (maintained fork) |
 | diff | `similar` |
 | htmlparser2 | `html5ever`/`scraper`, or a hand-rolled tokenizer where the sidecar's extraction depends on its exact behavior |
+| JavaScript regexes without lookahead | `regex` (linear time). Lookaheads are rewritten as alternations; `\s` is spelled out as JavaScript's set and `\b` is ASCII (`(?-u:\b)`), as in a JS regex without the `u` flag. Used by clipboard screening |
 | @modelcontextprotocol/sdk, @ai-sdk/mcp, @hono/mcp | `rmcp` |
 
 Pick another crate only with a reason, and write it down here.
@@ -144,6 +147,7 @@ sandbox, not the code.
 | db (migrations) | done: sqlx baseline, Drizzle catch-up |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
+| clipboard | done (service, routes, screening) |
 | llm | not on this branch; `yarvis-llm` comes in its own PR |
 | everything else | not started |
 
@@ -178,3 +182,22 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
+- Clipboard screening's rule set runs at about 660 MB/s on clean text, and
+  the entropy fallback's token split costs more than the set, so a literal
+  prefilter (`aho-corasick`) isn't needed (`credential-url` has no literal
+  prefix to filter on anyway). The tokenizer could work on bytes instead of
+  chars; it must keep splitting on JavaScript's whitespace and treat any
+  non-ASCII byte as poisoning its token.
+- The clipboard list's `ORDER BY` can't use `clipboard_entries_ranking_idx`,
+  and `ILIKE '%q%'` scans the table. Fine at personal scale; if it grows, add a
+  `(pinned DESC, last_used_at DESC NULLS LAST, created_at DESC)` index and
+  `pg_trgm`.
+- Clipboard entries' label and tags aren't screened for credentials, only the
+  content, as in the sidecar. Worth an issue.
+- `/scan` parses a body of up to 500 texts with borrowed strings, but a text
+  with astral characters (rare) is copied once to count them as two units.
+  Rewriting the patterns to count code points would drop that copy at the cost
+  of departing from the sidecar's lengths.
+- Clipboard entry ids are checked by shape, then parsed again by `Uuid`
+  (`features::parse_uuid`). Postgres could take the string and cast it
+  (`$1::uuid`), skipping the parse on the Rust side.
