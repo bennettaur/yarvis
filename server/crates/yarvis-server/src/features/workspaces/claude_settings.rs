@@ -1,1 +1,460 @@
-//! Ported from `sidecar/src/workspaces/claudeSettings.ts`.
+//! Generates the `.claude/settings.json` hook config that makes a
+//! Yarvis-launched Claude Code session register itself with its workspace,
+//! signal the app when it needs the user, and let the app answer its
+//! permission prompts. Ported from `sidecar/src/workspaces/claudeSettings.ts`.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use super::sandbox_paths::{
+    SandboxRepo, ensure_branch_ref_dirs, is_our_sandbox_entry, resolve_admin_name,
+    sandbox_allow_write, sandbox_deny_write,
+};
+use crate::features::attention::ingest::PERMISSION_HOOK_TIMEOUT;
+
+/// Header carrying `YARVIS_AGENT_HARNESS_TOKEN`; see
+/// `agent_sessions::harness_token_matches`.
+pub const HARNESS_TOKEN_HEADER: &str = "x-yarvis-harness-token";
+
+/// Marks our hook commands so re-provision can replace them without
+/// duplicating.
+const INGEST_MARKERS: [&str; 4] = [
+    "/ingest/attention",
+    "/ingest/permission",
+    "/ingest/agent-session",
+    "/ingest/activity",
+];
+
+/// The header names as the sidecar wrote them into the hook commands, so a
+/// rewrite leaves an unchanged settings file byte for byte the same. They are
+/// `SESSION_KEY_HEADER` and friends, capitalized.
+const SESSION_KEY_HEADER_NAME: &str = "X-Yarvis-Session-Key";
+const SESSION_TOKEN_HEADER_NAME: &str = "X-Yarvis-Session-Token";
+const HARNESS_TOKEN_HEADER_NAME: &str = "X-Yarvis-Harness-Token";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttentionHookKind {
+    Idle,
+    Completed,
+}
+
+impl AttentionHookKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Completed => "completed",
+        }
+    }
+}
+
+/// A value that would be unsafe to embed in a hook's shell command.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("hook command: refusing to embed unsafe value {0:?}")]
+pub struct UnsafeHookValue(pub String);
+
+/// Characters allowed in the values baked into the hook commands. Every value
+/// lands in a shell string: the workspace id inside single quotes or a
+/// double-quoted URL, the fallback key inside the default word of a
+/// `${VAR:-word}` expansion, which the shell still scans for command
+/// substitution even within double quotes. Callers pass ids the app
+/// generated, so this asserts that rather than filtering.
+fn is_shell_safe(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'.' | b'/' | b'-'))
+}
+
+fn assert_shell_safe(values: &[&str]) -> Result<(), UnsafeHookValue> {
+    match values.iter().find(|v| !is_shell_safe(v)) {
+        Some(bad) => Err(UnsafeHookValue((*bad).to_string())),
+        None => Ok(()),
+    }
+}
+
+/// The shell command a Claude Code hook runs to raise an attention item. It
+/// consumes the hook's stdin (so the hook never blocks), then posts a minimal
+/// body to the attention-ingest endpoint. The port and scoped token come from
+/// the session's environment, so no secret is written to disk.
+///
+/// The session key is read from `YARVIS_SESSION_KEY`, the PTY the session is
+/// running in, so a Claude run started by hand in one of the workspace's
+/// terminal tabs flags that tab. `fallback_session_key` covers a session
+/// launched outside a Yarvis PTY. The expanded value is not rescanned by the
+/// shell, so it cannot inject a command, but it is spliced into the JSON body
+/// unescaped; core-generated PTY ids never contain a quote.
+pub fn attention_hook_command(
+    workspace_id: &str,
+    fallback_session_key: &str,
+    kind: AttentionHookKind,
+) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id, fallback_session_key])?;
+    // Single-quoted JSON either side of a double-quoted env expansion: the
+    // shell concatenates the three segments into one argument.
+    let body = format!(
+        r#"'{{"workspaceId":"{workspace_id}","sessionKey":"'"${{YARVIS_SESSION_KEY:-{fallback_session_key}}}"'","kind":"{}"}}'"#,
+        kind.as_str()
+    );
+    Ok(format!(
+        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/attention" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -d {body} >/dev/null 2>&1 || true"#
+    ))
+}
+
+/// Stops before curl unless every Yarvis variable is set: outside a Yarvis
+/// terminal curl would read the bare `127.0.0.1:` as port 80.
+const REQUIRE_SESSION_ENV: &str = r#"{ [ -n "${YARVIS_SIDECAR_PORT}" ] && [ -n "${YARVIS_ATTENTION_TOKEN}" ] && [ -n "${YARVIS_SESSION_KEY}" ] && [ -n "${YARVIS_SESSION_TOKEN}" ]; } || { cat >/dev/null; exit 0; }; "#;
+
+fn session_headers() -> String {
+    format!(
+        r#"-H "{SESSION_KEY_HEADER_NAME}: ${{YARVIS_SESSION_KEY}}" -H "{SESSION_TOKEN_HEADER_NAME}: ${{YARVIS_SESSION_TOKEN}}" "#
+    )
+}
+
+/// The shell command a `PermissionRequest` hook runs so the user can answer
+/// the prompt from the app. It forwards Claude Code's stdin to
+/// `/ingest/permission` and prints whatever decision comes back. The session's
+/// identity rides in headers (its PTY's key and token), so a process in one
+/// terminal can't put a prompt in front of the user under another terminal's
+/// name. Every failure prints nothing, so Claude Code shows its own dialog.
+pub fn permission_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    // curl gives up a little before Claude Code would kill the hook, so a
+    // stalled server still ends in the empty "no decision" output.
+    let max_time = PERMISSION_HOOK_TIMEOUT.as_secs() - 5;
+    Ok(format!(
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null || true"#,
+        session_headers()
+    ))
+}
+
+/// The shell command that tells the server a session has moved past its held
+/// permission prompts. It runs on PostToolUse, Stop and UserPromptSubmit, and
+/// prints nothing, since UserPromptSubmit's output would be added to Claude's
+/// context.
+pub fn permission_settled_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    Ok(format!(
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission/settled" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
+        session_headers()
+    ))
+}
+
+/// The shell command the SessionStart and SessionEnd hooks run to register the
+/// session with its workspace (see `agent_sessions`). Claude Code's hook input
+/// goes through unchanged as the body. `$PPID` is the Claude process (it runs
+/// the command through a shell), `YARVIS_SESSION_KEY` the PTY, and
+/// `YARVIS_SESSION_TOKEN` proves the request comes from that PTY. Outside a
+/// Yarvis PTY nothing is registered, and stdin is still drained so Claude
+/// never blocks writing it.
+pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    Ok(format!(
+        r#"if [ -n "${{YARVIS_SESSION_KEY}}" ] && [ -n "${{YARVIS_SESSION_TOKEN}}" ]; then curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/agent-session?workspaceId={workspace_id}&pid=${{PPID}}&harness=${{YARVIS_AGENT_HARNESS}}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" {}-H "{HARNESS_TOKEN_HEADER_NAME}: ${{YARVIS_AGENT_HARNESS_TOKEN}}" -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"#,
+        session_headers()
+    ))
+}
+
+/// The shell command that reports what the session is doing to the Agent
+/// Field page. It prints nothing and runs async, so it never holds Claude up
+/// or adds to its context.
+pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
+    assert_shell_safe(&[workspace_id])?;
+    Ok(format!(
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
+        session_headers()
+    ))
+}
+
+/// True if an existing hook entry is one we wrote, so re-provision replaces it.
+fn is_our_entry(entry: &Value) -> bool {
+    entry
+        .get("hooks")
+        .and_then(Value::as_array)
+        .is_some_and(|hooks| {
+            hooks.iter().any(|h| {
+                h.get("command")
+                    .and_then(Value::as_str)
+                    .is_some_and(|c| INGEST_MARKERS.iter().any(|m| c.contains(m)))
+            })
+        })
+}
+
+/// Removes the `paths` an earlier version wrote under `settings[key]`, and the
+/// key itself once nothing else is left in it. A `skills: { enabled: false }`
+/// the user set by hand is a real toggle and has to survive.
+fn drop_paths_key(settings: &mut Map<String, Value>, key: &str) {
+    let Some(Value::Object(value)) = settings.get_mut(key) else {
+        return;
+    };
+    if value.remove("paths").is_none() {
+        return;
+    }
+    if value.is_empty() {
+        settings.remove(key);
+    }
+}
+
+/// Our entries replace any we wrote before; everything else in the list is
+/// the user's.
+fn replace_our_entries(existing: Option<&Value>, ours: Vec<String>) -> Vec<Value> {
+    let users_own = existing
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|entry| !is_our_sandbox_entry(entry))
+        .cloned();
+    users_own
+        .chain(ours.into_iter().map(Value::String))
+        .collect()
+}
+
+/// The settings' `sandbox` key with this workspace's clone paths in it, or
+/// `None` when there is nothing to write. Entries are recognised by shape, so
+/// a repo that left the workspace, including its last one, takes its paths
+/// with it.
+fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]) -> Option<Value> {
+    let sandbox = existing.get("sandbox").and_then(Value::as_object);
+    if sandbox.is_none() && repos.is_empty() {
+        return None;
+    }
+    let mut filesystem = sandbox
+        .and_then(|s| s.get("filesystem"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (key, ours) in [
+        ("allowWrite", sandbox_allow_write(repos)),
+        ("denyWrite", sandbox_deny_write(repos)),
+    ] {
+        let entries = replace_our_entries(filesystem.get(key), ours);
+        if !entries.is_empty() || filesystem.contains_key(key) {
+            filesystem.insert(key.to_string(), Value::Array(entries));
+        }
+    }
+    let mut sandbox = sandbox.cloned().unwrap_or_default();
+    sandbox.insert("filesystem".into(), Value::Object(filesystem));
+    Some(Value::Object(sandbox))
+}
+
+/// Merges our hooks into any existing settings: the attention hooks (the
+/// permission hook among them), the hooks that settle held permission
+/// prompts, the SessionStart/SessionEnd pair that registers the session, and
+/// the activity hooks that feed the Agent Field page.
+///
+/// Unrelated top-level keys and the user's own hooks for these events are
+/// kept; our entries are appended beside them. Idempotent: prior Yarvis
+/// entries for an event are dropped before ours are re-added.
+///
+/// Also lets the sandbox commit to each repo's clone while keeping its git
+/// config, hooks and shared refs out of reach (`sandbox_paths`), and strips
+/// the `skills.paths`/`agents.paths` an earlier version wrote. Claude Code
+/// ignores those keys, so the repos' skills and agents are copied into the
+/// workspace root instead (`claude_assets`).
+pub fn build_claude_settings(
+    workspace_id: &str,
+    existing: &Map<String, Value>,
+    repos: &[SandboxRepo],
+) -> Result<Map<String, Value>, UnsafeHookValue> {
+    let fallback_session_key = format!("ws-claude:{workspace_id}");
+    let attention = |kind| -> Result<Value, UnsafeHookValue> {
+        Ok(json!({
+            "type": "command",
+            "command": attention_hook_command(workspace_id, &fallback_session_key, kind)?,
+        }))
+    };
+    let registration =
+        json!({ "type": "command", "command": agent_session_hook_command(workspace_id)? });
+    // Async, so the post that runs after every tool call never holds Claude up.
+    let settled = json!({
+        "type": "command",
+        "command": permission_settled_hook_command(workspace_id)?,
+        "async": true,
+    });
+    let activity = json!({
+        "type": "command",
+        "command": activity_hook_command(workspace_id)?,
+        "async": true,
+    });
+    let permission = json!({
+        "hooks": [{
+            "type": "command",
+            "command": permission_hook_command(workspace_id)?,
+            "timeout": PERMISSION_HOOK_TIMEOUT.as_secs(),
+        }],
+    });
+    let idle = attention(AttentionHookKind::Idle)?;
+    let completed = attention(AttentionHookKind::Completed)?;
+
+    let existing_hooks = existing
+        .get("hooks")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let with_our_entries = |event: &str, entries: Vec<Value>| -> Value {
+        let prior = existing_hooks
+            .get(event)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|e| !is_our_entry(e))
+            .cloned();
+        Value::Array(prior.chain(entries).collect())
+    };
+    let ours: [(&str, Vec<Value>); 11] = [
+        ("PermissionRequest", vec![permission]),
+        (
+            "Notification",
+            vec![
+                json!({ "matcher": "idle_prompt", "hooks": [idle] }),
+                json!({ "hooks": [activity.clone()] }),
+            ],
+        ),
+        (
+            "Stop",
+            vec![json!({ "hooks": [completed, settled.clone(), activity.clone()] })],
+        ),
+        ("PostToolUse", vec![json!({ "hooks": [settled.clone()] })]),
+        (
+            "UserPromptSubmit",
+            vec![json!({ "hooks": [settled, activity.clone()] })],
+        ),
+        (
+            "SessionStart",
+            vec![json!({ "hooks": [registration.clone(), activity.clone()] })],
+        ),
+        ("SessionEnd", vec![json!({ "hooks": [registration] })]),
+        ("PreToolUse", vec![json!({ "hooks": [activity.clone()] })]),
+        (
+            "PostToolUseFailure",
+            vec![json!({ "hooks": [activity.clone()] })],
+        ),
+        ("SubagentStop", vec![json!({ "hooks": [activity.clone()] })]),
+        ("PreCompact", vec![json!({ "hooks": [activity] })]),
+    ];
+    let mut hooks = existing_hooks.clone();
+    for (event, entries) in ours {
+        hooks.insert(event.to_string(), with_our_entries(event, entries));
+    }
+
+    let mut settings = existing.clone();
+    settings.insert("hooks".into(), Value::Object(hooks));
+    if let Some(sandbox) = sandbox_with_clone_paths(existing, repos) {
+        settings.insert("sandbox".into(), sandbox);
+    }
+    for key in ["skills", "agents"] {
+        drop_paths_key(&mut settings, key);
+    }
+    Ok(settings)
+}
+
+/// What [`write_claude_settings`] needs from a workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceForSettings {
+    pub id: String,
+    pub root_path: PathBuf,
+    pub repos: Vec<RepoForSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoForSettings {
+    /// The workspace repo's status; a `removed` repo gets no grant.
+    pub status: String,
+    pub branch: String,
+    pub worktree_path: PathBuf,
+    pub primary_clone_path: PathBuf,
+    /// Worktrees Yarvis added beside this one, each on its own branch.
+    pub extra_worktrees: Vec<ExtraWorktreeForSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraWorktreeForSettings {
+    pub branch: String,
+    pub worktree_path: PathBuf,
+}
+
+/// The workspace's worktrees as the sandbox needs them, one entry each. A
+/// worktree's admin directory is looked up in its clone, since git may have
+/// suffixed the name. An added worktree that is gone gets no grant at all,
+/// not even its branch, since nothing in the workspace commits to it any more.
+fn sandbox_repos_of(detail: &WorkspaceForSettings) -> Vec<SandboxRepo> {
+    detail
+        .repos
+        .iter()
+        .filter(|wr| wr.status != "removed")
+        .flat_map(|wr| {
+            let clone_path = wr.primary_clone_path.clone();
+            let own = SandboxRepo {
+                clone_path: clone_path.clone(),
+                branch: wr.branch.clone(),
+                admin_name: resolve_admin_name(&clone_path, &wr.worktree_path),
+            };
+            let extras = wr.extra_worktrees.iter().filter_map(move |extra| {
+                resolve_admin_name(&clone_path, &extra.worktree_path).map(|admin| SandboxRepo {
+                    clone_path: clone_path.clone(),
+                    branch: extra.branch.clone(),
+                    admin_name: Some(admin),
+                })
+            });
+            std::iter::once(own).chain(extras.collect::<Vec<_>>())
+        })
+        .collect()
+}
+
+/// Reads a JSON object from `file`, or an empty one when it is missing or
+/// corrupt (which the caller overwrites). Read-and-handle rather than
+/// exists-then-read, which would race.
+pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
+    match std::fs::read(file) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(map)) => map,
+            Ok(_) => Map::new(),
+            Err(e) => {
+                tracing::error!("[workspaces] unreadable {what} at {}: {e}", file.display());
+                Map::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => {
+            tracing::error!("[workspaces] unreadable {what} at {}: {e}", file.display());
+            Map::new()
+        }
+    }
+}
+
+/// Pretty JSON with a trailing newline, as the sidecar wrote these files.
+pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
+    let mut text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
+    text.push('\n');
+    std::fs::write(file, text)
+}
+
+/// (Re)writes `.claude/settings.json` at the workspace root so a Claude Code
+/// session launched there registers itself with Yarvis, signals when it needs
+/// the user, and can commit to the workspace's branches from its sandbox.
+/// Both launch flows start Claude with cwd = the workspace root, so a project
+/// settings file here covers them. Best-effort: a corrupt existing file is
+/// overwritten and any failure is logged, never fatal to provisioning.
+pub fn write_claude_settings(detail: &WorkspaceForSettings) {
+    if let Err(e) = try_write_claude_settings(detail) {
+        tracing::error!("[workspaces] failed to write .claude/settings.json: {e}");
+    }
+}
+
+fn try_write_claude_settings(
+    detail: &WorkspaceForSettings,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = detail.root_path.join(".claude");
+    let file = dir.join("settings.json");
+    let existing = read_json_object(&file, ".claude/settings.json");
+    let repos = sandbox_repos_of(detail);
+    for repo in &repos {
+        ensure_branch_ref_dirs(repo)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    write_json_file(
+        &file,
+        &build_claude_settings(&detail.id, &existing, &repos)?,
+    )?;
+    Ok(())
+}
