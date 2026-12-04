@@ -688,3 +688,547 @@ async fn the_review_tool_schemas_match_the_sidecars() {
     let (ours, theirs) = schemas_of(&family);
     assert_eq!(ours, theirs);
 }
+
+// ---- PR models ----
+// Ported from `sidecar/src/pr/{models,modelRoutes}.test.ts`. Each `Api` gets
+// its own temp settings file, so nothing here reaches the user's.
+
+use yarvis_llm::registry::{ProviderContext, default_provider_model};
+use yarvis_server::features::pr::models::*;
+
+fn selection(provider: &str, model: &str) -> yarvis_llm::complexity::ModelSelection {
+    serde_json::from_value(json!({ "provider": provider, "model": model })).unwrap()
+}
+
+fn write_settings(api: &Api, settings: Value) {
+    std::fs::write(api.state.settings.path(), settings.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn pr_models_answers_every_feature_unset_before_anything_is_configured() {
+    let api = Api::without_db().await;
+    assert_eq!(
+        get_pr_model_config(&api.state.settings).await.unwrap(),
+        PrModelConfig::default()
+    );
+}
+
+#[tokio::test]
+async fn pr_models_keeps_one_features_model_when_the_other_is_saved() {
+    let api = Api::without_db().await;
+    let settings = &api.state.settings;
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            guide: Some(Some(selection("anthropic", "claude-opus-5-5"))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            ask: Some(Some(selection("cerebras", "llama-3.3-70b"))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_pr_model_config(settings).await.unwrap(),
+        PrModelConfig {
+            guide: Some(selection("anthropic", "claude-opus-5-5")),
+            ask: Some(selection("cerebras", "llama-3.3-70b")),
+        }
+    );
+}
+
+#[tokio::test]
+async fn pr_models_clears_a_feature_by_saving_it_as_null() {
+    let api = Api::without_db().await;
+    let settings = &api.state.settings;
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            guide: Some(Some(selection("anthropic", "claude-opus-5-5"))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            guide: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(get_pr_model_config(settings).await.unwrap().guide, None);
+}
+
+#[tokio::test]
+async fn resolve_pr_model_returns_the_saved_model_for_the_feature() {
+    let api = Api::without_db().await;
+    let settings = &api.state.settings;
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            ask: Some(Some(selection("cerebras", "llama-3.3-70b"))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ctx = ProviderContext::new();
+    assert_eq!(
+        resolve_pr_model(settings, &ctx, PrModelFeature::Ask)
+            .await
+            .unwrap(),
+        Some(selection("cerebras", "llama-3.3-70b"))
+    );
+}
+
+#[tokio::test]
+async fn resolve_pr_model_falls_back_to_the_default_chat_model_when_the_feature_is_unset() {
+    let api = Api::without_db().await;
+    let settings = &api.state.settings;
+    save_pr_model_config(
+        settings,
+        PrModelConfigPatch {
+            ask: Some(Some(selection("cerebras", "llama-3.3-70b"))),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let ctx = ProviderContext::new();
+    assert_eq!(
+        resolve_pr_model(settings, &ctx, PrModelFeature::Guide)
+            .await
+            .unwrap(),
+        default_provider_model(&ctx)
+    );
+}
+
+#[tokio::test]
+async fn pr_models_route_requires_the_bearer_token() {
+    let api = Api::without_db().await;
+    let (status, _) = api.call_as(None, "GET", "/api/pr-models", None).await;
+    assert_eq!(status.as_u16(), 401);
+}
+
+#[tokio::test]
+async fn pr_models_route_saves_and_reads_a_feature_back() {
+    let api = Api::without_db().await;
+    let (status, _) = api
+        .call(
+            "PATCH",
+            "/api/pr-models",
+            Some(json!({ "guide": { "provider": "anthropic", "model": "claude-opus-5-5" } })),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 200);
+    let (_, read) = api.get("/api/pr-models").await;
+    assert_eq!(
+        read,
+        json!({ "guide": { "provider": "anthropic", "model": "claude-opus-5-5" }, "ask": null })
+    );
+}
+
+#[tokio::test]
+async fn pr_models_route_rejects_a_model_id_shaped_like_a_path_traversal() {
+    let api = Api::without_db().await;
+    let (status, _) = api
+        .call(
+            "PATCH",
+            "/api/pr-models",
+            Some(json!({ "ask": { "provider": "gemini", "model": "../../v1beta/other" } })),
+        )
+        .await;
+    assert_eq!(status.as_u16(), 400);
+}
+
+async fn patch_verification(api: &Api, body: Value) -> (u16, Value) {
+    let (status, body) = api
+        .call("PATCH", "/api/pr-models/verification", Some(body))
+        .await;
+    (status.as_u16(), body)
+}
+
+/// Whether every key in `expected` is in `actual` with the same value, like
+/// jest's `toMatchObject`.
+fn matches_object(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Object(a), Value::Object(e)) => e
+            .iter()
+            .all(|(k, v)| a.get(k).is_some_and(|av| matches_object(av, v))),
+        _ => actual == expected,
+    }
+}
+
+// The verification route's tests are ignored until the report's sections and
+// the harness list it shows are ported.
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_answers_the_defaults_before_anything_is_saved_with_each_sections_own() {
+    let api = Api::without_db().await;
+    let (_, body) = api.get("/api/pr-models/verification").await;
+    assert!(matches_object(
+        &body,
+        &json!({ "maxBudgetUsd": 2, "sections": {} })
+    ));
+    assert!(
+        body["sectionDefaults"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({
+                "section": "malice",
+                "label": "Malicious intent",
+                "model": "opus",
+                "effort": "high",
+            }))
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_saves_one_field_and_keeps_the_other() {
+    let api = Api::without_db().await;
+    let (_, saved) = patch_verification(&api, json!({ "maxBudgetUsd": 0.75 })).await;
+    assert!(matches_object(
+        &saved,
+        &json!({ "maxBudgetUsd": 0.75, "sections": {} })
+    ));
+    patch_verification(
+        &api,
+        json!({ "sections": { "risk": { "model": "sonnet" } } }),
+    )
+    .await;
+    patch_verification(
+        &api,
+        json!({ "sections": { "comments": { "effort": "high" } } }),
+    )
+    .await;
+    let (_, read) = api.get("/api/pr-models/verification").await;
+    assert!(matches_object(
+        &read,
+        &json!({
+            "maxBudgetUsd": 0.75,
+            "sections": { "risk": { "model": "sonnet" }, "comments": { "effort": "high" } },
+        })
+    ));
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_puts_a_section_back_on_its_default_when_its_override_is_emptied() {
+    let api = Api::without_db().await;
+    patch_verification(
+        &api,
+        json!({ "sections": { "risk": { "model": "haiku", "effort": "low" } } }),
+    )
+    .await;
+    let (_, cleared) = patch_verification(&api, json!({ "sections": { "risk": {} } })).await;
+    assert_eq!(cleared["sections"], json!({}));
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_replaces_a_sections_override_whole_rather_than_merging_into_it() {
+    let api = Api::without_db().await;
+    patch_verification(
+        &api,
+        json!({ "sections": { "risk": { "model": "haiku", "effort": "low" } } }),
+    )
+    .await;
+    let (_, saved) = patch_verification(
+        &api,
+        json!({ "sections": { "risk": { "effort": "high" } } }),
+    )
+    .await;
+    assert_eq!(saved["sections"], json!({ "risk": { "effort": "high" } }));
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_reads_hand_edited_or_older_settings_leniently_keeping_what_still_validates() {
+    let api = Api::without_db().await;
+    write_settings(
+        &api,
+        json!({
+            "prVerification": {
+                "model": "opus",
+                "maxBudgetUsd": 3,
+                "sections": {
+                    "risk": { "model": "gpt-4" },
+                    "comments": { "effort": "high" },
+                    "malice": { "model": "opus", "effort": "extreme" },
+                },
+            },
+        }),
+    );
+    let (_, body) = api.get("/api/pr-models/verification").await;
+    // The single model from before each check had its own is gone.
+    assert!(body.get("model").is_none());
+    assert!(matches_object(&body, &json!({ "maxBudgetUsd": 3 })));
+    assert_eq!(
+        body["sections"],
+        json!({ "comments": { "effort": "high" }, "malice": { "model": "opus" } })
+    );
+
+    write_settings(&api, json!({ "prVerification": { "sections": "x" } }));
+    let (_, odd) = api.get("/api/pr-models/verification").await;
+    assert_eq!(odd["sections"], json!({}));
+
+    for harness in [json!(42), json!("Bad Id!"), json!("")] {
+        write_settings(&api, json!({ "prVerification": { "harness": harness } }));
+        let (_, read) = api.get("/api/pr-models/verification").await;
+        assert!(read.get("harness").is_none());
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_offers_only_claude_code_and_opencode_harnesses_that_run_their_cli_and_saves_one_of_them()
+ {
+    let api = Api::without_db().await;
+    write_settings(
+        &api,
+        json!({
+            "agentHarnesses": [
+                { "id": "bedrock", "name": "Bedrock", "kind": "claude-code", "command": "claude" },
+                { "id": "wrapped", "name": "Wrapped", "kind": "claude-code", "command": "ssh box claude" },
+                { "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" },
+                {
+                    "id": "pi-dir", "name": "Pi moved", "kind": "pi", "command": "pi",
+                    "env": { "PI_CODING_AGENT_DIR": "/tmp/elsewhere" },
+                },
+                { "id": "pi-wrapped", "name": "Docker Pi", "kind": "pi", "command": "docker run pi" },
+                { "id": "oc", "name": "OpenCode", "kind": "opencode", "command": "/opt/bin/opencode" },
+                { "id": "oc-wrapped", "name": "Docker OC", "kind": "opencode", "command": "docker run oc" },
+                {
+                    "id": "oc-moved", "name": "OC moved", "kind": "opencode", "command": "opencode",
+                    "env": { "XDG_DATA_HOME": "/tmp/elsewhere" },
+                },
+                {
+                    "id": "oc-flags", "name": "OC flags", "kind": "opencode", "command": "opencode",
+                    "secretEnv": ["OPENCODE_FLAGS"],
+                },
+                {
+                    "id": "oc-zen", "name": "OC Zen", "kind": "opencode", "command": "opencode",
+                    "secretEnv": ["OPENCODE_API_KEY"],
+                },
+                {
+                    "id": "moved", "name": "Moved", "kind": "claude-code", "command": "claude",
+                    "env": { "HOME": "/tmp/elsewhere" },
+                },
+            ],
+            // Not Claude Code, but verification still runs the built-in agent's Claude Code build.
+            "agentCommand": "codex --yolo",
+        }),
+    );
+    let (_, body) = api.get("/api/pr-models/verification").await;
+    assert_eq!(
+        body["harnesses"],
+        json!([
+            { "id": "claude", "name": "Claude", "kind": "claude-code" },
+            { "id": "bedrock", "name": "Bedrock", "kind": "claude-code" },
+            { "id": "pi", "name": "Pi", "kind": "pi" },
+            { "id": "oc", "name": "OpenCode", "kind": "opencode" },
+            { "id": "oc-zen", "name": "OC Zen", "kind": "opencode" },
+        ])
+    );
+    for refused in [
+        "oc-wrapped",
+        "oc-moved",
+        "oc-flags",
+        "pi-dir",
+        "pi-wrapped",
+        "wrapped",
+        "moved",
+    ] {
+        let (status, _) = patch_verification(&api, json!({ "harness": refused })).await;
+        assert_eq!(status, 400, "{refused}");
+    }
+    let (_, saved) = patch_verification(&api, json!({ "harness": "bedrock" })).await;
+    assert!(matches_object(&saved, &json!({ "harness": "bedrock" })));
+    // Settings saves one field at a time, so the others keep the harness.
+    patch_verification(&api, json!({ "maxBudgetUsd": 3 })).await;
+    patch_verification(
+        &api,
+        json!({ "sections": { "risk": { "model": "sonnet" } } }),
+    )
+    .await;
+    let (_, kept) = api.get("/api/pr-models/verification").await;
+    assert!(matches_object(
+        &kept,
+        &json!({ "harness": "bedrock", "maxBudgetUsd": 3 })
+    ));
+    let (_, cleared) = patch_verification(&api, json!({ "harness": null })).await;
+    assert!(cleared.get("harness").is_none());
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_saves_an_opencode_harnesss_model_for_each_tier_replacing_that_harnesss_whole()
+{
+    let api = Api::without_db().await;
+    let (_, saved) = patch_verification(
+        &api,
+        json!({ "harnessModels": {
+            "oc": { "opus": "anthropic/claude-opus-5-5#high", "sonnet": "opencode/big-pickle" },
+        } }),
+    )
+    .await;
+    assert!(matches_object(
+        &saved,
+        &json!({ "harnessModels": {
+            "oc": { "opus": "anthropic/claude-opus-5-5#high", "sonnet": "opencode/big-pickle" },
+        } })
+    ));
+    patch_verification(
+        &api,
+        json!({ "harnessModels": { "other": { "haiku": "openrouter/x/y" } } }),
+    )
+    .await;
+    let (_, replaced) = patch_verification(
+        &api,
+        json!({ "harnessModels": { "oc": { "haiku": "opencode/beam-free" } } }),
+    )
+    .await;
+    assert_eq!(
+        replaced["harnessModels"],
+        json!({ "oc": { "haiku": "opencode/beam-free" }, "other": { "haiku": "openrouter/x/y" } })
+    );
+    let (_, cleared) = patch_verification(&api, json!({ "harnessModels": { "oc": null } })).await;
+    assert_eq!(
+        cleared["harnessModels"],
+        json!({ "other": { "haiku": "openrouter/x/y" } })
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_refuses_an_opencode_model_that_isnt_provider_slash_model_and_a_tier_it_doesnt_know()
+ {
+    let api = Api::without_db().await;
+    for harness_models in [
+        json!({ "oc": { "opus": "sonnet" } }),
+        json!({ "oc": { "opus": "--model=x/y" } }),
+        json!({ "oc": { "opus": "a/b c" } }),
+        json!({ "oc": { "ultra": "a/b" } }),
+        json!({ "Bad Id!": { "opus": "a/b" } }),
+    ] {
+        let (status, _) =
+            patch_verification(&api, json!({ "harnessModels": harness_models.clone() })).await;
+        assert_eq!(status, 400, "{harness_models}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_refuses_opencodes_variant_on_a_pi_harnesss_model_and_takes_its_level() {
+    let api = Api::without_db().await;
+    write_settings(
+        &api,
+        json!({ "agentHarnesses": [{ "id": "pi", "name": "Pi", "kind": "pi", "command": "pi" }] }),
+    );
+    let (status, _) = patch_verification(
+        &api,
+        json!({ "harnessModels": { "pi": { "opus": "anthropic/x#high" } } }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    let (_, saved) = patch_verification(
+        &api,
+        json!({ "harnessModels": { "pi": { "opus": "anthropic/x:high" } } }),
+    )
+    .await;
+    assert!(matches_object(
+        &saved,
+        &json!({ "harnessModels": { "pi": { "opus": "anthropic/x:high" } } })
+    ));
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_takes_a_budget_of_any_size_since_it_only_warns() {
+    let api = Api::without_db().await;
+    let (_, saved) = patch_verification(&api, json!({ "maxBudgetUsd": 500 })).await;
+    assert!(matches_object(&saved, &json!({ "maxBudgetUsd": 500 })));
+}
+
+#[tokio::test]
+#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+async fn verification_refuses_unknown_models_efforts_and_sections_and_a_budget_below_the_minimum() {
+    let api = Api::without_db().await;
+    for body in [
+        json!({ "sections": { "risk": { "model": "--model=x" } } }),
+        json!({ "sections": { "risk": { "effort": "extreme" } } }),
+        json!({ "sections": { "nope": { "model": "haiku" } } }),
+        json!({ "sections": { "risk": { "model": "haiku", "other": 1 } } }),
+        json!({ "model": "opus" }),
+        json!({ "maxBudgetUsd": 0 }),
+        json!({ "other": 1 }),
+    ] {
+        let (status, _) = patch_verification(&api, body.clone()).await;
+        assert_eq!(status, 400, "{body}");
+    }
+}
+
+async fn patch_rereview(api: &Api, body: Value) -> (u16, Value) {
+    let (status, body) = api
+        .call("PATCH", "/api/pr-models/rereview", Some(body))
+        .await;
+    (status.as_u16(), body)
+}
+
+#[tokio::test]
+async fn rereview_answers_its_own_defaults_off_until_turned_on_apart_from_the_verification_reports()
+{
+    let api = Api::without_db().await;
+    let (_, read) = api.get("/api/pr-models/rereview").await;
+    assert_eq!(
+        read,
+        json!({ "model": "sonnet", "maxBudgetUsd": 1.0, "autoStart": false })
+    );
+    patch_rereview(&api, json!({ "autoStart": true, "maxBudgetUsd": 0.5 })).await;
+    patch_rereview(&api, json!({ "model": "haiku" })).await;
+    let (_, read) = api.get("/api/pr-models/rereview").await;
+    assert_eq!(
+        read,
+        json!({ "model": "haiku", "maxBudgetUsd": 0.5, "autoStart": true })
+    );
+    // The verification route lists harnesses and sections, which aren't
+    // ported yet, so its settings are read directly.
+    let verification = get_verification_run_config(&api.state.settings)
+        .await
+        .unwrap();
+    assert_eq!(verification.max_budget_usd, 2.0);
+    assert!(verification.sections.is_empty());
+}
+
+#[tokio::test]
+async fn rereview_takes_a_budget_of_any_size() {
+    let api = Api::without_db().await;
+    let (_, saved) = patch_rereview(&api, json!({ "maxBudgetUsd": 500 })).await;
+    assert_eq!(saved["maxBudgetUsd"], json!(500.0));
+}
+
+#[tokio::test]
+async fn rereview_refuses_values_it_doesnt_know() {
+    let api = Api::without_db().await;
+    for body in [
+        json!({ "autoStart": "yes" }),
+        json!({ "maxBudgetUsd": 0.1 }),
+        json!({ "model": "gpt" }),
+        json!({ "x": 1 }),
+    ] {
+        let (status, _) = patch_rereview(&api, body.clone()).await;
+        assert_eq!(status, 400, "{body}");
+    }
+}

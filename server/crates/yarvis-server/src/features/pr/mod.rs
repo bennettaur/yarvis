@@ -18,6 +18,7 @@ pub mod routes;
 pub mod source;
 pub mod start_review_tools;
 pub mod state;
+pub mod testing;
 pub mod tickets;
 pub mod tour;
 pub mod types;
