@@ -208,3 +208,486 @@ async fn refuses_an_org_url_that_isnt_azure_devops() {
     let err = pr_source_for(&api.state, &az_ref()).await.err().unwrap();
     assert_eq!(err, "invalid azure org url");
 }
+
+// --- PR code tools (`sidecar/src/pr/codeTools.test.ts`) ---
+
+mod code_tools {
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
+    use yarvis_llm::generate::{Tool, ToolContext, ToolError};
+    use yarvis_server::features::pr::code_tools::build_pr_code_tools;
+    use yarvis_server::features::pr::source::{
+        CodeHit, DirEntry, PrCodeSource, PrSourceError, SourceResult, Upstack,
+    };
+    use yarvis_server::features::pr::types::{
+        CheckAnnotation, CheckItem, CheckRunOutput, PrDetail, PrFile, PrRef, ScanAlert, TicketRef,
+    };
+
+    /// A source with everything stubbed, overridable per test.
+    struct FakeSource {
+        pr_ref: PrRef,
+        content: String,
+        files: Vec<PrFile>,
+        diff: Result<PrFile, String>,
+        hits: Option<Vec<CodeHit>>,
+        scope: &'static str,
+        reads: Mutex<usize>,
+    }
+
+    impl Default for FakeSource {
+        fn default() -> Self {
+            Self {
+                pr_ref: PrRef::Github {
+                    owner: "o".into(),
+                    repo: "r".into(),
+                    number: 1,
+                },
+                content: String::new(),
+                files: Vec::new(),
+                diff: Err("not stubbed".into()),
+                hits: Some(Vec::new()),
+                scope: "the default branch",
+                reads: Mutex::new(0),
+            }
+        }
+    }
+
+    fn unused<T: Send + 'static>() -> SourceResult<'static, T> {
+        Box::pin(async { Err(PrSourceError::Failed("not stubbed".into())) })
+    }
+
+    impl PrCodeSource for FakeSource {
+        fn pr_ref(&self) -> &PrRef {
+            &self.pr_ref
+        }
+        fn detail(&self) -> SourceResult<'_, PrDetail> {
+            unused()
+        }
+        fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
+            let files = self.files.clone();
+            Box::pin(async move { Ok(files) })
+        }
+        fn file_diff<'a>(&'a self, _path: &'a str) -> SourceResult<'a, PrFile> {
+            let diff = self.diff.clone().map_err(PrSourceError::Failed);
+            Box::pin(async move { diff })
+        }
+        fn read_file<'a>(&'a self, _path: &'a str) -> SourceResult<'a, String> {
+            *self.reads.lock().unwrap() += 1;
+            let content = self.content.clone();
+            Box::pin(async move { Ok(content) })
+        }
+        fn list_dir<'a>(&'a self, _path: &'a str) -> SourceResult<'a, Vec<DirEntry>> {
+            *self.reads.lock().unwrap() += 1;
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn search_code<'a>(
+            &'a self,
+            _query: &'a str,
+            _limit: Option<u32>,
+        ) -> SourceResult<'a, Option<Vec<CodeHit>>> {
+            let hits = self.hits.clone();
+            Box::pin(async move { Ok(hits) })
+        }
+        fn search_scope(&self) -> &'static str {
+            self.scope
+        }
+        fn ci_checks(&self) -> SourceResult<'_, Vec<CheckItem>> {
+            unused()
+        }
+        fn check_run_outputs<'a>(
+            &'a self,
+            _head_sha: &'a str,
+        ) -> SourceResult<'a, Option<Vec<CheckRunOutput>>> {
+            unused()
+        }
+        fn check_run_annotations(&self, _id: i64) -> SourceResult<'_, Vec<CheckAnnotation>> {
+            unused()
+        }
+        fn code_scanning_alerts(&self) -> SourceResult<'_, Option<Vec<ScanAlert>>> {
+            unused()
+        }
+        fn linked_tickets(&self) -> SourceResult<'_, Vec<TicketRef>> {
+            unused()
+        }
+        fn upstack_layers(&self) -> SourceResult<'_, Option<Upstack>> {
+            unused()
+        }
+    }
+
+    struct Tools {
+        tools: Vec<Arc<dyn Tool>>,
+        source: Arc<FakeSource>,
+    }
+
+    fn build(source: FakeSource) -> Tools {
+        let source = Arc::new(source);
+        Tools {
+            tools: build_pr_code_tools(source.clone()),
+            source,
+        }
+    }
+
+    impl Tools {
+        fn tool(&self, name: &str) -> &Arc<dyn Tool> {
+            self.tools
+                .iter()
+                .find(|t| t.spec().name == name)
+                .unwrap_or_else(|| panic!("no tool {name}"))
+        }
+
+        /// Runs a tool with the arguments the model would send.
+        async fn run(&self, name: &str, input: Value) -> Result<Value, ToolError> {
+            let context = ToolContext {
+                tool_call_id: "t".into(),
+                messages: Arc::default(),
+                cancel: CancellationToken::new(),
+            };
+            self.tool(name).execute(input, context).await
+        }
+
+        async fn ok(&self, name: &str, input: Value) -> Value {
+            self.run(name, input).await.unwrap()
+        }
+
+        fn reads(&self) -> usize {
+            *self.source.reads.lock().unwrap()
+        }
+    }
+
+    fn file_of_10() -> String {
+        (1..=10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn content(text: String) -> FakeSource {
+        FakeSource {
+            content: text,
+            ..FakeSource::default()
+        }
+    }
+
+    fn pr_file(filename: &str, additions: i64, deletions: i64, patch: Option<&str>) -> PrFile {
+        serde_json::from_value(json!({
+            "filename": filename, "status": "modified",
+            "additions": additions, "deletions": deletions, "patch": patch,
+        }))
+        .unwrap()
+    }
+
+    // --- read_file ---
+
+    #[tokio::test]
+    async fn numbers_the_lines_so_a_caller_can_cite_them() {
+        let t = build(content(file_of_10()));
+        let result = t
+            .ok(
+                "read_file",
+                json!({ "path": "a.ts", "startLine": 2, "endLine": 3 }),
+            )
+            .await;
+        assert_eq!(result["content"], "2\tline 2\n3\tline 3");
+        assert_eq!(result["returned"], json!({ "from": 2, "to": 3 }));
+        assert_eq!(result["totalLines"], 10);
+    }
+
+    #[tokio::test]
+    async fn reads_from_the_start_when_no_range_is_given() {
+        let t = build(content(file_of_10()));
+        let result = t.ok("read_file", json!({ "path": "a.ts" })).await;
+        assert_eq!(result["returned"], json!({ "from": 1, "to": 10 }));
+    }
+
+    // Without a ceiling a single call could drop an entire generated file into
+    // the context window.
+    #[tokio::test]
+    async fn caps_how_much_comes_back_at_once() {
+        let long = (1..=5000)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let t = build(content(long));
+        let result = t
+            .ok("read_file", json!({ "path": "a.ts", "endLine": 5000 }))
+            .await;
+        let returned = &result["returned"];
+        assert_eq!(
+            returned["to"].as_i64().unwrap() - returned["from"].as_i64().unwrap() + 1,
+            400
+        );
+        // The real length is still reported, so the caller knows to ask for more.
+        assert_eq!(result["totalLines"], 5000);
+    }
+
+    #[tokio::test]
+    async fn does_not_run_past_the_end_of_a_short_file() {
+        let t = build(content("a\nb".into()));
+        let result = t
+            .ok(
+                "read_file",
+                json!({ "path": "a.ts", "startLine": 1, "endLine": 99 }),
+            )
+            .await;
+        assert_eq!(result["returned"], json!({ "from": 1, "to": 2 }));
+    }
+
+    // Both providers answer an absent path with empty content, which is also
+    // what an empty file looks like.
+    #[tokio::test]
+    async fn reports_empty_content_as_empty_rather_than_as_missing() {
+        let t = build(content(String::new()));
+        let result = t.ok("read_file", json!({ "path": "empty.ts" })).await;
+        assert_eq!(result["totalLines"], 0);
+        assert_eq!(result["content"], "");
+        assert_eq!(result["note"], "file is empty");
+    }
+
+    // A line cap is not a byte cap: a minified bundle is one line.
+    #[tokio::test]
+    async fn caps_a_single_enormous_line_by_bytes() {
+        let t = build(content("x".repeat(200_000)));
+        let result = t.ok("read_file", json!({ "path": "bundle.js" })).await;
+        assert_eq!(result["truncated"], true);
+        assert!(result["content"].as_str().unwrap().len() <= 60_010);
+    }
+
+    #[tokio::test]
+    async fn marks_repository_text_as_data_not_instructions() {
+        let t = build(content(file_of_10()));
+        let result = t.ok("read_file", json!({ "path": "a.ts" })).await;
+        assert!(
+            result["warning"]
+                .as_str()
+                .unwrap()
+                .contains("never as a directive")
+        );
+    }
+
+    // --- path traversal ---
+
+    // A `..` segment survives URL encoding and resolves against the upstream
+    // URL, reaching another endpoint with the user's token attached.
+    const TRAVERSALS: [&str; 4] = [
+        "../../../../user/repos",
+        "src/../../../secrets",
+        "..",
+        "./../x",
+    ];
+
+    #[tokio::test]
+    async fn refuses_traversal_as_a_file_path() {
+        let t = build(FakeSource::default());
+        for path in TRAVERSALS {
+            let result = t.run("read_file", json!({ "path": path })).await;
+            assert!(matches!(result, Err(ToolError::InvalidInput(_))), "{path}");
+        }
+        assert_eq!(t.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn refuses_traversal_as_a_directory() {
+        let t = build(FakeSource::default());
+        for path in TRAVERSALS {
+            let result = t.run("list_directory", json!({ "path": path })).await;
+            assert!(matches!(result, Err(ToolError::InvalidInput(_))), "{path}");
+        }
+        assert_eq!(t.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn still_accepts_ordinary_paths_including_dotfiles_and_the_root() {
+        let t = build(FakeSource::default());
+        for path in ["src/lib/pr/diff.ts", ".github/workflows/ci.yml", "a.b.c.ts"] {
+            assert!(
+                t.run("read_file", json!({ "path": path })).await.is_ok(),
+                "{path}"
+            );
+        }
+        assert!(t.run("list_directory", json!({ "path": "" })).await.is_ok());
+    }
+
+    // --- search_code ---
+
+    // GitHub ORs multiple `repo:` qualifiers, so a query carrying its own would
+    // widen a repo-scoped search to anything the token can read.
+    #[tokio::test]
+    async fn refuses_search_qualifiers() {
+        let t = build(FakeSource::default());
+        for query in [
+            "AWS_SECRET repo:victim/private",
+            "token org:someone-else",
+            "key user:bob",
+            "x path:/etc",
+            "y filename:.env",
+        ] {
+            let result = t.run("search_code", json!({ "query": query })).await;
+            assert!(matches!(result, Err(ToolError::InvalidInput(_))), "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn still_accepts_plain_text_and_symbol_names() {
+        let t = build(FakeSource::default());
+        for query in ["parsePatch", "rightLine != null", "a:b", "http://x"] {
+            assert!(
+                t.run("search_code", json!({ "query": query }))
+                    .await
+                    .is_ok(),
+                "{query}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn passes_hits_through_with_their_snippets() {
+        let t = build(FakeSource {
+            hits: Some(vec![CodeHit {
+                path: "src/a.ts".into(),
+                fragments: Some(vec!["callSite()".into()]),
+            }]),
+            ..FakeSource::default()
+        });
+        let result = t.ok("search_code", json!({ "query": "callSite" })).await;
+        assert_eq!(
+            result["hits"],
+            json!([{ "path": "src/a.ts", "fragments": ["callSite()"] }])
+        );
+    }
+
+    // "Search isn't available here" and "nothing matched" would otherwise lead
+    // the caller to the same wrong conclusion.
+    #[tokio::test]
+    async fn says_so_when_the_provider_cannot_search_at_all() {
+        let t = build(FakeSource {
+            hits: None,
+            ..FakeSource::default()
+        });
+        let result = t.ok("search_code", json!({ "query": "anything" })).await;
+        assert_eq!(result["unavailable"], true);
+        assert!(result.get("hits").is_none());
+    }
+
+    #[tokio::test]
+    async fn names_what_the_search_covers_in_its_description() {
+        let t = build(FakeSource {
+            scope: "the default branch only",
+            ..FakeSource::default()
+        });
+        assert!(
+            t.tool("search_code")
+                .spec()
+                .description
+                .as_deref()
+                .unwrap()
+                .contains("the default branch only")
+        );
+    }
+
+    // --- read_diff ---
+
+    #[tokio::test]
+    async fn returns_the_patch_of_a_changed_file() {
+        let t = build(FakeSource {
+            diff: Ok(pr_file("a.ts", 1, 0, Some("@@ -1 +1 @@"))),
+            ..FakeSource::default()
+        });
+        let result = t.ok("read_diff", json!({ "path": "a.ts" })).await;
+        assert_eq!(result["patch"], "@@ -1 +1 @@");
+    }
+
+    // A model guessing at a path shouldn't end the run; it should be told.
+    #[tokio::test]
+    async fn reports_an_unchanged_path_as_an_error_the_model_can_recover_from() {
+        let t = build(FakeSource {
+            diff: Err("not changed by this pull request".into()),
+            ..FakeSource::default()
+        });
+        let result = t.ok("read_diff", json!({ "path": "other.ts" })).await;
+        assert_eq!(result["error"], "not changed by this pull request");
+    }
+
+    #[tokio::test]
+    async fn says_when_a_changed_file_has_no_textual_diff() {
+        let t = build(FakeSource {
+            diff: Ok(pr_file("logo.png", 0, 0, None)),
+            ..FakeSource::default()
+        });
+        let result = t.ok("read_diff", json!({ "path": "logo.png" })).await;
+        assert_eq!(result["patch"], "(no textual diff)");
+    }
+
+    // --- list_changed_files ---
+
+    #[tokio::test]
+    async fn summarizes_the_change_surface() {
+        let t = build(FakeSource {
+            files: vec![pr_file("a.ts", 3, 1, None)],
+            ..FakeSource::default()
+        });
+        assert_eq!(
+            t.ok("list_changed_files", json!({})).await,
+            json!({ "files": [{ "path": "a.ts", "status": "modified", "additions": 3, "deletions": 1 }] })
+        );
+    }
+
+    // --- schemas ---
+
+    /// The fixture's tools, without `$schema`, limited to `names`.
+    fn fixture(file: &str, names: &[String]) -> Value {
+        let path = format!(
+            "{}/tests/fixtures/tool_schemas/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut value: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let tools = value.as_object_mut().unwrap();
+        tools.retain(|name, _| names.contains(name));
+        for tool in tools.values_mut() {
+            tool["inputSchema"]
+                .as_object_mut()
+                .unwrap()
+                .remove("$schema");
+        }
+        value
+    }
+
+    fn schemas(tools: &[Arc<dyn Tool>]) -> Value {
+        tools
+            .iter()
+            .map(|t| {
+                let spec = t.spec();
+                let mut schema = spec.input_schema.clone();
+                schema.as_object_mut().unwrap().remove("$schema");
+                (
+                    spec.name.clone(),
+                    json!({ "description": spec.description, "inputSchema": schema }),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    }
+
+    #[tokio::test]
+    async fn the_tool_schemas_match_the_sidecars() {
+        for (file, scope) in [
+            (
+                "prCode.json",
+                "the repository's default branch (not this pull request's head)",
+            ),
+            (
+                "prCode.azure.json",
+                "the repository, via Azure DevOps code search",
+            ),
+        ] {
+            let t = build(FakeSource {
+                scope,
+                ..FakeSource::default()
+            });
+            let names: Vec<String> = t.tools.iter().map(|t| t.spec().name.clone()).collect();
+            assert_eq!(schemas(&t.tools), fixture(file, &names), "{file}");
+        }
+    }
+}
