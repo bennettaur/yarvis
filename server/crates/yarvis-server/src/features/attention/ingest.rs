@@ -113,12 +113,25 @@ pub fn router() -> Router<AppState> {
         .route("/permission/settled", post(settled_route))
 }
 
-/// Proof the request carries the scoped attention token. The device tokens
-/// and the session's own token are refused, which is the point of the scope.
-/// Checks the database is up too, as the sidecar's ingest middleware did.
+/// Proof the request carries the scoped attention token and the database is
+/// up, as the sidecar's attention-ingest middleware checked.
 pub struct AttentionToken;
 
 impl FromRequestParts<AppState> for AttentionToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        IngestToken::from_request_parts(parts, state).await?;
+        state.db.pool()?;
+        Ok(Self)
+    }
+}
+
+/// Proof the request carries the scoped attention token. The device tokens
+/// and the session's own token are refused, which is the point of the scope.
+pub struct IngestToken;
+
+impl FromRequestParts<AppState> for IngestToken {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
@@ -129,11 +142,12 @@ impl FromRequestParts<AppState> for AttentionToken {
             .and_then(|v| v.strip_prefix("Bearer "));
         match presented {
             Some(token)
-                if same_secret(token.as_bytes(), state.session_tokens.attention.as_bytes()) => {}
-            _ => return Err(ApiError::unauthorized()),
+                if same_secret(token.as_bytes(), state.session_tokens.attention.as_bytes()) =>
+            {
+                Ok(Self)
+            }
+            _ => Err(ApiError::unauthorized()),
         }
-        state.db.pool()?;
-        Ok(Self)
     }
 }
 
