@@ -33,6 +33,14 @@ impl Timestamp {
     }
 }
 
+/// Panics for a time outside chrono's range (years around ±262,000), which a
+/// file's modification time never is.
+impl From<std::time::SystemTime> for Timestamp {
+    fn from(time: std::time::SystemTime) -> Self {
+        Self(time.into())
+    }
+}
+
 impl Serialize for Timestamp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.to_js_string())

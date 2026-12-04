@@ -8,6 +8,7 @@
 //! the scope the proxy would have asked for and puts the device in the
 //! request's extensions.
 
+pub mod cc;
 pub mod clipboard;
 pub mod events;
 pub mod projects;
@@ -25,6 +26,7 @@ use crate::error::ApiError;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
+        .nest("/cc", cc::router())
         .nest("/clipboard", clipboard::router())
         .nest("/events", events::router())
         .nest("/projects", projects::router())

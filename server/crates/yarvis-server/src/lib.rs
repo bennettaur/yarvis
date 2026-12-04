@@ -83,6 +83,10 @@ pub struct AppState {
     /// The database URL and where it came from, for Settings to show. `main`
     /// fills it in; `AppState::new` only gets the store.
     pub database: Option<database_url::DatabaseUrl>,
+    /// Where Claude Code keeps its sessions, plans and history: `CLAUDE_HOME`,
+    /// else `~/.claude`, as the sidecar read it. A field rather than a lookup
+    /// per request so a test can point it at a temp directory.
+    pub claude_home: std::path::PathBuf,
 }
 
 impl AppState {
@@ -125,6 +129,7 @@ impl AppState {
             events,
             store,
             database: None,
+            claude_home: features::cc::default_claude_home(),
         }
     }
 }

@@ -150,6 +150,7 @@ sandbox, not the code.
 | Module | State |
 | --- | --- |
 | db (migrations) | done: sqlx baseline, Drizzle catch-up |
+| cc | done (routes, parsers, file readers). Any `read`-scope device can read every transcript and the whole prompt history, as through the proxy; narrowing that is a product decision |
 | events | done (service, routes); `tools.ts` moves with chat |
 | todos | done (service, routes); `tools.ts` moves with chat |
 | tasks | done (service, routes, reconcile, similarity); `tools.ts` moves with chat |
@@ -189,6 +190,29 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
+- `cc` `list_sessions` and `list_projects` parse every transcript in a
+  project one after another on a single blocking thread. A project with
+  hundreds of sessions would finish sooner with the files spread over the
+  blocking pool (or a small thread scope), and `list_sessions` would be cheaper
+  still if the summary were cached by (path, mtime, size), since a transcript
+  that hasn't changed summarizes the same.
+- `cc` `recent_history` parses all of `history.jsonl` to return the newest
+  few. Reading backwards from the end of the file would stop after `limit`
+  lines (with no `project` filter), which matters once the file is large.
+- `cc` `latest_session_file` stats every transcript in the project to find the
+  newest, and the workspace views call it per workspace. A `read_dir` loop that
+  keeps only the newest (no `Vec`, no sort) would do, and so would caching it
+  per project dir with the directory's own mtime.
+- `cc` `get_transcript` builds the whole entry list, then the response from
+  it. Streaming the JSON array as entries are parsed would hold neither.
+- `parse_session_summary` and `parse_recent_activity` allocate a `String` per
+  timestamp they keep; reusing one buffer (and only copying at the end) would
+  save an allocation per line.
+- `read_tail_activity` reads the tail into a `Vec`, then parses it with
+  `read_until`, which copies each line again. Splitting the in-memory slice on
+  `\n` would parse the lines where they sit.
+- The `cc` directory listings join and `stat` each file name; `DirEntry::metadata`
+  skips the path lookup.
 - `project_overview` reads the project, then its items and open tasks. The
   sidecar did the same, so a missing project costs one query; running all three
   at once would save a round trip on the common path and waste two on a 404.

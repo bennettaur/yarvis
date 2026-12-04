@@ -5,6 +5,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod cc;
 mod clipboard;
 mod events;
 mod projects;
