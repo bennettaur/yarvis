@@ -1241,3 +1241,305 @@ async fn rereview_refuses_values_it_doesnt_know() {
         assert_eq!(status, 400, "{body}");
     }
 }
+
+// ---- guide runs ----
+// Ported from `sidecar/src/pr/guideRun.test.ts`.
+
+mod guide_runs {
+    use std::time::Duration;
+
+    use futures_util::FutureExt;
+    use tokio::sync::Notify;
+    use yarvis_server::features::attention::service::{
+        AttentionItem, ListAttention, list_attention,
+    };
+    use yarvis_server::features::pr::guide_run::{
+        GuideKickoff, GuideKickoffOptions, RunTour, kick_off_guide,
+    };
+    use yarvis_server::features::pr::source::PrCodeSource;
+    use yarvis_server::features::pr::testing::{FakeSource, detail};
+    use yarvis_server::features::pr::tour::GenerateTourResult;
+    use yarvis_server::secret_blob::{SecretBlob, Store};
+    use yarvis_server::secret_store::memory::MemoryBackend;
+
+    use super::*;
+
+    fn head() -> String {
+        "c".repeat(40)
+    }
+
+    fn guide_steps() -> Vec<PrGuideStep> {
+        vec![
+            PrGuideStep {
+                explanation: "the request arrives here".into(),
+                ..step("src/api.ts")
+            },
+            PrGuideStep {
+                start_line: Some(5),
+                end_line: Some(9),
+                explanation: "and is finally written here".into(),
+                ..step("src/db.ts")
+            },
+        ]
+    }
+
+    fn empty_graph() -> GraphSnapshot {
+        GraphSnapshot::default()
+    }
+
+    /// The keys only get past the provider and model checks; the source and
+    /// the guide agent are replaced, so nothing reaches the network.
+    async fn api_with(secrets: Value) -> Api {
+        let mut api = Api::new().await;
+        api.state.secrets = SecretBlob::with_store(
+            Store {
+                label: "the test store",
+                backend: MemoryBackend::holding(&secrets.to_string()),
+            },
+            api.state.settings.clone(),
+        );
+        api
+    }
+
+    async fn api() -> Api {
+        api_with(json!({ "github_token": "test-github-token", "anthropic_api_key": "test-key" }))
+            .await
+    }
+
+    fn source() -> Arc<dyn PrCodeSource> {
+        Arc::new(FakeSource::new(detail(&head(), "Feature work")))
+    }
+
+    fn tour(steps: Vec<PrGuideStep>) -> RunTour {
+        Arc::new(move |_, _, _| {
+            let steps = steps.clone();
+            async move {
+                Ok(GenerateTourResult {
+                    steps,
+                    head_sha: "c".repeat(40),
+                    graph: Some(GraphSnapshot::default()),
+                })
+            }
+            .boxed()
+        })
+    }
+
+    fn options(run_tour: RunTour) -> GuideKickoffOptions {
+        GuideKickoffOptions {
+            source: Some(source()),
+            run_tour: Some(run_tour),
+            ..GuideKickoffOptions::default()
+        }
+    }
+
+    async fn kick(api: &Api, options: GuideKickoffOptions) -> GuideKickoff {
+        kick_off_guide(&api.state, &gh(1), options).await.unwrap()
+    }
+
+    async fn attention(api: &Api) -> Vec<AttentionItem> {
+        list_attention(api.db(), &ListAttention::default())
+            .await
+            .unwrap()
+    }
+
+    async fn until<F: std::future::Future<Output = bool>>(
+        what: &str,
+        mut check: impl FnMut() -> F,
+    ) {
+        for _ in 0..200 {
+            if check().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[tokio::test]
+    async fn answers_at_once_then_saves_the_guide_with_the_prs_title_and_link() {
+        let api = api().await;
+        let gate = Arc::new(Notify::new());
+        let opened = gate.clone();
+        let run_tour: RunTour = Arc::new(move |_, _, _| {
+            let gate = gate.clone();
+            async move {
+                gate.notified().await;
+                Ok(GenerateTourResult {
+                    steps: guide_steps(),
+                    head_sha: "c".repeat(40),
+                    graph: Some(GraphSnapshot::default()),
+                })
+            }
+            .boxed()
+        });
+        assert_eq!(
+            kick(&api, options(run_tour.clone())).await,
+            GuideKickoff::Started
+        );
+        // A second ask while the first is still writing joins it.
+        assert_eq!(
+            kick(&api, options(run_tour)).await,
+            GuideKickoff::AlreadyRunning
+        );
+
+        opened.notify_one();
+        until("the guide's bell item", || async {
+            !attention(&api).await.is_empty()
+        })
+        .await;
+        let guide = get_guide(api.db(), &gh(1)).await.unwrap().unwrap();
+        assert_eq!(guide.title.as_deref(), Some("Feature work"));
+        assert_eq!(guide.url.as_deref(), Some("https://github.com/o/r/pull/1"));
+        assert_eq!(guide.head_sha, head());
+        let item = serde_json::to_value(&attention(&api).await[0]).unwrap();
+        // The PR's title is the author's text, so it stays out of the bell's title.
+        assert_eq!(item["title"], "Guided review ready");
+        assert_eq!(item["kind"], "completed");
+        assert_eq!(item["category"], "review");
+        assert_eq!(item["body"], "Feature work: 2 steps");
+    }
+
+    #[tokio::test]
+    async fn keeps_an_existing_guide_unless_asked_to_regenerate_it() {
+        let api = api().await;
+        save_guide(
+            api.db(),
+            SaveGuideInput {
+                steps: guide_steps(),
+                graph: Some(empty_graph()),
+                title: Some("Old".into()),
+                ..guide_input(gh(1), 'a', &[])
+            },
+        )
+        .await
+        .unwrap();
+        let ran = Arc::new(Mutex::new(0));
+        let counted = ran.clone();
+        let run_tour: RunTour = Arc::new(move |m, s, o| {
+            *counted.lock().unwrap() += 1;
+            tour(guide_steps()[..1].to_vec())(m, s, o)
+        });
+
+        assert_eq!(
+            kick(&api, options(run_tour.clone())).await,
+            GuideKickoff::Exists {
+                stale: true,
+                progress: "step 1 of 2".into()
+            }
+        );
+        assert_eq!(*ran.lock().unwrap(), 0);
+
+        let regenerate = GuideKickoffOptions {
+            regenerate: true,
+            ..options(run_tour.clone())
+        };
+        assert_eq!(kick(&api, regenerate).await, GuideKickoff::Started);
+        // Wait on the row, then on the run letting go, which is when a plain
+        // ask sees it again.
+        until("the new guide", || async {
+            get_guide(api.db(), &gh(1))
+                .await
+                .unwrap()
+                .is_some_and(|g| g.head_sha == head())
+        })
+        .await;
+        until("the run to finish", || async {
+            matches!(
+                kick(&api, options(run_tour.clone())).await,
+                GuideKickoff::Exists { .. }
+            )
+        })
+        .await;
+        assert_eq!(
+            get_guide(api.db(), &gh(1))
+                .await
+                .unwrap()
+                .unwrap()
+                .steps
+                .len(),
+            1
+        );
+        assert_eq!(*ran.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn says_a_guide_for_the_prs_current_head_isnt_stale() {
+        let api = api().await;
+        save_guide(
+            api.db(),
+            SaveGuideInput {
+                steps: guide_steps(),
+                title: Some("Feature work".into()),
+                ..guide_input(gh(1), 'c', &[])
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            kick(&api, options(tour(guide_steps()))).await,
+            GuideKickoff::Exists {
+                stale: false,
+                progress: "step 1 of 2".into()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn rings_the_bell_when_the_agent_fails_without_the_errors_text() {
+        let api = api().await;
+        let failing: RunTour = Arc::new(|_, _, _| {
+            async { Err("provider said: token sk-secret is invalid".to_string()) }.boxed()
+        });
+        assert_eq!(kick(&api, options(failing)).await, GuideKickoff::Started);
+        until("the failure notice", || async {
+            !attention(&api).await.is_empty()
+        })
+        .await;
+        let item = serde_json::to_value(&attention(&api).await[0]).unwrap();
+        assert_eq!(item["title"], "Guided review failed");
+        assert_eq!(item["kind"], "error");
+        assert!(!item["body"].as_str().unwrap().contains("sk-secret"));
+        assert!(get_guide(api.db(), &gh(1)).await.unwrap().is_none());
+
+        // A later success clears the failure rather than sitting beside it.
+        until("the failed run to let go", || async {
+            kick(&api, options(tour(guide_steps()))).await == GuideKickoff::Started
+        })
+        .await;
+        until("the guide", || async {
+            get_guide(api.db(), &gh(1)).await.unwrap().is_some()
+        })
+        .await;
+        until("the guide's bell item", || async {
+            attention(&api)
+                .await
+                .iter()
+                .any(|a| serde_json::to_value(a).unwrap()["kind"] == "completed")
+        })
+        .await;
+        let pending: Vec<Value> = attention(&api)
+            .await
+            .iter()
+            .map(|a| serde_json::to_value(a).unwrap())
+            .filter(|a| a["status"] == "pending")
+            .map(|a| a["title"].clone())
+            .collect();
+        assert_eq!(pending, vec![json!("Guided review ready")]);
+    }
+
+    #[tokio::test]
+    async fn refuses_without_provider_credentials_before_reading_anything() {
+        if crate::github::env_has_github_token() {
+            return;
+        }
+        let api = api_with(json!({})).await;
+        assert_eq!(
+            kick_off_guide(&api.state, &gh(1), GuideKickoffOptions::default())
+                .await
+                .unwrap(),
+            GuideKickoff::Error {
+                error: "github token not configured".into()
+            }
+        );
+    }
+}
