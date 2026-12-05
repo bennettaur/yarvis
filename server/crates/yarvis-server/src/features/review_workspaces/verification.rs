@@ -18,6 +18,7 @@ pub mod material;
 pub mod report;
 #[cfg(test)]
 mod report_tests;
+pub mod run;
 
 use std::collections::{BTreeMap, HashSet};
 

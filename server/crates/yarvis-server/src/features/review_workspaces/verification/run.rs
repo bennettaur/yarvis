@@ -1,0 +1,1066 @@
+//! Starting a review PR's report sections: one fan-out run per section, each
+//! with a context folder of its own that goes when the run ends.
+//!
+//! Ported from the run half of `sidecar/src/reviewWorkspaces/verification.ts`.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio::sync::OnceCell;
+use uuid::Uuid;
+use yarvis_agent_cli::args::RunPolicy;
+use yarvis_agent_cli::claude_cli::ClaudeEffort as CliEffort;
+use yarvis_agent_cli::plugins::PluginName;
+
+use crate::AppState;
+use crate::features::agent_runs::service::{
+    AfterAnswer, FanOutBackend, FanOutRunOptions, OutputSpec, RunActivity, RunDeps,
+    start_claude_fan_out_run,
+};
+use crate::features::core::{Core, HarnessRunEnv};
+use crate::features::lib::keyed_lock::KeyedLock;
+use crate::features::pr::models::{
+    RunChoice, VerificationModel, VerificationRunConfig, get_verification_run_config,
+};
+use crate::features::pr::source::pr_source_for;
+use crate::features::pr::types::{PrDetail, PrRef};
+use crate::features::review_workspaces::agent_context::{
+    VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
+};
+use crate::features::review_workspaces::coverage::{
+    LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage,
+};
+use crate::features::review_workspaces::patch_files::{
+    PatchIndexEntry, PatchRead, PatchSource, PatchText, WriteOptions, write_patch_files,
+};
+use crate::features::review_workspaces::service::{
+    ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
+    assert_worktree_in_workspace, get_review_pr, safe_message,
+};
+use crate::features::review_workspaces::tripwires::{
+    ChangedFile, TripwireCollector, tripwires_file,
+};
+use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
+
+use super::material::{
+    LinkedTickets, PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material,
+};
+use super::report::{
+    ReportAudit, ReportLimits, check_section_answer, combine_section_answers, parse_report,
+    report_schema, section_answer_schema,
+};
+use super::{
+    REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection, VERIFICATION_RUN_KIND,
+    normalize_sections, repo_section_refusal, repo_verification_settings, run_sections,
+    section_parts, section_run_choice, without_story,
+};
+
+/// Read-only tools: the agents read the checkout and the context, and nothing
+/// else. Each process is one agent's whole job, so it delegates nothing.
+const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
+const DISALLOWED_TOOLS: [&str; 9] = [
+    "Bash",
+    "Write",
+    "Edit",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Agent",
+    "Task",
+    "Skill",
+];
+/// A runaway guard on one agent's turns, not a throttle: an agent reads its
+/// group in pages of 800 lines, a few patches a turn, and a run that runs out
+/// of turns has nothing to show for them. The run's timeout bounds it too.
+const MAX_TURNS: u32 = 150;
+
+/// The file the user's `verify` playbook is written to, in a playbook check's context.
+const PLAYBOOK_FILE: &str = "playbook.md";
+
+/// One check-and-start at a time per PR, so two clicks can't start a check twice.
+static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
+
+/// The PR at one commit: what a report was made against.
+fn target_key_for(ref_key: &str, head_sha: &str) -> String {
+    format!("{ref_key}@{head_sha}")
+}
+
+/// What `pr::tickets` reads tickets for: the PR's title and branch, for the
+/// keys they carry, and whether it comes from a fork, whose keys aren't taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketedPr {
+    pub title: String,
+    pub head_ref: String,
+    pub from_fork: bool,
+}
+
+/// What a verification run needs from outside: the provider, the tickets, the
+/// settings and the harness. Behind a trait so tests can fake them.
+#[async_trait]
+pub trait VerificationDeps: Send + Sync {
+    /// The PR's description, checks and threads from its provider.
+    async fn load_detail(&self, pr_ref: &PrRef) -> Result<PrDetail, String>;
+    /// The PR's tickets: those the reviewer `named`, then those the PR links.
+    async fn load_tickets(
+        &self,
+        pr_ref: &PrRef,
+        pr: &TicketedPr,
+        named: &[String],
+    ) -> Result<LinkedTickets, String>;
+    async fn settings(&self) -> Result<VerificationRunConfig, String>;
+    /// A saved harness's kind, program and environment, from the core.
+    async fn harness_run_env(&self, harness: &str) -> Result<HarnessRunEnv, String>;
+    /// Passed to the fan-out run; tests swap in a fake `claude`.
+    fn run_deps(&self) -> RunDeps {
+        RunDeps::default()
+    }
+}
+
+/// The real provider, settings and core.
+pub struct DefaultVerificationDeps {
+    pub state: AppState,
+}
+
+#[async_trait]
+impl VerificationDeps for DefaultVerificationDeps {
+    async fn load_detail(&self, pr_ref: &PrRef) -> Result<PrDetail, String> {
+        let source = pr_source_for(&self.state, pr_ref).await?;
+        source.detail().await.map_err(|e| safe_message(&e))
+    }
+
+    async fn load_tickets(
+        &self,
+        pr_ref: &PrRef,
+        pr: &TicketedPr,
+        named: &[String],
+    ) -> Result<LinkedTickets, String> {
+        read_pr_tickets(&self.state, pr_ref, pr, named).await
+    }
+
+    async fn settings(&self) -> Result<VerificationRunConfig, String> {
+        get_verification_run_config(&self.state.settings)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn harness_run_env(&self, harness: &str) -> Result<HarnessRunEnv, String> {
+        Core::new(&self.state)
+            .harness_run_env(harness)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+// The pieces below belong to modules not ported yet. Each moves to its owner's
+// module when that lands; until then a run that reaches one panics.
+
+/// `pr::tickets`.
+async fn read_pr_tickets(
+    _state: &AppState,
+    _pr_ref: &PrRef,
+    _pr: &TicketedPr,
+    _named: &[String],
+) -> Result<LinkedTickets, String> {
+    unimplemented!("pr::tickets: read_pr_tickets")
+}
+
+/// `review_workspaces::service`.
+struct PatchSources {
+    sources: Vec<PatchSource>,
+}
+
+/// `review_workspaces::service`.
+async fn review_patch_sources(
+    _state: &AppState,
+    _pr: ReviewWorkspacePr,
+    _deps: &dyn ReviewDeps,
+    _max_patch_bytes: usize,
+) -> ReviewResult<PatchSources> {
+    unimplemented!("review_workspaces::service: review_patch_sources")
+}
+
+/// `review_workspaces::repo_instructions`: writes the repo's own verification
+/// instructions from its default branch into the context folder.
+async fn write_repo_instructions(
+    _state: &AppState,
+    _pr: &ReviewWorkspacePr,
+    _deps: &dyn ReviewDeps,
+    _default_branch: Option<&str>,
+    _context_dir: &Path,
+) -> ReviewResult<Value> {
+    unimplemented!("review_workspaces::repo_instructions: write_repo_instructions")
+}
+
+/// `review_workspaces::repo_commands`: the task lines naming what a repo check may run.
+fn repo_command_task_lines() -> Vec<String> {
+    unimplemented!("review_workspaces::repo_commands: TEST_RUNNER_PREFIXES")
+}
+
+/// `review_workspaces::repo_commands`: runs the commands a repo check asked
+/// for and puts their results on its answer.
+async fn run_repo_commands(
+    _state: AppState,
+    _run_id: Uuid,
+    _pr: ReviewWorkspacePr,
+    _head_sha: String,
+    _answer: Value,
+    _cancel: tokio_util::sync::CancellationToken,
+) -> Result<Value, String> {
+    unimplemented!("review_workspaces::repo_commands: run_repo_commands")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartedCheck {
+    pub section: ReportSection,
+    pub run_id: Uuid,
+    /// True when a run writing this section was already going and nothing new started.
+    pub existing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FailedCheck {
+    pub section: ReportSection,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StartedVerification {
+    /// One per section that started or joined a run, in report order.
+    pub runs: Vec<StartedCheck>,
+    /// Sections whose run couldn't start. The others still run, so a failure
+    /// part way through doesn't leave runs going that nobody follows.
+    pub failed: Vec<FailedCheck>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StartVerificationOptions {
+    pub sections: Option<Vec<ReportSection>>,
+    /// Tickets the reviewer named for the change map and claims, as keys or links.
+    pub named_tickets: Vec<String>,
+    /// A model or effort for every section this call starts, over the user's settings.
+    pub choice: RunChoice,
+    /// The harness every section this call starts runs with, over the user's setting.
+    pub harness: Option<String>,
+}
+
+/// The PR's head, once its checkout is ready for agents to read.
+pub fn require_checkout(root: &Path, pr: &ReviewWorkspacePr) -> ReviewResult<String> {
+    let head = pr
+        .head_sha
+        .clone()
+        .filter(|_| pr.status == "ready" && pr.worktree_status == "ready");
+    let Some(head) = head else {
+        let state = if pr.status != "ready" {
+            &pr.status
+        } else {
+            &pr.worktree_status
+        };
+        return Err(ReviewWorkspaceError::conflict(format!(
+            "the checkout is {state}, not ready"
+        )));
+    };
+    assert_worktree_in_workspace(root, pr)?;
+    Ok(head)
+}
+
+/// The PR's running verification runs, by the sections they write.
+async fn running_sections(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<(ReportSection, Uuid)>> {
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id, meta FROM agent_runs WHERE kind = $1 AND status = 'running' \
+         AND meta->>'refKey' = $2 ORDER BY started_at DESC",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(ref_key)
+    .fetch_all(db)
+    .await?;
+    let mut running: Vec<(ReportSection, Uuid)> = Vec::new();
+    for (id, meta) in rows {
+        for section in run_sections(&meta) {
+            if !running.iter().any(|(s, _)| *s == section) {
+                running.push((section, id));
+            }
+        }
+    }
+    Ok(running)
+}
+
+/// The harness every section a call starts runs with.
+#[derive(Clone)]
+struct RunHarness {
+    id: String,
+    kind: HarnessKind,
+    deps: RunDeps,
+}
+
+/// The run dependencies for `harness`: the configured Claude Code build for
+/// the built-in agent, or a saved harness's kind, program and environment from
+/// the core, which refuses one that isn't Claude Code, OpenCode or Pi. Read
+/// once for every section a call starts, since the secret store may prompt.
+async fn harness_run(
+    deps: &dyn VerificationDeps,
+    harness: Option<&str>,
+) -> ReviewResult<RunHarness> {
+    let run_deps = deps.run_deps();
+    let Some(harness) = harness.filter(|h| *h != BUILTIN_HARNESS_ID) else {
+        return Ok(RunHarness {
+            id: BUILTIN_HARNESS_ID.into(),
+            kind: HarnessKind::ClaudeCode,
+            deps: run_deps,
+        });
+    };
+    let env = deps.harness_run_env(harness).await.map_err(|e| {
+        ReviewWorkspaceError::bad_request(format!(
+            "can't run the checks with harness \"{harness}\": {}",
+            safe_message(&e)
+        ))
+    })?;
+    Ok(RunHarness {
+        id: harness.into(),
+        kind: env.kind,
+        deps: RunDeps {
+            program: Some(env.program),
+            env: env.env.into_iter().collect(),
+            ..run_deps
+        },
+    })
+}
+
+fn backend_of(kind: HarnessKind) -> ReviewResult<FanOutBackend> {
+    match kind {
+        HarnessKind::ClaudeCode => Ok(FanOutBackend::ClaudeCode),
+        HarnessKind::Opencode => Ok(FanOutBackend::OpenCode),
+        HarnessKind::Pi => Ok(FanOutBackend::Pi),
+        HarnessKind::Custom => Err(ReviewWorkspaceError::bad_request(
+            "the checks run only on a Claude Code, OpenCode or Pi harness",
+        )),
+    }
+}
+
+/// The model a section's run is started with: the Claude Code alias itself,
+/// or the OpenCode or Pi model the harness's settings give that alias. Fails
+/// when such a harness has none for it, naming what to set.
+fn harness_model(
+    harness: &RunHarness,
+    settings: &VerificationRunConfig,
+    model: VerificationModel,
+) -> ReviewResult<String> {
+    let cli = match harness.kind {
+        HarnessKind::ClaudeCode => return Ok(model.as_str().into()),
+        HarnessKind::Opencode => "OpenCode",
+        _ => "Pi",
+    };
+    settings
+        .harness_models
+        .get(&harness.id)
+        .and_then(|tiers| tiers.get(&model))
+        .filter(|m| !m.is_empty())
+        .cloned()
+        .ok_or_else(|| {
+            ReviewWorkspaceError::bad_request(format!(
+                "harness \"{}\" has no {cli} model for the {} tier; pick one under Settings → PR review → Review models",
+                harness.id,
+                model.as_str()
+            ))
+        })
+}
+
+/// The PR's tickets for the sections that read them. A failure is noted, not
+/// thrown: the description is still worth checking without them. Without the
+/// PR's details, whether it comes from a fork is unknown, so it is treated as
+/// one and no keys are taken from its title.
+async fn tickets_for(
+    deps: &dyn VerificationDeps,
+    pr: &ReviewWorkspacePr,
+    detail: Option<&PrDetail>,
+    named: &[String],
+) -> LinkedTickets {
+    let ticketed = TicketedPr {
+        title: detail.map_or_else(|| pr.title.clone(), |d| d.title.clone()),
+        head_ref: detail.map(|d| d.head_ref.clone()).unwrap_or_default(),
+        from_fork: detail.is_none_or(|d| d.from_fork),
+    };
+    match deps.load_tickets(&pr.pr_ref, &ticketed, named).await {
+        Ok(tickets) => tickets,
+        Err(e) => {
+            tracing::error!("[verification] could not load tickets: {e}");
+            LinkedTickets {
+                tickets: vec![],
+                notes: vec![format!("Couldn't read tickets: {}", safe_message(&e))],
+            }
+        }
+    }
+}
+
+/// A claim's source as one the run was given: the title, the description, or
+/// a ticket it read. Anything else, such as a key the agent made up or one
+/// dressed up by injected text, reads as the description.
+fn known_source(source: &str, keys: &[String]) -> String {
+    if source == "title" || keys.iter().any(|k| k == source) {
+        source.into()
+    } else {
+        "description".into()
+    }
+}
+
+/// A changed file whose patch is read once, however many sections write it.
+struct SharedSource {
+    path: String,
+    old_path: Option<String>,
+    status: String,
+    additions: u64,
+    deletions: u64,
+    binary: bool,
+    unavailable: Option<String>,
+    skim: Option<String>,
+    marked_by_pr: bool,
+    read: Arc<Mutex<Option<PatchRead>>>,
+    text: Arc<OnceCell<Result<PatchText, String>>>,
+}
+
+impl SharedSource {
+    fn new(source: PatchSource) -> Self {
+        Self {
+            path: source.path,
+            old_path: source.old_path,
+            status: source.status,
+            additions: source.additions,
+            deletions: source.deletions,
+            binary: source.binary,
+            unavailable: source.unavailable,
+            skim: source.skim,
+            marked_by_pr: source.marked_by_pr,
+            read: Arc::new(Mutex::new(Some(source.read))),
+            text: Arc::new(OnceCell::new()),
+        }
+    }
+
+    /// A source for one run, reading through the shared copy.
+    fn source(&self) -> PatchSource {
+        let read = self.read.clone();
+        let text = self.text.clone();
+        PatchSource {
+            path: self.path.clone(),
+            old_path: self.old_path.clone(),
+            status: self.status.clone(),
+            additions: self.additions,
+            deletions: self.deletions,
+            binary: self.binary,
+            unavailable: self.unavailable.clone(),
+            skim: self.skim.clone(),
+            marked_by_pr: self.marked_by_pr,
+            read: Box::new(move || {
+                Box::pin(async move {
+                    let result = text
+                        .get_or_init(|| async {
+                            let first = read.lock().expect("patch read lock").take();
+                            match first {
+                                Some(read) => read().await.map_err(|e| e.to_string()),
+                                None => Err("the patch was already read".into()),
+                            }
+                        })
+                        .await;
+                    result.clone().map_err(Into::into)
+                })
+            }),
+        }
+    }
+
+    fn changed_file(&self) -> ChangedFile<'_> {
+        ChangedFile {
+            path: &self.path,
+            old_path: self.old_path.as_deref(),
+            status: &self.status,
+            binary: self.binary,
+            skim: self.skim.is_some(),
+        }
+    }
+}
+
+/// What every section's run is given, loaded once for all of them.
+struct RunInputs<'a> {
+    state: &'a AppState,
+    review_deps: &'a dyn ReviewDeps,
+    choice: RunChoice,
+    harness: RunHarness,
+    pr: ReviewWorkspacePr,
+    head_sha: String,
+    sources: Vec<SharedSource>,
+    detail: Option<PrDetail>,
+    /// Read only when a section that needs them is starting.
+    tickets: Option<LinkedTickets>,
+    /// The tickets the reviewer named, kept on the run so the tab can offer them again.
+    named_tickets: Vec<String>,
+    settings: VerificationRunConfig,
+    repo: RepoVerificationSettings,
+}
+
+/// Starts a run for each picked section of a review PR's report, each on its
+/// own so one can be re-run, or fail, without the others. A section that
+/// already has a run going (whatever head it was started at, in any instance)
+/// joins that run. Needs the worktree checked out, since the agents read the
+/// files themselves. Fails only when no section started or joined a run.
+///
+/// The PR row is read once, inside the lock, and that one row supplies the
+/// diff's head, the target key and the working directory, so they can't
+/// disagree about which commit the report is for.
+pub async fn start_verification(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    review_deps: &dyn ReviewDeps,
+    deps: &dyn VerificationDeps,
+    options: StartVerificationOptions,
+) -> ReviewResult<StartedVerification> {
+    let db = state.db.pool()?;
+    // Read once for the lock key, which can't change; everything else comes
+    // from the read inside.
+    let first = get_review_pr(db, workspace_id, pr_id).await?;
+    let repo = repo_verification_settings(db, &first.pr_ref).await?;
+    let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
+    let _guard = PR_LOCK.lock(&first.ref_key).await;
+
+    let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    let head_sha = require_checkout(state.workspaces.root(), &pr)?;
+    let running = running_sections(db, &pr.ref_key).await?;
+    let mut runs: Vec<StartedCheck> = Vec::new();
+    let mut failed: Vec<FailedCheck> = Vec::new();
+    let mut first_error: Option<ReviewWorkspaceError> = None;
+    let mut to_start: Vec<ReportSection> = Vec::new();
+    for section in sections {
+        if let Some((_, run_id)) = running.iter().find(|(s, _)| *s == section) {
+            runs.push(StartedCheck {
+                section,
+                run_id: *run_id,
+                existing: true,
+            });
+        } else if let Some(refusal) = repo_section_refusal(section, &repo) {
+            first_error.get_or_insert_with(|| ReviewWorkspaceError::conflict(refusal));
+            failed.push(FailedCheck {
+                section,
+                error: refusal.into(),
+            });
+        } else {
+            to_start.push(section);
+        }
+    }
+
+    if !to_start.is_empty() {
+        // First, so a harness that can't run fails before the provider reads.
+        let settings = deps
+            .settings()
+            .await
+            .map_err(ReviewWorkspaceError::internal)?;
+        // The run's pick wins over Settings.
+        let harness_id = options.harness.as_deref().or(settings.harness.as_deref());
+        let harness = harness_run(deps, harness_id).await?;
+        let (sources, detail) = tokio::join!(
+            review_patch_sources(
+                state,
+                pr.clone(),
+                review_deps,
+                crate::features::review_workspaces::patch_files::PATCH_LIMITS.max_patch_bytes
+            ),
+            deps.load_detail(&pr.pr_ref)
+        );
+        let sources = sources?.sources;
+        // The report is still worth having without the description and
+        // checks; the context says they are missing so nothing reads their
+        // absence as "none".
+        let detail = detail
+            .inspect_err(|e| tracing::error!("[verification] could not load PR details: {e}"))
+            .ok();
+        let tickets = if to_start.iter().any(|s| TICKET_SECTIONS.contains(s)) {
+            Some(tickets_for(deps, &pr, detail.as_ref(), &options.named_tickets).await)
+        } else {
+            None
+        };
+        let inputs = RunInputs {
+            state,
+            review_deps,
+            choice: options.choice,
+            harness,
+            pr: pr.clone(),
+            head_sha,
+            // Each run writes its own copy of the patches, so each diff is read once.
+            sources: sources.into_iter().map(SharedSource::new).collect(),
+            detail,
+            tickets,
+            named_tickets: options.named_tickets,
+            settings,
+            repo,
+        };
+        for section in to_start {
+            match start_section_run(&inputs, section).await {
+                Ok(run_id) => runs.push(StartedCheck {
+                    section,
+                    run_id,
+                    existing: false,
+                }),
+                Err(e) => {
+                    let error = safe_message(&e);
+                    tracing::error!(
+                        "[verification] could not start {}: {error}",
+                        section.as_str()
+                    );
+                    // Sent to the client as is, so redacted like any other error the routes answer with.
+                    failed.push(FailedCheck { section, error });
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+    }
+    if runs.is_empty()
+        && let Some(e) = first_error
+    {
+        return Err(e);
+    }
+    runs.sort_by_key(|r| REPORT_SECTIONS.iter().position(|s| *s == r.section));
+    Ok(StartedVerification { runs, failed })
+}
+
+/// Writes what a repo or playbook check follows into its context folder and
+/// returns the task lines that point at it, with the repo's instructions as
+/// the server records them. The repo's instructions are read from its base
+/// branch; the playbook is the user's own text from Settings.
+async fn write_instructions(
+    inputs: &RunInputs<'_>,
+    section: ReportSection,
+    context_dir: &Path,
+) -> ReviewResult<(String, Option<Value>)> {
+    if section == ReportSection::PlaybookVerify {
+        let file = context_dir.join(PLAYBOOK_FILE);
+        let playbook = inputs.repo.verify_playbook.as_deref().unwrap_or_default();
+        tokio::fs::write(&file, format!("{playbook}\n"))
+            .await
+            .map_err(ReviewWorkspaceError::internal)?;
+        return Ok((format!("PLAYBOOK={}", file.display()), None));
+    }
+    let instructions = write_repo_instructions(
+        inputs.state,
+        &inputs.pr,
+        inputs.review_deps,
+        inputs.repo.default_branch.as_deref(),
+        context_dir,
+    )
+    .await?;
+    let mut task = vec![format!(
+        "REPO_INSTRUCTIONS={}",
+        context_dir.join("repo-instructions").display()
+    )];
+    task.extend(repo_command_task_lines());
+    Ok((task.join("\n"), Some(instructions)))
+}
+
+/// Shared between the run's callbacks and the task that tidies up once it ends.
+#[derive(Default)]
+struct RunRecord {
+    audit: ReportAudit,
+    volumes: Vec<ReadVolume>,
+}
+
+/// Starts one section's run, with a context folder of its own that goes when the run ends.
+async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> ReviewResult<Uuid> {
+    let RunInputs {
+        state,
+        pr,
+        head_sha,
+        settings,
+        harness,
+        ..
+    } = inputs;
+    let sections = vec![section];
+    let run = section_run_choice(section, settings, inputs.choice);
+    let model = harness_model(harness, settings, run.model)?;
+    let backend = backend_of(harness.kind)?;
+    let context = tempfile::Builder::new()
+        .prefix(VERIFICATION_CONTEXT_DIR_PREFIX)
+        .tempdir()
+        .map_err(ReviewWorkspaceError::internal)?;
+    let context_dir = context.path().to_path_buf();
+    let context_str = context_dir.to_string_lossy().into_owned();
+
+    // The malicious-intent check also gets what the diff sets off.
+    let collector = (section == ReportSection::Malice).then(|| {
+        Arc::new(Mutex::new(TripwireCollector::new(
+            inputs.sources.iter().map(SharedSource::changed_file),
+        )))
+    });
+    // The patch hook must be 'static, so it keeps its own copy of what the rules read.
+    let mut on_patch = collector.clone().map(|collector| {
+        let files: HashMap<String, (String, bool)> = inputs
+            .sources
+            .iter()
+            .map(|s| (s.path.clone(), (s.status.clone(), s.skim.is_some())))
+            .collect();
+        move |path: &str, patch: &str| {
+            if let Some((status, skim)) = files.get(path) {
+                let file = ChangedFile {
+                    path,
+                    old_path: None,
+                    status,
+                    binary: false,
+                    skim: *skim,
+                };
+                collector
+                    .lock()
+                    .expect("tripwire lock")
+                    .on_patch(&file, patch);
+            }
+        }
+    });
+    let mut write = WriteOptions::new("diff");
+    if let Some(on_patch) = on_patch.as_mut() {
+        write.on_patch = Some(on_patch);
+    }
+    let index: Vec<PatchIndexEntry> = write_patch_files(
+        &context_dir,
+        inputs.sources.iter().map(SharedSource::source).collect(),
+        write,
+    )
+    .await
+    .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
+    let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
+    let write_file = |name: &str, text: &str| {
+        std::fs::write(context_dir.join(name), text).map_err(ReviewWorkspaceError::internal)
+    };
+    if let Some(tripped) = &tripped {
+        write_file("tripwires.md", &tripwires_file(tripped))?;
+    }
+
+    let tickets = inputs
+        .tickets
+        .as_ref()
+        .filter(|_| TICKET_SECTIONS.contains(&section));
+    let material = build_verification_material(
+        VerificationInput {
+            head_sha,
+            detail: inputs.detail.as_ref().map(PrStory::from),
+            tickets,
+            fallback_title: &pr.title,
+            index: &index,
+            sections: &sections,
+        },
+        &context_str,
+    );
+    if !without_story(&sections) {
+        write_file("pr.md", &material.context_file)?;
+    }
+    write_file("index.md", &material.index_file)?;
+    std::fs::create_dir(context_dir.join("groups")).map_err(ReviewWorkspaceError::internal)?;
+    for (i, file) in material.group_files.iter().enumerate() {
+        write_file(&format!("groups/{}.md", i + 1), file)?;
+    }
+    let followed = if section.is_repo_section() {
+        Some(write_instructions(inputs, section, &context_dir).await?)
+    } else {
+        None
+    };
+    let task = match &followed {
+        Some((lines, _)) => format!("{}\n{lines}", material.task),
+        None => material.task.clone(),
+    };
+
+    let limits = ReportLimits {
+        checkout_dir: Some(pr.worktree_path.clone()),
+        ..material.limits.clone()
+    };
+    let record = Arc::new(Mutex::new(RunRecord::default()));
+    let part_schema = OutputSpec::new(section_answer_schema(section, &limits), move |answer| {
+        check_section_answer(section, &answer).map(|()| answer)
+    });
+    let output = {
+        let limits = limits.clone();
+        let record = record.clone();
+        OutputSpec::new(report_schema(&limits), move |answer| {
+            let mut record = record.lock().expect("run record lock");
+            parse_report(&answer, &limits, &mut record.audit).map(Value::Object)
+        })
+    };
+
+    let finish_output = {
+        let index = index.clone();
+        let cwd = pr.worktree_path.clone();
+        let context_str = context_str.clone();
+        let record = record.clone();
+        let read: Vec<Value> = tickets
+            .map(|t| {
+                t.tickets
+                    .iter()
+                    .map(|t| json!({ "key": t.key, "title": t.title, "url": t.url }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let keys: Vec<String> = tickets
+            .map(|t| t.tickets.iter().map(|t| t.key.clone()).collect())
+            .unwrap_or_default();
+        let notes = tickets.map(|t| t.notes.clone()).unwrap_or_default();
+        let tripped = tripped.clone();
+        let instructions = followed.as_ref().and_then(|(_, i)| i.clone());
+        let lanes: std::collections::HashSet<String> = sections
+            .iter()
+            .map(|s| s.agent())
+            .filter(|a| LANE_CHECKS.iter().any(|(k, _)| k == a))
+            .map(str::to_string)
+            .collect();
+        Box::new(move |report: Value, activity: &RunActivity| {
+            let Value::Object(mut report) = report else {
+                return Err("the report is not an object".to_string());
+            };
+            let counted = safe_coverage("verification", || {
+                coverage_of(
+                    &index,
+                    activity,
+                    Where {
+                        cwd: &cwd,
+                        context_dir: &context_str,
+                    },
+                    Some(&lanes),
+                )
+            });
+            record.lock().expect("run record lock").volumes = counted.volumes;
+            // What the claims were checked against is the server's record, not the agent's.
+            if let Some(Value::Object(claims)) = report.get_mut("claims") {
+                if let Some(Value::Array(items)) = claims.get_mut("items") {
+                    for item in items {
+                        let source = item.get("source").and_then(Value::as_str).unwrap_or("");
+                        item["source"] = known_source(source, &keys).into();
+                    }
+                }
+                claims.insert("tickets".into(), Value::Array(read));
+                claims.insert("ticketNotes".into(), json!(notes));
+            }
+            if let (Some(Value::Object(malice)), Some(tripped)) =
+                (report.get_mut("malice"), &tripped)
+            {
+                malice.insert("tripwires".into(), json!(tripped.tripwires));
+                malice.insert("tripwiresOmitted".into(), json!(tripped.omitted));
+            }
+            // Which commit the instructions came from is the server's record, not the agent's.
+            if let (Some(Value::Object(repo)), Some(instructions)) =
+                (report.get_mut("repoVerify"), instructions)
+            {
+                repo.insert("instructions".into(), instructions);
+            }
+            report.insert(
+                "coverage".into(),
+                serde_json::to_value(&counted.coverage).map_err(|e| e.to_string())?,
+            );
+            Ok(Value::Object(report))
+        }) as Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send>
+    };
+
+    // The run id isn't known until the run starts, so the command runner reads it from here.
+    let run_id_cell: Arc<OnceCell<Uuid>> = Arc::new(OnceCell::new());
+    let after_answer: Option<AfterAnswer> = (section == ReportSection::RepoVerify).then(|| {
+        let state = (*state).clone();
+        let pr = pr.clone();
+        let head_sha = head_sha.clone();
+        let run_id_cell = run_id_cell.clone();
+        Box::new(move |report: Value, cancel| {
+            Box::pin(async move {
+                let asked = report
+                    .get("repoVerify")
+                    .and_then(|r| r.get("requested"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|r| !r.is_empty());
+                if !asked {
+                    return Ok(report);
+                }
+                let run_id = *run_id_cell.get().ok_or("the run has no id yet")?;
+                run_repo_commands(state, run_id, pr, head_sha, report, cancel).await
+            }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
+        }) as AfterAnswer
+    });
+
+    let is_claude = harness.kind == HarnessKind::ClaudeCode;
+    let mut meta = json!({
+        "workspaceId": pr.workspace_id,
+        "prId": pr.id,
+        "refKey": pr.ref_key,
+        "headSha": head_sha,
+        "summaryWords": material.limits.summary_words,
+        "mustReadMax": material.limits.must_read_max,
+        "binaryFiles": index.iter().filter(|e| e.binary).count(),
+        "truncatedFiles": index.iter().filter(|e| e.truncated).count(),
+        "patchBytes": index.iter().map(|e| e.bytes).sum::<usize>(),
+        "readingGroups": material.groups,
+        "detailLoaded": inputs.detail.is_some(),
+        "sections": sections,
+        "model": model,
+        // The section's Claude Code alias, which an OpenCode or Pi harness maps to `model`.
+        "tier": run.model,
+        // Neither OpenCode nor Pi takes an effort: the model's `#variant` or `:thinking` stands in.
+        "effort": if is_claude { json!(run.effort) } else { Value::Null },
+        "harness": harness.id,
+        "format": RUN_FORMAT,
+    });
+    if TICKET_SECTIONS.contains(&section) {
+        meta["namedTickets"] = json!(inputs.named_tickets);
+    }
+    if let Some(Some(instructions)) = followed.as_ref().map(|(_, i)| i) {
+        meta["instructionsCommit"] = instructions.get("commit").cloned().unwrap_or_default();
+        meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
+    }
+
+    let options = FanOutRunOptions {
+        kind: VERIFICATION_RUN_KIND.into(),
+        target_key: target_key_for(&pr.ref_key, head_sha),
+        cwd: pr.worktree_path.clone(),
+        policy: RunPolicy {
+            add_dirs: vec![context_str.clone()],
+            allowed_tools: ALLOWED_TOOLS.map(String::from).into(),
+            disallowed_tools: DISALLOWED_TOOLS.map(String::from).into(),
+            model: Some(model),
+            effort: CliEffort::parse(run.effort.as_str()),
+            max_turns: Some(MAX_TURNS),
+            ..RunPolicy::default()
+        },
+        parts: section_parts(section, &task, material.groups),
+        part_schema,
+        combine: Box::new(move |answers, fell_back| {
+            Ok(combine_section_answers(section, &answers, &fell_back))
+        }),
+        output,
+        finish_output: Some(finish_output),
+        backend,
+        after_answer,
+        plugins: vec![PluginName::YarvisReview],
+        timeout: VERIFICATION_RUN_TIMEOUT,
+        meta,
+    };
+    let handle = start_claude_fan_out_run(state, options, harness.deps.clone())
+        .await
+        .map_err(ReviewWorkspaceError::internal)?;
+    let _ = run_id_cell.set(handle.id);
+
+    let db = state.db.pool()?.clone();
+    let run_id = handle.id;
+    tokio::spawn(async move {
+        // The context folder goes when this task ends, whatever the outcome.
+        let _context = context;
+        let outcome = handle.done.await;
+        if let Ok(outcome) = &outcome
+            && let Some(coverage) = outcome.output.as_ref().and_then(|o| o.get("coverage"))
+            && let Ok(StoredCoverage::Counted(c)) = serde_json::from_value(coverage.clone())
+        {
+            tracing::info!(
+                "[verification] run {run_id} ({}): examined {} of {} changed files, skimmed {}",
+                section.as_str(),
+                c.examined,
+                c.total,
+                c.skimmed.len()
+            );
+        }
+        let RunRecord { audit, volumes } =
+            std::mem::take(&mut *record.lock().expect("run record lock"));
+        if let Err(e) = record_read_volumes(&db, run_id, &volumes).await {
+            tracing::error!("[verification] could not record the read volumes: {e}");
+        }
+        if let Err(e) = record_audit(&db, run_id, &audit).await {
+            tracing::error!("[verification] could not record the audit: {e}");
+        }
+    });
+    Ok(run_id)
+}
+
+/// Adds how much patch each agent read to the run's meta, so a reader near the
+/// read budget (and so near compacting) shows. Shared with the re-review.
+pub async fn record_read_volumes(
+    db: &PgPool,
+    run_id: Uuid,
+    volumes: &[ReadVolume],
+) -> sqlx::Result<()> {
+    if volumes.is_empty() {
+        return Ok(());
+    }
+    merge_meta(db, run_id, json!({ "readBytesByAgent": volumes })).await
+}
+
+/// Adds what the server took out of the answer to the run's meta.
+async fn record_audit(db: &PgPool, run_id: Uuid, audit: &ReportAudit) -> sqlx::Result<()> {
+    if audit.is_empty() {
+        return Ok(());
+    }
+    tracing::info!(
+        "[verification] run {run_id}: dropped {} duplicate findings, {} must-reads for unchanged \
+         paths, {} must-read flags a finding or concern already reported, {} claim verdicts with \
+         no place in the code",
+        audit.dropped_duplicates.len(),
+        audit.dropped_must_reads.len(),
+        audit.dropped_flags.len(),
+        audit.unplaced_claims.len()
+    );
+    merge_meta(db, run_id, serde_json::to_value(audit).unwrap_or_default()).await
+}
+
+async fn merge_meta(db: &PgPool, run_id: Uuid, fields: Value) -> sqlx::Result<()> {
+    sqlx::query("UPDATE agent_runs SET meta = meta || $1::jsonb WHERE id = $2")
+        .bind(fields)
+        .bind(run_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn harness(id: &str, kind: HarnessKind) -> RunHarness {
+        RunHarness {
+            id: id.into(),
+            kind,
+            deps: RunDeps::default(),
+        }
+    }
+
+    #[test]
+    fn a_claim_source_is_the_title_a_ticket_read_or_else_the_description() {
+        let keys = vec!["ABC-1".to_string()];
+        assert_eq!(known_source("title", &keys), "title");
+        assert_eq!(known_source("ABC-1", &keys), "ABC-1");
+        assert_eq!(known_source("ABC-2", &keys), "description");
+        assert_eq!(known_source("", &keys), "description");
+    }
+
+    #[test]
+    fn claude_code_runs_the_alias_and_other_harnesses_need_a_model_for_the_tier() {
+        let mut settings = VerificationRunConfig::default();
+        let claude = harness(BUILTIN_HARNESS_ID, HarnessKind::ClaudeCode);
+        assert_eq!(
+            harness_model(&claude, &settings, VerificationModel::Sonnet).unwrap(),
+            "sonnet"
+        );
+        let open = harness("oc", HarnessKind::Opencode);
+        let missing = harness_model(&open, &settings, VerificationModel::Sonnet).unwrap_err();
+        assert!(
+            missing
+                .to_string()
+                .contains("no OpenCode model for the sonnet tier")
+        );
+        settings.harness_models.insert(
+            "oc".into(),
+            [(
+                VerificationModel::Sonnet,
+                "anthropic/claude-sonnet-5".to_string(),
+            )]
+            .into(),
+        );
+        assert_eq!(
+            harness_model(&open, &settings, VerificationModel::Sonnet).unwrap(),
+            "anthropic/claude-sonnet-5"
+        );
+    }
+
+    #[test]
+    fn a_custom_harness_cant_run_the_checks() {
+        assert!(backend_of(HarnessKind::Custom).is_err());
+        assert!(matches!(backend_of(HarnessKind::Pi), Ok(FanOutBackend::Pi)));
+    }
+}
