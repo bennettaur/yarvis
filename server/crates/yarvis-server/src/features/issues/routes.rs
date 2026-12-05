@@ -243,7 +243,7 @@ async fn detail_route(
 // at 50, a login at 39 and an issue at 10 assignees. The 100-label bound is
 // ours, to keep an unbounded array off the wire.
 const MAX_TITLE: usize = 256;
-const MAX_BODY: usize = 65536;
+pub(crate) const MAX_BODY: usize = 65536;
 
 /// Trimmed label names, as the issue editors send them.
 pub(crate) fn label_names(labels: Vec<String>) -> Result<Vec<String>, String> {

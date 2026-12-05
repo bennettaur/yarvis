@@ -88,3 +88,10 @@ pub async fn create_and_provision(
     let _ = (state, input, remote_control);
     unimplemented!("workspaces: create_workspace + provision_workspace + kick_off_result")
 }
+
+/// The host a clone URL points at: "github", "azure", or `None` when it can't
+/// be parsed. `parseRepoRemote(url)?.provider` in the sidecar.
+pub fn remote_provider(clone_url: &str) -> Option<&'static str> {
+    let _ = clone_url;
+    unimplemented!("workspaces: parse_repo_remote")
+}

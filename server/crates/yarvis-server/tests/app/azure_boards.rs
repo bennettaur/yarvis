@@ -1,7 +1,7 @@
 //! Tests for Azure Boards. Ported from `sidecar/src/azureBoards/routes.test.ts`.
 //!
-//! Every case is refused by a guard, the config gate or input validation
-//! before any Azure call, so no fake Azure is needed.
+//! The upstream cases run against `fake_azure`, a stand-in transport. The
+//! start-work cases that reach a workspace wait on the workspaces port.
 
 use axum::http::StatusCode;
 use serde_json::json;
@@ -9,7 +9,7 @@ use yarvis_server::settings::TextField;
 
 use crate::common::features::Api;
 
-fn configure(api: &Api, org_url: &str) {
+pub fn configure(api: &Api, org_url: &str) {
     api.state
         .secrets
         .settings()
@@ -286,5 +286,298 @@ mod tools {
                 "{input}: {result:?}"
             );
         }
+    }
+}
+
+/// A stand-in for Azure DevOps, put in place through
+/// `features::github::State::with_azure_transport`.
+pub mod fake_azure {
+    use std::sync::{Arc, Mutex};
+
+    use futures_util::FutureExt;
+    use futures_util::future::BoxFuture;
+    use serde_json::Value;
+    use yarvis_forge::azure::{ClientError, Request, Response, Transport};
+    use yarvis_forge::github::GithubEndpoints;
+
+    use crate::common::features::Api;
+
+    /// One request: method, url and JSON body (null when there was none).
+    pub type Sent = (String, String, Value);
+
+    struct Fake {
+        /// Replies keyed by a substring of the request URL; the first match
+        /// wins, and a request nothing matches gets an empty 204.
+        replies: Vec<(String, Value)>,
+        /// When set, replaces `replies`: answers keyed by "METHOD path", the
+        /// path after the org URL without its query. `Err(status)` answers
+        /// with that status, and anything unlisted gets 404.
+        routes: Option<Vec<(String, Result<Value, u16>)>>,
+        sent: Arc<Mutex<Vec<Sent>>>,
+        hang: bool,
+    }
+
+    /// The org URL `configured()` sets.
+    const ORG_URL: &str = "https://dev.azure.com/acme";
+
+    fn routed(routes: &[(String, Result<Value, u16>)], request: &Request) -> Response {
+        let path = request.url.trim_start_matches(ORG_URL);
+        let path = path.split('?').next().unwrap_or_default();
+        let key = format!("{} {path}", request.method);
+        match routes.iter().find(|(k, _)| *k == key).map(|(_, r)| r) {
+            Some(Ok(v)) => Response {
+                status: 200,
+                body: v.to_string().into_bytes(),
+            },
+            Some(Err(status)) => Response {
+                status: *status,
+                body: br#"{"message":"secret upstream detail"}"#.to_vec(),
+            },
+            None => Response {
+                status: 404,
+                body: b"not found".to_vec(),
+            },
+        }
+    }
+
+    impl Transport for Fake {
+        fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, ClientError>> {
+            let body = request
+                .body
+                .as_deref()
+                .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
+            self.sent
+                .lock()
+                .unwrap()
+                .push((request.method.to_string(), request.url.clone(), body));
+            if self.hang {
+                return futures_util::future::pending().boxed();
+            }
+            if let Some(routes) = &self.routes {
+                let response = routed(routes, &request);
+                return async move { Ok(response) }.boxed();
+            }
+            let reply = self
+                .replies
+                .iter()
+                .find(|(m, _)| request.url.contains(m.as_str()));
+            let response = match reply {
+                Some((_, v)) => Response {
+                    status: 200,
+                    body: v.to_string().into_bytes(),
+                },
+                None => Response {
+                    status: 204,
+                    body: Vec::new(),
+                },
+            };
+            async move { Ok(response) }.boxed()
+        }
+    }
+
+    fn install_fake(api: &mut Api, fake: Fake) {
+        let endpoints =
+            GithubEndpoints::loopback("http://127.0.0.1:9", "http://127.0.0.1:9/graphql").unwrap();
+        api.state.forge =
+            yarvis_server::features::github::State::with_azure_transport(endpoints, Arc::new(fake));
+    }
+
+    /// Answers Azure calls from `replies`, and returns what was sent.
+    pub fn install(api: &mut Api, replies: Vec<(&str, Value)>) -> Arc<Mutex<Vec<Sent>>> {
+        let sent = Arc::default();
+        install_fake(
+            api,
+            Fake {
+                replies: replies
+                    .into_iter()
+                    .map(|(m, v)| (m.to_string(), v))
+                    .collect(),
+                routes: None,
+                sent: Arc::clone(&sent),
+                hang: false,
+            },
+        );
+        sent
+    }
+
+    /// Answers Azure calls from a route table, as the sidecar's `stubAzure`
+    /// did, and returns what was sent.
+    pub fn install_routes(
+        api: &mut Api,
+        routes: Vec<(&str, Result<Value, u16>)>,
+    ) -> Arc<Mutex<Vec<Sent>>> {
+        let sent = Arc::default();
+        install_fake(
+            api,
+            Fake {
+                replies: Vec::new(),
+                routes: Some(
+                    routes
+                        .into_iter()
+                        .map(|(k, r)| (k.to_string(), r))
+                        .collect(),
+                ),
+                sent: Arc::clone(&sent),
+                hang: false,
+            },
+        );
+        sent
+    }
+
+    /// An Azure that never answers, as a stalled connection would.
+    pub fn install_hanging(api: &mut Api) {
+        install_fake(
+            api,
+            Fake {
+                routes: None,
+                replies: Vec::new(),
+                sent: Arc::default(),
+                hang: true,
+            },
+        );
+    }
+}
+
+mod upstream_calls {
+    use serde_json::Value;
+
+    use super::*;
+
+    fn item_fields() -> Value {
+        json!({
+            "System.Title": "Fix the login bug",
+            "System.State": "New",
+            "System.WorkItemType": "Task",
+            "System.TeamProject": "Web App",
+        })
+    }
+
+    /// Enough for a detail load: the item, its comments and its type's states.
+    fn detail_routes() -> Vec<(&'static str, Result<Value, u16>)> {
+        vec![
+            (
+                "GET /_apis/wit/workitems/7",
+                Ok(json!({ "id": 7, "fields": item_fields() })),
+            ),
+            (
+                "GET /Web%20App/_apis/wit/workItems/7/comments",
+                Ok(json!({ "comments": [] })),
+            ),
+            (
+                "GET /Web%20App/_apis/wit/workitemtypes/Task/states",
+                Ok(json!({ "value": [
+                    { "name": "New", "category": "Proposed" },
+                    { "name": "Active", "category": "InProgress" },
+                ]})),
+            ),
+        ]
+    }
+
+    fn patches(sent: &[fake_azure::Sent]) -> Vec<Value> {
+        sent.iter()
+            .filter(|(m, _, _)| m == "PATCH")
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn returns_502_with_a_generic_message_that_leaves_azures_error_out() {
+        let mut api = configured().await;
+        fake_azure::install_routes(&mut api, vec![("GET /_apis/wit/workitems/7", Err(500))]);
+        let (status, body) = api.call("GET", "/api/azure-boards/item/7", None).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(body, json!({ "error": "azure boards request failed" }));
+    }
+
+    #[tokio::test]
+    async fn assigns_to_the_viewers_unique_name_and_returns_the_refreshed_detail() {
+        let mut api = configured().await;
+        let mut routes = detail_routes();
+        routes.push((
+            "GET /_apis/connectionData",
+            Ok(json!({ "authenticatedUser": {
+                "id": "u1",
+                "providerDisplayName": "Jane",
+                "properties": { "Account": { "$value": "jane@acme.com" } },
+            }})),
+        ));
+        routes.push(("PATCH /_apis/wit/workitems/7", Ok(json!({ "id": 7 }))));
+        let sent = fake_azure::install_routes(&mut api, routes);
+
+        let (status, body) = api
+            .call(
+                "PUT",
+                "/api/azure-boards/item/7/assignee",
+                Some(json!({ "self": true })),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["externalId"], "7");
+        assert_eq!(body["bodyField"], "description");
+        assert_eq!(
+            patches(&sent.lock().unwrap())[0],
+            json!([{ "op": "add", "path": "/fields/System.AssignedTo", "value": "jane@acme.com" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn unassigns_with_a_remove_op() {
+        let mut api = configured().await;
+        let mut routes = detail_routes();
+        routes.push(("PATCH /_apis/wit/workitems/7", Ok(json!({ "id": 7 }))));
+        let sent = fake_azure::install_routes(&mut api, routes);
+
+        let (status, body) = api
+            .call(
+                "PUT",
+                "/api/azure-boards/item/7/assignee",
+                Some(json!({ "self": false })),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            patches(&sent.lock().unwrap())[0],
+            json!([{ "op": "remove", "path": "/fields/System.AssignedTo" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_wiql_as_a_query_and_text_as_a_title_search() {
+        let mut api = configured().await;
+        let sent = fake_azure::install_routes(
+            &mut api,
+            vec![("POST /_apis/wit/wiql", Ok(json!({ "workItems": [] })))],
+        );
+        api.call(
+            "GET",
+            "/api/azure-boards/search?wiql=SELECT%20%5BSystem.Id%5D%20FROM%20WorkItems",
+            None,
+        )
+        .await;
+        api.call("GET", "/api/azure-boards/search?text=login", None)
+            .await;
+
+        let sent = sent.lock().unwrap();
+        let queries: Vec<&str> = sent
+            .iter()
+            .map(|(_, _, b)| b["query"].as_str().unwrap())
+            .collect();
+        assert_eq!(queries[0], "SELECT [System.Id] FROM WorkItems");
+        assert!(
+            queries[1].contains("[System.Title] CONTAINS 'login'"),
+            "{}",
+            queries[1]
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_an_empty_id_list_without_calling_azure() {
+        let mut api = configured().await;
+        let sent = fake_azure::install_routes(&mut api, Vec::new());
+        let (_, body) = api.call("GET", "/api/azure-boards/items?ids=", None).await;
+        assert_eq!(body, json!([]));
+        assert!(sent.lock().unwrap().is_empty());
     }
 }

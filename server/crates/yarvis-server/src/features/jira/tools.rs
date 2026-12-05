@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use futures_util::FutureExt;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use yarvis_forge::jira::{JiraClient, JiraFieldUpdate, NewJiraIssue};
 use yarvis_llm::generate::{Tool, ToolError};
-use yarvis_llm::schema::{UUID_PATTERN, typed_tool};
+use yarvis_llm::schema::typed_tool;
 
 use super::service::{JiraStartWorkOptions, apply_jira_start_work_side_effects};
 use super::validation::{is_issue_key, is_project_key};
@@ -28,6 +28,7 @@ use crate::features::issues::service::{
     IssuePromptInput, TicketTextFence, UpsertLinkInput, build_issue_prompt, sanitize_issue_text,
     upsert_link,
 };
+use crate::features::issues::tools::UuidArg;
 use crate::features::issues::types::IssueSummary;
 use crate::features::issues::workspace_calls::{
     HARNESS_ID_DESCRIPTION, HARNESS_ID_PATTERN, NewIssueWorkspace, ToolKickOff,
@@ -574,14 +575,6 @@ fn comment_on_issue(state: AppState) -> Arc<dyn Tool> {
 fn default_true() -> bool {
     true
 }
-
-// A uuid argument, with the format and pattern zod's `.uuid()` emitted. A
-// plain comment, since a doc comment would become its schema description.
-// Serialize lets schemars emit a field's `default`.
-#[derive(Deserialize, Serialize, JsonSchema)]
-#[serde(transparent)]
-#[schemars(extend("format" = "uuid", "pattern" = UUID_PATTERN))]
-struct UuidArg(String);
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

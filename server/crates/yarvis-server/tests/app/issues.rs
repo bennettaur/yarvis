@@ -836,3 +836,456 @@ pub async fn run_tool(
         )
         .await
 }
+
+/// The agent tools. Ported from `sidecar/src/issues/tools.test.ts`. The cases
+/// that reach a registered repo need `workspaces::parse_repo_remote`, which
+/// the workspaces port hasn't landed yet, so they're ignored until it does.
+mod tools {
+    use yarvis_llm::generate::ToolError;
+    use yarvis_server::features::chat::tool_family::ToolDeps;
+    use yarvis_server::features::issues::tools;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn match_the_sidecars_schemas() {
+        let api = Api::new().await;
+        assert_family_matches(
+            &tools::tools(&ToolDeps::for_metadata(&api.state)),
+            "githubIssues",
+        );
+    }
+
+    #[tokio::test]
+    async fn files_an_issue_on_yarviss_own_repo_without_a_registered_repo() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| {
+            let issue = json!({ "number": 8, "title": "Boards tool rejects type", "body": "Steps", "state": "open" });
+            (201, issue.to_string())
+        })
+        .await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+
+        let result = run_tool(
+            &family,
+            "file_yarvis_issue",
+            json!({ "title": "Boards tool rejects type", "body": "Steps" }),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result["number"], 8, "{result}");
+        assert_eq!(calls.lines(), ["POST /repos/bennettaur/yarvis/issues"]);
+        assert_eq!(
+            calls.bodies("POST"),
+            [json!({ "title": "Boards tool rejects type", "body": "Steps" })]
+        );
+        let (payload,): (serde_json::Value,) =
+            sqlx::query_as("SELECT payload FROM events WHERE type = 'issue.created'")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        assert_eq!(payload["key"], "bennettaur/yarvis#8");
+    }
+
+    #[tokio::test]
+    async fn refuses_an_update_with_no_fields_before_reaching_github() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (500, String::new())).await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+
+        let result = run_tool(
+            &family,
+            "update_repo_issue",
+            json!({ "repoId": "00000000-0000-4000-8000-000000000000", "number": 1 }),
+        )
+        .await;
+
+        assert_eq!(
+            result,
+            Err(ToolError::InvalidInput("no fields to update".into()))
+        );
+        assert!(calls.lines().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_repo_that_isnt_registered_and_errors_without_a_github_token() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (500, String::new())).await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        let unknown = run_tool(
+            &family,
+            "comment_on_repo_issue",
+            json!({ "repoId": "00000000-0000-4000-8000-000000000000", "number": 7, "body": "hi" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            unknown["error"]
+                .as_str()
+                .unwrap()
+                .contains("repo not found"),
+            "{unknown}"
+        );
+        assert!(calls.lines().is_empty());
+
+        let no_token = Api::new().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&no_token.state));
+        for (name, input) in [
+            (
+                "get_repo_issue",
+                json!({ "repoId": "00000000-0000-4000-8000-000000000000", "number": 7 }),
+            ),
+            ("file_yarvis_issue", json!({ "title": "Bug" })),
+        ] {
+            let result = run_tool(&family, name, input).await.unwrap();
+            assert!(
+                result["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("token not configured"),
+                "{name}: {result}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_a_non_positive_issue_number() {
+        let api = configured().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        let result = run_tool(
+            &family,
+            "get_repo_issue",
+            json!({ "repoId": "00000000-0000-4000-8000-000000000000", "number": 0 }),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ToolError::InvalidInput(_))),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs workspaces::parse_repo_remote"]
+    async fn wont_write_to_github_for_a_repo_hosted_elsewhere_or_tracked_elsewhere() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (500, String::new())).await;
+        let mut ids = Vec::new();
+        for (clone_url, tracker) in [
+            ("git@ssh.dev.azure.com:v3/org/Project/repo", None),
+            (
+                "https://github.com/acme/gadget.git",
+                Some(json!({ "provider": "jira", "projectKey": "GAD" })),
+            ),
+        ] {
+            let (id,): (uuid::Uuid,) = sqlx::query_as(
+                "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, tracker)
+                 VALUES ('repo', 'Project', 'repo', $1, '/tmp/repo', $2) RETURNING id",
+            )
+            .bind(clone_url)
+            .bind(tracker)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for id in ids {
+            let result = run_tool(
+                &family,
+                "create_repo_issue",
+                json!({ "repoId": id, "title": "Bug" }),
+            )
+            .await
+            .unwrap();
+            assert!(result["error"].is_string(), "{result}");
+        }
+        assert!(calls.lines().is_empty());
+    }
+}
+
+/// Closing a linked issue on its tracker. Ported from
+/// `sidecar/src/issues/close.test.ts`. The JIRA cases wait on a JIRA test
+/// transport.
+mod closing {
+    use std::time::Duration;
+
+    use serde_json::Value;
+    use yarvis_server::features::issues::close::{LinkedIssue, close_issue, close_issue_within};
+    use yarvis_server::settings::TextField;
+
+    use super::*;
+    use crate::azure_boards::{configure as configure_azure, fake_azure};
+
+    fn link<'a>(provider: &'a str, source_key: &'a str, external_id: &'a str) -> LinkedIssue<'a> {
+        LinkedIssue {
+            provider,
+            source_key,
+            external_id,
+        }
+    }
+
+    async fn azure() -> Api {
+        let api = Api::new().await;
+        configure_azure(&api, "https://dev.azure.com/acme");
+        api
+    }
+
+    fn configure_jira(api: &Api, base_url: Option<&str>, email: Option<&str>, token: Option<&str>) {
+        let settings = api.state.secrets.settings();
+        settings
+            .set_text_field(TextField::JiraBaseUrl, base_url.map(Into::into))
+            .unwrap();
+        settings
+            .set_text_field(TextField::JiraEmail, email.map(Into::into))
+            .unwrap();
+        if let Some(token) = token {
+            api.state
+                .secrets
+                .set_secret("jira_api_token", token.into())
+                .unwrap();
+        }
+    }
+
+    /// The reply to an Azure work item's state lookup, then its type's states.
+    fn azure_states(id: &str, project: &str, state: &str, states: Value) -> Vec<(String, Value)> {
+        vec![
+            (
+                format!("/_apis/wit/workitems/{id}?"),
+                json!({ "fields": {
+                    "System.State": state,
+                    "System.TeamProject": project,
+                    "System.WorkItemType": "Bug",
+                }}),
+            ),
+            ("/states".into(), json!({ "value": states })),
+        ]
+    }
+
+    fn install_azure(
+        api: &mut Api,
+        replies: Vec<(String, Value)>,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<fake_azure::Sent>>> {
+        fake_azure::install(
+            api,
+            replies
+                .iter()
+                .map(|(m, v)| (m.as_str(), v.clone()))
+                .collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn closes_a_github_issue() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (200, "{}".into())).await;
+        close_issue(&api.state, &link("github", "acme/widget", "12"))
+            .await
+            .unwrap();
+        assert_eq!(calls.lines(), ["PATCH /repos/acme/widget/issues/12"]);
+        assert_eq!(calls.bodies("PATCH"), [json!({ "state": "closed" })]);
+    }
+
+    #[tokio::test]
+    async fn closes_github_issue_1() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (200, "{}".into())).await;
+        close_issue(&api.state, &link("github", "acme/widget", "1"))
+            .await
+            .unwrap();
+        assert_eq!(calls.lines(), ["PATCH /repos/acme/widget/issues/1"]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_github_link_that_doesnt_name_one_issue_in_one_repo() {
+        let mut api = configured().await;
+        let calls = fake_github::install(&mut api, |_, _, _| (200, "{}".into())).await;
+        for (source_key, external_id) in [
+            ("acme/widget/extra", "12"),
+            ("acme", "12"),
+            ("acme/widget", "0"),
+            ("acme/widget", "12/../13"),
+            ("../widget", "12"),
+            ("acme/widget#", "12"),
+        ] {
+            let err = close_issue(&api.state, &link("github", source_key, external_id))
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("not a GitHub issue"),
+                "{source_key}#{external_id}: {err}"
+            );
+        }
+        assert!(calls.lines().is_empty());
+    }
+
+    #[tokio::test]
+    async fn never_sends_tracker_credentials_to_a_host_outside_the_allowlist() {
+        let mut api = Api::new().await;
+        configure_jira(
+            &api,
+            Some("https://jira.example.com"),
+            Some("me@example.com"),
+            Some("jira-token"),
+        );
+        configure_azure(&api, "https://azure.example.com/acme");
+        let sent = install_azure(&mut api, Vec::new());
+        for l in [link("jira", "P", "P-1"), link("azure", "P", "1")] {
+            let err = close_issue(&api.state, &l).await.unwrap_err();
+            assert!(err.contains("not allowed"), "{}: {err}", l.provider);
+        }
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn treats_a_partly_configured_tracker_as_not_configured_and_sends_nothing() {
+        for (base_url, email, token) in [
+            (
+                Some("https://acme.atlassian.net"),
+                Some("me@example.com"),
+                None,
+            ),
+            (Some("https://acme.atlassian.net"), None, Some("t")),
+            (None, Some("me@example.com"), Some("t")),
+        ] {
+            let api = Api::new().await;
+            configure_jira(&api, base_url, email, token);
+            let err = close_issue(&api.state, &link("jira", "P", "P-1"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "JIRA is not configured");
+        }
+
+        let mut token_only = Api::new().await;
+        token_only
+            .state
+            .secrets
+            .set_secret("azure_devops_token", "t".into())
+            .unwrap();
+        let mut url_only = Api::new().await;
+        url_only
+            .state
+            .secrets
+            .settings()
+            .set_text_field(
+                TextField::AzureDevopsOrgUrl,
+                Some("https://dev.azure.com/acme".into()),
+            )
+            .unwrap();
+        for api in [&mut token_only, &mut url_only] {
+            let sent = install_azure(api, Vec::new());
+            let err = close_issue(&api.state, &link("azure", "P", "1"))
+                .await
+                .unwrap_err();
+            assert_eq!(err, "Azure Boards is not configured");
+            assert!(sent.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_an_azure_id_that_isnt_a_work_item_number() {
+        let mut api = azure().await;
+        let sent = install_azure(&mut api, Vec::new());
+        let err = close_issue(&api.state, &link("azure", "P", "7/../8"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "not a work item id: 7/../8");
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_an_azure_work_item_whose_type_has_no_done_state_but_removed() {
+        let mut api = azure().await;
+        let sent = install_azure(
+            &mut api,
+            azure_states(
+                "9",
+                "close-test-c",
+                "Active",
+                json!([
+                    { "name": "Active", "category": "InProgress" },
+                    { "name": "Removed", "category": "Removed" },
+                ]),
+            ),
+        );
+        let err = close_issue(&api.state, &link("azure", "close-test-c", "9"))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "no done state available for this work item type");
+        assert!(!sent.lock().unwrap().iter().any(|(m, _, _)| m == "PATCH"));
+    }
+
+    #[tokio::test]
+    async fn gives_up_on_a_tracker_that_never_answers() {
+        let mut api = azure().await;
+        fake_azure::install_hanging(&mut api);
+        let err = close_issue_within(
+            &api.state,
+            &link("azure", "P", "7"),
+            Duration::from_millis(20),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "the tracker didn't answer within 0.02s");
+    }
+
+    #[tokio::test]
+    async fn names_the_tracker_that_isnt_configured() {
+        let api = Api::new().await;
+        for (l, want) in [
+            (link("github", "a/b", "1"), "GitHub is not configured"),
+            (link("jira", "P", "P-1"), "JIRA is not configured"),
+            (link("azure", "P", "1"), "Azure Boards is not configured"),
+        ] {
+            assert_eq!(close_issue(&api.state, &l).await.unwrap_err(), want);
+        }
+    }
+
+    #[tokio::test]
+    async fn moves_an_azure_work_item_to_a_done_state_other_than_removed() {
+        let mut api = azure().await;
+        let sent = install_azure(
+            &mut api,
+            azure_states(
+                "7",
+                "close-test-a",
+                "Active",
+                json!([
+                    { "name": "Active", "category": "InProgress" },
+                    { "name": "Removed", "category": "Removed" },
+                    { "name": "Closed", "category": "Completed" },
+                ]),
+            ),
+        );
+        close_issue(&api.state, &link("azure", "close-test-a", "7"))
+            .await
+            .unwrap();
+        let sent = sent.lock().unwrap();
+        let patch = sent.iter().find(|(m, _, _)| m == "PATCH").expect("a PATCH");
+        assert_eq!(
+            patch.2,
+            json!([{ "op": "add", "path": "/fields/System.State", "value": "Closed" }])
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_an_azure_work_item_that_is_already_done_alone() {
+        let mut api = azure().await;
+        let sent = install_azure(
+            &mut api,
+            azure_states(
+                "8",
+                "close-test-b",
+                "Resolved",
+                json!([
+                    { "name": "Resolved", "category": "Resolved" },
+                    { "name": "Closed", "category": "Completed" },
+                ]),
+            ),
+        );
+        close_issue(&api.state, &link("azure", "close-test-b", "8"))
+            .await
+            .unwrap();
+        assert!(!sent.lock().unwrap().iter().any(|(m, _, _)| m == "PATCH"));
+    }
+}

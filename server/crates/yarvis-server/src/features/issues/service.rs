@@ -396,6 +396,15 @@ pub async fn find_repo_by_source_key(
         .await
 }
 
+/// A registered repo by id, for the agent tools, which take a repo id rather
+/// than a free owner/repo so they only touch repos the user put in Yarvis.
+pub async fn find_repo_by_id(db: &PgPool, id: Uuid) -> sqlx::Result<Option<IssueRepo>> {
+    sqlx::query_as(select_repo!("WHERE id = $1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
 // ---- Saved filters ----
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
