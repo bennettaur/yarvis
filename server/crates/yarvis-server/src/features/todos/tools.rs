@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_llm::generate::Tool;
-use yarvis_llm::schema::{UUID_PATTERN, typed_tool};
+use yarvis_llm::schema::{DATETIME_PATTERN, UUID_PATTERN, UuidString, typed_tool};
 
 use super::{
     ListTodos, NewTodo, Priority, TodoPatch, TodoStatus, create_todo, delete_todo, get_todo,
@@ -20,8 +20,7 @@ use super::{
 use crate::AppState;
 use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::tasks::tool_input::{
-    DATETIME_PATTERN, UuidString, check_len, check_opt_len, failed, offset_datetime, pool,
-    priority_schema, string_enum,
+    failed, offset_datetime, pool, priority_schema, string_enum,
 };
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
@@ -86,8 +85,6 @@ fn create(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_len(&input.title, 1, 500, "title")?;
-                check_opt_len(input.details.as_deref(), 0, 4000, "details")?;
                 let due_at = input
                     .due_at
                     .as_deref()
@@ -235,9 +232,6 @@ fn update(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_opt_len(input.title.as_deref(), 1, 500, "title")?;
-                check_opt_len(input.details.as_deref(), 0, 4000, "details")?;
-                check_opt_len(input.note.as_deref(), 0, 2000, "note")?;
                 let due_at = input
                     .due_at
                     .as_deref()

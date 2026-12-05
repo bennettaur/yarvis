@@ -871,3 +871,411 @@ mod events {
         assert!(result.is_err());
     }
 }
+
+/// A fake Google Calendar and a state configured to use it, for the alarm and
+/// calendar tools. Events `standup` (no guest list), `accepted`, `maybe` and
+/// `declined` start in an hour; the list endpoint answers one `retro`.
+mod fake_calendar {
+    use std::collections::HashMap;
+
+    use axum::extract::{Request, State};
+    use axum::response::{IntoResponse, Response};
+    use chrono::{DateTime, Duration, Utc};
+    use yarvis_server::features::google::{Endpoints, Google};
+    use yarvis_server::secret_blob::{SecretBlob, Store};
+    use yarvis_server::secret_store::memory::MemoryBackend;
+    use yarvis_server::settings::SettingsStore;
+
+    use super::*;
+
+    pub struct Calendar {
+        pub api: Api,
+        pub meeting_start: DateTime<Utc>,
+        /// The query of the last events-list request.
+        pub last_query: Arc<Mutex<Option<HashMap<String, String>>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        meeting_start: DateTime<Utc>,
+        last_query: Arc<Mutex<Option<HashMap<String, String>>>>,
+    }
+
+    async fn serve(State(fake): State<Fake>, request: Request) -> Response {
+        let path = request.uri().path().to_string();
+        let id = path.rsplit('/').next().unwrap_or_default().to_string();
+        if id == "events" {
+            let query =
+                url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+                    .into_owned()
+                    .collect();
+            *fake.last_query.lock().unwrap() = Some(query);
+            return axum::Json(json!({ "items": [{
+                "id": "retro",
+                "summary": "Retro",
+                "start": { "dateTime": "2026-10-31T15:00:00Z" },
+                "end": { "dateTime": "2026-10-31T15:30:00Z" },
+                "attachments": [{
+                    "title": "Notes by Gemini",
+                    "fileUrl": "https://docs.google.com/document/d/abc",
+                    "mimeType": "application/vnd.google-apps.document",
+                }],
+            }] }))
+            .into_response();
+        }
+        let reply = match id.as_str() {
+            "standup" => None,
+            "accepted" => Some("accepted"),
+            "maybe" => Some("tentative"),
+            "declined" => Some("declined"),
+            _ => return (axum::http::StatusCode::NOT_FOUND, "not found").into_response(),
+        };
+        let start = fake.meeting_start;
+        let mut event = json!({
+            "id": id,
+            "summary": if id == "standup" { "Standup".to_string() } else { format!("Planning ({id})") },
+            "start": { "dateTime": start.to_rfc3339() },
+            "end": { "dateTime": (start + Duration::minutes(15)).to_rfc3339() },
+            "hangoutLink": "https://meet.google.com/abc",
+        });
+        if let Some(reply) = reply {
+            event["attendees"] =
+                json!([{ "email": "me@example.com", "self": true, "responseStatus": reply }]);
+        }
+        axum::Json(event).into_response()
+    }
+
+    pub async fn calendar() -> Calendar {
+        // Whole seconds, so the alarm time compares exactly after a round trip.
+        let meeting_start =
+            DateTime::from_timestamp((Utc::now() + Duration::hours(1)).timestamp(), 0).unwrap();
+        let last_query = Arc::new(Mutex::new(None));
+        let fake = Fake {
+            meeting_start,
+            last_query: last_query.clone(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new().fallback(serve).with_state(fake);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.json");
+        std::fs::write(&settings_path, r#"{"googleClientId":"cid"}"#).unwrap();
+        let settings = SettingsStore::new(settings_path);
+        let mut api = Api::new().await;
+        api.state.secrets = SecretBlob::with_store(
+            Store {
+                label: "the test store",
+                backend: MemoryBackend::holding(r#"{"google_client_secret":"csecret"}"#),
+            },
+            settings.clone(),
+        );
+        api.state.settings = settings;
+        api.state.google = Google::new(Endpoints {
+            token: format!("{base}/token"),
+            calendar: format!("{base}/calendar/v3"),
+        });
+        sqlx::query(
+            "INSERT INTO google_tokens (access_token, scope, expires_at)
+             VALUES ('tok', $1, now() + interval '1 hour')",
+        )
+        .bind(yarvis_server::features::google::CALENDAR_SCOPE)
+        .execute(api.db())
+        .await
+        .unwrap();
+        Calendar {
+            api,
+            meeting_start,
+            last_query,
+            _dir: dir,
+        }
+    }
+}
+
+mod alarms {
+    use chrono::{Duration, Utc};
+    use yarvis_db::Timestamp;
+    use yarvis_server::features::alarms::{
+        AlarmSource, NewAlarm, cancel_alarm, create_alarm, list_alarms, tools::tools,
+    };
+
+    use super::fake_calendar::calendar;
+    use super::*;
+
+    fn family(api: &Api, unattended: bool) -> ToolFamily {
+        tools(&ToolDeps {
+            unattended,
+            at_the_app: !unattended,
+            ..deps(api, "s")
+        })
+    }
+
+    #[tokio::test]
+    async fn schemas_match_the_sidecars() {
+        let api = Api::new().await;
+        assert_matches_fixture(&family(&api, false), "alarms");
+        assert_matches_fixture(&family(&api, true), "alarms.unattended");
+    }
+
+    #[tokio::test]
+    async fn sets_a_meeting_alarm_a_minute_before_once() {
+        let c = calendar().await;
+        let tools = family(&c.api, true);
+
+        let first = call(&tools, "set_meeting_alarm", json!({ "eventId": "standup" })).await;
+        let second = call(&tools, "set_meeting_alarm", json!({ "eventId": "standup" })).await;
+
+        assert_eq!(first["alreadySet"], false, "{first}");
+        assert_eq!(second["alreadySet"], true);
+        let alarms = list_alarms(c.api.db()).await.unwrap();
+        assert_eq!(alarms.len(), 1);
+        assert_eq!(alarms[0].label, "Meeting: Standup");
+        assert_eq!(alarms[0].fire_at.0, c.meeting_start - Duration::minutes(1));
+        assert_eq!(
+            alarms[0].meet_link.as_deref(),
+            Some("https://meet.google.com/abc")
+        );
+        assert_eq!(alarms[0].source, AlarmSource::HeadsDown);
+    }
+
+    #[tokio::test]
+    async fn reports_a_calendar_event_that_doesnt_exist() {
+        let c = calendar().await;
+        let result = call(
+            &family(&c.api, false),
+            "set_meeting_alarm",
+            json!({ "eventId": "nope" }),
+        )
+        .await;
+        assert!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("no calendar event")
+        );
+    }
+
+    #[tokio::test]
+    async fn wont_set_an_alarm_in_the_past() {
+        let api = Api::new().await;
+        let at = (Utc::now() - Duration::minutes(1)).to_rfc3339();
+        let result = call(
+            &family(&api, false),
+            "set_alarm",
+            json!({ "label": "late", "at": at }),
+        )
+        .await;
+        assert!(result["error"].is_string());
+        assert!(list_alarms(api.db()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn doesnt_set_a_meeting_alarm_again_after_the_user_cancelled_it() {
+        let c = calendar().await;
+        let tools = family(&c.api, true);
+        let first = call(&tools, "set_meeting_alarm", json!({ "eventId": "standup" })).await;
+        let id = first["id"].as_str().unwrap().parse().unwrap();
+        cancel_alarm(c.api.db(), &c.api.state.events, id)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let again = call(&tools, "set_meeting_alarm", json!({ "eventId": "standup" })).await;
+
+        assert_eq!(again["alreadySet"], true);
+        assert_eq!(again["status"], "cancelled");
+        assert_eq!(list_alarms(c.api.db()).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn in_a_pass_sets_a_meeting_alarm_only_for_a_meeting_the_user_accepted() {
+        let c = calendar().await;
+        let tools = family(&c.api, true);
+        let set = |id: &'static str| call(&tools, "set_meeting_alarm", json!({ "eventId": id }));
+
+        assert!(
+            set("maybe").await["error"]
+                .as_str()
+                .unwrap()
+                .contains("ask_user")
+        );
+        assert!(
+            set("declined").await["error"]
+                .as_str()
+                .unwrap()
+                .contains("declined")
+        );
+        assert!(set("accepted").await.get("error").is_none());
+        let labels: Vec<String> = list_alarms(c.api.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|a| a.label)
+            .collect();
+        assert_eq!(labels, ["Meeting: Planning (accepted)"]);
+    }
+
+    #[tokio::test]
+    async fn in_a_chat_wont_set_an_alarm_for_a_meeting_the_user_declined() {
+        let c = calendar().await;
+        let tools = family(&c.api, false);
+        let declined = call(
+            &tools,
+            "set_meeting_alarm",
+            json!({ "eventId": "declined" }),
+        )
+        .await;
+        let maybe = call(&tools, "set_meeting_alarm", json!({ "eventId": "maybe" })).await;
+        assert!(declined["error"].as_str().unwrap().contains("declined"));
+        assert!(maybe.get("error").is_none(), "{maybe}");
+    }
+
+    #[tokio::test]
+    async fn gives_a_pass_no_way_to_set_a_free_form_alarm_or_cancel_one() {
+        let api = Api::new().await;
+        let names = |f: ToolFamily| {
+            let mut names: Vec<String> =
+                f.tools.iter().map(|t| t.tool.spec().name.clone()).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(family(&api, true)),
+            ["list_alarms", "set_meeting_alarm"]
+        );
+        assert_eq!(
+            names(family(&api, false)),
+            [
+                "cancel_alarm",
+                "list_alarms",
+                "set_alarm",
+                "set_meeting_alarm"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cancels_an_alarm_in_a_chat_but_not_one_already_dealt_with() {
+        let api = Api::new().await;
+        let alarm = create_alarm(
+            api.db(),
+            NewAlarm {
+                label: "mine".into(),
+                fire_at: Timestamp(Utc::now() + Duration::minutes(10)),
+                sound: None,
+                meet_link: None,
+                source: AlarmSource::App,
+            },
+        )
+        .await
+        .unwrap();
+        let tools = family(&api, false);
+
+        let first = call(&tools, "cancel_alarm", json!({ "id": alarm.id })).await;
+        let again = call(&tools, "cancel_alarm", json!({ "id": alarm.id })).await;
+
+        assert_eq!(first, json!({ "ok": true }));
+        assert!(again["error"].as_str().unwrap().contains("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn sets_an_alarm_and_trims_its_label() {
+        let api = Api::new().await;
+        let at = (Utc::now() + Duration::minutes(5)).to_rfc3339();
+        let set = call(
+            &family(&api, false),
+            "set_alarm",
+            json!({ "label": "  Tea  ", "at": at, "sound": false }),
+        )
+        .await;
+        assert_eq!(set["label"], "Tea");
+        let alarms = list_alarms(api.db()).await.unwrap();
+        assert!(!alarms[0].sound);
+        assert_eq!(alarms[0].source, AlarmSource::Chat);
+        let blank = named(&family(&api, false), "set_alarm")
+            .execute(json!({ "label": "   ", "at": at }), context())
+            .await;
+        assert!(blank.is_err());
+    }
+}
+
+mod calendar {
+    use chrono::{DateTime, Utc};
+    use yarvis_server::features::google::tools::tools;
+
+    use super::fake_calendar::calendar;
+    use super::*;
+
+    #[tokio::test]
+    async fn schemas_match_the_sidecars() {
+        let api = Api::new().await;
+        assert_matches_fixture(&tools(&deps(&api, "s")), "calendar");
+    }
+
+    #[tokio::test]
+    async fn starts_from_now_unless_asked_to_look_back_and_returns_each_events_attached_notes() {
+        let c = calendar().await;
+        let family = tools(&deps(&c.api, "s"));
+        let day_ms = 24.0 * 60.0 * 60_000.0;
+        let at = |key: &str| {
+            let query = c.last_query.lock().unwrap().clone().unwrap();
+            DateTime::parse_from_rfc3339(&query[key])
+                .unwrap()
+                .timestamp_millis() as f64
+        };
+        let now = || Utc::now().timestamp_millis() as f64;
+
+        let result = call(&family, "list_calendar_events", json!({})).await;
+        assert!((now() - at("timeMin")) / day_ms < 0.01);
+        assert!(((at("timeMax") - now()) / day_ms - 7.0).abs() < 0.01);
+        assert_eq!(
+            result["events"][0]["attachments"],
+            json!([{
+                "title": "Notes by Gemini",
+                "url": "https://docs.google.com/document/d/abc",
+                "mimeType": "application/vnd.google-apps.document",
+            }])
+        );
+
+        call(
+            &family,
+            "list_calendar_events",
+            json!({ "pastDays": 1, "days": 2 }),
+        )
+        .await;
+        assert!(((now() - at("timeMin")) / day_ms - 1.0).abs() < 0.01);
+        assert!(((at("timeMax") - now()) / day_ms - 2.0).abs() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn looks_back_at_most_a_week() {
+        let api = Api::new().await;
+        let list = named(&tools(&deps(&api, "s")), "list_calendar_events");
+        for (past_days, ok) in [(8, false), (-1, false)] {
+            let result = list
+                .execute(json!({ "pastDays": past_days }), context())
+                .await;
+            assert_eq!(result.is_ok(), ok, "pastDays {past_days}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_an_attendee_that_isnt_an_email() {
+        let api = Api::new().await;
+        let create = named(&tools(&deps(&api, "s")), "create_calendar_event");
+        let result = create
+            .execute(
+                json!({
+                    "title": "Sync",
+                    "start": "2026-12-05T10:00:00Z",
+                    "end": "2026-12-05T10:30:00Z",
+                    "attendees": ["not an address"],
+                }),
+                context(),
+            )
+            .await;
+        assert!(result.is_err());
+    }
+}

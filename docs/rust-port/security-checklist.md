@@ -68,10 +68,10 @@ How to use it:
 | [ ] | `conditionalConfirmations`: a URL the user didn't type asks before fetch, and reading a page makes the destructive set and auto-approved MCP tools ask for the rest of the turn. | 0D, 1H | 0D: `features/mcp/chat_tools/tests.rs` `conditional_approval::*`, `features/web/provenance.rs` tests |
 | [ ] | Heads-down auto-approve reviews an MCP call only when the user's own answers already say yes, judges against the user's words, records its approvals as the decision model's, and reads precedent from approval rows, not decision memory. | 3C | |
 | [ ] | A scheduled task turn gets only `SCHEDULED_TASK_TOOLS`. Its attempt counter comes from the row. A row is marked fired before its turn runs. | 2H | |
-| [ ] | A delegated run gets no MCP tools and no delegation tools. A tool that writes where others can see it needs an `unattended:` grant. `post_merge_review` re-reads the PR and report itself. | 1G, 1H (verify) | |
+| [ ] | A delegated run gets no MCP tools and no delegation tools. A tool that writes where others can see it needs an `unattended:` grant. `post_merge_review` re-reads the PR and report itself. | 1G, 1H (verify) | 1G: `features::agents::run` tests (`refuses_mcp_tools_which_have_no_approval_channel_in_a_delegated_run`, `refuses_delegation_even_when_it_has_been_granted`, `withholds_a_tool_that_writes_where_others_can_see_it_until_it_is_granted`, `never_gives_a_specialist_the_scheduled_task_tools_which_need_a_chat_to_return_to`). `select_tools` treats `Confirm::Always`, `Destructive`, `DestructiveOr` and `read_web_page` as needing a grant. Unticked until 1H ports `post_merge_review`. |
 | [ ] | `save_heads_down_routine` and `set_heads_down_routine_enabled` are in `ALWAYS_CONFIRM_BUILTIN_TOOLS`, `PASS_REFUSED_TOOLS` and `NEVER_DELEGATABLE`. `create_routine` is a pass approval tool and refuses invisible characters. | 3C | |
-| [ ] | A failed or unsure decision model means the old behavior, never a guessed answer. | 1G | |
-| [ ] | Google Calendar: no update or delete method on the client, no tool for either. | 1G | |
+| [x] | A failed or unsure decision model means the old behavior, never a guessed answer. | 1G | `tests/app/agents.rs`: `ask_decision::on_a_system_one_model::throws_when_no_single_option_clears_the_bar`, `ask_decision::throws_on_an_answer_outside_the_options`, `consult_decision_specialist::answers_null_when_the_decision_model_fails`, `complexity_routing::falls_back_to_the_default_model_when_the_decision_model_fails` and `…_when_the_answer_isnt_a_tier`, `specialist_picking::answers_null_while_switched_off_or_when_the_decision_model_fails`. |
+| [x] | Google Calendar: no update or delete method on the client, no tool for either. | 1G | `CalendarClient` in `features/google.rs` has `list_events`, `get_event` and `create_event` only. The calendar family is `list_calendar_events` and `create_calendar_event`, pinned by `tests/app/tool_families.rs` `calendar::schemas_match_the_sidecars`. |
 
 ## Files, worktrees and git
 
@@ -85,7 +85,7 @@ How to use it:
 | [ ] | `sandbox_paths` grants only the leaves of the workspace's own refs, never config, hooks, submodule git folders, `commondir`, replace refs, packed refs or tags. | 1B | |
 | [ ] | `integrity` check runs right before a merge or push and fails closed. | 1B, 2F | |
 | [ ] | The workspace root's `.claude` copy refuses symlinked entries, checks entry shape, validates names from the manifest before removal, and removes only its own entries by name. | 1B | |
-| [ ] | Specialist and routine definitions load only from `~/.yarvis`, never a repo. `read_markdown_dir` opens without blocking, reads only regular files, refuses symlinks and files past the size cap. | 1G, 3C | |
+| [ ] | Specialist and routine definitions load only from `~/.yarvis`, never a repo. `read_markdown_dir` opens without blocking, reads only regular files, refuses symlinks and files past the size cap. | 1G, 3C | 1G: `features::agents::frontmatter` tests (`reads_regular_markdown_files_and_reports_what_it_refuses`, `treats_a_missing_folder_as_empty_and_refuses_a_symlinked_one`). The catalogue reads only `agents::State::dir`, which defaults to `~/.yarvis/agents` (`YARVIS_AGENTS_DIR` overrides). Unticked until 3C's routines use `read_markdown_dir`. |
 | [ ] | `write_routine_file` reads back what it wrote and refuses a mismatch, refuses an existing name, and writes with `O_EXCL \| O_NOFOLLOW`. | 3C | |
 | [ ] | A review workspace's checkouts are never trusted: mutant writes assume planted links. | 2E | |
 
@@ -122,7 +122,7 @@ How to use it:
 |---|---|---|---|
 | [ ] | Work singular to the machine or the shared database runs only where `instance.background_workers` is set. | 0F, and each module that adds a start hook | `startup::run` gates the scheduler; no test until the other start hooks land (`notes/0f.md`) |
 | [x] | Scheduled work is a `JobDefinition` with a database lease, never a bare interval. | 0F | `tests/app/jobs.rs` (`two_instances_*`, `refuses_to_start_a_second_copy_*`) |
-| [ ] | Memory kinds a turn may write exclude the ones jobs author. | 1G | |
+| [x] | Memory kinds a turn may write exclude the ones jobs author. | 1G | `remember` takes a `WritableKind` (`features/memory/tools.rs`), whose schema lists only the turn-writable kinds; the input validator refuses any other value before the tool runs. Pinned by `tests/app/tool_families.rs` `memory::schemas_match_the_sidecars`. |
 
 ## Telegram
 

@@ -572,16 +572,6 @@ fn needs_confirmation(state: &AppState, action: &str) -> bool {
         .contains(action)
 }
 
-/// zod's `.max(n)`, which counts UTF-16 code units.
-fn check_max(value: &str, max: usize, field: &str) -> Result<(), ToolError> {
-    if value.encode_utf16().count() > max {
-        return Err(ToolError::InvalidInput(format!(
-            "{field} must be at most {max} characters"
-        )));
-    }
-    Ok(())
-}
-
 #[derive(Deserialize, JsonSchema)]
 struct ConsultInput {
     /// Required. What is going on, self-contained: the project, the ticket or PR, who is involved, what is at stake. At most 1000 characters
@@ -602,11 +592,6 @@ fn consult_decisions(ctx: Ctx) -> Arc<dyn Tool> {
         move |input, _| {
             let ctx = ctx.clone();
             async move {
-                check_max(&input.situation, 1000, "situation")?;
-                check_max(&input.question, 1000, "question")?;
-                if let Some(action) = &input.action {
-                    check_max(action, 100, "action")?;
-                }
                 let question_id = ctx
                     .state
                     .memory
@@ -728,21 +713,6 @@ struct RecordInput {
 
 impl RecordInput {
     fn check(&self) -> Result<(), ToolError> {
-        check_max(&self.situation, 1000, "situation")?;
-        check_max(&self.question, 1000, "question")?;
-        check_max(&self.choice, 80, "choice")?;
-        if self
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.encode_utf16().count() > 1000)
-        {
-            return Err(ToolError::InvalidInput(
-                "answer must be at most 1000 characters".into(),
-            ));
-        }
-        if let Some(action) = &self.action {
-            check_max(action, 100, "action")?;
-        }
         // A label is compared, not read, so it is kept to one plain line.
         if self.choice.is_empty() || self.choice.contains(['\n', '<', '>']) {
             return Err(ToolError::InvalidInput(

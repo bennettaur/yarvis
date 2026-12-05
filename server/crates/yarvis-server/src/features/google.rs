@@ -190,6 +190,12 @@ fn client_id(state: &AppState) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// A client for the agent's calendar tools, or `None` until the integration
+/// is set up.
+pub async fn tool_client(state: &AppState) -> Result<Option<CalendarClient<'_>>, String> {
+    Ok(credentials(state).await?.map(|c| state.google.client(c)))
+}
+
 /// A client, or a 400 while the integration isn't set up, which is what the
 /// app expects then. A secrets store that can't be read is a 503: the user
 /// fixes it by unlocking, not by configuring.
@@ -495,6 +501,29 @@ impl CalendarClient<'_> {
             .as_array()
             .map(|items| items.iter().map(to_calendar_event).collect())
             .unwrap_or_default())
+    }
+
+    /// One event on the primary calendar, or `None` when there is no such
+    /// event (or it was deleted).
+    pub async fn get_event(
+        &self,
+        access_token: &str,
+        id: &str,
+    ) -> Result<Option<CalendarEvent>, String> {
+        let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .google
+            .http
+            .get(format!("{}/{id}", self.events_url()))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        match res.status().as_u16() {
+            404 | 410 => Ok(None),
+            code if !res.status().is_success() => Err(format!("google calendar event -> {code}")),
+            _ => Ok(Some(to_calendar_event(&read_json(res).await?))),
+        }
     }
 
     /// Creates an event on the primary calendar. The only write: there is no
