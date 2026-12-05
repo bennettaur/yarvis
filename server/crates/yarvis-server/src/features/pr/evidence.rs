@@ -21,6 +21,7 @@ use super::source::{PrCodeSource, PrSourceError};
 use super::types::{
     AnnotationLevel, CheckAnnotation, CheckItem, CheckRunOutput, ReviewComment, ScanAlert,
 };
+use crate::features::review_workspaces::verification::{CheckOutcome, check_outcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -244,52 +245,6 @@ pub fn plain_text(text: &str, max: usize) -> String {
 fn https_url(url: Option<&str>) -> Option<String> {
     url.filter(|u| u.starts_with("https://") && u.len() > 8 && !u.chars().any(char::is_whitespace))
         .map(str::to_string)
-}
-
-/// A check's outcome in a fixed vocabulary.
-// Mirrors `checkOutcome` in reviewWorkspaces/verification.ts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CheckOutcome {
-    Passed,
-    Failed,
-    Pending,
-    Cancelled,
-    Skipped,
-    Unknown,
-}
-
-impl CheckOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Passed => "passed",
-            Self::Failed => "failed",
-            Self::Pending => "pending",
-            Self::Cancelled => "cancelled",
-            Self::Skipped => "skipped",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-pub fn check_outcome(check: &CheckItem) -> CheckOutcome {
-    let conclusion = check.conclusion.as_deref().map(str::to_uppercase);
-    match conclusion.as_deref() {
-        None | Some("PENDING" | "EXPECTED") => {
-            if check.status.eq_ignore_ascii_case("COMPLETED") && conclusion.is_none() {
-                CheckOutcome::Unknown
-            } else {
-                CheckOutcome::Pending
-            }
-        }
-        Some("SUCCESS") => CheckOutcome::Passed,
-        Some("FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED") => {
-            CheckOutcome::Failed
-        }
-        Some("CANCELLED") => CheckOutcome::Cancelled,
-        Some("SKIPPED" | "NEUTRAL" | "STALE") => CheckOutcome::Skipped,
-        Some(_) => CheckOutcome::Unknown,
-    }
 }
 
 fn outcome_severity(outcome: CheckOutcome) -> Option<EvidenceSeverity> {
