@@ -996,6 +996,223 @@ mod routes {
         );
     }
 
+    mod routines {
+        use std::path::PathBuf;
+
+        use yarvis_server::features::heads_down::routines::Routines;
+        use yarvis_server::features::heads_down::service::start_run;
+
+        use super::*;
+
+        fn with_routines_dir(api: &mut Api) -> PathBuf {
+            let dir = tempfile::Builder::new()
+                .prefix("heads-down-routines-")
+                .tempdir()
+                .unwrap()
+                .keep();
+            api.state.heads_down.routines = Routines::with_dir(dir.clone());
+            dir
+        }
+
+        fn named<'a>(body: &'a Value, name: &str) -> Option<&'a Value> {
+            body["routines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["name"] == name)
+        }
+
+        #[tokio::test]
+        async fn lists_the_routines_with_when_each_was_last_done_and_reloads_the_files() {
+            let mut api = Api::new().await;
+            let dir = with_routines_dir(&mut api);
+            let db = api.db().clone();
+            // Two runs' worth of passes: the latest one that did it counts, even
+            // from a run that has since stopped, and an empty list counts for nothing.
+            let earlier = start_run(&db, None, StopAtChange::Keep).await.unwrap();
+            stop_run(&db).await.unwrap();
+            let current = start_run(&db, None, StopAtChange::Keep).await.unwrap();
+            // Relative to now: history only reaches back as far as the longest cadence.
+            let hours_ago = |h: f64| Utc::now() - Duration::milliseconds((h * 3_600_000.0) as i64);
+            let done_last = hours_ago(1.0).trunc_subsecs_micros();
+            sqlx::query(
+                "INSERT INTO heads_down_passes (run_id, started_at, routines_done)
+                 VALUES ($1, $3, '[\"meeting-alarms\"]'), ($2, $4, '[\"meeting-alarms\"]'),
+                        ($1, $5, '[]')",
+            )
+            .bind(current.id)
+            .bind(earlier.id)
+            .bind(hours_ago(4.0))
+            .bind(done_last)
+            .bind(hours_ago(0.5))
+            .execute(&db)
+            .await
+            .unwrap();
+
+            let body = get(&api, "/routines").await;
+            assert_eq!(body["problems"], json!([]));
+            assert_eq!(body["userDir"], json!(dir));
+            let alarms = named(&body, "meeting-alarms").unwrap();
+            assert!(alarms["description"].is_string());
+            assert!(alarms["body"].as_str().unwrap().contains("alarm"));
+            let mut alarms = alarms.clone();
+            alarms["description"] = json!("");
+            alarms["body"] = json!("");
+            assert_eq!(
+                alarms,
+                json!({
+                    "name": "meeting-alarms",
+                    "description": "",
+                    "everyMinutes": 180,
+                    "workingHoursOnly": false,
+                    "nightShift": "run",
+                    "enabled": true,
+                    "enabledByDefault": true,
+                    "switchedTo": null,
+                    "once": false,
+                    "source": "builtin",
+                    "path": null,
+                    "tools": [],
+                    "config": {},
+                    "body": "",
+                    "lastDoneAt": iso(done_last),
+                    "nextPass": false,
+                    "queued": false,
+                    "dueAt": iso(done_last + Duration::minutes(180)),
+                    "heldBy": null,
+                })
+            );
+            let notes = named(&body, "meeting-notes").unwrap();
+            assert_eq!(notes["enabled"], false);
+            assert_eq!(notes["lastDoneAt"], Value::Null);
+            assert_eq!(notes["heldBy"], "off");
+            assert_eq!(notes["dueAt"], Value::Null);
+
+            std::fs::write(
+                dir.join("standup.md"),
+                "---\nname: standup\ndescription: Standup notes\nevery: 1d\ntools: [post_message]\nconfig:\n  channel: eng\n---\n\nWrite them.\n",
+            )
+            .unwrap();
+            std::fs::write(dir.join("broken.md"), "no frontmatter").unwrap();
+            // Served from the cache until reloaded.
+            assert!(named(&get(&api, "/routines").await, "standup").is_none());
+            let (_, reloaded) = post(&api, "/routines/reload", None).await;
+            let standup = named(&reloaded, "standup").unwrap();
+            assert_eq!(standup["source"], "user");
+            assert_eq!(standup["everyMinutes"], 24 * 60);
+            assert_eq!(standup["tools"], json!(["post_message"]));
+            assert_eq!(standup["config"], json!({ "channel": "eng" }));
+            assert_eq!(standup["path"], json!(dir.join("standup.md")));
+            let problems: Vec<&Value> = reloaded["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| &p["path"])
+                .collect();
+            assert_eq!(problems, [&json!(dir.join("broken.md"))]);
+        }
+
+        #[tokio::test]
+        async fn adds_a_routine_turns_routines_on_and_off_and_deletes_the_users_own() {
+            let mut api = Api::new().await;
+            let dir = with_routines_dir(&mut api);
+            let (status, created) = post(
+                &api,
+                "/routines",
+                Some(json!({
+                    "name": "check-release",
+                    "description": "Checks the release channel",
+                    "once": true,
+                    "body": "Look at the release channel and tell me what shipped.",
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED);
+            let routine = named(&created, "check-release").unwrap();
+            assert_eq!(routine["once"], true);
+            assert_eq!(routine["source"], "user");
+            assert_eq!(routine["nextPass"], true);
+            assert_eq!(routine["path"], json!(dir.join("check-release.md")));
+            // Neither a cadence nor a one-off: refused before anything is written.
+            let no_cadence = post(
+                &api,
+                "/routines",
+                Some(json!({ "name": "x", "description": "x", "body": "x" })),
+            )
+            .await;
+            assert_eq!(no_cadence.0, StatusCode::BAD_REQUEST);
+            // A name in use needs replace.
+            let taken = post(
+                &api,
+                "/routines",
+                Some(json!({ "name": "check-release", "description": "again", "every": "1d", "body": "x" })),
+            )
+            .await;
+            assert_eq!(taken.0, StatusCode::BAD_REQUEST);
+
+            // A switch in the settings: the shipped routine stays shipped, and no file is written.
+            let (status, on) = put(
+                &api,
+                "/routines/review-prep/enabled",
+                json!({ "enabled": true }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let prep = named(&on, "review-prep").unwrap();
+            assert_eq!(
+                (
+                    &prep["enabled"],
+                    &prep["enabledByDefault"],
+                    &prep["switchedTo"],
+                    &prep["source"]
+                ),
+                (&json!(true), &json!(false), &json!(true), &json!("builtin"))
+            );
+            let files: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(files, ["check-release.md"]);
+            assert_eq!(
+                get(&api, "/config").await["routines"],
+                json!({ "review-prep": true })
+            );
+
+            // Deleting the user's file leaves its switch alone.
+            put(
+                &api,
+                "/routines/check-release/enabled",
+                json!({ "enabled": false }),
+            )
+            .await;
+            let (_, deleted) = api
+                .call("DELETE", &format!("{BASE}/routines/check-release"), None)
+                .await;
+            assert!(named(&deleted, "check-release").is_none());
+            for name in ["review-prep", "meeting-alarms", "nope"] {
+                let (status, _) = api
+                    .call("DELETE", &format!("{BASE}/routines/{name}"), None)
+                    .await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+            }
+            let unknown = put(&api, "/routines/nope/enabled", json!({ "enabled": true })).await;
+            assert_eq!(
+                unknown,
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": "no routine named 'nope'" })
+                )
+            );
+            let not_bool = put(
+                &api,
+                "/routines/review-prep/enabled",
+                json!({ "enabled": "yes" }),
+            )
+            .await;
+            assert_eq!(not_bool.0, StatusCode::BAD_REQUEST);
+        }
+    }
+
     mod clearing {
         use yarvis_db::Timestamp;
         use yarvis_server::features::work_streams::service::{
