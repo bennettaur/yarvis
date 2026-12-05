@@ -599,7 +599,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     let backend = backend_of(harness.kind)?;
     let context = tempfile::Builder::new()
         .prefix(VERIFICATION_CONTEXT_DIR_PREFIX)
-        .tempdir()
+        .tempdir_in(state.review_workspaces.context_root())
         .map_err(ReviewWorkspaceError::internal)?;
     let context_dir = context.path().to_path_buf();
     let context_str = context_dir.to_string_lossy().into_owned();
