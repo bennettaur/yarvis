@@ -4,10 +4,54 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use uuid::Uuid;
+
+use super::service::WorkspaceError;
 use crate::AppState;
 
 pub fn start(_state: &AppState) {
     // F0-STUB: workspaces::poller::start
+}
+
+/// How many PRs a workspace repo may have before the agent's links are
+/// refused. Every linked PR is re-read on the user's provider rate limit.
+pub const MAX_AGENT_LINKED_PRS: usize = 20;
+
+/// GraphQL's `Int` is 32-bit, so a larger PR number can only fail at the provider.
+pub const MAX_PR_NUMBER: i64 = 2_147_483_647;
+
+/// A request to link or detect a PR that can't be met, as opposed to a
+/// provider failure. Its message is written for the caller.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PrLinkRefusal(pub String);
+
+#[derive(Debug, thiserror::Error)]
+pub enum LinkPrError {
+    #[error(transparent)]
+    Refused(#[from] PrLinkRefusal),
+    #[error(transparent)]
+    Failed(#[from] WorkspaceError),
+}
+
+/// The PR a link recorded, as the provider reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedPr {
+    pub pr_url: Option<String>,
+    pub pr_state: Option<String>,
+}
+
+/// Links PR `number` to one of a workspace's repos. Without `relink` (the
+/// agent's link) it refuses a PR the user unlinked, one from a fork, and a
+/// repo already holding [`MAX_AGENT_LINKED_PRS`].
+pub async fn link_workspace_pr(
+    _state: &AppState,
+    _workspace_id: Uuid,
+    _workspace_repo_id: Uuid,
+    _number: i64,
+    _relink: bool,
+) -> Result<LinkedPr, LinkPrError> {
+    unimplemented!("workspaces::poller: link_workspace_pr")
 }
 
 /// When the UI last read each workspace's detail, by workspace id, and when

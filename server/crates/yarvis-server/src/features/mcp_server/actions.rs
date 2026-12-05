@@ -1,0 +1,133 @@
+//! The two workspace tools that reach a provider or git. They sit behind a
+//! trait so the endpoint's tests can run them without either.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde::Serialize;
+use uuid::Uuid;
+
+use super::tools::{AddWorktreeArgs, LinkPullRequestArgs};
+use crate::AppState;
+use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
+use crate::features::workspaces::poller::{LinkPrError, link_workspace_pr};
+use crate::features::workspaces::service::{
+    ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
+};
+
+/// How a workspace action failed.
+#[derive(Debug)]
+pub enum ActionError {
+    /// The caller can fix it by asking differently; the message is for them.
+    Refused(String),
+    /// Anything else. The detail goes to the log, never to the caller.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LinkPullRequestResult {
+    pub repo: String,
+    pub number: i64,
+    pub url: Option<String>,
+    pub state: Option<String>,
+}
+
+#[async_trait]
+pub trait WorkspaceActions: Send + Sync {
+    async fn link_pull_request(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: LinkPullRequestArgs,
+    ) -> Result<LinkPullRequestResult, ActionError>;
+
+    async fn add_worktree(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: AddWorktreeArgs,
+    ) -> Result<AddExtraWorktreeResult, ActionError>;
+}
+
+/// What the endpoint is built with.
+#[derive(Clone)]
+pub struct Backends {
+    pub actions: Arc<dyn WorkspaceActions>,
+    /// How often a long `ask_user` wait sends a progress notification. Claude
+    /// Code drops an HTTP tool call that sends nothing for five minutes.
+    pub progress_interval: Duration,
+}
+
+impl Backends {
+    pub fn live() -> Self {
+        Self {
+            actions: Arc::new(LiveActions),
+            progress_interval: Duration::from_secs(30),
+        }
+    }
+}
+
+struct LiveActions;
+
+#[async_trait]
+impl WorkspaceActions for LiveActions {
+    async fn link_pull_request(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: LinkPullRequestArgs,
+    ) -> Result<LinkPullRequestResult, ActionError> {
+        let failed = |e: &dyn std::fmt::Display| ActionError::Failed(e.to_string());
+        let db = state.db.pool().map_err(|e| failed(&e))?;
+        let detail = get_workspace(db, workspace_id)
+            .await
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| ActionError::Refused("workspace not found".into()))?;
+        let Some(workspace_repo) = find_ready_repo(&detail, &args.repo) else {
+            return Err(ActionError::Refused(format!(
+                "no ready repo \"{}\" in this workspace (repos: {})",
+                args.repo,
+                ready_repo_folders(&detail)
+            )));
+        };
+        // Never a relink: bringing back a PR the user unlinked is theirs alone.
+        let pr = link_workspace_pr(
+            state,
+            workspace_id,
+            workspace_repo.row.id,
+            args.number,
+            false,
+        )
+        .await
+        .map_err(|e| match e {
+            LinkPrError::Refused(refusal) => ActionError::Refused(refusal.0),
+            LinkPrError::Failed(e) => failed(&e),
+        })?;
+        Ok(LinkPullRequestResult {
+            repo: workspace_repo.repo.name.clone(),
+            number: args.number,
+            url: pr.pr_url,
+            state: pr.pr_state,
+        })
+    }
+
+    async fn add_worktree(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: AddWorktreeArgs,
+    ) -> Result<AddExtraWorktreeResult, ActionError> {
+        let input = AddExtraWorktreeInput {
+            repo: args.repo,
+            branch: args.branch,
+            base: args.base,
+        };
+        add_extra_worktree(state, workspace_id, input)
+            .await
+            .map_err(|e| match e {
+                ExtraWorktreeError::Refused(refusal) => ActionError::Refused(refusal.0),
+                ExtraWorktreeError::Failed(e) => ActionError::Failed(e.to_string()),
+            })
+    }
+}
