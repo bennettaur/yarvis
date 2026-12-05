@@ -4,9 +4,13 @@
 pub mod catalog;
 pub mod decide;
 pub mod frontmatter;
+mod playground;
+mod routes;
+pub mod run;
 pub mod state;
 pub mod tools;
 
+pub use run::{RunSpecialist, SpecialistRun, run_specialist, run_specialist_definition};
 pub use state::State;
 
 use std::collections::HashSet;
@@ -21,14 +25,14 @@ use crate::AppState;
 use crate::features::chat::builtin_tools::builtin_tool_families;
 use crate::features::chat::tool_family::ToolDeps;
 
-/// `/api/sidecar/api/specialists`. Registers no routes until the module is ported, so its paths still reach the sidecar.
+/// `/api/sidecar/api/specialists`.
 pub fn router() -> Router<AppState> {
-    Router::new()
+    routes::router()
 }
 
-/// `/api/sidecar/api/decision-playground`. Registers no routes until the module is ported, so its paths still reach the sidecar.
+/// `/api/sidecar/api/decision-playground`.
 pub fn decision_playground_router() -> Router<AppState> {
-    Router::new()
+    playground::router()
 }
 
 /// Every built-in tool name, which a definition's `tools:` is checked against.
