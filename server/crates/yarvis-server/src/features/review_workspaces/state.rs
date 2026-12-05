@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::cache::ShaCache;
 use super::claude_session::ReviewClaudeDeps;
 use super::drafts::DraftPoster;
+use super::mutation_testing::MutationState;
 use super::progress::Progress;
 use super::service::ReviewDeps;
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -41,6 +42,8 @@ pub struct State {
     pub claude_deps: Option<Arc<dyn ReviewClaudeDeps>>,
     /// A test's provider for posting drafts; `None` posts to GitHub or Azure.
     pub draft_poster: Option<Arc<dyn DraftPoster>>,
+    /// Mutation-testing passes in flight, and a test's fakes for them.
+    pub mutation: MutationState,
 }
 
 impl State {
@@ -76,6 +79,7 @@ impl Default for State {
             review_deps: None,
             claude_deps: None,
             draft_poster: None,
+            mutation: MutationState::default(),
         }
     }
 }
