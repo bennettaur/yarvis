@@ -3,8 +3,6 @@
 //! the sweep tests in `mutantCopy.test.ts` and the route tests in
 //! `mutationConfig.test.ts`. The provider and Claude Code are faked, and so is
 //! the sandboxed test runner; git and the copies are real.
-//!
-//! Setup consent is set on the PR's row, since the consent route isn't ported.
 
 // The core tests keep their fixture private, so this file loads its own copy.
 #[allow(clippy::duplicate_mod)]
@@ -190,6 +188,7 @@ struct FakeDeps {
     remote_url: String,
     /// When set, loading the PR waits on it, holding a refresh open.
     load_gate: Arc<Mutex<Option<Gate>>>,
+    setup_script: Arc<Mutex<Option<String>>>,
 }
 
 #[async_trait]
@@ -217,7 +216,7 @@ impl ReviewDeps for FakeDeps {
     }
 
     async fn setup_script_for(&self, _pr_ref: &PrRef) -> ReviewResult<Option<String>> {
-        Ok(None)
+        Ok(self.setup_script.lock().unwrap().clone())
     }
 
     fn git(&self, _options: &ReviewGitOptions) -> ReviewGit {
@@ -245,6 +244,7 @@ struct Env {
     log_dir: PathBuf,
     runner: Arc<Mutex<Runner>>,
     load_gate: Arc<Mutex<Option<Gate>>>,
+    setup_script: Arc<Mutex<Option<String>>>,
 }
 
 struct ReadyPr {
@@ -280,6 +280,7 @@ impl Env {
         let log_dir = bin.join("log");
         let runner = Arc::new(Mutex::new(Runner::default()));
         let load_gate = Arc::new(Mutex::new(None));
+        let setup_script = Arc::new(Mutex::new(Some("true".to_string())));
         let mut env = Self {
             api: Api::new().await,
             root,
@@ -289,6 +290,7 @@ impl Env {
             log_dir,
             runner,
             load_gate,
+            setup_script,
         };
         env.write_answers(&plan(), &findings());
         let program = env.fake_claude();
@@ -297,6 +299,7 @@ impl Env {
             .with_review_deps(Arc::new(FakeDeps {
                 remote_url: env.remote.url.clone(),
                 load_gate: env.load_gate.clone(),
+                setup_script: env.setup_script.clone(),
             }))
             .with_mutation_deps(MutationTestingDeps {
                 run: RunDeps {
@@ -436,18 +439,25 @@ impl Env {
         }
     }
 
-    /// Records setup consent for the PR's current head, with setup ended as
-    /// `setup_status`.
-    async fn consent(&self, pr: &str, setup_status: &str) {
-        sqlx::query(
-            "UPDATE review_workspace_prs SET setup_consent = 'granted', setup_head_sha = head_sha, \
-             setup_status = $2 WHERE id = $1::uuid",
-        )
-        .bind(pr)
-        .bind(setup_status)
-        .execute(self.api.db())
-        .await
-        .unwrap();
+    fn set_setup_script(&self, script: Option<&str>) {
+        *self.setup_script.lock().unwrap() = script.map(str::to_string);
+    }
+
+    /// Grants setup consent for the current head and waits for the script, if any.
+    async fn consent(&self, p: &ReadyPr) {
+        let (head_sha, _, _) = self.pr_row(&p.pr).await;
+        let script = self.setup_script.lock().unwrap().clone();
+        let (status, body) = self
+            .call(
+                "POST",
+                &format!("{}/setup", p.base),
+                Some(json!({ "grant": true, "script": script, "headSha": head_sha })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if script.is_some() {
+            self.wait_for_progress(&p.ws, &p.pr).await;
+        }
     }
 
     async fn pass_row(&self, id: &str) -> Value {
@@ -555,7 +565,8 @@ mod when_a_pass_may_start {
             "{body}"
         );
 
-        env.consent(&p.pr, "failed").await;
+        env.set_setup_script(Some("exit 1"));
+        env.consent(&p).await;
         let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(
@@ -564,7 +575,8 @@ mod when_a_pass_may_start {
         );
 
         // A push picked up by a refresh moves the head; the old consent doesn't carry over.
-        env.consent(&p.pr, "succeeded").await;
+        env.set_setup_script(Some("true"));
+        env.consent(&p).await;
         env.remote.push_to_pr("src/a.ts", "export const a = 5;\n");
         env.call("POST", &format!("{}/refresh", p.base), None).await;
         env.wait_for_progress(&p.ws, &p.pr).await;
@@ -584,8 +596,9 @@ mod when_a_pass_may_start {
     #[tokio::test]
     async fn needs_the_tests_confirmed_when_there_is_no_setup_script() {
         let env = Env::new().await;
+        env.set_setup_script(None);
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "skipped").await;
+        env.consent(&p).await;
         let (_, state) = env
             .call("GET", &format!("{}/mutation-testing", p.base), None)
             .await;
@@ -605,7 +618,7 @@ mod when_a_pass_may_start {
     async fn refuses_a_head_the_pr_has_moved_on_from_and_a_malformed_one() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         assert_eq!(
             env.start(&p.base, &"b".repeat(40), json!({})).await.0,
             StatusCode::CONFLICT
@@ -620,7 +633,7 @@ mod when_a_pass_may_start {
     async fn refuses_while_a_refresh_is_moving_the_checkout() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let gate = Gate::new();
         *env.load_gate.lock().unwrap() = Some(gate.clone());
         assert_eq!(
@@ -644,7 +657,7 @@ mod when_a_pass_may_start {
     async fn refuses_in_an_archived_workspace() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         assert_eq!(
             env.call("POST", &format!("/{}/archive", p.ws), None)
                 .await
@@ -687,7 +700,7 @@ mod a_pass {
     async fn plans_runs_the_mutants_itself_explains_the_survivors_and_removes_the_copy() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let (_, _, worktree) = env.pr_row(&p.pr).await;
         let worktree = PathBuf::from(worktree);
         let original = std::fs::read_to_string(worktree.join("src/a.ts")).unwrap();
@@ -849,7 +862,7 @@ mod a_pass {
         only_m2["mutants"] = json!([plan()["mutants"][1]]);
         env.write_answers(&only_m2, &findings());
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         let row = env.finished(&run_id(&body)).await;
         assert_eq!(row["status"], "succeeded");
@@ -862,7 +875,7 @@ mod a_pass {
     async fn answers_with_the_pass_already_going_and_streams_its_progress() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         std::fs::write(env.bin.join("GATED"), "").unwrap();
 
         let (status, first) = env.start(&p.base, &p.head_sha, json!({})).await;
@@ -905,7 +918,7 @@ mod a_pass {
     async fn keeps_the_results_so_far_when_cancelled_and_removes_the_copy() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         env.runner.lock().unwrap().block_on = Some("b = 4".into());
         let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         let id = run_id(&body);
@@ -954,7 +967,7 @@ mod a_pass {
         let env = Env::new().await;
         env.write_answers(&json!({ "mutants": "lots" }), &findings());
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         let row = env.finished(&run_id(&body)).await;
         assert_eq!(row["status"], "failed");
@@ -974,7 +987,7 @@ mod a_pass {
     async fn fails_leaving_no_copy_when_the_planning_run_cant_start() {
         let mut env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let missing = env.bin.join("no-such-claude");
         env.mutation_deps().run.program = Some(missing.to_string_lossy().into_owned());
         let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
@@ -1010,7 +1023,7 @@ mod a_pass {
     async fn fails_the_pass_and_still_removes_the_copy_when_the_tests_swap_a_file_for_a_link() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let target = env.bin.join("outside-target.ts");
         std::fs::write(&target, "outside\n").unwrap();
         env.runner.lock().unwrap().swap_on_mutant = Some(target.clone());
@@ -1080,7 +1093,7 @@ mod a_pass {
     async fn reports_the_latest_pass_as_stale_after_a_push() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         env.finished(&run_id(&body)).await;
         env.remote.push_to_pr("src/a.ts", "export const a = 9;\n");
@@ -1349,7 +1362,7 @@ mod repo_commands {
     async fn fails_a_command_that_exits_zero_having_run_no_tests_and_removes_the_copy() {
         let mut env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         env.mutation_deps().exec.runner = Some(Arc::new(|_| {
             Box::pin(async {
                 Ok(SandboxedRun {
@@ -1386,7 +1399,7 @@ mod repo_commands {
     async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
-        env.consent(&p.pr, "succeeded").await;
+        env.consent(&p).await;
         let run = commands_run(&p, &"0".repeat(40));
         let results = run_repo_commands(
             &env.api.state,
