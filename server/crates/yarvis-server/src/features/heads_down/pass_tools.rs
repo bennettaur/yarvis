@@ -26,6 +26,7 @@ use super::routines::{
 use super::service::{QuestionInput, QuestionKind};
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
+use crate::features::attention::tools::nav_target_variants;
 use crate::features::web::extract::has_invisible_chars;
 use crate::features::work_streams::service::{
     UpdateOptions, UpdateStreamInput, get_stream, update_stream,
@@ -534,95 +535,9 @@ pub fn visible_text(text: &str, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-// ---- the navTarget schema ----
-
-// zod's `navTargetSchema`. `raise_attention` builds the same schema in
-// `attention::tools`.
+// The schema `raise_attention` offers for its `navTarget`, as zod's `navTargetSchema` emitted it.
 fn nav_target_schema(_: &mut SchemaGenerator) -> Schema {
-    let uuid = || {
-        json!({
-            "type": "string",
-            "format": "uuid",
-            "pattern": yarvis_llm::schema::UUID_PATTERN,
-        })
-    };
-    let name = || json!({ "type": "string", "minLength": 1, "maxLength": 200 });
-    let positive = || json!({ "type": "integer", "exclusiveMinimum": 0, "maximum": 9_007_199_254_740_991_i64 });
-    let variant = |kind: &str, fields: Vec<(&str, Value)>, required: &[&str]| {
-        let mut properties = serde_json::Map::new();
-        properties.insert("type".into(), json!({ "type": "string", "const": kind }));
-        for (field, schema) in fields {
-            properties.insert(field.into(), schema);
-        }
-        let mut all_required = vec!["type"];
-        all_required.extend_from_slice(required);
-        json!({
-            "type": "object",
-            "properties": properties,
-            "required": all_required,
-            "additionalProperties": false,
-        })
-    };
-    let variants = vec![
-        variant(
-            "workspace-claude",
-            vec![("workspaceId", uuid())],
-            &["workspaceId"],
-        ),
-        variant("workspace", vec![("workspaceId", uuid())], &["workspaceId"]),
-        variant(
-            "terminal",
-            vec![
-                (
-                    "sessionKey",
-                    json!({ "type": "string", "minLength": 1, "maxLength": 256 }),
-                ),
-                ("workspaceId", uuid()),
-            ],
-            &["sessionKey"],
-        ),
-        variant("chat", vec![("sessionId", uuid())], &[]),
-        variant(
-            "pr",
-            vec![("owner", name()), ("repo", name()), ("number", positive())],
-            &["owner", "repo", "number"],
-        ),
-        variant(
-            "azure-pr",
-            vec![
-                ("org", name()),
-                ("project", name()),
-                ("repo", name()),
-                ("prId", positive()),
-            ],
-            &["org", "project", "repo", "prId"],
-        ),
-        variant(
-            "issue",
-            vec![
-                ("provider", name()),
-                ("sourceKey", name()),
-                ("externalId", name()),
-            ],
-            &["provider", "sourceKey", "externalId"],
-        ),
-        variant("task", vec![("taskId", uuid())], &["taskId"]),
-        variant("heads-down", vec![], &[]),
-        variant("artifact", vec![("id", uuid())], &["id"]),
-        variant(
-            "review-workspace",
-            vec![
-                ("workspaceId", uuid()),
-                ("prId", uuid()),
-                (
-                    "tab",
-                    json!({ "type": "string", "enum": ["verification", "since-review"] }),
-                ),
-            ],
-            &["workspaceId", "prId"],
-        ),
-    ];
-    Schema::try_from(json!({ "oneOf": variants })).expect("an object schema")
+    Schema::try_from(json!({ "oneOf": nav_target_variants() })).expect("an object schema")
 }
 
 #[cfg(test)]
