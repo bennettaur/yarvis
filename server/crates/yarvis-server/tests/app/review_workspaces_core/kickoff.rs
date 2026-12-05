@@ -42,7 +42,7 @@ use super::{Env, github};
 /// The one executable the fakes link to. On macOS the first exec of a freshly
 /// written executable waits on a security scan, so every fake is a symlink to
 /// this dispatcher, which runs `<fake>.sh` with `/bin/sh`.
-static DISPATCHER: LazyLock<PathBuf> = LazyLock::new(|| {
+pub(crate) static DISPATCHER: LazyLock<PathBuf> = LazyLock::new(|| {
     let body = "#!/bin/sh\nexec /bin/sh \"$0.sh\" \"$@\"\n";
     let path = std::env::temp_dir().join("yarvis-agent-runs-fake-dispatch-v1");
     if std::fs::read_to_string(&path).ok().as_deref() != Some(body) {
@@ -286,7 +286,7 @@ impl KickoffEnv {
 }
 
 /// An executable standing in for `claude` that runs `body` as a shell script.
-fn fake_claude(dir: &std::path::Path, name: &str, body: &str) -> String {
+pub(crate) fn fake_claude(dir: &std::path::Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
     std::fs::write(dir.join(format!("{name}.sh")), format!("{body}\n")).unwrap();
     std::os::unix::fs::symlink(&*DISPATCHER, &path).unwrap();
@@ -361,7 +361,6 @@ async fn creates_a_review_workspace_waits_for_its_checkout_and_asks_before_a_lar
 }
 
 #[tokio::test]
-#[ignore = "needs verification_checklist to read the deps' settings (2C)"]
 async fn asks_before_a_pr_whose_size_couldnt_be_worked_out() {
     let k = KickoffEnv::new().await;
     k.verification.settings_fail.store(true, Ordering::SeqCst);
@@ -599,7 +598,6 @@ async fn rings_one_error_bell_not_ready_when_one_check_of_several_fails() {
 }
 
 #[tokio::test]
-#[ignore = "needs verification_checklist to read the deps' settings (2C)"]
 async fn prices_the_go_ahead_for_the_sections_about_to_run_leaving_out_current_ones() {
     let k = KickoffEnv::new().await;
     k.kick(KickoffOptions::default()).await;
