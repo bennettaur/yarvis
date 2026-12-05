@@ -3,8 +3,8 @@
 //! `drafts.test.ts`. The provider is faked; git is real, against a local
 //! `file://` remote.
 
-mod fixture;
-mod kickoff;
+pub(crate) mod fixture;
+pub(crate) mod kickoff;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -52,14 +52,14 @@ use fixture::{TestRemote, sh};
 
 /// A gate a fake dependency waits on until the test opens it.
 #[derive(Clone)]
-struct Gate(Arc<watch::Sender<bool>>);
+pub(crate) struct Gate(Arc<watch::Sender<bool>>);
 
 impl Gate {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Arc::new(watch::channel(false).0))
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         self.0.send_replace(true);
     }
 
@@ -71,14 +71,14 @@ impl Gate {
 
 /// What the fake provider, git and core do, set per test.
 #[derive(Default)]
-struct Knobs {
+pub(crate) struct Knobs {
     remote_url: Mutex<String>,
     meta: Mutex<Option<PrMeta>>,
     setup_script: Mutex<Option<String>>,
     load_fails: AtomicBool,
     checkout_fails: AtomicBool,
     load_gate: Mutex<Option<Gate>>,
-    checkout_gate: Mutex<Option<Gate>>,
+    pub(crate) checkout_gate: Mutex<Option<Gate>>,
     /// Workspaces whose Ask Claude session a removal or archive ended.
     ended: Mutex<Vec<Uuid>>,
     end_gate: Mutex<Option<Gate>>,
@@ -244,15 +244,15 @@ impl DraftPoster for FakePoster {
     }
 }
 
-struct Env {
-    api: Api,
+pub(crate) struct Env {
+    pub(crate) api: Api,
     root: tempfile::TempDir,
     remote: TestRemote,
-    knobs: Arc<Knobs>,
+    pub(crate) knobs: Arc<Knobs>,
     poster: Arc<FakePoster>,
 }
 
-fn github(number: i64) -> PrRef {
+pub(crate) fn github(number: i64) -> PrRef {
     PrRef::Github {
         owner: "o".into(),
         repo: "r".into(),
@@ -260,12 +260,12 @@ fn github(number: i64) -> PrRef {
     }
 }
 
-fn github_json(number: i64) -> Value {
+pub(crate) fn github_json(number: i64) -> Value {
     json!({ "provider": "github", "owner": "o", "repo": "r", "number": number })
 }
 
 impl Env {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let mut api = Api::new().await;
         let root = tempfile::Builder::new()
             .prefix("yarvis-review-root-")
@@ -296,18 +296,23 @@ impl Env {
         }
     }
 
-    fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         self.root.path()
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         self.api
             .call(method, &format!("/api/review-workspaces{path}"), body)
             .await
     }
 
     /// The progress stream's events, read to its end.
-    async fn progress(&self, ws: &str, pr: &str) -> Vec<Value> {
+    pub(crate) async fn progress(&self, ws: &str, pr: &str) -> Vec<Value> {
         let request = Request::builder()
             .method("GET")
             .uri(format!(
@@ -334,7 +339,7 @@ impl Env {
             .collect()
     }
 
-    async fn pr_row(&self, pr: &str) -> Value {
+    pub(crate) async fn pr_row(&self, pr: &str) -> Value {
         let (status, ws) = self
             .call("GET", &format!("/{}", self.ws_of(pr).await), None)
             .await;
@@ -366,7 +371,7 @@ impl Env {
             .unwrap();
     }
 
-    async fn until<F, Fut>(&self, what: &str, mut check: F)
+    pub(crate) async fn until<F, Fut>(&self, what: &str, mut check: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -389,7 +394,7 @@ impl Env {
     }
 
     /// Creates a workspace holding `refs` and starts their clones, without waiting.
-    async fn start_workspace(&self, refs: Vec<Value>) -> (String, Vec<String>) {
+    pub(crate) async fn start_workspace(&self, refs: Vec<Value>) -> (String, Vec<String>) {
         let (status, ws) = self
             .call("POST", "", Some(json!({ "name": "Review", "refs": refs })))
             .await;
@@ -403,7 +408,7 @@ impl Env {
         (ws["id"].as_str().unwrap().to_string(), ids)
     }
 
-    async fn ready_workspace(&self, pr_ref: Value) -> (String, String, PathBuf) {
+    pub(crate) async fn ready_workspace(&self, pr_ref: Value) -> (String, String, PathBuf) {
         let (ws, ids) = self.start_workspace(vec![pr_ref]).await;
         let pr = ids[0].clone();
         let events = self.progress(&ws, &pr).await;

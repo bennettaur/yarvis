@@ -629,11 +629,16 @@ async fn verification_checklist_route(
     Path((id, pr_id)): Path<(String, String)>,
 ) -> RwResult<Json<Value>> {
     let (id, pr_id) = pr_ids(&id, &pr_id)?;
-    let deps = review_deps(&state);
+    let deps = KickoffDeps::for_state(&state);
     let registry = &state.agent_runs.registry;
-    let checklist = verification_checklist(&state, id, pr_id, deps.as_ref(), |run| {
-        registry.is_live(&run.to_string())
-    })
+    let checklist = verification_checklist(
+        &state,
+        id,
+        pr_id,
+        deps.review.as_ref(),
+        deps.verification.as_ref(),
+        |run| registry.is_live(&run.to_string()),
+    )
     .await
     .map_err(fail)?;
     Ok(Json(json!(checklist)))
