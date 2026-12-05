@@ -4,7 +4,9 @@ import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { settingsPath } from "../settings/store.ts";
 import { speechChildEnv } from "./server.ts";
-import script from "./turn_server.py" with { type: "text" };
+import script from "../../../server/crates/yarvis-server/assets/voice/turn_server.py" with {
+  type: "text",
+};
 
 /**
  * Runs the turn detector that continuous voice mode streams the microphone to:

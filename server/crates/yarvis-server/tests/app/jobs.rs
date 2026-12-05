@@ -13,7 +13,10 @@ use chrono::Utc;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use yarvis_server::features::jobs::registry::{all_jobs, find_any_job};
+use yarvis_server::features::jobs::agent_jobs::{
+    AgentJobInput, create_agent_job, job_scheduler_name,
+};
+use yarvis_server::features::jobs::registry::{all_jobs, all_jobs_with_agent_jobs, find_any_job};
 use yarvis_server::features::jobs::schedule::{JobSchedule, every_hours};
 use yarvis_server::features::jobs::scheduler::{
     JobDefinition, JobResult, JobTrigger, RunOutcome, RunStatus, job_statuses, run_job, tick,
@@ -489,31 +492,68 @@ async fn honours_a_jobs_own_lease() {
     running.await.unwrap().unwrap();
 }
 
-// registry.test.ts. The order and the user's jobs need the job bodies and
-// `agent_jobs`, which 3E ports.
+// registry.test.ts
 
 #[tokio::test]
-#[ignore = "needs the github-review-sync and consolidate-events jobs (3E)"]
 async fn runs_the_github_review_sync_before_consolidation_reads_the_log() {
     let names: Vec<_> = all_jobs().into_iter().map(|j| j.name).collect();
     let at = |name: &str| names.iter().position(|n| n == name).unwrap();
     assert!(at("github-review-sync") < at("consolidate-events"));
 }
 
-#[tokio::test]
-#[ignore = "needs agent_jobs (3E)"]
-async fn adds_the_users_jobs_to_the_ones_that_ship_as_code() {}
+async fn tick_names(api: &Api) -> Vec<String> {
+    all_jobs_with_agent_jobs(&api.state)
+        .await
+        .into_iter()
+        .map(|j| j.name.into_owned())
+        .collect()
+}
 
 #[tokio::test]
-#[ignore = "needs agent_jobs (3E)"]
-async fn leaves_a_paused_job_out() {}
+async fn adds_the_users_jobs_to_the_ones_that_ship_as_code() {
+    let api = Api::new().await;
+    let job = create_agent_job(api.db(), agent_job_store::input())
+        .await
+        .unwrap();
+    let names = tick_names(&api).await;
+    assert!(names.contains(&"consolidate-events".to_string()));
+    assert!(names.contains(&job_scheduler_name(job.id)));
+}
 
 #[tokio::test]
-#[ignore = "needs agent_jobs (3E)"]
-async fn resolves_a_paused_job_so_it_can_still_be_tried_by_hand() {}
+async fn leaves_a_paused_job_out() {
+    let api = Api::new().await;
+    let paused = AgentJobInput {
+        name: "paused".into(),
+        enabled: false,
+        ..agent_job_store::input()
+    };
+    let paused = create_agent_job(api.db(), paused).await.unwrap();
+    let names = tick_names(&api).await;
+    assert!(!names.contains(&job_scheduler_name(paused.id)));
+    let built_in: Vec<String> = all_jobs()
+        .into_iter()
+        .map(|j| j.name.into_owned())
+        .collect();
+    assert_eq!(names, built_in);
+}
 
 #[tokio::test]
-#[ignore = "needs the consolidate-events job (3E)"]
+async fn resolves_a_paused_job_so_it_can_still_be_tried_by_hand() {
+    let api = Api::new().await;
+    let paused = AgentJobInput {
+        enabled: false,
+        ..agent_job_store::input()
+    };
+    let paused = create_agent_job(api.db(), paused).await.unwrap();
+    assert!(
+        find_any_job(&api.state, &job_scheduler_name(paused.id))
+            .await
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn still_resolves_the_jobs_that_ship_as_code() {
     let api = Api::new().await;
     assert!(
@@ -1033,7 +1073,7 @@ mod agent_job_store {
 mod agent_job_routes {
     use axum::http::StatusCode;
     use serde_json::{Value, json};
-    use yarvis_server::features::jobs::store::get_job_run;
+    use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job, get_job_run};
     use yarvis_server::settings::SettingsStore;
 
     use crate::common::features::Api;
@@ -1205,6 +1245,7 @@ mod agent_job_routes {
                 format!("/api/jobs/agent-jobs/{missing}"),
                 Some(body()),
             ),
+            ("POST", format!("/api/jobs/agent-jobs/{missing}/run"), None),
         ] {
             assert_eq!(
                 status_of(&api, method, &path, body).await,
@@ -1221,6 +1262,65 @@ mod agent_job_routes {
         let (status, history) = api.get(&format!("/api/jobs/agent-jobs/{id}/runs")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(history, json!({ "runs": [] }));
+    }
+
+    #[tokio::test]
+    async fn records_a_run_and_serves_its_history() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        // No provider is configured here, so the run fails. That is the path
+        // worth checking: the history has to hold a failure as readably as a
+        // success, since that is what a user comes to the panel to find out.
+        let (status, outcome) = api
+            .call("POST", &format!("/api/jobs/agent-jobs/{id}/run"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(outcome["status"], "error");
+
+        let (_, history) = api.get(&format!("/api/jobs/agent-jobs/{id}/runs")).await;
+        let runs = history["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["status"], "error");
+        assert_eq!(runs[0]["trigger"], "manual");
+        assert!(!runs[0]["error"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_a_paused_job_on_demand_since_trying_one_before_scheduling_it_is_the_point() {
+        let api = Api::new().await;
+        let id = create(
+            &api,
+            body_with(json!({ "name": "paused sweep", "enabled": false })),
+        )
+        .await;
+        let (status, _) = api
+            .call("POST", &format!("/api/jobs/agent-jobs/{id}/run"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, history) = api.get(&format!("/api/jobs/agent-jobs/{id}/runs")).await;
+        assert_eq!(history["runs"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn answers_409_while_a_copy_of_the_job_is_already_running() {
+        let api = Api::new().await;
+        let id = create(&api, body()).await;
+        claim_job(api.db(), &format!("agent-job:{id}"), DEFAULT_LEASE)
+            .await
+            .unwrap();
+        let (status, outcome) = api
+            .call("POST", &format!("/api/jobs/agent-jobs/{id}/run"), None)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(outcome["status"], "busy");
+    }
+
+    #[tokio::test]
+    async fn still_lists_the_jobs_this_repo_ships_as_code() {
+        let api = Api::new().await;
+        let (_, listed) = api.get("/api/jobs").await;
+        let jobs = listed["jobs"].as_array().unwrap();
+        assert!(jobs.iter().any(|job| job["name"] == "consolidate-events"));
     }
 
     #[tokio::test]
@@ -1249,6 +1349,7 @@ mod agent_job_routes {
             ("GET", "/api/jobs/agent-jobs/nope/runs", None),
             ("DELETE", "/api/jobs/agent-jobs/nope", None),
             ("PUT", "/api/jobs/agent-jobs/nope", Some(body())),
+            ("POST", "/api/jobs/agent-jobs/nope/run", None),
         ] {
             assert_eq!(
                 status_of(&api, method, path, body).await,

@@ -373,6 +373,10 @@ printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
                 config: Some(MutationTestingConfig::default()),
                 ..MutationTestingDeps::default()
             });
+        // Its own context root, so a parallel test's runs never show up in it.
+        let context = fake.path().join("context");
+        std::fs::create_dir(&context).unwrap();
+        env.api.state.review_workspaces.context_root = Some(context);
         Self {
             env,
             fake,
@@ -591,8 +595,8 @@ fn sections_of(started: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-fn context_dirs() -> std::collections::BTreeSet<String> {
-    std::fs::read_dir(std::env::temp_dir())
+fn context_dirs(v: &Verify) -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(v.env.api.state.review_workspaces.context_root())
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -1703,10 +1707,10 @@ async fn removes_the_context_folder_and_records_nothing_when_the_run_cant_start(
     let v = Verify::new().await;
     let (ws, pr, worktree) = v.ready().await;
     std::fs::remove_dir_all(&worktree).unwrap();
-    let before = context_dirs();
+    let before = context_dirs(&v);
     let (status, res) = v.verify(&ws, &pr, None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
-    assert_eq!(context_dirs(), before);
+    assert_eq!(context_dirs(&v), before);
     assert!(v.runs().await.is_empty());
 }
 
