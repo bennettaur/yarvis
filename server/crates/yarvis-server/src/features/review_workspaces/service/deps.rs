@@ -44,6 +44,15 @@ pub trait ReviewDeps: Send + Sync {
     /// Ends the workspace's Ask Claude session, whose checkouts are being
     /// removed.
     async fn end_claude_session(&self, workspace_id: Uuid) -> Result<(), String>;
+
+    /// Reads the viewer's reviews made on the provider; `None` when it isn't
+    /// configured, or in a test that has none.
+    async fn mark_provider(
+        &self,
+        _pr_ref: &PrRef,
+    ) -> Option<Arc<dyn crate::features::pr::review_marks::ReviewMarkProvider>> {
+        None
+    }
 }
 
 /// The deps routes and background work use: a test's, else the real ones.
@@ -235,6 +244,13 @@ impl ReviewDeps for DefaultReviewDeps {
 
     fn git(&self, options: &ReviewGitOptions) -> ReviewGit {
         review_git(options)
+    }
+
+    async fn mark_provider(
+        &self,
+        pr_ref: &PrRef,
+    ) -> Option<Arc<dyn crate::features::pr::review_marks::ReviewMarkProvider>> {
+        crate::features::pr::review_marks::review_mark_provider(&self.state, pr_ref).await
     }
 
     async fn end_claude_session(&self, workspace_id: Uuid) -> Result<(), String> {

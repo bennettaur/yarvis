@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::claude_session::{StartOptions, start_review_claude_session};
+use super::definitions::is_valid_symbol;
 use super::drafts::{
     DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, answer_review_draft, draft_poster,
     list_review_drafts, post_accepted_drafts, sync_verification_drafts,
@@ -25,10 +26,11 @@ use super::drafts::{
 use super::git::assert_safe_repo_path;
 use super::review_marks::{mark_review_pr_here, review_last_review};
 use super::service::{
-    ReviewWorkspaceError, add_review_pr, archive_review_workspace, create_review_workspace,
-    get_review_pr, get_review_workspace, list_review_workspaces, refresh_review_pr,
-    remove_review_pr, rename_review_workspace, resume_if_stalled, review_changed_files,
-    review_deps, review_diff, review_file, review_tree, touch_review_workspace,
+    ReviewWorkspaceError, SymbolRequest, SymbolSearchKind, add_review_pr, archive_review_workspace,
+    create_review_workspace, get_review_pr, get_review_workspace, list_review_workspaces,
+    refresh_review_pr, remove_review_pr, rename_review_workspace, resume_if_stalled,
+    review_changed_files, review_deps, review_diff, review_file, review_symbol_search, review_tree,
+    touch_review_workspace,
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -60,6 +62,8 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/prs/{pr_id}/tree", get(tree_route))
         .route("/{id}/prs/{pr_id}/file", get(file_route))
         .route("/{id}/prs/{pr_id}/diff", get(diff_route))
+        .route("/{id}/prs/{pr_id}/definitions", get(definitions_route))
+        .route("/{id}/prs/{pr_id}/references", get(references_route))
         .route("/{id}/prs/{pr_id}/last-review", get(last_review_route))
         .route("/{id}/prs/{pr_id}/review-mark", post(review_mark_route))
         .route("/{id}/prs/{pr_id}/drafts", get(drafts_route))
@@ -405,6 +409,63 @@ async fn diff_route(
         .await
         .map_err(fail)?;
     Ok(Json(json!(read)))
+}
+
+/// `?path=&symbol=&line=`: `path` is the file asking and `symbol` the
+/// identifier under the cursor.
+fn symbol_request(query: &QueryPairs) -> RwResult<SymbolRequest> {
+    let path = query.get("path").unwrap_or_default();
+    if path.is_empty() || path.chars().count() > 4096 {
+        return Err(ApiError::bad_request("path must be 1-4096 characters"));
+    }
+    let symbol = query.get("symbol").unwrap_or_default();
+    if !is_valid_symbol(symbol) {
+        return Err(ApiError::bad_request("symbol must be a single identifier"));
+    }
+    let line = match query.get("line") {
+        None => None,
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(n) if n > 0 => Some(n),
+            _ => return Err(ApiError::bad_request("line must be a positive integer")),
+        },
+    };
+    Ok(SymbolRequest {
+        path: path.to_string(),
+        symbol: symbol.to_string(),
+        line,
+    })
+}
+
+async fn symbol_search(
+    state: &AppState,
+    id: &str,
+    pr_id: &str,
+    query: &QueryPairs,
+    kind: SymbolSearchKind,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(id, pr_id)?;
+    let request = symbol_request(query)?;
+    let deps = review_deps(state);
+    let read = review_symbol_search(state, id, pr_id, kind, request, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+async fn definitions_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    query: QueryPairs,
+) -> RwResult<Json<Value>> {
+    symbol_search(&state, &id, &pr_id, &query, SymbolSearchKind::Definitions).await
+}
+
+async fn references_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    query: QueryPairs,
+) -> RwResult<Json<Value>> {
+    symbol_search(&state, &id, &pr_id, &query, SymbolSearchKind::References).await
 }
 
 /// The latest review mark, with its commit fetched into the clone.
