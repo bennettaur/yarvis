@@ -17,7 +17,6 @@ pub mod answer;
 pub mod report;
 #[cfg(test)]
 mod report_tests;
-pub mod text;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -30,6 +29,7 @@ use crate::features::pr::models::{
     ClaudeEffort, RunChoice, VerificationModel, VerificationRunConfig,
 };
 use crate::features::pr::types::CheckItem;
+use crate::features::review_workspaces::patch_files::{PATCH_LIMITS, SKIM_LINES};
 
 pub const VERIFICATION_RUN_KIND: &str = "verification-report";
 
@@ -431,12 +431,11 @@ pub struct PatchSizing {
 }
 
 impl PatchSizing {
-    /// `PATCH_LIMITS` and `SKIM_LINES` from `patchFiles.ts`, until 2B's
-    /// `patch_files` owns them.
+    /// What a run's patch files are cut to (`patch_files`).
     pub const DEFAULT: Self = Self {
-        max_patch_bytes: 2 * 1024 * 1024,
-        truncated_bytes: 256 * 1024,
-        skim_lines: 200,
+        max_patch_bytes: PATCH_LIMITS.max_patch_bytes as u64,
+        truncated_bytes: PATCH_LIMITS.truncated_bytes as u64,
+        skim_lines: SKIM_LINES as u64,
     };
 }
 

@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use super::answer::*;
-use super::text::{clip_words, repo_path};
 use super::{CHECK_SECTIONS, ReportSection};
+use crate::features::review_workspaces::agent_context::{clip_words, repo_path};
 use crate::features::verify::impact::{
     ATTENTION_BAND, ClassifiedChange, Evidence, ImpactBand, Scored, score_impact,
 };

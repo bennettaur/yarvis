@@ -12,7 +12,7 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::text::{clip, positive_int};
+use crate::features::review_workspaces::agent_context::{clip, positive_int};
 use crate::features::verify::impact::{ChangeKind, Evidence, Reach};
 
 /// Titles and details: the agents are asked for at most 12 and 40 words.
@@ -93,7 +93,7 @@ pub(crate) fn optional_path<'de, D: Deserializer<'de>>(d: D) -> Result<Option<St
 }
 
 pub(crate) fn optional_line<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
-    Ok(positive_int(Option::<f64>::deserialize(d)?))
+    Ok(Option::<f64>::deserialize(d)?.and_then(positive_int))
 }
 
 #[derive(Deserialize)]
@@ -109,8 +109,8 @@ pub(crate) fn line_range<'de, D: Deserializer<'de>>(d: D) -> Result<Option<LineR
     let Some(raw) = Option::<RawRange>::deserialize(d)? else {
         return Ok(None);
     };
-    let start = positive_int(raw.start);
-    let end = positive_int(raw.end);
+    let start = raw.start.and_then(positive_int);
+    let end = raw.end.and_then(positive_int);
     Ok(match (start.or(end), end.or(start)) {
         (Some(a), Some(b)) => Some(LineRange {
             start: a.min(b),
@@ -522,7 +522,8 @@ fn false_if_null<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
 }
 
 fn change_count<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    Ok(positive_int(Option::<f64>::deserialize(d)?)
+    Ok(Option::<f64>::deserialize(d)?
+        .and_then(positive_int)
         .unwrap_or(1)
         .min(1000))
 }
