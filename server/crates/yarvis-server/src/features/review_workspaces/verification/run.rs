@@ -123,6 +123,14 @@ pub trait VerificationDeps: Send + Sync {
     async fn settings(&self) -> Result<VerificationRunConfig, String>;
     /// A saved harness's kind, program and environment, from the core.
     async fn harness_run_env(&self, harness: &str) -> Result<HarnessRunEnv, String>;
+    /// What the PR's registered repo allows and runs by default.
+    async fn repo_settings(
+        &self,
+        db: &PgPool,
+        pr_ref: &PrRef,
+    ) -> sqlx::Result<RepoVerificationSettings> {
+        repo_verification_settings(db, pr_ref).await
+    }
     /// Passed to the fan-out run; tests swap in a fake `claude`.
     fn run_deps(&self) -> RunDeps {
         RunDeps::default()
@@ -436,7 +444,7 @@ pub async fn start_verification(
     // Read once for the lock key, which can't change; everything else comes
     // from the read inside.
     let first = get_review_pr(db, workspace_id, pr_id).await?;
-    let repo = repo_verification_settings(db, &first.pr_ref).await?;
+    let repo = deps.repo_settings(db, &first.pr_ref).await?;
     let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
     let _guard = PR_LOCK.lock(&first.ref_key).await;
 
