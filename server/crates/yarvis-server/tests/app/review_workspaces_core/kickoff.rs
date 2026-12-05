@@ -19,6 +19,7 @@ use uuid::Uuid;
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
 use yarvis_server::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
+use yarvis_server::features::pr::tickets::{LinkedTickets, TicketedPr};
 use yarvis_server::features::pr::types::{PrDetail, PrRef};
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
@@ -31,8 +32,7 @@ use yarvis_server::features::review_workspaces::queue::{
     QueueItemState, VerificationQueue, cancel_verification_queue, get_verification_queue,
     start_verification_queue,
 };
-use yarvis_server::features::review_workspaces::verification::material::LinkedTickets;
-use yarvis_server::features::review_workspaces::verification::run::{TicketedPr, VerificationDeps};
+use yarvis_server::features::review_workspaces::verification::run::VerificationDeps;
 use yarvis_server::features::review_workspaces::verification::{
     REPORT_SECTIONS, ReportSection, default_sections,
 };
