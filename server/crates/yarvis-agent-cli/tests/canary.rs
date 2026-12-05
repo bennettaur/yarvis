@@ -389,6 +389,10 @@ async fn the_lockdown_holds_against_the_real_cli() {
         .unwrap_or_default();
     // A plugin's agents and skills are namespaced `<plugin>:<name>`; Claude
     // Code's own are bare. Bare names from the user or the checkout are caught by name.
+    println!(
+        "     plugins: {}",
+        init.map_or(Value::Null, |i| i["plugins"].clone())
+    );
     let contributions: Vec<String> = strings("agents")
         .into_iter()
         .chain(strings("skills"))
