@@ -16,7 +16,8 @@ fn patch_for(path: &str, lines: usize) -> String {
 }
 
 fn reading(patch: String, complete: bool) -> PatchRead {
-    Box::new(move || {
+    Arc::new(move || {
+        let patch = patch.clone();
         Box::pin(async move {
             Ok(PatchText {
                 patch,
@@ -229,7 +230,7 @@ async fn gives_a_binary_file_no_patch_and_never_reads_it() {
     let flag = read.clone();
     let mut img = source("img.png", "");
     img.binary = true;
-    img.read = Box::new(move || {
+    img.read = Arc::new(move || {
         flag.store(true, Ordering::SeqCst);
         Box::pin(async { Ok(PatchText::default()) })
     });
