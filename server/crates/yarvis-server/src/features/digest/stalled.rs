@@ -15,17 +15,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use futures_util::FutureExt;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::heads_down_stub::within_working_hours;
 use super::service::{DanglingKind, DanglingWork, FindDanglingOptions, find_dangling_work};
 use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, raised_session_key, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::heads_down::config::{get_heads_down_config, is_within_working_hours};
 use crate::features::jobs::schedule::JobSchedule;
 use crate::features::jobs::scheduler::{JobDefinition, JobResult};
 use crate::settings::SettingsStore;
@@ -351,7 +351,11 @@ pub fn stalled_work_job() -> JobDefinition {
                 if !stalled.enabled {
                     return Ok(skipped("turned off"));
                 }
-                if !within_working_hours(&ctx.state, ctx.now).await? {
+                let heads_down = get_heads_down_config(&ctx.state.settings)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let local_now = ctx.now.with_timezone(&Local);
+                if !is_within_working_hours(&local_now, heads_down.working_hours.as_ref()) {
                     return Ok(skipped("outside working hours"));
                 }
                 let db = ctx.state.db.pool().map_err(|e| e.to_string())?;

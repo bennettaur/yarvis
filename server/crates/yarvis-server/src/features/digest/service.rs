@@ -18,7 +18,6 @@ use yarvis_forge::github::{GithubClient, PrNumberRef};
 use yarvis_forge::types::pr::{PrInvolvement, PrRef, PrSummary};
 
 use super::dismissals::dismissed_keys;
-use super::heads_down_stub::{OpenQuestion, open_questions};
 use crate::AppState;
 use crate::features::attention::category::stream_category;
 use crate::features::attention::nav_target::{
@@ -32,6 +31,9 @@ use crate::features::github::config::get_github_pr_config;
 use crate::features::github::github_client;
 use crate::features::github::reviewing::{
     get_reviewing_list, is_review_complete, viewed_refs_from_events,
+};
+use crate::features::heads_down::service::{
+    HeadsDownQuestion, ListQuestionsOptions, QuestionKind, list_questions,
 };
 use crate::features::review_workspaces::kickoff::short_pr_name;
 use crate::features::review_workspaces::service::{ReviewWorkspaceSummary, list_review_workspaces};
@@ -330,7 +332,7 @@ async fn prepared_reviews(
 /// Heads-down questions and approvals still waiting on an answer.
 async fn question_items(
     db: &PgPool,
-    questions: Vec<OpenQuestion>,
+    questions: Vec<HeadsDownQuestion>,
 ) -> sqlx::Result<Vec<DanglingItem>> {
     let stream_ids: HashSet<Option<Uuid>> = questions.iter().map(|q| q.stream_id).collect();
     let categories: HashMap<Option<Uuid>, Option<AttentionCategory>> = try_join_all(
@@ -352,7 +354,7 @@ async fn question_items(
                 .chars()
                 .take(200)
                 .collect();
-            let reason = if q.approval {
+            let reason = if q.kind == QuestionKind::Approval {
                 "heads-down mode is waiting on your approval"
             } else {
                 "heads-down mode asked you this and is waiting on your answer"
@@ -563,6 +565,7 @@ pub async fn find_dangling_work(
             ..TaskFilter::default()
         };
         let todo_options = ListTodos::default();
+        let question_options = ListQuestionsOptions::default();
         tokio::try_join!(
             async {
                 list_workspaces(state, false)
@@ -581,7 +584,11 @@ pub async fn find_dangling_work(
                 }
                 dismissed_keys(db).await.map_err(|e| e.to_string())
             },
-            async { open_questions(db).await.map_err(|e| e.to_string()) },
+            async {
+                list_questions(db, &question_options)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
         )
     };
     let (provider, local) = tokio::join!(provider, local);

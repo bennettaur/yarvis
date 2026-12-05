@@ -3,7 +3,6 @@
 //! Ported from `sidecar/src/digest/`.
 
 pub mod dismissals;
-mod heads_down_stub;
 pub mod service;
 pub mod stalled;
 pub mod summary;
