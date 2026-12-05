@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::service::session_side::user_claude_entries;
+use super::claude_assets::user_claude_entries;
 
 /// What Yarvis writes at a workspace root, plus Finder's `.DS_Store`.
 /// `.claude` is shared with the user, so what they put in it is checked
@@ -88,7 +88,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs claude_assets::user_claude_entries (1B)"]
     async fn deletes_a_folder_holding_only_what_yarvis_wrote() {
         let parent = tempfile::tempdir().unwrap();
         let root = workspace_folder(&parent);
@@ -99,7 +98,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs claude_assets::user_claude_entries (1B)"]
     async fn names_what_else_is_there_without_force_and_deletes_it_with_force() {
         let parent = tempfile::tempdir().unwrap();
         let root = workspace_folder(&parent);
@@ -119,7 +117,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs claude_assets::user_claude_entries (1B)"]
     async fn counts_the_users_own_entries_in_claude_as_leftover_but_not_yarvis_or_claude_code_files()
      {
         let parent = tempfile::tempdir().unwrap();
@@ -147,7 +144,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs claude_assets::user_claude_entries (1B)"]
     async fn deletes_finders_ds_store_and_a_folder_with_no_claude() {
         let parent = tempfile::tempdir().unwrap();
         let root = workspace_folder(&parent);
@@ -160,7 +156,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "needs claude_assets::user_claude_entries (1B)"]
     async fn counts_a_claude_skills_that_isnt_a_folder_as_the_users() {
         let parent = tempfile::tempdir().unwrap();
         let root = workspace_folder(&parent);
