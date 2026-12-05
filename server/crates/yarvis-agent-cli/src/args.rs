@@ -194,12 +194,12 @@ pub const SECRET_HOME_PATHS: [&str; 17] = [
 /// `system/init`). No settings file enables them (they register on startup and
 /// default to on), so `--setting-sources ""` leaves them loaded. None is
 /// needed by a run. `enabledPlugins` in `--settings` turns each off (checked
-/// against 2.1.307), and doesn't touch `--plugin-dir` plugins.
+/// against 2.1.337), and doesn't touch `--plugin-dir` plugins.
 ///
 /// `cc-plugin-sec-default` is left alone on purpose: it is the security
 /// default an organization's managed settings put outermost, and turning it
 /// off would be undoing a control, not removing a feature.
-const DISABLED_BUILTIN_PLUGINS: [&str; 11] = [
+const DISABLED_BUILTIN_PLUGINS: [&str; 13] = [
     "cc-plugin-agents-md",
     "cc-plugin-telemetry",
     "cc-plugin-plugin-authoring",
@@ -211,6 +211,8 @@ const DISABLED_BUILTIN_PLUGINS: [&str; 11] = [
     "cc-plugin-you-should-know",
     "cc-plugin-easel",
     "cc-plugin-claude-test",
+    "cc-plugin-privacy",
+    "cc-plugin-verbs",
 ];
 
 /// The user's home folder, as the sidecar's `os.homedir()` read it.
