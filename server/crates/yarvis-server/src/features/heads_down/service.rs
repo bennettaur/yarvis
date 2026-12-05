@@ -1,1 +1,1034 @@
+//! Heads-down mode's state: whether it is running, what each pass did, what
+//! the user told it, and what it asked them.
 //! Ported from `sidecar/src/headsDown/service.ts`.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use sqlx::types::Json;
+use uuid::Uuid;
+use yarvis_db::Timestamp;
+
+use super::config::{HeadsDownConfig, start_of_local_day};
+use crate::features::chat::types::{CUT_SHORT_RESULT, ToolActivity};
+use crate::features::memory::decisions::{DecisionDetail, decision_content, decision_query};
+use crate::features::memory::embedder::Embedder;
+use crate::features::memory::store::{MemoryStore, MemoryWrite};
+use crate::features::memory::{MemoryError, MemoryKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "heads_down_run_status", rename_all = "lowercase")]
+pub enum RunStatus {
+    Active,
+    Stopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadsDownRun {
+    pub id: Uuid,
+    pub focus: Option<String>,
+    pub status: RunStatus,
+    pub started_at: Timestamp,
+    pub stopped_at: Option<Timestamp>,
+    pub paused_at: Option<Timestamp>,
+    pub stop_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadsDownMessage {
+    pub id: Uuid,
+    pub body: String,
+    pub created_at: Timestamp,
+    pub seen_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "heads_down_question_kind", rename_all = "lowercase")]
+pub enum QuestionKind {
+    Question,
+    Approval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "heads_down_question_status", rename_all = "lowercase")]
+pub enum QuestionStatus {
+    Open,
+    Answered,
+    Dismissed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "kebab-case")]
+#[sqlx(type_name = "heads_down_answerer", rename_all = "kebab-case")]
+pub enum Answerer {
+    User,
+    DecisionModel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadsDownQuestion {
+    pub id: Uuid,
+    pub kind: QuestionKind,
+    pub stream_id: Option<Uuid>,
+    pub question: String,
+    pub situation: Option<String>,
+    pub options: Json<Vec<String>>,
+    pub action: Option<String>,
+    pub tool_args: Option<Json<Value>>,
+    pub args_hash: Option<String>,
+    pub status: QuestionStatus,
+    pub choice: Option<String>,
+    pub answer: Option<String>,
+    pub created_at: Timestamp,
+    pub answered_at: Option<Timestamp>,
+    pub used_at: Option<Timestamp>,
+    pub answered_by: Option<Answerer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadsDownPass {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub chat_session_id: Option<Uuid>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+    pub notes: Option<String>,
+    pub sleep_minutes: Option<i32>,
+    pub sleep_reason: Option<String>,
+    pub error: Option<String>,
+    pub routines_offered: Json<Vec<String>>,
+    pub routines_done: Json<Vec<String>>,
+}
+
+/// The longest cadence a routine can have, in minutes: how far back routine
+/// history is read.
+// TODO(ws-3c): use routines::MAX_EVERY_MINUTES once routines.rs lands.
+const MAX_EVERY_MINUTES: i64 = 30 * 24 * 60;
+
+// `answered_by IS DISTINCT FROM 'decision-model'` below means answered by
+// the user, as opposed to approved by the decision model.
+
+pub async fn get_active_run(db: &PgPool) -> sqlx::Result<Option<HeadsDownRun>> {
+    sqlx::query_as("SELECT * FROM heads_down_runs WHERE status = 'active'")
+        .fetch_optional(db)
+        .await
+}
+
+/// How a start changes the run's stop time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StopAtChange {
+    /// Keeps the one set.
+    #[default]
+    Keep,
+    /// Sets it, or clears it with `None`.
+    Set(Option<DateTime<Utc>>),
+}
+
+/// Turns heads-down mode on, or updates the run already going: its focus,
+/// when one is given, and its stop time.
+pub async fn start_run(
+    db: &PgPool,
+    focus: Option<&str>,
+    stop_at: StopAtChange,
+) -> sqlx::Result<HeadsDownRun> {
+    if let Some(active) = get_active_run(db).await? {
+        if focus.is_none() && stop_at == StopAtChange::Keep {
+            return Ok(active);
+        }
+        let (set_stop, stop_value) = match stop_at {
+            StopAtChange::Keep => (false, None),
+            StopAtChange::Set(at) => (true, at),
+        };
+        return sqlx::query_as(
+            "UPDATE heads_down_runs SET focus = COALESCE($2, focus),
+                 stop_at = CASE WHEN $3 THEN $4 ELSE stop_at END
+             WHERE id = $1 RETURNING *",
+        )
+        .bind(active.id)
+        .bind(focus)
+        .bind(set_stop)
+        .bind(stop_value)
+        .fetch_one(db)
+        .await;
+    }
+    let stop_value = match stop_at {
+        StopAtChange::Keep => None,
+        StopAtChange::Set(at) => at,
+    };
+    let inserted =
+        sqlx::query_as("INSERT INTO heads_down_runs (focus, stop_at) VALUES ($1, $2) RETURNING *")
+            .bind(focus)
+            .bind(stop_value)
+            .fetch_one(db)
+            .await;
+    match inserted {
+        Ok(run) => Ok(run),
+        // Two starts at once: the one-active-run index turned the second
+        // away, so return the run the first one made.
+        Err(e) => get_active_run(db).await?.ok_or(e),
+    }
+}
+
+pub async fn stop_run(db: &PgPool) -> sqlx::Result<Option<HeadsDownRun>> {
+    sqlx::query_as(
+        "UPDATE heads_down_runs SET status = 'stopped', stopped_at = now()
+         WHERE status = 'active' RETURNING *",
+    )
+    .fetch_optional(db)
+    .await
+}
+
+/// Pauses the active run, keeping when it was first paused. `None` when
+/// nothing is running.
+pub async fn pause_run(db: &PgPool) -> sqlx::Result<Option<HeadsDownRun>> {
+    sqlx::query_as(
+        "UPDATE heads_down_runs SET paused_at = COALESCE(paused_at, now())
+         WHERE status = 'active' RETURNING *",
+    )
+    .fetch_optional(db)
+    .await
+}
+
+/// Resumes the active run. `None` when nothing is running or it wasn't paused.
+pub async fn resume_run(db: &PgPool) -> sqlx::Result<Option<HeadsDownRun>> {
+    sqlx::query_as(
+        "UPDATE heads_down_runs SET paused_at = NULL
+         WHERE status = 'active' AND paused_at IS NOT NULL RETURNING *",
+    )
+    .fetch_optional(db)
+    .await
+}
+
+/// Sets or clears when the active run stops. `None` when nothing is running.
+pub async fn set_stop_at(
+    db: &PgPool,
+    stop_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<Option<HeadsDownRun>> {
+    sqlx::query_as("UPDATE heads_down_runs SET stop_at = $1 WHERE status = 'active' RETURNING *")
+        .bind(stop_at)
+        .fetch_optional(db)
+        .await
+}
+
+/// How close to the stop time counts as reached. Timers can fire a little
+/// early, and a cycle that just misses it would start a whole pass.
+const STOP_TIME_TOLERANCE_MS: i64 = 1000;
+
+/// How long until the run's stop time, `Some(0)` once it has come, or `None`
+/// when it has none.
+pub fn ms_until_stop(run: Option<&HeadsDownRun>, now: DateTime<Utc>) -> Option<u64> {
+    let stop_at = run?.stop_at?;
+    let ms = (stop_at.0 - now).num_milliseconds();
+    Some(if ms <= STOP_TIME_TOLERANCE_MS {
+        0
+    } else {
+        ms as u64
+    })
+}
+
+/// Whether a run may run passes now: still the active run, not paused, and
+/// before its stop time.
+pub async fn may_run_passes(db: &PgPool, run_id: Uuid) -> sqlx::Result<bool> {
+    let active = get_active_run(db).await?;
+    Ok(active.as_ref().is_some_and(|a| {
+        a.id == run_id && a.paused_at.is_none() && ms_until_stop(Some(a), Utc::now()) != Some(0)
+    }))
+}
+
+pub async fn add_message(db: &PgPool, body: &str) -> sqlx::Result<HeadsDownMessage> {
+    sqlx::query_as("INSERT INTO heads_down_messages (body) VALUES ($1) RETURNING *")
+        .bind(body.trim())
+        .fetch_one(db)
+        .await
+}
+
+pub async fn list_messages(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownMessage>> {
+    sqlx::query_as("SELECT * FROM heads_down_messages ORDER BY created_at DESC LIMIT $1")
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
+/// Deletes every message, read or not. Returns how many there were.
+pub async fn delete_all_messages(db: &PgPool) -> sqlx::Result<u64> {
+    Ok(sqlx::query("DELETE FROM heads_down_messages")
+        .execute(db)
+        .await?
+        .rows_affected())
+}
+
+/// The oldest messages a pass hasn't read, so a backlog reaches it in order
+/// rather than all at once.
+pub async fn unseen_messages(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownMessage>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_messages WHERE seen_at IS NULL ORDER BY created_at LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Messages a pass has already read in this run, newest first. Standing
+/// instructions ("watch #billing-intake") have to reach every pass, not only
+/// the first one after they were sent.
+pub async fn earlier_messages(
+    db: &PgPool,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> sqlx::Result<Vec<HeadsDownMessage>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_messages WHERE seen_at IS NOT NULL AND created_at >= $1
+         ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(since)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+pub async fn mark_messages_seen(db: &PgPool, ids: &[Uuid]) -> sqlx::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    sqlx::query("UPDATE heads_down_messages SET seen_at = now() WHERE id = ANY($1)")
+        .bind(ids)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// A stable hash of a tool call's arguments, so an approved call can be
+/// matched when it is retried.
+pub fn hash_args(args: &Value) -> String {
+    let digest = Sha256::digest(stable_json(args).as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// JSON with object keys sorted, written as JS's `JSON.stringify` writes it
+/// so a hash matches one the sidecar stored.
+fn stable_json(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(stable_json).collect();
+            format!("[{}]", inner.join(","))
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let inner: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{}:{}", Value::String(k.clone()), stable_json(&map[k])))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        // JS writes a whole float without its fraction.
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() < 1e21 => format!("{}", f as i64),
+            _ => n.to_string(),
+        },
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuestionInput {
+    pub kind: QuestionKind,
+    pub question: String,
+    pub stream_id: Option<Uuid>,
+    pub situation: Option<String>,
+    pub options: Vec<String>,
+    pub action: Option<String>,
+    pub tool_args: Option<Value>,
+}
+
+impl QuestionInput {
+    /// A plain question with nothing else set.
+    pub fn question(text: impl Into<String>) -> Self {
+        Self {
+            kind: QuestionKind::Question,
+            question: text.into(),
+            stream_id: None,
+            situation: None,
+            options: Vec::new(),
+            action: None,
+            tool_args: None,
+        }
+    }
+}
+
+/// Asks the user something, or returns the same question when it is already
+/// open, so a pass that asks again doesn't stack duplicates. An approval is
+/// the same question when it is for the same call.
+pub async fn ask_question(db: &PgPool, input: &QuestionInput) -> sqlx::Result<HeadsDownQuestion> {
+    let args_hash = (input.kind == QuestionKind::Approval)
+        .then(|| hash_args(input.tool_args.as_ref().unwrap_or(&Value::Null)));
+    let existing: Option<HeadsDownQuestion> = match (&args_hash, &input.action) {
+        (Some(hash), Some(action)) => {
+            sqlx::query_as(
+                "SELECT * FROM heads_down_questions
+                 WHERE status = 'open' AND kind = $1 AND action = $2 AND args_hash = $3",
+            )
+            .bind(input.kind)
+            .bind(action)
+            .bind(hash)
+            .fetch_optional(db)
+            .await?
+        }
+        _ => {
+            sqlx::query_as(
+                "SELECT * FROM heads_down_questions
+                 WHERE status = 'open' AND kind = $1 AND question = $2",
+            )
+            .bind(input.kind)
+            .bind(&input.question)
+            .fetch_optional(db)
+            .await?
+        }
+    };
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    let tool_args = (input.kind == QuestionKind::Approval)
+        .then(|| Json(input.tool_args.clone().unwrap_or(Value::Null)));
+    sqlx::query_as(
+        "INSERT INTO heads_down_questions
+             (kind, question, stream_id, situation, options, action, tool_args, args_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
+    )
+    .bind(input.kind)
+    .bind(&input.question)
+    .bind(input.stream_id)
+    .bind(&input.situation)
+    .bind(Json(&input.options))
+    .bind(&input.action)
+    .bind(tool_args)
+    .bind(args_hash)
+    .fetch_one(db)
+    .await
+}
+
+pub async fn get_question(db: &PgPool, id: Uuid) -> sqlx::Result<Option<HeadsDownQuestion>> {
+    sqlx::query_as("SELECT * FROM heads_down_questions WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+#[derive(Debug, Clone)]
+pub struct ListQuestionsOptions {
+    pub statuses: Vec<QuestionStatus>,
+    /// Only questions asked at or after this, e.g. in the current run.
+    pub since: Option<DateTime<Utc>>,
+    pub limit: i64,
+}
+
+impl Default for ListQuestionsOptions {
+    /// The open questions.
+    fn default() -> Self {
+        Self {
+            statuses: vec![QuestionStatus::Open],
+            since: None,
+            limit: 100,
+        }
+    }
+}
+
+/// Newest first. The decision model's approvals are listed by
+/// [`list_auto_approvals`], never as the user's answers.
+pub async fn list_questions(
+    db: &PgPool,
+    options: &ListQuestionsOptions,
+) -> sqlx::Result<Vec<HeadsDownQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_questions
+         WHERE status = ANY($1) AND answered_by IS DISTINCT FROM 'decision-model' AND ($2::timestamptz IS NULL OR created_at >= $2)
+         ORDER BY created_at DESC LIMIT $3",
+    )
+    .bind(&options.statuses)
+    .bind(options.since)
+    .bind(options.limit)
+    .fetch_all(db)
+    .await
+}
+
+/// Answered by the user after `since`, oldest first: what the next pass has
+/// to act on.
+pub async fn answered_since(
+    db: &PgPool,
+    since: DateTime<Utc>,
+) -> sqlx::Result<Vec<HeadsDownQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_questions
+         WHERE status = 'answered' AND answered_by IS DISTINCT FROM 'decision-model' AND answered_at > $1
+         ORDER BY answered_at",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await
+}
+
+pub struct AutoApprovalInput {
+    pub action: String,
+    pub args: Value,
+    pub question: String,
+    pub situation: String,
+    /// The decision model's one-line reason.
+    pub reason: String,
+}
+
+/// Records a call the decision model approved and the pass then made, so the
+/// user can see what ran without them. Not a decision memory: only the
+/// user's own answers are precedent.
+pub async fn record_auto_approval(
+    db: &PgPool,
+    input: &AutoApprovalInput,
+) -> sqlx::Result<HeadsDownQuestion> {
+    sqlx::query_as(
+        "INSERT INTO heads_down_questions
+             (kind, question, situation, options, action, tool_args, args_hash, status, choice,
+              answer, answered_by, answered_at, used_at)
+         VALUES ('approval', $1, $2, '[\"approve\",\"deny\"]', $3, $4, $5, 'answered', 'approve',
+                 $6, 'decision-model', now(), now())
+         RETURNING *",
+    )
+    .bind(&input.question)
+    .bind(&input.situation)
+    .bind(&input.action)
+    .bind(Json(&input.args))
+    .bind(hash_args(&input.args))
+    .bind(&input.reason)
+    .fetch_one(db)
+    .await
+}
+
+/// Calls the decision model approved, newest first, for the page.
+pub async fn list_auto_approvals(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_questions WHERE answered_by = 'decision-model'
+         ORDER BY answered_at DESC LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
+/// A choice label is one short line, as decision memory compares them.
+fn choice_label(text: &str) -> String {
+    let mut flat = String::with_capacity(text.len());
+    let mut in_run = false;
+    for c in text.chars() {
+        if matches!(c, '\n' | '<' | '>') {
+            if !in_run {
+                flat.push(' ');
+            }
+            in_run = true;
+        } else {
+            flat.push(c);
+            in_run = false;
+        }
+    }
+    // 80 UTF-16 units, as the sidecar's `slice(0, 80)` counted.
+    let mut out = String::new();
+    let mut units = 0;
+    for c in flat.trim().chars() {
+        units += c.len_utf16();
+        if units > 80 {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AnswerInput {
+    /// One of the question's options, or "approve"/"deny" for an approval.
+    pub choice: Option<String>,
+    /// The answer in the user's own words.
+    pub answer: Option<String>,
+}
+
+pub const NO_OPEN_QUESTION: &str = "no open question with that id";
+
+#[derive(Debug, thiserror::Error)]
+pub enum AnswerError {
+    /// The answer can't be recorded, for this reason (shown to the user).
+    #[error("{0}")]
+    Refused(&'static str),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    #[error(transparent)]
+    Memory(#[from] MemoryError),
+}
+
+/// Records the user's answer and stores it as a decision memory, so the same
+/// question can be settled from it next time. Recorded here rather than by
+/// the model because this is the one place that knows the answer is the
+/// user's own.
+pub async fn answer_question(
+    db: &PgPool,
+    memory: &MemoryStore,
+    embedder: &Embedder,
+    id: Uuid,
+    input: &AnswerInput,
+) -> Result<HeadsDownQuestion, AnswerError> {
+    let question = get_question(db, id).await?;
+    let Some(question) = question.filter(|q| q.status == QuestionStatus::Open) else {
+        return Err(AnswerError::Refused(NO_OPEN_QUESTION));
+    };
+    let text = input.choice.as_deref().or(input.answer.as_deref());
+    let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
+        return Err(AnswerError::Refused("give a choice or an answer"));
+    };
+    if question.kind == QuestionKind::Approval
+        && !matches!(input.choice.as_deref(), Some("approve" | "deny"))
+    {
+        return Err(AnswerError::Refused(
+            "an approval is answered with approve or deny",
+        ));
+    }
+    let answer = input
+        .answer
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty());
+    let row: Option<HeadsDownQuestion> = sqlx::query_as(
+        "UPDATE heads_down_questions
+         SET status = 'answered', choice = $2, answer = $3, answered_by = 'user', answered_at = now()
+         WHERE id = $1 AND status = 'open' RETURNING *",
+    )
+    .bind(id)
+    .bind(choice_label(text))
+    .bind(answer)
+    .fetch_optional(db)
+    .await?;
+    let Some(row) = row else {
+        return Err(AnswerError::Refused(NO_OPEN_QUESTION));
+    };
+
+    let detail = DecisionDetail {
+        situation: row.situation.clone().unwrap_or_default(),
+        question: row.question.clone(),
+        choice: row.choice.clone().unwrap_or_default(),
+        answer: row.answer.clone(),
+        action: row.action.clone(),
+    };
+    let Value::Object(metadata) = json!({ "decision": detail }) else {
+        unreachable!()
+    };
+    memory
+        .add(
+            embedder,
+            &decision_content(&detail),
+            MemoryWrite {
+                kind: Some(MemoryKind::Decision),
+                source_ref: Some(json!({ "type": "heads-down-question", "questionId": row.id })),
+                metadata: Some(metadata),
+                search_text: Some(decision_query(&detail.situation, &detail.question)),
+                ..MemoryWrite::default()
+            },
+        )
+        .await?;
+    Ok(row)
+}
+
+pub async fn dismiss_question(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE heads_down_questions SET status = 'dismissed' WHERE id = $1 AND status = 'open'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Spends the user's approval for this exact call, if they gave one since
+/// `since` that hasn't been used. Returns whether the call may run.
+pub async fn spend_approval(
+    db: &PgPool,
+    action: &str,
+    args: &Value,
+    since: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    // One statement, so two calls racing for the same grant can't both spend it.
+    let spent = sqlx::query(
+        "UPDATE heads_down_questions SET used_at = now()
+         WHERE id = (
+             SELECT id FROM heads_down_questions
+             WHERE kind = 'approval' AND status = 'answered' AND choice = 'approve'
+               AND action = $1 AND args_hash = $2 AND used_at IS NULL AND answered_at >= $3
+             LIMIT 1 FOR UPDATE SKIP LOCKED)
+         AND used_at IS NULL",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .bind(since)
+    .execute(db)
+    .await?;
+    Ok(spent.rows_affected() > 0)
+}
+
+/// Whether the user denied this exact call since `since`, so asking again
+/// would be noise.
+pub async fn denied_approval_exists(
+    db: &PgPool,
+    action: &str,
+    args: &Value,
+    since: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'answered' AND choice = 'deny'
+           AND action = $1 AND args_hash = $2 AND answered_at >= $3)",
+    )
+    .bind(action)
+    .bind(hash_args(args))
+    .bind(since)
+    .fetch_one(db)
+    .await
+}
+
+/// Approvals answered since `since` and not yet spent: every pass is
+/// reminded of them, not only the one right after the answer.
+pub async fn unspent_approvals(
+    db: &PgPool,
+    since: DateTime<Utc>,
+) -> sqlx::Result<Vec<HeadsDownQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_questions
+         WHERE kind = 'approval' AND status = 'answered' AND choice = 'approve'
+           AND used_at IS NULL AND answered_at >= $1
+         ORDER BY answered_at LIMIT 20",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct UnattendedTool {
+    pub id: String,
+    pub name: String,
+}
+
+/// MCP tools the user allowed heads-down mode to call without asking.
+pub async fn list_unattended_tools(db: &PgPool) -> sqlx::Result<Vec<UnattendedTool>> {
+    sqlx::query_as(
+        "SELECT id, name FROM agent_tools WHERE unattended AND source = 'mcp' ORDER BY name",
+    )
+    .fetch_all(db)
+    .await
+}
+
+pub async fn set_tool_unattended(db: &PgPool, id: &str, unattended: bool) -> sqlx::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE agent_tools SET unattended = $2, updated_at = now()
+         WHERE id = $1 AND source = 'mcp'",
+    )
+    .bind(id)
+    .bind(unattended)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+pub async fn is_tool_unattended(db: &PgPool, id: &str) -> sqlx::Result<bool> {
+    let row: Option<bool> = sqlx::query_scalar("SELECT unattended FROM agent_tools WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.unwrap_or(false))
+}
+
+/// Records a pass as started. The routines it is given are recorded now
+/// rather than when it finishes, so a server that dies mid-pass still counts
+/// as having tried them.
+pub async fn start_pass(
+    db: &PgPool,
+    run_id: Uuid,
+    chat_session_id: Uuid,
+    routines_offered: &[String],
+) -> sqlx::Result<HeadsDownPass> {
+    sqlx::query_as(
+        "INSERT INTO heads_down_passes (run_id, chat_session_id, routines_offered)
+         VALUES ($1, $2, $3) RETURNING *",
+    )
+    .bind(run_id)
+    .bind(chat_session_id)
+    .bind(Json(routines_offered))
+    .fetch_one(db)
+    .await
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FinishPassInput {
+    pub notes: Option<String>,
+    pub sleep_minutes: i64,
+    pub sleep_reason: String,
+    pub error: Option<String>,
+    /// Routines the pass reported done.
+    pub routines_done: Vec<String>,
+}
+
+pub async fn finish_pass(db: &PgPool, id: Uuid, input: &FinishPassInput) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE heads_down_passes SET finished_at = now(), notes = $2, sleep_minutes = $3,
+             sleep_reason = $4, error = $5, routines_done = $6
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&input.notes)
+    .bind(input.sleep_minutes as i32)
+    .bind(&input.sleep_reason)
+    .bind(&input.error)
+    .bind(Json(&input.routines_done))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RoutineHistory {
+    /// When the last pass to report each routine done started, by name.
+    pub last_done: HashMap<String, DateTime<Utc>>,
+    /// When the last pass given each routine started, by name.
+    pub last_offered: HashMap<String, DateTime<Utc>>,
+}
+
+/// When each routine was last given to a pass and last done in the longest
+/// cadence a routine can have, across every run: a routine's cadence is
+/// about the user's day, not about when heads-down mode was turned on.
+/// One query for both columns.
+pub async fn routine_history(db: &PgPool) -> sqlx::Result<RoutineHistory> {
+    let since = Utc::now() - Duration::minutes(MAX_EVERY_MINUTES);
+    let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT 'done', r.name, max(p.started_at) FROM heads_down_passes p
+             CROSS JOIN jsonb_array_elements_text(p.routines_done) AS r(name)
+         WHERE p.started_at >= $1 AND p.routines_done <> '[]'::jsonb GROUP BY r.name
+         UNION ALL
+         SELECT 'offered', r.name, max(p.started_at) FROM heads_down_passes p
+             CROSS JOIN jsonb_array_elements_text(p.routines_offered) AS r(name)
+         WHERE p.started_at >= $1 AND p.routines_offered <> '[]'::jsonb GROUP BY r.name",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    let mut history = RoutineHistory::default();
+    for (column, name, at) in rows {
+        if column == "done" {
+            history.last_done.insert(name, at);
+        } else {
+            history.last_offered.insert(name, at);
+        }
+    }
+    Ok(history)
+}
+
+/// Passes started at or after `since`, in any run: what the daily pass
+/// limit counts.
+pub async fn count_passes_since(db: &PgPool, since: DateTime<Utc>) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM heads_down_passes WHERE started_at >= $1")
+        .bind(since)
+        .fetch_one(db)
+        .await
+}
+
+/// Whether today's passes, in any run, have reached the daily pass limit.
+/// The day is `now`'s own calendar day.
+pub async fn pass_limit_reached<Tz: TimeZone>(
+    db: &PgPool,
+    config: &HeadsDownConfig,
+    now: &DateTime<Tz>,
+) -> sqlx::Result<bool> {
+    let Some(max) = config.max_passes_per_day else {
+        return Ok(false);
+    };
+    Ok(count_passes_since(db, start_of_local_day(now)).await? >= max)
+}
+
+pub async fn list_passes(db: &PgPool, limit: i64) -> sqlx::Result<Vec<HeadsDownPass>> {
+    sqlx::query_as("SELECT * FROM heads_down_passes ORDER BY started_at DESC LIMIT $1")
+        .bind(limit)
+        .fetch_all(db)
+        .await
+}
+
+/// Every tool call a pass made, in order, from the transcript in its hidden
+/// session.
+pub async fn pass_tool_calls(
+    db: &PgPool,
+    chat_session_id: Uuid,
+) -> sqlx::Result<Vec<ToolActivity>> {
+    let rows: Vec<Option<Json<Vec<ToolActivity>>>> = sqlx::query_scalar(
+        "SELECT tool_calls FROM chat_messages WHERE session_id = $1 AND role = 'assistant'
+         ORDER BY created_at",
+    )
+    .bind(chat_session_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().flatten().flat_map(|j| j.0).collect())
+}
+
+/// Longest a failed call's error is kept in a pass's summary.
+const FAILED_CALL_CHARS: i32 = 300;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedCall {
+    pub name: Option<String>,
+    pub server: Option<String>,
+    pub error: Option<String>,
+    /// The result never came back, so the call may have gone through.
+    pub no_result: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassCallSummary {
+    pub call_count: i64,
+    pub failed_calls: Vec<FailedCall>,
+}
+
+/// One assistant message's session, call count and failed calls.
+type SummaryRow = (Uuid, i32, Option<Json<Vec<FailedCall>>>);
+
+/// How many calls each pass made and which failed, keyed by its session id.
+/// Counted in the database, since a pass's results run to megabytes and the
+/// page only needs the tally and the errors.
+pub async fn pass_call_summaries(
+    db: &PgPool,
+    chat_session_ids: &[Uuid],
+) -> sqlx::Result<HashMap<Uuid, PassCallSummary>> {
+    let mut summaries: HashMap<Uuid, PassCallSummary> = HashMap::new();
+    if chat_session_ids.is_empty() {
+        return Ok(summaries);
+    }
+    let rows: Vec<SummaryRow> = sqlx::query_as(
+        "SELECT session_id, jsonb_array_length(coalesce(tool_calls, '[]'::jsonb)),
+             (SELECT jsonb_agg(jsonb_build_object(
+                 'name', c->>'name',
+                 'server', c->>'server',
+                 'error', left(c->>'result', $2),
+                 'noResult', c->>'status' = 'pending' OR c->>'result' = $3))
+              FROM jsonb_array_elements(coalesce(tool_calls, '[]'::jsonb)) AS c
+              WHERE c->>'status' IN ('error', 'pending'))
+         FROM chat_messages WHERE session_id = ANY($1) AND role = 'assistant'
+         ORDER BY created_at",
+    )
+    .bind(chat_session_ids)
+    .bind(FAILED_CALL_CHARS)
+    .bind(CUT_SHORT_RESULT)
+    .fetch_all(db)
+    .await?;
+    for (session_id, count, failed) in rows {
+        let summary = summaries.entry(session_id).or_default();
+        summary.call_count += i64::from(count);
+        if let Some(failed) = failed {
+            summary.failed_calls.extend(failed.0);
+        }
+    }
+    Ok(summaries)
+}
+
+pub async fn get_pass(db: &PgPool, id: Uuid) -> sqlx::Result<Option<HeadsDownPass>> {
+    sqlx::query_as("SELECT * FROM heads_down_passes WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// The last finished pass of a run: where the next one picks up.
+pub async fn last_finished_pass(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<HeadsDownPass>> {
+    sqlx::query_as(
+        "SELECT * FROM heads_down_passes WHERE run_id = $1 AND finished_at IS NOT NULL
+         ORDER BY started_at DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// When the user last did something here: started the run, sent a message,
+/// or answered.
+pub async fn last_user_activity_at(db: &PgPool, run: &HeadsDownRun) -> sqlx::Result<DateTime<Utc>> {
+    let latest: (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT (SELECT max(created_at) FROM heads_down_messages),
+                (SELECT max(answered_at) FROM heads_down_questions
+                 WHERE status = 'answered' AND answered_by IS DISTINCT FROM 'decision-model')",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok([Some(run.started_at.0), latest.0, latest.1]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(run.started_at.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_the_same_call_the_same_whatever_its_key_order() {
+        assert_eq!(
+            hash_args(&json!({ "a": 1, "b": [true, null] })),
+            hash_args(&json!({ "b": [true, null], "a": 1 }))
+        );
+        assert_ne!(hash_args(&json!({ "a": 1 })), hash_args(&json!({ "a": 2 })));
+    }
+
+    #[test]
+    fn writes_json_as_the_sidecar_did_for_the_hash() {
+        assert_eq!(
+            stable_json(&json!({ "z": 1.0, "a": "x\"y", "m": [1.5, {}] })),
+            r#"{"a":"x\"y","m":[1.5,{}],"z":1}"#
+        );
+    }
+
+    #[test]
+    fn makes_a_choice_one_short_line() {
+        assert_eq!(choice_label("  post <here>\n\nnow "), "post  here now");
+        assert_eq!(choice_label(&"x".repeat(100)).len(), 80);
+    }
+
+    #[test]
+    fn counts_the_stop_time_as_reached_within_a_second() {
+        let now = Utc::now();
+        let run = |stop_at: Option<DateTime<Utc>>| HeadsDownRun {
+            id: Uuid::nil(),
+            focus: None,
+            status: RunStatus::Active,
+            started_at: Timestamp(now),
+            stopped_at: None,
+            paused_at: None,
+            stop_at: stop_at.map(Timestamp),
+        };
+        assert_eq!(ms_until_stop(None, now), None);
+        assert_eq!(ms_until_stop(Some(&run(None)), now), None);
+        assert_eq!(
+            ms_until_stop(Some(&run(Some(now + Duration::milliseconds(900)))), now),
+            Some(0)
+        );
+        assert_eq!(
+            ms_until_stop(Some(&run(Some(now + Duration::seconds(60)))), now),
+            Some(60_000)
+        );
+    }
+}

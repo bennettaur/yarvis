@@ -22,7 +22,7 @@ pub fn write_claude_settings(detail: &WorkspaceDetail) {
     claude_settings::write_claude_settings(&settings_view(detail));
 }
 
-fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
+pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
     WorkspaceForSettings {
         id: detail.id.to_string(),
         root_path: detail.root_path.clone().into(),

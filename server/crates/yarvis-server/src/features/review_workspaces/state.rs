@@ -59,9 +59,18 @@ pub struct State {
     /// A test's provider for a PR's evidence and upstack layers; `None` reads
     /// the real one.
     pub evidence_source: Option<EvidenceSource>,
+    /// Where verification and re-review runs make their context folders;
+    /// `None` is the system temp folder. Tests give each server its own, so
+    /// one test never sees another's folders.
+    pub context_root: Option<std::path::PathBuf>,
 }
 
 impl State {
+    /// The folder run context folders are made in.
+    pub fn context_root(&self) -> std::path::PathBuf {
+        self.context_root.clone().unwrap_or_else(std::env::temp_dir)
+    }
+
     /// The same state with `deps` in place of the real provider, remote and
     /// git. For tests.
     pub fn with_review_deps(mut self, deps: Arc<dyn ReviewDeps>) -> Self {
@@ -114,6 +123,7 @@ impl Default for State {
             kickoff_timing: KickoffTiming::default(),
             queues: Queues::default(),
             evidence_source: None,
+            context_root: None,
         }
     }
 }

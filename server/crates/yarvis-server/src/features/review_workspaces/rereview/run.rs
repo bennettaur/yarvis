@@ -262,7 +262,7 @@ pub async fn start_rereview(
     // Removed when dropped: on any failure below, or once the run ends.
     let context = tempfile::Builder::new()
         .prefix(REREVIEW_CONTEXT_DIR_PREFIX)
-        .tempdir()
+        .tempdir_in(state.review_workspaces.context_root())
         .map_err(ReviewWorkspaceError::internal)?;
     let context_dir = context.path().to_string_lossy().into_owned();
     let viewer = checked_viewer(&pr.pr_ref, viewer)?;

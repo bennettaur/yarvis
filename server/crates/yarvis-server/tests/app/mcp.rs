@@ -568,7 +568,9 @@ mod tool_registry_routes {
                 .call(
                     "POST",
                     "/api/mcp/tools/search",
-                    Some(json!({"query": "ask the user to look at something"})),
+                    // The largest limit, so the answer is whether search can find it at
+                    // all, not how the test embedder ranks it among the others.
+                    Some(json!({"query": "ask the user to look at something", "limit": 50})),
                 )
                 .await;
             assert_eq!(status, StatusCode::OK);

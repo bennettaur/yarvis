@@ -21,6 +21,7 @@ use crate::AppState;
 use crate::features::chat::tool_family::{
     FamilyTool, ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, ToolFamily, ToolPolicy,
 };
+use crate::features::heads_down::config::get_heads_down_config;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     // Only a chat turn can schedule a task; the others get a context that is
@@ -140,15 +141,12 @@ fn schedule(ctx: Ctx) -> Arc<dyn Tool> {
     }
 }
 
-/// Whether heads-down mode is set to always-on, read the way the heads-down
-/// settings read it: anything but a stored `true` is off.
+/// Whether heads-down mode is set to always-on.
 async fn heads_down_always_on(state: &AppState) -> Result<bool, ToolError> {
-    let stored = state
-        .settings
-        .read_section_async::<Value>("headsDown")
+    let config = get_heads_down_config(&state.settings)
         .await
         .map_err(failed)?;
-    Ok(stored.is_some_and(|s| s.get("alwaysOn") == Some(&Value::Bool(true))))
+    Ok(config.always_on)
 }
 
 fn run_schedule(
