@@ -32,6 +32,8 @@ use super::chat_runtime::{self, PanelEvent, PanelTurn};
 use super::routes::BrowserToken;
 use crate::AppState;
 use crate::error::ApiError;
+use crate::features::chat::config::get_chat_budget;
+use crate::features::chat::service::Role;
 use crate::features::llm::provider_context;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 use crate::features::mcp::service::list_mcp_servers;
@@ -275,7 +277,7 @@ async fn session_messages(
         .map_err(ApiError::internal)?;
     let visible: Vec<_> = messages
         .into_iter()
-        .filter(|m| m.role != "system")
+        .filter(|m| m.role != Role::System)
         .collect();
     Ok(Json(newest_that_fit(visible, |m| &m.content)).into_response())
 }
@@ -345,6 +347,7 @@ async fn send(
             );
             ApiError::bad_request(client_error(&e))
         })?;
+    let budget = get_chat_budget(&state.settings, &ctx, &choice.provider, &choice.model).await?;
     let server_names = server_names(&state).await;
 
     let (frames, received) = mpsc::channel::<PanelEvent>(FRAME_BUFFER);
@@ -382,8 +385,7 @@ async fn send(
     let cancel = CancellationToken::new();
     let turn = PanelTurn {
         model,
-        provider: choice.provider,
-        model_id: choice.model,
+        budget,
         session_id,
         message,
         context: tab.as_ref().map(describe_tab),
@@ -391,7 +393,7 @@ async fn send(
         approval,
         cancel: cancel.clone(),
     };
-    let mut events = chat_runtime::start_turn(&state, turn).await?;
+    let mut events = chat_runtime::start_turn(&state, turn);
 
     let bridge = state.browser.clone();
     tokio::spawn(async move {
