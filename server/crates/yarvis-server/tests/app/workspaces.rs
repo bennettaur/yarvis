@@ -21,6 +21,7 @@ use crate::common::features::Api;
 
 mod extra_worktree;
 mod kick_off;
+mod provision_archive;
 mod views;
 
 /// The sidecar's `fakeGit`: answers ls-remote so the default branch is found,
