@@ -815,6 +815,30 @@ pub fn risk_fallback() -> Value {
     })
 }
 
+/// The repo check with the commands it asked for: each failed one is a
+/// medium finding of the server's own, and the status follows the findings.
+pub fn with_command_results(
+    check: &mut Map<String, Value>,
+    results: &[crate::features::review_workspaces::repo_commands::RepoCommandResult],
+) {
+    use crate::features::review_workspaces::repo_commands::command_failures;
+    let mut findings: Vec<Value> = list(&Value::Object(check.clone()), "findings").to_vec();
+    findings.extend(
+        command_failures(results)
+            .into_iter()
+            .map(|f| json!({ "title": f.title, "detail": f.detail, "severity": "medium" })),
+    );
+    findings.sort_by_key(severity_rank);
+    let status = if findings.is_empty() {
+        "pass"
+    } else {
+        "issues"
+    };
+    check.insert("findings".into(), Value::Array(findings));
+    check.insert("status".into(), status.into());
+    check.insert("commands".into(), json!(results));
+}
+
 /// A finding's or concern's severity rank; one that gives none counts as medium, as the schema reads it.
 fn severity_rank(item: &Value) -> Severity {
     str_field(item, "severity")

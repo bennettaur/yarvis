@@ -1504,3 +1504,37 @@ fn asks_an_approach_agent_again_when_it_answers_unrated() {
     unrated["rating"] = "unrated".into();
     assert!(check_section_answer(ReportSection::Approach, &unrated).is_err());
 }
+
+#[test]
+fn a_failed_repo_command_is_a_medium_finding_sorted_in_and_sets_issues() {
+    use crate::features::review_workspaces::repo_commands::{CommandStatus, RepoCommandResult};
+    let result = |status, exit_code| RepoCommandResult {
+        argv: vec!["bun".into(), "test".into()],
+        why: "tests".into(),
+        status,
+        exit_code,
+        reason: None,
+        output: String::new(),
+    };
+    let mut check = json!({
+        "status": "issues",
+        "findings": [{ "title": "low one", "severity": "low" }, { "title": "high one", "severity": "high" }],
+    });
+    let check = check.as_object_mut().unwrap();
+    with_command_results(check, &[result(CommandStatus::Failed, Some(1))]);
+    let titles: Vec<&str> = check["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["high one", "`bun test` failed", "low one"]);
+    assert_eq!(check["findings"][1]["detail"], "It exited with code 1.");
+    assert_eq!(check["commands"][0]["status"], "failed");
+
+    let mut clean = json!({ "status": "pass", "findings": [] });
+    let clean = clean.as_object_mut().unwrap();
+    with_command_results(clean, &[result(CommandStatus::Passed, Some(0))]);
+    assert_eq!(clean["status"], "pass");
+    assert_eq!(clean["findings"], json!([]));
+}
