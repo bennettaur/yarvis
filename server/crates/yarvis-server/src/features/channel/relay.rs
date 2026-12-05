@@ -365,10 +365,12 @@ where
 {
     let stop = CancellationToken::new();
     let _stop_on_exit = stop.clone().drop_guard();
-    let service = Relay::new(env, stop)
-        .serve(transport)
-        .await
-        .map_err(|e| e.to_string())?;
+    let service = match Relay::new(env, stop).serve(transport).await {
+        Ok(service) => service,
+        // Claude Code went away before the handshake: a normal end.
+        Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
     service.waiting().await.map_err(|e| e.to_string())?;
     Ok(())
 }
