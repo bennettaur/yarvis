@@ -1,10 +1,576 @@
+//! Review workspaces: PRs checked out locally for review, and the git reads
+//! the review UI makes against them. PR metadata (description, reviewers,
+//! checks, threads) stays on the provider routes; this is only what needs the
+//! checkout. A path not registered here still reaches the sidecar.
 //! Ported from `sidecar/src/reviewWorkspaces/routes.ts`.
 
-use axum::Router;
+use std::convert::Infallible;
+use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::extract::{Path, State as AxumState};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::claude_session::{StartOptions, start_review_claude_session};
+use super::drafts::{
+    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, answer_review_draft, draft_poster,
+    list_review_drafts, post_accepted_drafts, sync_verification_drafts,
+};
+use super::git::assert_safe_repo_path;
+use super::review_marks::{mark_review_pr_here, review_last_review};
+use super::service::{
+    ReviewWorkspaceError, add_review_pr, archive_review_workspace, create_review_workspace,
+    get_review_pr, get_review_workspace, list_review_workspaces, refresh_review_pr,
+    remove_review_pr, rename_review_workspace, resume_if_stalled, review_changed_files,
+    review_deps, review_diff, review_file, review_tree, touch_review_workspace,
+};
 use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+use crate::features::pr::types::PrRef;
+use crate::features::workspaces::files::has_control_characters;
+use crate::features::workspaces::service::is_safe_path_segment;
+use crate::features::{QueryPairs, json_body, parse_uuid};
 
-/// `/api/sidecar/api/review-workspaces`. Registers no routes until the module is ported, so its paths still reach the sidecar.
+/// The most PRs a workspace can be created with.
+const MAX_CREATE_REFS: usize = 20;
+/// The longest workspace name.
+const MAX_NAME_CHARS: usize = 200;
+/// A frame sent to keep an idle progress stream open.
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// `/api/sidecar/api/review-workspaces`.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route("/", get(list_route).post(create_route))
+        .route("/{id}", get(get_route).patch(rename_route))
+        .route("/{id}/open", post(open_route))
+        .route("/{id}/archive", post(archive_route))
+        .route("/{id}/claude-session", post(claude_session_route))
+        .route("/{id}/prs", post(add_pr_route))
+        .route("/{id}/prs/{pr_id}", axum::routing::delete(remove_pr_route))
+        .route("/{id}/prs/{pr_id}/refresh", post(refresh_route))
+        .route("/{id}/prs/{pr_id}/progress", get(progress_route))
+        .route("/{id}/prs/{pr_id}/changed-files", get(changed_files_route))
+        .route("/{id}/prs/{pr_id}/tree", get(tree_route))
+        .route("/{id}/prs/{pr_id}/file", get(file_route))
+        .route("/{id}/prs/{pr_id}/diff", get(diff_route))
+        .route("/{id}/prs/{pr_id}/last-review", get(last_review_route))
+        .route("/{id}/prs/{pr_id}/review-mark", post(review_mark_route))
+        .route("/{id}/prs/{pr_id}/drafts", get(drafts_route))
+        .route("/{id}/prs/{pr_id}/drafts/post", post(post_drafts_route))
+        .route(
+            "/{id}/prs/{pr_id}/drafts/{draft_id}",
+            patch(answer_draft_route),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+/// One identity segment of a PR ref. Each one becomes a folder name under the
+/// review clone root and a component of `refKey` (split on `/`), so anything
+/// that could climb a directory or add a segment is refused here.
+pub fn is_valid_ref_segment(s: &str) -> bool {
+    (1..=200).contains(&s.chars().count())
+        && is_safe_path_segment(s)
+        && !has_control_characters(s)
+        && !s.contains(':')
+        && s.trim() == s
+}
+
+/// A GitHub owner or repo: a ref segment of the characters GitHub allows.
+pub fn is_valid_github_name(s: &str) -> bool {
+    is_valid_ref_segment(s)
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+}
+
+/// A PR number or Azure PR id: a positive whole number.
+pub fn is_valid_pr_number(n: i64) -> bool {
+    n > 0
+}
+
+/// A PR ref from a request body, with every segment checked.
+pub fn parse_pr_ref(value: &Value) -> Result<PrRef, ApiError> {
+    let invalid = || ApiError::bad_request("invalid pull request ref");
+    let pr_ref: PrRef = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let ok = match &pr_ref {
+        PrRef::Github {
+            owner,
+            repo,
+            number,
+        } => {
+            is_valid_github_name(owner) && is_valid_github_name(repo) && is_valid_pr_number(*number)
+        }
+        PrRef::Azure {
+            org,
+            project,
+            repo,
+            pr_id,
+        } => {
+            is_valid_ref_segment(org)
+                && is_valid_ref_segment(project)
+                && is_valid_ref_segment(repo)
+                && is_valid_pr_number(*pr_id)
+        }
+    };
+    ok.then_some(pr_ref).ok_or_else(invalid)
+}
+
+/// A workspace name, trimmed: 1 to 200 characters.
+fn parse_name(value: Option<&Value>) -> Result<String, ApiError> {
+    let name = value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| (1..=MAX_NAME_CHARS).contains(&n.chars().count()))
+        .ok_or_else(|| ApiError::bad_request("name must be 1 to 200 characters"))?;
+    Ok(name.to_string())
+}
+
+/// A body that is missing or not JSON reads as `null`, as the sidecar's
+/// `c.req.json().catch(() => null)` did.
+fn body_value(body: &Bytes) -> Value {
+    serde_json::from_slice(body).unwrap_or(Value::Null)
+}
+
+fn workspace_id(raw: &str) -> ApiResult<Uuid> {
+    parse_uuid(raw).ok_or_else(|| ApiError::bad_request("invalid review workspace id"))
+}
+
+/// Both ids of a PR path, checked as uuids so a malformed one is a 400 rather
+/// than a Postgres cast error.
+fn pr_ids(raw_ws: &str, raw_pr: &str) -> ApiResult<(Uuid, Uuid)> {
+    let ws = workspace_id(raw_ws)?;
+    let pr = parse_uuid(raw_pr).ok_or_else(|| ApiError::bad_request("invalid pull request id"))?;
+    Ok((ws, pr))
+}
+
+fn fail(e: ReviewWorkspaceError) -> ApiError {
+    if e.status().is_none() {
+        tracing::error!("[review-workspaces] {e}");
+    }
+    e.into()
+}
+
+type RwResult<T> = Result<T, ApiError>;
+
+// ---------------------------------------------------------------------------
+// Workspaces
+// ---------------------------------------------------------------------------
+
+async fn list_route(
+    AxumState(state): AxumState<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Value>> {
+    let include_archived = query.get("archived") == Some("true");
+    let list = list_review_workspaces(state.db.pool()?, include_archived).await?;
+    Ok(Json(json!(list)))
+}
+
+async fn create_route(AxumState(state): AxumState<AppState>, body: Bytes) -> RwResult<Response> {
+    let body = body_value(&body);
+    let name = parse_name(body.get("name"))?;
+    let refs = match body.get("refs") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= MAX_CREATE_REFS => items
+            .iter()
+            .map(parse_pr_ref)
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "refs must be at most 20 pull requests",
+            ));
+        }
+    };
+    let deps = review_deps(&state);
+    let ws = create_review_workspace(&state, &name, &refs, None, &deps)
+        .await
+        .map_err(fail)?;
+    Ok((StatusCode::CREATED, Json(json!(ws))).into_response())
+}
+
+async fn get_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = workspace_id(&id)?;
+    let ws = get_review_workspace(state.db.pool()?, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!(ws)))
+}
+
+async fn rename_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let id = workspace_id(&id)?;
+    let name = parse_name(body_value(&body).get("name"))?;
+    let ws = rename_review_workspace(state.db.pool()?, id, &name)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!(ws)))
+}
+
+async fn open_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let id = workspace_id(&id)?;
+    let ws = touch_review_workspace(state.db.pool()?, id)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Json(json!(ws)))
+}
+
+/// Answers once the workspace reads `archiving`; worktrees are removed in the
+/// background and the workspace reads `archived` when that is done.
+async fn archive_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+) -> RwResult<Response> {
+    let id = workspace_id(&id)?;
+    let deps = review_deps(&state);
+    let ws = archive_review_workspace(&state, id, &deps)
+        .await
+        .map_err(fail)?;
+    Ok((StatusCode::ACCEPTED, Json(json!(ws))).into_response())
+}
+
+/// Starts Claude Code over the workspace's checked-out PRs for the user to ask
+/// questions in, or leaves the session already running. A body may save
+/// whether sessions load the repos' own config; the answer says which
+/// applies.
+async fn claude_session_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RwResult<Json<Value>> {
+    let id = workspace_id(&id)?;
+    let load_repo_config = match body_value(&body) {
+        Value::Null => None,
+        Value::Object(fields) => match fields.get("loadRepoConfig") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => return Err(ApiError::bad_request("loadRepoConfig must be a boolean")),
+        },
+        _ => return Err(ApiError::bad_request("expected an object")),
+    };
+    let started = start_review_claude_session(&state, id, StartOptions { load_repo_config })
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(started)))
+}
+
+// ---------------------------------------------------------------------------
+// Pull requests
+// ---------------------------------------------------------------------------
+
+async fn add_pr_route(
+    AxumState(state): AxumState<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> RwResult<Response> {
+    let id = workspace_id(&id)?;
+    let body = body_value(&body);
+    let pr_ref = parse_pr_ref(body.get("ref").unwrap_or(&Value::Null))?;
+    let deps = review_deps(&state);
+    let pr = add_review_pr(&state, id, &pr_ref, &deps)
+        .await
+        .map_err(fail)?;
+    Ok((StatusCode::CREATED, Json(json!(pr))).into_response())
+}
+
+async fn remove_pr_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    remove_review_pr(&state, id, pr_id, &deps)
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn refresh_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Response> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let pr = refresh_review_pr(&state, id, pr_id, &deps)
+        .await
+        .map_err(fail)?;
+    Ok((StatusCode::ACCEPTED, Json(json!(pr))).into_response())
+}
+
+fn frame(event: &impl serde::Serialize) -> Event {
+    Event::default().data(serde_json::to_string(event).unwrap_or_default())
+}
+
+/// Replays the PR's latest clone, refresh or setup run and streams the rest
+/// of it. Ends at once when nothing has run since the server started. A PR
+/// left mid-clone by a restart is picked back up here, since opening its
+/// progress is what a view does when it finds the PR not ready.
+async fn progress_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Response> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let pr = get_review_pr(state.db.pool()?, id, pr_id)
+        .await
+        .map_err(fail)?;
+    let deps = review_deps(&state);
+    if let Err(e) = resume_if_stalled(&state, &pr, &deps).await {
+        tracing::error!("[review-workspaces] could not resume the clone: {e}");
+    }
+    let rx = state.review_workspaces.progress.follow(&pr.id.to_string());
+    let frames = futures_util::stream::unfold(rx, |rx| async move {
+        let mut rx = rx?;
+        let frame = match tokio::time::timeout(HEARTBEAT, rx.recv()).await {
+            Ok(Some(event)) => frame(&event),
+            Ok(None) => return None,
+            Err(_) => frame(&json!({ "type": "ping" })),
+        };
+        Some((Ok::<_, Infallible>(frame), Some(rx)))
+    });
+    Ok(Sse::new(frames).into_response())
+}
+
+async fn changed_files_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let read = review_changed_files(&state, id, pr_id, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+async fn tree_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let read = review_tree(&state, id, pr_id, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+async fn file_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    query: QueryPairs,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let path = query.get("path").unwrap_or_default();
+    let head_side = match query.get("side").unwrap_or("head") {
+        "head" => true,
+        "base" => false,
+        _ => return Err(ApiError::bad_request("side must be head or base")),
+    };
+    let deps = review_deps(&state);
+    let read = review_file(&state, id, pr_id, path, head_side, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+async fn diff_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    query: QueryPairs,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let path = query.get("path").unwrap_or_default();
+    // Checked here because the lookup it guards is a match against the
+    // changed-file list, where a malformed path would only read as "not
+    // changed" (404) rather than as the bad request it is.
+    assert_safe_repo_path(path).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let deps = review_deps(&state);
+    let read = review_diff(&state, id, pr_id, path, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+/// The latest review mark, with its commit fetched into the clone.
+async fn last_review_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let read = review_last_review(&state, id, pr_id, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(read)))
+}
+
+/// "Mark reviewed here": a manual mark at the checkout's head.
+async fn review_mark_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Response> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let mark = mark_review_pr_here(&state, id, pr_id, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok((StatusCode::CREATED, Json(json!(mark))).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Drafts
+// ---------------------------------------------------------------------------
+
+/// The PR's draft review comments, brought in line with the verification
+/// report at its head first, so a report that finished while nobody was
+/// looking still has its drafts.
+async fn drafts_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let db = state.db.pool()?;
+    let pr = get_review_pr(db, id, pr_id).await.map_err(fail)?;
+    sync_verification_drafts(&state, &pr).await.map_err(fail)?;
+    let drafts = list_review_drafts(db, &pr.ref_key).await?;
+    Ok(Json(json!({ "headSha": pr.head_sha, "drafts": drafts })))
+}
+
+fn parse_draft_action(body: &Value) -> Result<DraftAction, ApiError> {
+    let invalid = || ApiError::bad_request("action must be accept, drop or reopen");
+    match body.get("action").and_then(Value::as_str) {
+        Some("accept") => {
+            let text = match body.get("body") {
+                None => None,
+                Some(Value::String(text)) if text.chars().count() <= MAX_DRAFT_BODY_CHARS => {
+                    Some(text.clone())
+                }
+                Some(Value::String(_)) => {
+                    return Err(ApiError::bad_request("the comment is too long"));
+                }
+                Some(_) => return Err(invalid()),
+            };
+            Ok(DraftAction::Accept { body: text })
+        }
+        Some("drop") => Ok(DraftAction::Drop),
+        Some("reopen") => Ok(DraftAction::Reopen),
+        _ => Err(invalid()),
+    }
+}
+
+/// Accept (optionally with edited text), drop or reopen one draft. Nothing is
+/// posted here.
+async fn answer_draft_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id, draft_id)): Path<(String, String, String)>,
+    body: Bytes,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let draft_id =
+        parse_uuid(&draft_id).ok_or_else(|| ApiError::bad_request("invalid draft id"))?;
+    let action = parse_draft_action(&body_value(&body))?;
+    let pr = get_review_pr(state.db.pool()?, id, pr_id)
+        .await
+        .map_err(fail)?;
+    let draft = answer_review_draft(&state, &pr.ref_key, draft_id, action)
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(draft)))
+}
+
+/// Post every accepted draft as one review. A partial failure (Azure posts
+/// one thread at a time) still marks what went up, so a retry skips it.
+async fn post_drafts_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> RwResult<Response> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let request = match body_value(&body) {
+        Value::Null => PostDraftsRequest::default(),
+        value => {
+            let summary = match value.get("summary") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) if s.chars().count() <= MAX_DRAFT_BODY_CHARS => s.clone(),
+                Some(_) => return Err(ApiError::bad_request("the summary is too long")),
+            };
+            let seen = json_body(&Bytes::from(value.to_string()))?;
+            PostDraftsRequest { summary, seen }
+        }
+    };
+    request.seen.validate()?;
+    let deps = review_deps(&state);
+    let poster = draft_poster(&state);
+    let result = post_accepted_drafts(&state, id, pr_id, deps.as_ref(), poster.as_ref(), request)
+        .await
+        .map_err(fail)?;
+    let status = if result.error.is_some() {
+        StatusCode::BAD_GATEWAY
+    } else {
+        StatusCode::CREATED
+    };
+    Ok((status, Json(json!(result))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_a_ref_segment_that_could_climb_or_split() {
+        for bad in ["", "..", ".", "a/b", "a\\b", "a:b", " a", "a ", "a\u{7}b"] {
+            assert!(!is_valid_ref_segment(bad), "{bad:?}");
+        }
+        assert!(!is_valid_ref_segment(&"x".repeat(201)));
+        assert!(is_valid_ref_segment("My Project"));
+    }
+
+    #[test]
+    fn holds_github_names_to_the_characters_github_allows() {
+        assert!(is_valid_github_name("octo-cat.io_2"));
+        assert!(!is_valid_github_name("My Project"));
+        assert!(!is_valid_github_name(".."));
+    }
+
+    #[test]
+    fn parses_a_ref_only_when_every_segment_is_valid() {
+        assert!(
+            parse_pr_ref(&json!({"provider": "github", "owner": "o", "repo": "r", "number": 1}))
+                .is_ok()
+        );
+        assert!(
+            parse_pr_ref(&json!({"provider": "github", "owner": "o", "repo": "r", "number": 0}))
+                .is_err()
+        );
+        assert!(
+            parse_pr_ref(&json!({"provider": "github", "owner": "..", "repo": "r", "number": 1}))
+                .is_err()
+        );
+        assert!(
+            parse_pr_ref(&json!({"provider": "azure", "org": "O", "project": "My Project", "repo": "R&D", "prId": 3}))
+                .is_ok()
+        );
+        assert!(
+            parse_pr_ref(
+                &json!({"provider": "azure", "org": "O", "project": "a/b", "repo": "R", "prId": 3})
+            )
+            .is_err()
+        );
+    }
 }
