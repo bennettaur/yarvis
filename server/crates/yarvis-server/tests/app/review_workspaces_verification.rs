@@ -22,8 +22,13 @@ use uuid::Uuid;
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
 use yarvis_server::features::pr::models::{RunChoice, VerificationModel, VerificationRunConfig};
+use yarvis_server::features::pr::source::{
+    CodeHit, DirEntry, PrCodeSource, PrSourceError, SourceResult, Upstack, UpstackLayer,
+};
 use yarvis_server::features::pr::tickets::{LinkedTickets, LoadedTicket, TicketedPr};
-use yarvis_server::features::pr::types::{PrDetail, PrRef};
+use yarvis_server::features::pr::types::{
+    CheckAnnotation, CheckItem, CheckRunOutput, PrDetail, PrFile, PrRef, ScanAlert, TicketRef,
+};
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
 };
@@ -43,7 +48,7 @@ use yarvis_server::features::review_workspaces::verification::{
 use yarvis_server::harness::HarnessKind;
 
 use super::review_workspaces_core::kickoff::fake_claude as fake_program;
-use super::review_workspaces_core::{Env, Gate, github_json};
+use super::review_workspaces_core::{Env, Gate, github, github_json};
 
 fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
@@ -1703,4 +1708,225 @@ async fn removes_the_context_folder_and_records_nothing_when_the_run_cant_start(
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
     assert_eq!(context_dirs(), before);
     assert!(v.runs().await.is_empty());
+}
+
+// What the PR's provider says: CI evidence and the layers stacked above
+
+/// A provider holding one failing check, no alerts or comments, and
+/// `upstack` as the layers above.
+struct EvidenceSource {
+    pr_ref: PrRef,
+    upstack: Option<Upstack>,
+}
+
+fn stubbed<T: Send + 'static>(value: T) -> SourceResult<'static, T> {
+    Box::pin(async move { Ok(value) })
+}
+
+impl PrCodeSource for EvidenceSource {
+    fn pr_ref(&self) -> &PrRef {
+        &self.pr_ref
+    }
+    fn detail(&self) -> SourceResult<'_, PrDetail> {
+        let mut detail = detail();
+        detail.head_sha = "f".repeat(40);
+        detail.checks = vec![failing_check()];
+        stubbed(detail)
+    }
+    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
+        stubbed(Vec::new())
+    }
+    fn file_diff<'a>(&'a self, _path: &'a str) -> SourceResult<'a, PrFile> {
+        Box::pin(async { Err(PrSourceError::Failed("not stubbed".into())) })
+    }
+    fn read_file<'a>(&'a self, _path: &'a str) -> SourceResult<'a, String> {
+        stubbed(String::new())
+    }
+    fn list_dir<'a>(&'a self, _path: &'a str) -> SourceResult<'a, Vec<DirEntry>> {
+        stubbed(Vec::new())
+    }
+    fn search_code<'a>(
+        &'a self,
+        _query: &'a str,
+        _limit: Option<u32>,
+    ) -> SourceResult<'a, Option<Vec<CodeHit>>> {
+        stubbed(Some(Vec::new()))
+    }
+    fn search_scope(&self) -> &'static str {
+        ""
+    }
+    fn ci_checks(&self) -> SourceResult<'_, Vec<CheckItem>> {
+        stubbed(vec![failing_check()])
+    }
+    fn check_run_outputs<'a>(
+        &'a self,
+        _head_sha: &'a str,
+    ) -> SourceResult<'a, Option<Vec<CheckRunOutput>>> {
+        stubbed(Some(Vec::new()))
+    }
+    fn check_run_annotations(&self, _id: i64) -> SourceResult<'_, Vec<CheckAnnotation>> {
+        stubbed(Vec::new())
+    }
+    fn code_scanning_alerts(&self) -> SourceResult<'_, Option<Vec<ScanAlert>>> {
+        stubbed(Some(Vec::new()))
+    }
+    fn linked_tickets(&self) -> SourceResult<'_, Vec<TicketRef>> {
+        stubbed(Vec::new())
+    }
+    fn upstack_layers(&self) -> SourceResult<'_, Option<Upstack>> {
+        stubbed(self.upstack.clone())
+    }
+}
+
+fn failing_check() -> CheckItem {
+    CheckItem {
+        name: "tests".into(),
+        status: "COMPLETED".into(),
+        conclusion: Some("FAILURE".into()),
+        url: None,
+        check_run_id: None,
+    }
+}
+
+/// [`Env`] reading evidence from what `source` builds, and the refs it was asked for.
+async fn evidence_env(
+    source: impl Fn(&PrRef) -> Result<Arc<dyn PrCodeSource>, String> + Send + Sync + 'static,
+) -> (Env, Arc<Mutex<Vec<PrRef>>>) {
+    let mut env = Env::new().await;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let recorded = asked.clone();
+    let state = std::mem::take(&mut env.api.state.review_workspaces);
+    env.api.state.review_workspaces = state.with_evidence_source(Arc::new(move |pr_ref| {
+        recorded.lock().unwrap().push(pr_ref.clone());
+        source(pr_ref)
+    }));
+    (env, asked)
+}
+
+/// A ready PR row, without a checkout: the evidence is read from the provider.
+async fn insert_pr(env: &Env) -> (String, String) {
+    let (ws,): (Uuid,) =
+        sqlx::query_as("INSERT INTO review_workspaces (name) VALUES ('Evidence') RETURNING id")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+    let worktree = env
+        .root()
+        .join(".review")
+        .join(ws.to_string())
+        .join("gh-o-r-1");
+    let (pr,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO review_workspace_prs \
+         (workspace_id, ref_key, ref, color_index, position, status, worktree_path) \
+         VALUES ($1, 'gh:o/r/1', $2, 0, 0, 'ready', $3) RETURNING id",
+    )
+    .bind(ws)
+    .bind(github_json(1))
+    .bind(worktree.to_string_lossy().into_owned())
+    .fetch_one(env.api.db())
+    .await
+    .unwrap();
+    (ws.to_string(), pr.to_string())
+}
+
+fn source_with(
+    upstack: Option<Upstack>,
+) -> impl Fn(&PrRef) -> Result<Arc<dyn PrCodeSource>, String> {
+    move |pr_ref| {
+        Ok(Arc::new(EvidenceSource {
+            pr_ref: pr_ref.clone(),
+            upstack: upstack.clone(),
+        }) as Arc<dyn PrCodeSource>)
+    }
+}
+
+#[tokio::test]
+async fn reads_the_prs_checks_alerts_and_bot_comments_from_its_provider() {
+    let (env, asked) = evidence_env(source_with(None)).await;
+    let (ws, pr) = insert_pr(&env).await;
+    let (status, body) = env
+        .call("GET", &format!("/{ws}/prs/{pr}/evidence"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*asked.lock().unwrap(), [github(1)]);
+    assert_eq!(body["headSha"], "f".repeat(40));
+    let items: Vec<(&str, &str)> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["id"].as_str().unwrap(), i["summary"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("ci-checks", "1 of 1 failing"),
+            ("code-scanning", "No open alerts")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn answers_404_for_a_pr_the_workspace_doesnt_have() {
+    let (env, _) = evidence_env(|_| Err("unused".into())).await;
+    let (ws, _) = insert_pr(&env).await;
+    let (status, _) = env
+        .call(
+            "GET",
+            &format!("/{ws}/prs/00000000-0000-4000-8000-000000000000/evidence"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn says_what_is_missing_when_the_provider_isnt_set_up() {
+    let (env, _) = evidence_env(|_| Err("github token not configured".into())).await;
+    let (ws, pr) = insert_pr(&env).await;
+    let (status, body) = env
+        .call("GET", &format!("/{ws}/prs/{pr}/evidence"), None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({ "error": "github token not configured" }));
+}
+
+#[tokio::test]
+async fn says_what_the_pr_stacked_above_changes_in_this_one_at_this_prs_live_head() {
+    let layer = UpstackLayer {
+        number: 8,
+        url: "https://github.com/o/r/pull/8".into(),
+        incomplete: false,
+        stale: false,
+        files: vec![PrFile {
+            filename: "src/a.ts".into(),
+            previous_filename: None,
+            status: "modified".into(),
+            additions: 1,
+            deletions: 1,
+            patch: Some("@@ -10,3 +10,3 @@\n x\n-y\n+z\n x".into()),
+        }],
+    };
+    let (env, _) = evidence_env(source_with(Some(Upstack {
+        head_sha: "live".into(),
+        layers: vec![layer],
+    })))
+    .await;
+    let (ws, pr) = insert_pr(&env).await;
+    let (status, body) = env
+        .call("GET", &format!("/{ws}/prs/{pr}/upstack"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({
+            "headSha": "live",
+            "layers": [{
+                "number": 8,
+                "url": "https://github.com/o/r/pull/8",
+                "stale": false,
+                "files": [{ "path": "src/a.ts", "ranges": [{ "start": 10, "end": 12 }] }],
+            }],
+            "note": null,
+        })
+    );
 }

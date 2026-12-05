@@ -91,6 +91,7 @@ pub fn router() -> Router<AppState> {
         .merge(super::feedback::router())
         .merge(super::rereview::run::router())
         .merge(super::mutation_routes::router())
+        .merge(super::evidence_routes::router())
 }
 
 // ---------------------------------------------------------------------------
