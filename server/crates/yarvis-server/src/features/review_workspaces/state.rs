@@ -4,6 +4,7 @@ use super::cache::ShaCache;
 use super::claude_session::ReviewClaudeDeps;
 use super::drafts::DraftPoster;
 use super::kickoff::{KickoffTiming, Kickoffs};
+use super::mutation_testing::MutationState;
 use super::progress::Progress;
 use super::queue::Queues;
 use super::service::ReviewDeps;
@@ -52,6 +53,8 @@ pub struct State {
     pub kickoff_timing: KickoffTiming,
     /// Verification queues this server runs or ran.
     pub queues: Queues,
+    /// Mutation-testing passes in flight, and a test's fakes for them.
+    pub mutation: MutationState,
 }
 
 impl State {
@@ -105,6 +108,7 @@ impl Default for State {
             kickoffs: Kickoffs::default(),
             kickoff_timing: KickoffTiming::default(),
             queues: Queues::default(),
+            mutation: MutationState::default(),
         }
     }
 }

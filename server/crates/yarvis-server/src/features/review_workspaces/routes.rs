@@ -86,6 +86,7 @@ pub fn router() -> Router<AppState> {
             "/{id}/prs/{pr_id}/drafts/{draft_id}",
             patch(answer_draft_route),
         )
+        .merge(super::mutation_routes::router())
 }
 
 // ---------------------------------------------------------------------------
