@@ -1,16 +1,22 @@
-//! Investigations into whether a merged PR should be reverted.
+//! Investigations into why a PR the user shipped was reverted.
 //! Ported from `sidecar/src/revertInvestigation/`.
+
+pub mod detect;
+pub mod job;
+pub mod prompt;
+pub mod routes;
+pub mod service;
 
 use axum::Router;
 
 use crate::AppState;
 use crate::features::jobs::scheduler::JobDefinition;
 
-/// `/api/sidecar/api/revert-investigations`. Registers no routes until the module is ported, so its paths still reach the sidecar.
+/// `/api/sidecar/api/revert-investigations`.
 pub fn router() -> Router<AppState> {
-    Router::new()
+    routes::router()
 }
 
 pub fn jobs() -> Vec<JobDefinition> {
-    Vec::new()
+    vec![job::revert_investigation_job(service::StartDeps::default())]
 }
