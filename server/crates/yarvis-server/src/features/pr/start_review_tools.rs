@@ -25,41 +25,14 @@ use crate::features::azure::azure_credentials;
 use crate::features::chat::destructive_tools::{arg_given, flag_set};
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::github::github_client;
+use crate::features::review_workspaces::kickoff::{KickoffOptions, kick_off_verification};
+use crate::features::review_workspaces::queue::{
+    MAX_QUEUE_PRS, VerificationQueue, cancel_verification_queue, get_verification_queue,
+    start_verification_queue, verification_preset,
+};
+use crate::features::review_workspaces::routes::is_valid_ref_segment;
+use crate::features::review_workspaces::service::ReviewWorkspaceError;
 use crate::features::review_workspaces::verification::{REPORT_SECTIONS, ReportSection};
-use crate::features::workspaces::service::is_safe_path_segment;
-
-/// Most PRs one queue takes: a deep stack, or a morning's review list.
-/// `review_workspaces::queue` owns this once 2A ports it.
-const MAX_QUEUE_PRS: usize = 10;
-
-/// The sections a named preset runs. `review_workspaces::queue` owns these
-/// once 2A ports it.
-fn preset_sections(preset: &str) -> Option<Vec<ReportSection>> {
-    let sections = match preset {
-        // What the PR does, what it is made of, and how risky it is.
-        "quick" => vec![
-            ReportSection::Summary,
-            ReportSection::ChangeMap,
-            ReportSection::Risk,
-        ],
-        // Whether it is safe to merge: claims, risk, malicious intent and tests.
-        "security" => vec![
-            ReportSection::Claims,
-            ReportSection::Risk,
-            ReportSection::Malice,
-            ReportSection::Tests,
-        ],
-        // Every check but the flow diagram and the repo's own checks.
-        "standard" => REPORT_SECTIONS
-            .into_iter()
-            .filter(|s| *s != ReportSection::Flow && !s.is_repo_section())
-            .collect(),
-        // Every section, the flow diagram included.
-        "full" => REPORT_SECTIONS.to_vec(),
-        _ => return None,
-    };
-    Some(sections)
-}
 
 /// A queue as the model hears about it: names from the refs, never the PRs' titles.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -127,32 +100,73 @@ pub type LoadStack =
 pub struct StackError(pub String);
 
 /// The `review_workspaces` queue and kick-off, which read the app state.
-struct ReviewWorkspaces(#[allow(dead_code)] AppState);
+struct ReviewWorkspaces(AppState);
+
+fn queue_view(queue: &VerificationQueue) -> QueueView {
+    QueueView {
+        queue_id: queue.id,
+        sections: queue.sections.clone(),
+        finished: queue.finished,
+        prs: queue
+            .items
+            .iter()
+            .map(|item| QueueItemView {
+                pr: item.name.clone(),
+                state: serde_json::to_value(item.state)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                note: item.note.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn start_error_from(error: ReviewWorkspaceError) -> StartError {
+    match error {
+        ReviewWorkspaceError::Refused { message, .. } => StartError::User(message),
+        other => StartError::Failed(other.to_string()),
+    }
+}
 
 impl VerificationStarter for ReviewWorkspaces {
     fn start_queue(
         &self,
-        _refs: Vec<PrRef>,
-        _sections: Vec<ReportSection>,
-        _run_choice: RunChoice,
+        refs: Vec<PrRef>,
+        sections: Vec<ReportSection>,
+        run_choice: RunChoice,
     ) -> Result<(QueueView, bool), StartError> {
-        unimplemented!("review_workspaces::queue: start_verification_queue (2A)")
+        let (queue, existing) = start_verification_queue(&self.0, refs, sections, run_choice)
+            .map_err(start_error_from)?;
+        Ok((queue_view(&queue), existing))
     }
 
-    fn queue(&self, _id: Uuid) -> Option<QueueView> {
-        unimplemented!("review_workspaces::queue: get_verification_queue (2A)")
+    fn queue(&self, id: Uuid) -> Option<QueueView> {
+        get_verification_queue(&self.0, id).map(|queue| queue_view(&queue))
     }
 
-    fn cancel_queue(&self, _id: Uuid) -> bool {
-        unimplemented!("review_workspaces::queue: cancel_verification_queue (2A)")
+    fn cancel_queue(&self, id: Uuid) -> bool {
+        cancel_verification_queue(&self.0, id)
     }
 
     fn kick_off_report(
         &self,
-        _pr: PrRef,
-        _request: ReportRequest,
+        pr: PrRef,
+        request: ReportRequest,
     ) -> BoxFuture<'_, Result<Value, StartError>> {
-        unimplemented!("review_workspaces::kickoff: kick_off_verification (2A)")
+        Box::pin(async move {
+            let options = KickoffOptions {
+                sections: request.sections,
+                confirmed: request.confirmed,
+                rerun: request.rerun,
+                quiet: false,
+                choice: request.run_choice,
+            };
+            let result = kick_off_verification(&self.0, &pr, options)
+                .await
+                .map_err(start_error_from)?;
+            serde_json::to_value(result).map_err(|e| StartError::Failed(e.to_string()))
+        })
     }
 }
 
@@ -205,15 +219,6 @@ impl PrReviewStartDeps {
     }
 }
 
-/// Tools left out of the family until `ReviewWorkspaces` can call 2A's
-/// queue and kick-off; offered now, they would panic.
-pub const WAITING_ON_REVIEW_WORKSPACES: [&str; 4] = [
-    "start_pr_verification_queue",
-    "check_pr_verification_queue",
-    "cancel_pr_verification_queue",
-    "start_pr_verification_report",
-];
-
 /// The tools, with the flags the sidecar's confirmation lists gave them.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let tools = build_pr_review_start_tools(PrReviewStartDeps::new(deps.state.clone()));
@@ -237,7 +242,6 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: tools
             .into_iter()
-            .filter(|tool| !WAITING_ON_REVIEW_WORKSPACES.contains(&tool.spec().name.as_str()))
             .map(|tool| FamilyTool {
                 confirm: confirm(&tool.spec().name),
                 ..FamilyTool::plain(tool)
@@ -261,16 +265,6 @@ pub fn build_pr_review_start_tools(deps: PrReviewStartDeps) -> Vec<Arc<dyn Tool>
 // Written out rather than derived: they carry the sidecar's zod shapes
 // exactly (a discriminated union, and `and` as `allOf`), which the fixture
 // pins.
-
-/// One identity segment of a PR ref. Each one becomes a folder name under the
-/// review clone root and a component of `PrRef::key` (split on `/`), so
-/// anything that could climb a directory or add a segment is refused here.
-fn ref_segment_ok(segment: &str) -> bool {
-    is_safe_path_segment(segment)
-        && !segment.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
-        && !segment.contains(':')
-        && segment.trim() == segment
-}
 
 fn segment_schema(description: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "maxLength": 200, "description": description })
@@ -434,14 +428,14 @@ enum PullRequestArg {
     },
 }
 
-/// The schema can't say what [`ref_segment_ok`] checks, so it is checked
+/// The schema can't say what [`is_valid_ref_segment`] checks, so it is checked
 /// here, before anything runs, as an invalid input.
 fn check_segments(pr: &PullRequestArg) -> Result<(), ToolError> {
     let segments = match pr {
         PullRequestArg::Github { owner, repo, .. } => [owner, repo],
         PullRequestArg::Azure { project, repo, .. } => [project, repo],
     };
-    if segments.iter().all(|s| ref_segment_ok(s)) {
+    if segments.iter().all(|s| is_valid_ref_segment(s)) {
         Ok(())
     } else {
         Err(ToolError::InvalidInput("invalid name".into()))
@@ -597,7 +591,7 @@ fn start_pr_verification_queue(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
                 };
                 let sections = match input.sections.filter(|s| !s.is_empty()) {
                     Some(sections) => sections,
-                    None => preset_sections(input.preset.as_deref().unwrap_or("standard"))
+                    None => verification_preset(input.preset.as_deref().unwrap_or("standard"))
                         .unwrap_or_default(),
                 };
                 let started =
