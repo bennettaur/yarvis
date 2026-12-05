@@ -19,6 +19,7 @@ use chrono::{DateTime, Duration, Utc};
 use regex::Regex;
 use serde_json::Value;
 use sqlx::PgPool;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use super::attention::{
@@ -606,21 +607,10 @@ static DEPLOY_VERB: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Folds the lookalikes NFKC folds that matter here: fullwidth ASCII (`＃`,
-/// `ｍｅｒｇｅ`) and the ideographic space.
-fn fold_lookalikes(text: &str) -> String {
-    text.chars()
-        .map(|c| match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-            '\u{3000}' => ' ',
-            _ => c,
-        })
-        .collect()
-}
-
-/// Drops invisible characters and folds lookalikes, so neither can hide a word.
+/// Drops invisible characters and folds compatibility lookalikes (NFKC), so
+/// neither can hide a word.
 fn readable(text: &str) -> String {
-    fold_lookalikes(&strip_invisible(text).text)
+    strip_invisible(text).text.nfkc().collect()
 }
 
 /// Whether an instruction to a workspace's session reverts shipped work or

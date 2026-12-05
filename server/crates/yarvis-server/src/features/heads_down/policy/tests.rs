@@ -288,6 +288,18 @@ fn folds_a_fullwidth_lookalike_so_the_ref_is_read() {
 }
 
 #[test]
+fn folds_lookalikes_only_nfkc_knows_not_just_fullwidth_ones() {
+    // Mathematical bold letters and the small number sign aren't fullwidth.
+    assert!(is_revert_or_deploy_instruction(Some(
+        "\u{1D42B}\u{1D41E}\u{1D42F}\u{1D41E}\u{1D42B}\u{1D42D} PR #12"
+    )));
+    assert_eq!(
+        refs("Merge acme/billing\u{FE5F}57 too."),
+        (vec![("acme/billing".into(), 57)], vec![])
+    );
+}
+
+#[test]
 fn splits_tool_names_into_words() {
     assert_eq!(
         name_words("mcp:x:cancelAndRoll-back"),
