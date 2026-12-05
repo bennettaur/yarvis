@@ -14,6 +14,7 @@
 //! Ported from `sidecar/src/reviewWorkspaces/verification.ts`.
 
 pub mod answer;
+pub mod material;
 pub mod report;
 #[cfg(test)]
 mod report_tests;

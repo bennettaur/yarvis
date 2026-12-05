@@ -120,6 +120,22 @@ impl OutputSpec {
         }
     }
 
+    /// A schema built at run time, for an answer whose bounds depend on the
+    /// run (the verification report's word and list caps). `validate` is the
+    /// whole check: the schema is only what the model is shown.
+    pub fn new(
+        mut json_schema: Value,
+        validate: impl Fn(Value) -> Result<Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        if let Some(root) = json_schema.as_object_mut() {
+            root.remove("$schema");
+        }
+        Self {
+            json_schema: json_schema.to_string(),
+            validate: Arc::new(validate),
+        }
+    }
+
     /// As `--json-schema` takes it.
     pub fn json_schema(&self) -> &str {
         &self.json_schema
@@ -1772,6 +1788,32 @@ mod tests {
             Ok(json!({ "count": 2 }))
         );
         assert!(spec.parse(json!({ "count": "many" })).is_err());
+    }
+
+    #[test]
+    fn a_run_time_schema_is_shown_as_given_and_its_check_refuses_a_bad_answer() {
+        let spec = OutputSpec::new(
+            json!({
+                "$schema": "x",
+                "type": "object",
+                "properties": { "words": { "type": "array", "maxItems": 2 } },
+            }),
+            |answer| match answer["words"].as_array() {
+                Some(words) if words.len() <= 2 => Ok(answer),
+                _ => Err("words: at most 2".into()),
+            },
+        );
+        let shown: Value = serde_json::from_str(spec.json_schema()).unwrap();
+        assert_eq!(shown.get("$schema"), None);
+        assert_eq!(shown["properties"]["words"]["maxItems"], 2);
+        assert_eq!(
+            spec.parse(json!({ "words": ["a"] })),
+            Ok(json!({ "words": ["a"] }))
+        );
+        assert_eq!(
+            spec.parse(json!({ "words": ["a", "b", "c"] })),
+            Err("words: at most 2".into())
+        );
     }
 
     #[test]
