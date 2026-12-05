@@ -70,6 +70,29 @@ pub async fn link_workspace_pr(
     unimplemented!("poller: link_workspace_pr")
 }
 
+/// Links a PR to a workspace made for it, before anything has read the PR. The
+/// row is left unpolled so the next tick reads the rest. Linking it again
+/// undoes an earlier unlink.
+pub async fn seed_workspace_pr(
+    db: &PgPool,
+    workspace_repo_id: Uuid,
+    number: i64,
+    head_branch: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, head_branch)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (workspace_repo_id, pr_number)
+         DO UPDATE SET dismissed = false, updated_at = now()",
+    )
+    .bind(workspace_repo_id)
+    .bind(number as i32)
+    .bind(head_branch)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Unlinks one of a workspace repo's PRs; a later search of its branch won't
 /// add it back.
 pub async fn unlink_workspace_pr(
