@@ -996,6 +996,142 @@ mod routes {
         );
     }
 
+    mod clearing {
+        use yarvis_db::Timestamp;
+        use yarvis_server::features::work_streams::service::{
+            CreateStreamInput, WatchFields, create_stream,
+        };
+        use yarvis_server::features::work_streams::types::WorkStreamStatus;
+
+        use super::*;
+
+        async fn stream(db: &PgPool, input: CreateStreamInput) {
+            create_stream(db, input).await.unwrap();
+        }
+
+        async fn stream_statuses(db: &PgPool) -> Vec<String> {
+            sqlx::query_scalar("SELECT status::text FROM work_streams ORDER BY title")
+                .fetch_all(db)
+                .await
+                .unwrap()
+        }
+
+        #[tokio::test]
+        async fn clears_work_streams_messages_and_questions_while_heads_down_mode_is_off() {
+            let api = Api::new().await;
+            let db = api.db();
+            stream(db, CreateStreamInput::new("Ship billing")).await;
+            stream(
+                db,
+                CreateStreamInput {
+                    status: Some(WorkStreamStatus::WaitingOnOthers),
+                    ..CreateStreamInput::new("Chase review")
+                },
+            )
+            .await;
+            stream(
+                db,
+                CreateStreamInput {
+                    status: Some(WorkStreamStatus::Done),
+                    ..CreateStreamInput::new("Old fix")
+                },
+            )
+            .await;
+            stream(
+                db,
+                CreateStreamInput {
+                    watch: Some(WatchFields {
+                        condition: "billing shipped".into(),
+                        every_minutes: 60,
+                        expires_at: Timestamp(Utc::now() + Duration::milliseconds(100_000_000)),
+                    }),
+                    ..CreateStreamInput::new("Tell me when billing ships")
+                },
+            )
+            .await;
+            post(
+                &api,
+                "/messages",
+                Some(json!({ "body": "watch #billing-intake" })),
+            )
+            .await;
+            which_repo(db).await;
+
+            let (status, body) = post(&api, "/clear", None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, json!({ "droppedStreams": 2, "deletedMessages": 1 }));
+
+            // A watch is the user's request to hear about something, so it stays.
+            assert_eq!(
+                stream_statuses(db).await,
+                ["dropped", "done", "dropped", "waiting-on-others"]
+            );
+            let unclosed: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM work_streams
+                 WHERE status <> 'waiting-on-others' AND closed_at IS NULL",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap();
+            assert_eq!(unclosed, 0);
+            assert_eq!(get(&api, "/messages").await, json!([]));
+            assert_eq!(get(&api, "/questions").await, json!([]));
+            assert_eq!(item_statuses(db).await, ["resolved"]);
+            let closed: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM events WHERE type = 'work_stream.closed'")
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            assert_eq!(closed, 2);
+        }
+
+        #[tokio::test]
+        async fn clears_a_paused_runs_work_and_keeps_the_run() {
+            let api = Api::new().await;
+            stream(api.db(), CreateStreamInput::new("Ship billing")).await;
+            post(&api, "/start", Some(json!({}))).await;
+            post(&api, "/pause", None).await;
+            assert_eq!(
+                post(&api, "/clear", None).await.1,
+                json!({ "droppedStreams": 1, "deletedMessages": 0 })
+            );
+            assert_eq!(get(&api, "").await["run"]["status"], "active");
+        }
+
+        #[tokio::test]
+        async fn changes_nothing_while_a_run_is_going_or_a_pass_holds_the_lease() {
+            let api = Api::new().await;
+            let db = api.db();
+            stream(db, CreateStreamInput::new("Ship billing")).await;
+            post(
+                &api,
+                "/messages",
+                Some(json!({ "body": "watch #billing-intake" })),
+            )
+            .await;
+
+            post(&api, "/start", Some(json!({}))).await;
+            assert_eq!(post(&api, "/clear", None).await.0, StatusCode::CONFLICT);
+            post(&api, "/stop", None).await;
+
+            sqlx::query(
+                "INSERT INTO job_runs (name, lease_until) VALUES ('heads-down', now() + interval '5 minutes')
+                 ON CONFLICT (name) DO UPDATE SET lease_until = excluded.lease_until",
+            )
+            .execute(db)
+            .await
+            .unwrap();
+            assert_eq!(post(&api, "/clear", None).await.0, StatusCode::CONFLICT);
+            sqlx::query("UPDATE job_runs SET lease_until = NULL WHERE name = 'heads-down'")
+                .execute(db)
+                .await
+                .unwrap();
+
+            assert_eq!(stream_statuses(db).await, ["active"]);
+            assert_eq!(get(&api, "/messages").await.as_array().unwrap().len(), 1);
+        }
+    }
+
     fn valid() -> Value {
         json!({
             "minSleepMinutes": 5,
@@ -1346,5 +1482,232 @@ mod routes {
         assert_eq!(failed[2]["name"], "get_workspace_status");
         assert_eq!(failed[2]["noResult"], true);
         assert_eq!(failed.len(), 3);
+    }
+}
+
+mod pass_tools {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+    use yarvis_llm::generate::{Tool, ToolContext};
+    use yarvis_server::features::heads_down::pass_tools::{
+        PassOutcome, PassToolDeps, build_pass_tools,
+    };
+    use yarvis_server::features::work_streams::service::{
+        CreateStreamInput, UpdateOptions, UpdateStreamInput, create_stream, update_stream,
+    };
+
+    use super::*;
+
+    fn deps(db: &PgPool, offered_routines: &[&str], offered_watches: Vec<Uuid>) -> PassToolDeps {
+        PassToolDeps {
+            db: db.clone(),
+            outcome: Arc::new(Mutex::new(PassOutcome::default())),
+            on_changed: Arc::new(|| {}),
+            announced_merges: Arc::new(Mutex::new(HashSet::new())),
+            offered_routines: offered_routines.iter().map(|s| s.to_string()).collect(),
+            merge_feedback: None,
+            offered_watches,
+        }
+    }
+
+    async fn call(deps: &PassToolDeps, name: &str, input: Value) -> Value {
+        let tools = build_pass_tools(deps);
+        let tool: &Arc<dyn Tool> = tools.iter().find(|t| t.spec().name == name).unwrap();
+        let context = ToolContext {
+            tool_call_id: "t1".into(),
+            messages: Arc::new(Vec::new()),
+            cancel: CancellationToken::new(),
+        };
+        tool.execute(input, context).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn match_the_sidecars_schemas() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../fixtures/tool_schemas/headsDownPass.json"))
+                .unwrap();
+        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+        for tool in build_pass_tools(&deps(&pool, &[], vec![])) {
+            let spec = tool.spec();
+            let want = &fixture[&spec.name];
+            assert_eq!(spec.description.as_deref(), want["description"].as_str());
+            assert_eq!(spec.input_schema, want["inputSchema"], "{}", spec.name);
+        }
+    }
+
+    mod merge_alerts {
+        use super::*;
+
+        #[tokio::test]
+        async fn shows_an_announced_merge_in_the_bell_with_its_risk_and_remembers_it_for_the_pass()
+        {
+            let api = Api::new().await;
+            let deps = deps(api.db(), &[], vec![]);
+            call(
+                &deps,
+                "announce_merge",
+                json!({
+                    "repo": "acme/infra",
+                    "number": 7,
+                    "title": "Bump the load balancer timeout",
+                    "risk": "high",
+                    "why": "The user approved it after I asked.",
+                }),
+            )
+            .await;
+
+            let announced: Vec<String> = deps
+                .announced_merges
+                .lock()
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect();
+            assert_eq!(announced, ["acme/infra#7"]);
+            let (title, body, payload): (String, Option<String>, Value) =
+                sqlx::query_as("SELECT title, body, payload FROM attention_items")
+                    .fetch_one(api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(title, "Heads down is merging acme/infra#7");
+            assert_eq!(
+                body.as_deref(),
+                Some("Bump the load balancer timeout\nThe user approved it after I asked.")
+            );
+            let merge = &payload["headsDownMerge"];
+            assert_eq!(
+                (&merge["risk"], &merge["repo"], &merge["number"]),
+                (&json!("high"), &json!("acme/infra"), &json!(7))
+            );
+        }
+
+        #[tokio::test]
+        async fn keeps_the_higher_risk_when_a_pr_is_announced_again() {
+            let api = Api::new().await;
+            let deps = deps(api.db(), &[], vec![]);
+            for (risk, why) in [
+                ("high", "touches the load balancer"),
+                ("low", "looks small"),
+            ] {
+                call(
+                    &deps,
+                    "announce_merge",
+                    json!({ "repo": "acme/infra", "number": 7, "risk": risk, "why": why }),
+                )
+                .await;
+            }
+            let payloads: Vec<Value> = sqlx::query_scalar("SELECT payload FROM attention_items")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+            assert_eq!(payloads.len(), 1);
+            let merge = &payloads[0]["headsDownMerge"];
+            assert_eq!(merge["risk"], "high");
+            assert_eq!(merge["why"], "touches the load balancer");
+        }
+    }
+
+    #[tokio::test]
+    async fn wont_ask_the_user_about_a_stream_they_paused() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+            .await
+            .unwrap();
+        update_stream(
+            db,
+            stream.id,
+            UpdateStreamInput {
+                paused: Some(true),
+                ..Default::default()
+            },
+            UpdateOptions::default(),
+        )
+        .await
+        .unwrap();
+        let result = call(
+            &deps(db, &[], vec![]),
+            "ask_user",
+            json!({ "question": "Ship it?", "situation": "CI is green", "streamId": stream.id }),
+        )
+        .await;
+        assert!(
+            result["error"].as_str().unwrap().contains("paused"),
+            "{result}"
+        );
+        let asked: i64 = sqlx::query_scalar("SELECT count(*) FROM heads_down_questions")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(asked, 0);
+    }
+
+    #[tokio::test]
+    async fn wont_report_a_watch_the_pass_wasnt_given() {
+        let api = Api::new().await;
+        let result = call(
+            &deps(api.db(), &[], vec![]),
+            "report_watch",
+            json!({ "id": Uuid::new_v4(), "met": true, "finding": "merged" }),
+        )
+        .await;
+        assert_eq!(
+            result,
+            json!({ "error": "that watch wasn't given to this pass to check" })
+        );
+    }
+
+    mod finish_pass {
+        use super::*;
+
+        async fn finish(
+            offered: &[&str],
+            routines_done: Option<Vec<&str>>,
+        ) -> (Value, Vec<String>) {
+            let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+            let deps = deps(&pool, offered, vec![]);
+            let mut input = json!({ "sleepMinutes": 30, "reason": "idle" });
+            if let Some(done) = routines_done {
+                input["routinesDone"] = json!(done);
+            }
+            let result = call(&deps, "finish_pass", input).await;
+            let done = deps.outcome.lock().unwrap().routines_done.clone();
+            (result, done)
+        }
+
+        #[tokio::test]
+        async fn records_only_the_routines_the_pass_was_given_once_each_and_names_the_rest() {
+            assert_eq!(
+                finish(&["standup"], Some(vec!["standup", "standup"])).await,
+                (
+                    json!({ "ok": true, "message": "Pass recorded. Stop here." }),
+                    vec!["standup".to_string()]
+                )
+            );
+            assert_eq!(
+                finish(
+                    &["standup", "triage", "inbox"],
+                    Some(vec!["inbox", "other", "another"])
+                )
+                .await,
+                (
+                    json!({
+                        "ok": true,
+                        "message": "Pass recorded. Not recorded as done, since this pass wasn't given them: other, another. Not reported done, so a later pass gets them again: standup, triage. Stop here."
+                    }),
+                    vec!["inbox".to_string()]
+                )
+            );
+            assert_eq!(
+                finish(&[], None).await,
+                (
+                    json!({ "ok": true, "message": "Pass recorded. Stop here." }),
+                    vec![]
+                )
+            );
+        }
     }
 }
