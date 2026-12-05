@@ -1002,21 +1002,13 @@ where
             binary: file.binary,
         });
     }
-    out.sort_by(|a, b| locale_compare(&a.path, &b.path));
+    out.sort_by(|a, b| super::git::compare_paths(&a.path, &b.path));
     Ok(out)
 }
 
 fn unique(paths: Vec<&str>) -> Vec<&str> {
     let mut seen = HashSet::new();
     paths.into_iter().filter(|p| seen.insert(*p)).collect()
-}
-
-/// Close to JavaScript's `localeCompare` for paths: case folded first, then
-/// the raw order to break ties.
-fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
-        .then_with(|| a.cmp(b))
 }
 
 /// How the reviewed version on the left of a since-review view was arrived at.
