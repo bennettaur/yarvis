@@ -36,7 +36,7 @@ use crate::features::github::github_client;
 use crate::features::lib::keyed_lock::KeyedLock;
 use crate::features::pr::models::{RereviewRunConfig, get_rereview_run_config};
 use crate::features::pr::source::pr_source_for;
-use crate::features::pr::types::{PrDetail, PrRef};
+use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::agent_context::{
     REREVIEW_CONTEXT_DIR_PREFIX, REREVIEW_RUN_TIMEOUT,
 };
@@ -74,7 +74,7 @@ const DISALLOWED_TOOLS: [&str; 7] = [
 #[async_trait]
 pub trait RereviewDeps: Send + Sync {
     /// The PR's description and comments from its provider.
-    async fn load_detail(&self, pr_ref: &PrRef) -> Result<PrDetail, String>;
+    async fn load_detail(&self, pr_ref: &PrRef) -> Result<RereviewDetail, String>;
     /// Who the user is on the PR's provider, which decides whose comments are judged.
     async fn viewer(&self, pr_ref: &PrRef) -> Result<ProviderIdentity, String>;
     async fn settings(&self) -> Result<RereviewRunConfig, String>;
@@ -95,9 +95,10 @@ pub struct DefaultRereviewDeps {
 
 #[async_trait]
 impl RereviewDeps for DefaultRereviewDeps {
-    async fn load_detail(&self, pr_ref: &PrRef) -> Result<PrDetail, String> {
+    async fn load_detail(&self, pr_ref: &PrRef) -> Result<RereviewDetail, String> {
         let source = pr_source_for(&self.state, pr_ref).await?;
-        source.detail().await.map_err(|e| safe_message(&e))
+        let detail = source.detail().await.map_err(|e| safe_message(&e))?;
+        Ok(detail.into())
     }
 
     async fn viewer(&self, pr_ref: &PrRef) -> Result<ProviderIdentity, String> {
@@ -271,7 +272,6 @@ pub async fn start_rereview(
     let index = write_patch_files(context.path(), sources.sources, write)
         .await
         .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
-    let detail = RereviewDetail::from(detail);
     let rereview_since = RereviewSince {
         from_head_sha: since.from_head_sha.clone(),
         to_head_sha: since.to_head_sha.clone(),
