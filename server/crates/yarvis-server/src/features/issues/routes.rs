@@ -24,9 +24,11 @@ use super::service::{
     merge_repo_issues, remove_star, upsert_link,
 };
 use super::validation::{is_owner_name, is_repo_name, parse_issue_number};
-use super::workspace_calls::{NewIssueWorkspace, create_workspace, start_kick_off};
 use crate::AppState;
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::workspaces::service::{
+    CreateWorkspaceInput, create_workspace, start_kick_off,
+};
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
 const SUPPORTED_PROVIDERS: [&str; 3] = ["github", "jira", "azure"];
@@ -648,15 +650,16 @@ async fn start_work_route(
     });
     let workspace_id = create_workspace(
         &state,
-        NewIssueWorkspace {
+        CreateWorkspaceInput {
             name: input.title.clone(),
             repo_ids: vec![repo.id],
-            brief: prompt,
-            harness: None,
+            brief: Some(prompt),
+            ..CreateWorkspaceInput::default()
         },
     )
     .await
-    .map_err(Failure::bad_request)?;
+    .map_err(|e| Failure::bad_request(e.to_string()))?
+    .id;
 
     upsert_link(
         &db,

@@ -24,8 +24,8 @@ use crate::features::issues::routes::{StartWorkReceipt, len16, length_within};
 use crate::features::issues::service::{
     IssuePromptInput, UpsertLinkInput, build_issue_prompt, upsert_link,
 };
-use crate::features::issues::workspace_calls::{
-    NewIssueWorkspace, create_workspace, start_kick_off,
+use crate::features::workspaces::service::{
+    CreateWorkspaceInput, create_workspace, start_kick_off,
 };
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
@@ -354,15 +354,16 @@ async fn start_work_route(State(state): State<AppState>, body: Bytes) -> RouteRe
     let repo_count = repo_ids.len();
     let workspace_id = create_workspace(
         &state,
-        NewIssueWorkspace {
+        CreateWorkspaceInput {
             name: input.title.clone(),
             repo_ids,
-            brief: prompt,
-            harness: None,
+            brief: Some(prompt),
+            ..CreateWorkspaceInput::default()
         },
     )
     .await
-    .map_err(Failure::bad_request)?;
+    .map_err(|e| Failure::bad_request(e.to_string()))?
+    .id;
 
     upsert_link(
         &db,

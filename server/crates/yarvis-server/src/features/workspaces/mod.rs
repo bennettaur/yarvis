@@ -22,6 +22,7 @@ pub mod routes;
 pub mod sandbox_paths;
 pub mod service;
 pub mod session_headers;
+pub mod session_routes;
 pub mod stack;
 pub mod state;
 pub mod symlink_scan;

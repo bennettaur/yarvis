@@ -11,41 +11,12 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::claude_session::{agent_tab_session_key, session_started_message};
 use super::service::WorkspaceDetail;
 use crate::features::tasks::{build_task_brief, get_task};
 
 /// Path of the brief, relative to the workspace root.
 pub const WORKSPACE_BRIEF_FILE: &str = ".yarvis/brief.md";
-
-/// How a tool's description refers to the session it starts. The model relays
-/// this to the user as fact, so a turn that won't enable Remote Control must not
-/// advertise a session the user can drive from their phone.
-pub fn session_description(remote_control: bool) -> &'static str {
-    if remote_control {
-        "a remote-controllable Claude Code session (drivable from claude.ai/code or the Claude mobile app by its name, and visible as a live terminal in the Workspaces tab)"
-    } else {
-        "a Claude Code session (visible as a live terminal in the Workspaces tab)"
-    }
-}
-
-/// What a tool reports back after starting a session. Shares its wording with
-/// [`session_description`] so the two can't drift apart.
-pub fn session_started_message(name: &str, remote_control: bool) -> String {
-    if remote_control {
-        format!(
-            "Started a remote-controllable Claude Code session in workspace \"{name}\". Open it from claude.ai/code or the Claude mobile app by the name \"{name}\", or view it live in the Workspaces tab."
-        )
-    } else {
-        format!(
-            "Started a Claude Code session in workspace \"{name}\". View it live in the Workspaces tab. It is not remotely controllable — say so if the user asks to drive it from elsewhere."
-        )
-    }
-}
-
-/// The PTY id of a workspace's agent tab, which the core and the channel both key by.
-pub fn agent_tab_session_key(workspace_id: Uuid) -> String {
-    format!("ws-claude:{workspace_id}")
-}
 
 /// Writes the brief into the workspace's `.yarvis/` folder (under the workspace
 /// root, outside any repo worktree so it never dirties git status) and returns
@@ -173,11 +144,5 @@ mod tests {
             doc,
             "Work on the following in the \"Rename the API\" workspace.\n\nDrop the v1 prefix.\n"
         );
-    }
-
-    #[test]
-    fn session_wording_says_whether_the_session_can_be_driven_remotely() {
-        assert!(session_description(true).starts_with("a remote-controllable"));
-        assert!(session_started_message("ws", false).contains("not remotely controllable"));
     }
 }

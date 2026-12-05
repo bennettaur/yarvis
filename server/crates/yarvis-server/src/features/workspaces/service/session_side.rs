@@ -1,139 +1,92 @@
-//! The calls this service makes into the session-side workspace modules
-//! (claude_assets, claude_settings, mcp_config, integrity, agent_sessions,
-//! claude_session, review_comments, sandbox_paths, worktrees, files). Kept in
-//! one place so the contract with them is easy to read and to swap for their
-//! real functions once they land.
+//! Adapters from this service's types to the session-side workspace modules
+//! (claude_settings, mcp_config, claude_session, issues::close), whose inputs
+//! are shaped for their own callers.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
-use sqlx::PgPool;
 use uuid::Uuid;
-use yarvis_git::GitRunner;
 
-use super::WorkspaceDetail;
+use super::{IssueCloser, WorkspaceDetail};
 use crate::AppState;
+use crate::features::issues::close::{LinkedIssue, close_issue};
+use crate::features::workspaces::claude_session;
+use crate::features::workspaces::claude_settings::{
+    self, ExtraWorktreeForSettings, RepoForSettings, WorkspaceForSettings,
+};
+use crate::features::workspaces::mcp_config::{self, current_relay_command};
 
-/// The skill and agent entries `claude_assets` copied into a workspace root.
-#[derive(Debug, Clone, Default)]
-pub struct CopiedAssets {
-    pub skills: Vec<String>,
-    pub agents: Vec<String>,
+/// (Re)writes the workspace root's `.claude/settings.json`, with the sandbox
+/// grants for its worktrees.
+pub fn write_claude_settings(detail: &WorkspaceDetail) {
+    claude_settings::write_claude_settings(&settings_view(detail));
 }
 
-/// One trace `integrity` found of a session reaching past its sandbox.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct IntegrityFinding {
-    /// What was found, for the user.
-    pub problem: String,
-    /// The path or ref it was found at.
-    #[serde(rename = "where")]
-    pub location: String,
+fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
+    WorkspaceForSettings {
+        id: detail.id.to_string(),
+        root_path: detail.root_path.clone().into(),
+        repos: detail
+            .repos
+            .iter()
+            .map(|wr| RepoForSettings {
+                status: wr.status.as_str().to_string(),
+                branch: wr.branch.clone(),
+                worktree_path: wr.worktree_path.clone().into(),
+                primary_clone_path: wr.repo.primary_clone_path.clone().into(),
+                extra_worktrees: wr
+                    .extra_worktrees
+                    .iter()
+                    .map(|e| ExtraWorktreeForSettings {
+                        branch: e.branch.clone(),
+                        worktree_path: e.worktree_path.clone().into(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
-/// `claude_assets::sync_claude_assets`: copies each repo's `.claude/skills`
-/// and `.claude/agents` into the workspace root.
-pub fn sync_claude_assets(_root: &Path, _worktrees: &[PathBuf]) -> CopiedAssets {
-    unimplemented!("claude_assets: sync_claude_assets")
+/// (Re)writes the workspace root's `.mcp.json`. The channel relay is added
+/// only while channel messaging is on.
+pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool) {
+    let relay = if channel_messaging {
+        match current_relay_command() {
+            Ok(relay) => Some(relay),
+            Err(e) => {
+                tracing::error!("[workspaces] can't name the channel relay's binary: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    mcp_config::write_mcp_config(root, &workspace_id.to_string(), relay.as_ref());
 }
 
-/// `claude_settings::write_claude_settings`: the workspace root's
-/// `.claude/settings.json`, with the sandbox grants for its worktrees.
-pub fn write_claude_settings(_detail: &WorkspaceDetail) {
-    unimplemented!("claude_settings: write_claude_settings")
+/// Closes the session's registration, then kills it through the core.
+/// Best-effort: a failure is logged, since archiving goes on either way.
+pub async fn stop_claude_session(state: &AppState, workspace_id: Uuid) {
+    if let Err(e) = claude_session::stop_claude_session(state, workspace_id).await {
+        tracing::error!("[workspaces] could not stop the agent session for {workspace_id}: {e}");
+    }
 }
 
-/// `mcp_config::write_mcp_config`: the workspace root's `.mcp.json`.
-pub fn write_mcp_config(_root: &Path, _workspace_id: Uuid, _channel_messaging: bool) {
-    unimplemented!("mcp_config: write_mcp_config")
-}
-
-/// `integrity::check_repo_integrity` for one repo's clone and worktrees.
-pub async fn check_repo_integrity(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _worktrees: &[PathBuf],
-) -> Vec<IntegrityFinding> {
-    unimplemented!("integrity: check_repo_integrity")
-}
-
-/// `integrity::check_before_write`: the check run right before a merge or
-/// push. Fails closed: a check that can't run reports a finding.
-pub async fn check_before_write(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _worktree: &Path,
-) -> Vec<IntegrityFinding> {
-    unimplemented!("integrity: check_before_write")
-}
-
-/// `integrity::describe_findings`: the findings as text for the user.
-pub fn describe_findings(findings: &[IntegrityFinding]) -> String {
-    findings
-        .iter()
-        .map(|f| format!("{}: {}", f.problem, f.location))
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-/// `agent_sessions::end_workspace_agent_sessions`.
-pub async fn end_workspace_agent_sessions(
-    _db: &PgPool,
-    _workspace_id: Uuid,
-    _reason: &str,
-    _session_key: Option<&str>,
-) -> sqlx::Result<()> {
-    unimplemented!("agent_sessions: end_workspace_agent_sessions")
-}
-
-/// `agent_sessions::ARCHIVED_END_REASON`.
-pub const ARCHIVED_END_REASON: &str = "archived";
-
-/// `worktrees::extra_worktrees`: the worktrees git lists for the clone inside
-/// the workspace folder, other than the repo's own.
-pub async fn extra_worktrees(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _root: &Path,
-    _own: &Path,
-) -> Result<Vec<PathBuf>, yarvis_git::GitError> {
-    unimplemented!("worktrees: extra_worktrees")
-}
-
-/// `claude_session::stop_claude_session`: closes the session's registration,
-/// then kills it through the core.
-pub async fn stop_claude_session(_state: &AppState, _workspace_id: Uuid) {
-    unimplemented!("claude_session: stop_claude_session")
-}
-
-/// `review_comments::delete_workspace_review_comments`.
-pub async fn delete_workspace_review_comments(
-    _db: &PgPool,
-    _workspace_id: Uuid,
-) -> sqlx::Result<()> {
-    unimplemented!("review_comments: delete_workspace_review_comments")
-}
-
-/// `sandbox_paths::resolve_admin_name`: the folder under `<clone>/.git/worktrees`
-/// git gave a worktree.
-pub fn resolve_admin_name(_clone: &Path, _worktree: &Path) -> Option<String> {
-    unimplemented!("sandbox_paths: resolve_admin_name")
-}
-
-/// `sandbox_paths::is_safe_branch`: a branch name the sandbox grants may name.
-pub fn is_safe_branch(_branch: &str) -> bool {
-    unimplemented!("sandbox_paths: is_safe_branch")
-}
-
-/// `claude_assets::user_claude_entries`: the entries of a root's `.claude`
-/// folder that the user put there, as against what Yarvis copied.
-pub fn user_claude_entries(_root: &Path) -> Vec<String> {
-    unimplemented!("claude_assets: user_claude_entries")
-}
-
-/// `issues::close::create_issue_closer`: closes a linked issue on its tracker
-/// with the configured credentials.
-pub fn issue_closer_for(_state: &AppState) -> super::IssueCloser {
-    std::sync::Arc::new(|_issue| {
-        Box::pin(async { unimplemented!("issues::close: create_issue_closer") })
+/// Closes a linked issue on its tracker with the configured credentials.
+pub fn issue_closer_for(state: &AppState) -> IssueCloser {
+    let state = state.clone();
+    Arc::new(move |issue| {
+        let state = state.clone();
+        Box::pin(async move {
+            close_issue(
+                &state,
+                &LinkedIssue {
+                    provider: &issue.provider,
+                    source_key: &issue.source_key,
+                    external_id: &issue.external_id,
+                },
+            )
+            .await
+        })
     })
 }

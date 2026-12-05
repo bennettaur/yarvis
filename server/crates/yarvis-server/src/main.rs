@@ -24,7 +24,9 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
                      [--passphrase-stdin] [--config PATH]
          (STORE is keychain, onepassword or vault)
        yarvis-server browser-host
-         (the Chrome extension's native-messaging host; Chrome starts it)";
+         (the Chrome extension's native-messaging host; Chrome starts it)
+       yarvis-server channel-relay
+         (a workspace session's channel relay; Claude Code starts it)";
 
 #[derive(Debug)]
 enum Command {
@@ -67,6 +69,13 @@ async fn main() {
     // runs before argument parsing, logging and config.
     if std::env::args().nth(1).as_deref() == Some("browser-host") {
         std::process::exit(yarvis_server::features::browser::host::run().await);
+    }
+    // Claude Code starts the channel relay as a stdio MCP server, so stdout
+    // is its protocol: it too runs before logging and config.
+    if std::env::args().nth(1).as_deref()
+        == Some(yarvis_server::features::channel::protocol::CHANNEL_RELAY_ARG)
+    {
+        std::process::exit(yarvis_server::features::channel::relay::run().await);
     }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,

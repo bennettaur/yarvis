@@ -19,11 +19,11 @@ use super::clients::TrackerCredentials;
 use super::routes::{MAX_BODY, assignee_logins, issue_title, label_names, len16, length_within};
 use super::service::{TicketTextFence, find_repo_by_id, sanitize_issue_text};
 use super::types::IssueSummary;
-use super::workspace_calls::remote_provider;
 use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::parse_uuid;
+use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 
 /// Where Yarvis's own bugs and feature requests are tracked.
 const YARVIS_REPO: (&str, &str) = ("bennettaur", "yarvis");
@@ -109,7 +109,10 @@ async fn resolve_repo(state: &AppState, repo_id: &str) -> Result<Result<Target, 
     // A registered repo's owner/repo are just the last two segments of its
     // remote, so an Azure-hosted repo's would name some unrelated GitHub repo,
     // one these tools would then write to under the user's name.
-    if remote_provider(&repo.clone_url) != Some("github") {
+    if !matches!(
+        parse_repo_remote(&repo.clone_url),
+        Some(RepoRemote::Github { .. })
+    ) {
         return Ok(Err(json!({
             "error": "this repo isn't hosted on GitHub; check its tracker in list_repos"
         })));

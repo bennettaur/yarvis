@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
-use super::guides::{PrGuide, PrGuideStepKind, list_guides, parse_ref_key};
+use super::guides::{PrGuide, PrGuideStepKind, list_guides};
 use super::insights::{PrInsight, search_insights};
 use super::types::PrRef;
 use crate::AppState;
@@ -130,7 +130,7 @@ fn failed(e: impl std::fmt::Display) -> ToolError {
 
 /// Where a guide points, plus how far through it the reviewer got.
 fn summarize_guide(guide: &PrGuide) -> Value {
-    let parsed = parse_ref_key(&guide.ref_key);
+    let parsed = PrRef::parse_key(&guide.ref_key);
     // Reported so the assistant can name the PR concretely rather than
     // paraphrasing a title that may not be unique.
     let (repo, number) = match &parsed {
@@ -183,7 +183,7 @@ fn summarize_guide(guide: &PrGuide) -> Value {
 }
 
 fn summarize_insight(insight: &PrInsight) -> Value {
-    let pull_request = match parse_ref_key(&insight.ref_key) {
+    let pull_request = match PrRef::parse_key(&insight.ref_key) {
         Some(PrRef::Github {
             owner,
             repo,

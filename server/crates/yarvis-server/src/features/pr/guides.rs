@@ -22,52 +22,6 @@ use crate::AppState;
 /// A guide untouched for this long is assumed abandoned and swept.
 pub const GUIDE_TTL_DAYS: i64 = 30;
 
-/// Stable identity string. Must stay byte-for-byte in step with the
-/// frontend's `refKey`: rows keyed by it are written by one side and read by
-/// the other.
-pub fn ref_key(pr: &PrRef) -> String {
-    match pr {
-        PrRef::Github {
-            owner,
-            repo,
-            number,
-        } => format!("gh:{owner}/{repo}/{number}"),
-        PrRef::Azure {
-            org,
-            project,
-            repo,
-            pr_id,
-        } => format!("az:{org}/{project}/{repo}/{pr_id}"),
-    }
-}
-
-/// Rebuilds a ref from a stored [`ref_key`], for rows that carry the key
-/// rather than the parts.
-///
-/// Splitting on `/` is safe because every component is validated to exclude
-/// it before a key is ever written. Returns `None` on anything that doesn't
-/// parse rather than a half-built ref, so a malformed row fails where it is
-/// read instead of somewhere downstream.
-pub fn parse_ref_key(key: &str) -> Option<PrRef> {
-    let (prefix, rest) = key.split_once(':')?;
-    let parts: Vec<&str> = rest.split('/').collect();
-    let present = |n: usize| parts[..n].iter().all(|p| !p.is_empty());
-    match (prefix, parts.as_slice()) {
-        ("gh", [owner, repo, number]) if present(2) => Some(PrRef::Github {
-            owner: owner.to_string(),
-            repo: repo.to_string(),
-            number: number.parse().ok()?,
-        }),
-        ("az", [org, project, repo, pr_id]) if present(3) => Some(PrRef::Azure {
-            org: org.to_string(),
-            project: project.to_string(),
-            repo: repo.to_string(),
-            pr_id: pr_id.parse().ok()?,
-        }),
-        _ => None,
-    }
-}
-
 fn provider_of(pr: &PrRef) -> &'static str {
     match pr {
         PrRef::Github { .. } => "github",
@@ -182,7 +136,7 @@ pub struct SaveGuideInput {
 
 pub async fn get_guide(db: &PgPool, pr: &PrRef) -> sqlx::Result<Option<PrGuide>> {
     sqlx::query_as("SELECT * FROM pr_guides WHERE ref_key = $1")
-        .bind(ref_key(pr))
+        .bind(pr.key())
         .fetch_optional(db)
         .await
 }
@@ -206,7 +160,7 @@ pub async fn save_guide(db: &PgPool, input: SaveGuideInput) -> sqlx::Result<PrGu
            updated_at = now()
          RETURNING *",
     )
-    .bind(ref_key(&input.pr_ref))
+    .bind(input.pr_ref.key())
     .bind(provider_of(&input.pr_ref))
     .bind(input.title)
     .bind(input.url)
@@ -234,7 +188,7 @@ pub async fn set_guide_progress(
          WHERE ref_key = $1
          RETURNING *",
     )
-    .bind(ref_key(pr))
+    .bind(pr.key())
     .bind(step.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
     .fetch_optional(db)
     .await
@@ -242,7 +196,7 @@ pub async fn set_guide_progress(
 
 pub async fn delete_guide(db: &PgPool, pr: &PrRef) -> sqlx::Result<bool> {
     let result = sqlx::query("DELETE FROM pr_guides WHERE ref_key = $1")
-        .bind(ref_key(pr))
+        .bind(pr.key())
         .execute(db)
         .await?;
     Ok(result.rows_affected() > 0)
@@ -294,23 +248,6 @@ pub async fn retire_guide(db: &PgPool, pr: &PrRef) {
 mod tests {
     use super::*;
 
-    fn gh() -> PrRef {
-        PrRef::Github {
-            owner: "o".into(),
-            repo: "r".into(),
-            number: 1,
-        }
-    }
-
-    fn az() -> PrRef {
-        PrRef::Azure {
-            org: "acme".into(),
-            project: "Shop".into(),
-            repo: "web".into(),
-            pr_id: 3,
-        }
-    }
-
     #[test]
     fn is_stale_once_the_pull_request_has_moved_on() {
         assert!(is_stale(&"a".repeat(40), &"b".repeat(40)));
@@ -326,43 +263,5 @@ mod tests {
     #[test]
     fn does_not_call_a_guide_stale_when_the_head_is_unknown() {
         assert!(!is_stale(&"a".repeat(40), ""));
-    }
-
-    #[test]
-    fn ref_keys_match_the_frontends() {
-        assert_eq!(ref_key(&gh()), "gh:o/r/1");
-        assert_eq!(ref_key(&az()), "az:acme/Shop/web/3");
-    }
-
-    // A stored insight carries only the key, so posting it back to the
-    // provider depends on this being the exact inverse of `ref_key`.
-    #[test]
-    fn parse_ref_key_round_trips_a_github_ref() {
-        assert_eq!(parse_ref_key(&ref_key(&gh())), Some(gh()));
-    }
-
-    #[test]
-    fn parse_ref_key_round_trips_an_azure_ref() {
-        assert_eq!(parse_ref_key(&ref_key(&az())), Some(az()));
-    }
-
-    #[test]
-    fn parse_ref_key_rejects_anything_that_does_not_parse() {
-        for key in [
-            "gh:o/r",
-            "gh:o/r/notanumber",
-            "az:acme/Shop/web",
-            "something-else",
-            "",
-        ] {
-            assert_eq!(parse_ref_key(key), None, "{key}");
-        }
-    }
-
-    // A half-built ref would fail somewhere downstream instead of here.
-    #[test]
-    fn parse_ref_key_rejects_a_key_with_an_empty_component() {
-        assert_eq!(parse_ref_key("gh://r/1"), None);
-        assert_eq!(parse_ref_key("az:acme//web/3"), None);
     }
 }

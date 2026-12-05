@@ -12,7 +12,6 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use super::guides::ref_key;
 use super::types::PrRef;
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -52,7 +51,7 @@ pub async fn save_insight(db: &PgPool, input: SaveInsightInput) -> sqlx::Result<
         "INSERT INTO pr_insights (ref_key, provider, path, start_line, end_line, head_sha, question, answer)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *",
     )
-    .bind(ref_key(&input.pr_ref))
+    .bind(input.pr_ref.key())
     .bind(provider)
     .bind(input.path)
     .bind(input.start_line)
@@ -67,7 +66,7 @@ pub async fn save_insight(db: &PgPool, input: SaveInsightInput) -> sqlx::Result<
 /// Every insight on a pull request, newest first.
 pub async fn list_insights(db: &PgPool, pr: &PrRef) -> sqlx::Result<Vec<PrInsight>> {
     sqlx::query_as("SELECT * FROM pr_insights WHERE ref_key = $1 ORDER BY created_at DESC")
-        .bind(ref_key(pr))
+        .bind(pr.key())
         .fetch_all(db)
         .await
 }

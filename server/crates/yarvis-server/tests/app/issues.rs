@@ -4,10 +4,27 @@
 //! cases that need a fake GitHub (editing, commenting, repo metadata, a
 //! successful create) wait on the shared GitHub config.
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use serde_json::json;
+use yarvis_git::FakeGitRunner;
+use yarvis_git::runner::exit;
+use yarvis_server::features::workspaces::State;
 
 use crate::common::features::Api;
+
+/// Puts the app's workspaces in a fresh temp folder, with a git that fails
+/// every command and a session starter that always refuses. A start-work's
+/// background kick-off then ends without launching anything, so the stored
+/// brief stays put for the test to read. The folder goes when the guard drops.
+pub fn offline_workspaces(api: &mut Api) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    api.state.workspaces = State::with_root(root.path())
+        .with_git(Arc::new(FakeGitRunner::new(|_| exit(1, "offline"))))
+        .with_starter(|_| Box::pin(async { Err("no sessions in tests".to_string()) }));
+    root
+}
 
 async fn configured() -> Api {
     let api = Api::new().await;
@@ -319,6 +336,52 @@ mod creating_an_issue {
         let api = configured().await;
         let (status, _) = create_in(&api, "someone", "else").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+mod start_work_stores_the_kick_off_prompt {
+    use super::*;
+
+    #[tokio::test]
+    async fn stores_the_composed_prompt_not_the_raw_body_and_keeps_it_off_the_response() {
+        let mut api = Api::new().await;
+        let _root = offline_workspaces(&mut api);
+        add_repo(&api, "acme", "widget", true).await;
+
+        let (status, created) = api
+            .call(
+                "POST",
+                "/api/issues/github/start-work",
+                Some(json!({
+                    "sourceKey": "acme/widget",
+                    "externalId": "42",
+                    "title": "Fix the thing",
+                    "body": "It is broken.",
+                    "assignSelf": false,
+                    "applyLabel": false,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        // The prompt doesn't ride back for the caller to carry around.
+        assert!(created.get("prompt").is_none(), "{created}");
+
+        let id = uuid::Uuid::parse_str(created["workspaceId"].as_str().unwrap()).unwrap();
+        let (stored,): (Option<String>,) =
+            sqlx::query_as("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+                .bind(id)
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        let stored = stored.unwrap_or_default();
+        // Composed by `build_issue_prompt`: the framing line and heading, not
+        // just the body that was posted.
+        assert!(
+            stored.contains("Implement the following acme/widget issue #42."),
+            "{stored}"
+        );
+        assert!(stored.contains("# Fix the thing"), "{stored}");
+        assert!(stored.contains("It is broken."), "{stored}");
     }
 }
 
@@ -837,9 +900,7 @@ pub async fn run_tool(
         .await
 }
 
-/// The agent tools. Ported from `sidecar/src/issues/tools.test.ts`. The cases
-/// that reach a registered repo need `workspaces::parse_repo_remote`, which
-/// the workspaces port hasn't landed yet, so they're ignored until it does.
+/// The agent tools. Ported from `sidecar/src/issues/tools.test.ts`.
 mod tools {
     use yarvis_llm::generate::ToolError;
     use yarvis_server::features::chat::tool_family::ToolDeps;
@@ -966,22 +1027,32 @@ mod tools {
     }
 
     #[tokio::test]
-    #[ignore = "needs workspaces::parse_repo_remote"]
     async fn wont_write_to_github_for_a_repo_hosted_elsewhere_or_tracked_elsewhere() {
         let mut api = configured().await;
         let calls = fake_github::install(&mut api, |_, _, _| (500, String::new())).await;
         let mut ids = Vec::new();
-        for (clone_url, tracker) in [
-            ("git@ssh.dev.azure.com:v3/org/Project/repo", None),
+        // The Azure repo's owner/repo parse to "Project"/"repo", which on
+        // GitHub is someone else's.
+        for (owner, repo, clone_url, tracker) in [
             (
+                "Project",
+                "repo",
+                "git@ssh.dev.azure.com:v3/org/Project/repo",
+                None,
+            ),
+            (
+                "acme",
+                "gadget",
                 "https://github.com/acme/gadget.git",
                 Some(json!({ "provider": "jira", "projectKey": "GAD" })),
             ),
         ] {
             let (id,): (uuid::Uuid,) = sqlx::query_as(
                 "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path, tracker)
-                 VALUES ('repo', 'Project', 'repo', $1, '/tmp/repo', $2) RETURNING id",
+                 VALUES ($2, $1, $2, $3, '/tmp/' || $2, $4) RETURNING id",
             )
+            .bind(owner)
+            .bind(repo)
             .bind(clone_url)
             .bind(tracker)
             .fetch_one(api.db())
