@@ -54,6 +54,22 @@ pub enum LanguageFamily {
 }
 
 impl LanguageFamily {
+    /// The family's name as it serializes, for a cache key.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::Go => "go",
+            Self::Rust => "rust",
+            Self::Jvm => "jvm",
+            Self::Csharp => "csharp",
+            Self::Ruby => "ruby",
+            Self::Php => "php",
+            Self::Swift => "swift",
+            Self::Js => "js",
+            Self::C => "c",
+        }
+    }
+
     fn extensions(self) -> &'static [&'static str] {
         match self {
             Self::Python => &["py", "pyi"],

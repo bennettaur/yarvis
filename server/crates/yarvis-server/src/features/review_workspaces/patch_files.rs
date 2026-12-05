@@ -19,7 +19,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -141,10 +141,14 @@ pub struct PatchText {
 }
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
-pub type PatchRead =
-    Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<PatchText, BoxError>> + Send>> + Send>;
+/// Shared, so a caller can hand the same source to several runs and read
+/// its diff once.
+pub type PatchRead = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = Result<PatchText, BoxError>> + Send>> + Send + Sync,
+>;
 
 /// One changed file, with its patch read only when it is written.
+#[derive(Clone)]
 pub struct PatchSource {
     pub path: String,
     pub old_path: Option<String>,
