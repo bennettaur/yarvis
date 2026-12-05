@@ -13,6 +13,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 use yarvis_llm::error::redact_secrets;
 
 use crate::AppState;
@@ -171,7 +172,9 @@ pub struct CommandsRun {
 }
 
 /// Runs what a repo verification asked for, against the commit it read.
-/// Never fails: a failure comes back as the commands not running.
+/// Never fails: a failure comes back as the commands not running. `cancel`
+/// is the verification run's own, so cancelling the run stops the commands
+/// rather than waiting out [`COMMANDS_TIMEOUT`].
 ///
 /// Needs the mutation testing gate, the scratch copy, the sandbox check and
 /// the mutation executor, none of which are ported yet.
@@ -179,6 +182,7 @@ pub async fn run_repo_commands(
     _state: &AppState,
     _run: &CommandsRun,
     _requested: &[CommandRequest],
+    _cancel: CancellationToken,
 ) -> Vec<RepoCommandResult> {
     unimplemented!("repo_commands: run_repo_commands")
 }

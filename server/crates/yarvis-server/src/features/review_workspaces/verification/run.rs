@@ -38,21 +38,29 @@ use crate::features::review_workspaces::coverage::{
 use crate::features::review_workspaces::patch_files::{
     PatchIndexEntry, PatchRead, PatchSource, PatchText, WriteOptions, write_patch_files,
 };
+use crate::features::review_workspaces::repo_commands::{
+    CommandRequest, CommandsRun, run_repo_commands,
+};
+use crate::features::review_workspaces::repo_instructions::{
+    InstructionsPr, REPO_INSTRUCTIONS_DIR, RepoInstructionsError, write_repo_instructions,
+};
 use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
-    assert_worktree_in_workspace, get_review_pr, safe_message,
+    assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
 };
+use crate::features::review_workspaces::test_commands::test_runner_prefixes;
 use crate::features::review_workspaces::tripwires::{
     ChangedFile, TripwireCollector, tripwires_file,
 };
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
+use super::answer::MAX_REPO_COMMANDS;
 use super::material::{
     LinkedTickets, PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material,
 };
 use super::report::{
     ReportAudit, ReportLimits, check_section_answer, combine_section_answers, parse_report,
-    report_schema, section_answer_schema,
+    report_schema, section_answer_schema, with_command_results,
 };
 use super::{
     REPORT_SECTIONS, RUN_FORMAT, RepoVerificationSettings, ReportSection, VERIFICATION_RUN_KIND,
@@ -156,10 +164,8 @@ impl VerificationDeps for DefaultVerificationDeps {
     }
 }
 
-// The pieces below belong to modules not ported yet. Each moves to its owner's
-// module when that lands; until then a run that reaches one panics.
-
-/// `pr::tickets`.
+/// Belongs to `pr::tickets`, which isn't ported yet; until it is, a run that
+/// reads tickets panics.
 async fn read_pr_tickets(
     _state: &AppState,
     _pr_ref: &PrRef,
@@ -167,51 +173,6 @@ async fn read_pr_tickets(
     _named: &[String],
 ) -> Result<LinkedTickets, String> {
     unimplemented!("pr::tickets: read_pr_tickets")
-}
-
-/// `review_workspaces::service`.
-struct PatchSources {
-    sources: Vec<PatchSource>,
-}
-
-/// `review_workspaces::service`.
-async fn review_patch_sources(
-    _state: &AppState,
-    _pr: ReviewWorkspacePr,
-    _deps: &dyn ReviewDeps,
-    _max_patch_bytes: usize,
-) -> ReviewResult<PatchSources> {
-    unimplemented!("review_workspaces::service: review_patch_sources")
-}
-
-/// `review_workspaces::repo_instructions`: writes the repo's own verification
-/// instructions from its default branch into the context folder.
-async fn write_repo_instructions(
-    _state: &AppState,
-    _pr: &ReviewWorkspacePr,
-    _deps: &dyn ReviewDeps,
-    _default_branch: Option<&str>,
-    _context_dir: &Path,
-) -> ReviewResult<Value> {
-    unimplemented!("review_workspaces::repo_instructions: write_repo_instructions")
-}
-
-/// `review_workspaces::repo_commands`: the task lines naming what a repo check may run.
-fn repo_command_task_lines() -> Vec<String> {
-    unimplemented!("review_workspaces::repo_commands: TEST_RUNNER_PREFIXES")
-}
-
-/// `review_workspaces::repo_commands`: runs the commands a repo check asked
-/// for and puts their results on its answer.
-async fn run_repo_commands(
-    _state: AppState,
-    _run_id: Uuid,
-    _pr: ReviewWorkspacePr,
-    _head_sha: String,
-    _answer: Value,
-    _cancel: tokio_util::sync::CancellationToken,
-) -> Result<Value, String> {
-    unimplemented!("review_workspaces::repo_commands: run_repo_commands")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -408,77 +369,31 @@ fn known_source(source: &str, keys: &[String]) -> String {
     }
 }
 
-/// A changed file whose patch is read once, however many sections write it.
-struct SharedSource {
-    path: String,
-    old_path: Option<String>,
-    status: String,
-    additions: u64,
-    deletions: u64,
-    binary: bool,
-    unavailable: Option<String>,
-    skim: Option<String>,
-    marked_by_pr: bool,
-    read: Arc<Mutex<Option<PatchRead>>>,
-    text: Arc<OnceCell<Result<PatchText, String>>>,
+/// The same source, with its patch read once however many sections write it.
+fn read_once(mut source: PatchSource) -> PatchSource {
+    let read = source.read.clone();
+    let text: Arc<OnceCell<Result<PatchText, String>>> = Arc::new(OnceCell::new());
+    let cached: PatchRead = Arc::new(move || {
+        let read = read.clone();
+        let text = text.clone();
+        Box::pin(async move {
+            text.get_or_init(|| async { read().await.map_err(|e| e.to_string()) })
+                .await
+                .clone()
+                .map_err(Into::into)
+        })
+    });
+    source.read = cached;
+    source
 }
 
-impl SharedSource {
-    fn new(source: PatchSource) -> Self {
-        Self {
-            path: source.path,
-            old_path: source.old_path,
-            status: source.status,
-            additions: source.additions,
-            deletions: source.deletions,
-            binary: source.binary,
-            unavailable: source.unavailable,
-            skim: source.skim,
-            marked_by_pr: source.marked_by_pr,
-            read: Arc::new(Mutex::new(Some(source.read))),
-            text: Arc::new(OnceCell::new()),
-        }
-    }
-
-    /// A source for one run, reading through the shared copy.
-    fn source(&self) -> PatchSource {
-        let read = self.read.clone();
-        let text = self.text.clone();
-        PatchSource {
-            path: self.path.clone(),
-            old_path: self.old_path.clone(),
-            status: self.status.clone(),
-            additions: self.additions,
-            deletions: self.deletions,
-            binary: self.binary,
-            unavailable: self.unavailable.clone(),
-            skim: self.skim.clone(),
-            marked_by_pr: self.marked_by_pr,
-            read: Box::new(move || {
-                Box::pin(async move {
-                    let result = text
-                        .get_or_init(|| async {
-                            let first = read.lock().expect("patch read lock").take();
-                            match first {
-                                Some(read) => read().await.map_err(|e| e.to_string()),
-                                None => Err("the patch was already read".into()),
-                            }
-                        })
-                        .await;
-                    result.clone().map_err(Into::into)
-                })
-            }),
-        }
-    }
-
-    fn changed_file(&self) -> ChangedFile<'_> {
-        ChangedFile {
-            path: &self.path,
-            old_path: self.old_path.as_deref(),
-            status: &self.status,
-            binary: self.binary,
-            skim: self.skim.is_some(),
-        }
+fn changed_file(source: &PatchSource) -> ChangedFile<'_> {
+    ChangedFile {
+        path: &source.path,
+        old_path: source.old_path.as_deref(),
+        status: &source.status,
+        binary: source.binary,
+        skim: source.skim.is_some(),
     }
 }
 
@@ -490,7 +405,7 @@ struct RunInputs<'a> {
     harness: RunHarness,
     pr: ReviewWorkspacePr,
     head_sha: String,
-    sources: Vec<SharedSource>,
+    sources: Vec<PatchSource>,
     detail: Option<PrDetail>,
     /// Read only when a section that needs them is starting.
     tickets: Option<LinkedTickets>,
@@ -588,7 +503,7 @@ pub async fn start_verification(
             pr: pr.clone(),
             head_sha,
             // Each run writes its own copy of the patches, so each diff is read once.
-            sources: sources.into_iter().map(SharedSource::new).collect(),
+            sources: sources.into_iter().map(read_once).collect(),
             detail,
             tickets,
             named_tickets: options.named_tickets,
@@ -641,20 +556,37 @@ async fn write_instructions(
             .map_err(ReviewWorkspaceError::internal)?;
         return Ok((format!("PLAYBOOK={}", file.display()), None));
     }
+    let ready = ready_from(inputs.state, inputs.pr.clone(), inputs.review_deps).await?;
     let instructions = write_repo_instructions(
-        inputs.state,
-        &inputs.pr,
-        inputs.review_deps,
+        InstructionsPr {
+            runners: &ready.runners,
+            clone_path: &ready.clone_path,
+            base_ref: inputs.pr.base_ref.as_deref(),
+            base_sha: inputs.pr.base_sha.as_deref(),
+            clone_lock: &inputs.state.review_workspaces.clone_lock,
+        },
         inputs.repo.default_branch.as_deref(),
         context_dir,
     )
-    .await?;
-    let mut task = vec![format!(
-        "REPO_INSTRUCTIONS={}",
-        context_dir.join("repo-instructions").display()
-    )];
-    task.extend(repo_command_task_lines());
-    Ok((task.join("\n"), Some(instructions)))
+    .await
+    .map_err(|e| match e {
+        RepoInstructionsError::Refused(message) => {
+            ReviewWorkspaceError::conflict(format!("can't run repo verification: {message}"))
+        }
+        RepoInstructionsError::Git(e) => e.into(),
+    })?;
+    let task = [
+        format!(
+            "REPO_INSTRUCTIONS={}",
+            context_dir.join(REPO_INSTRUCTIONS_DIR).display()
+        ),
+        format!("REPO_INSTRUCTION_FILES={}", instructions.files.len()),
+        format!("REPO_INSTRUCTIONS_OMITTED={}", instructions.omitted),
+        format!("RUNNABLE_COMMANDS={}", test_runner_prefixes().join(", ")),
+        format!("MAX_COMMANDS={MAX_REPO_COMMANDS}"),
+    ];
+    let recorded = serde_json::to_value(&instructions).map_err(ReviewWorkspaceError::internal)?;
+    Ok((task.join("\n"), Some(recorded)))
 }
 
 /// Shared between the run's callbacks and the task that tidies up once it ends.
@@ -688,7 +620,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     // The malicious-intent check also gets what the diff sets off.
     let collector = (section == ReportSection::Malice).then(|| {
         Arc::new(Mutex::new(TripwireCollector::new(
-            inputs.sources.iter().map(SharedSource::changed_file),
+            inputs.sources.iter().map(changed_file),
         )))
     });
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
@@ -718,13 +650,10 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
     if let Some(on_patch) = on_patch.as_mut() {
         write.on_patch = Some(on_patch);
     }
-    let index: Vec<PatchIndexEntry> = write_patch_files(
-        &context_dir,
-        inputs.sources.iter().map(SharedSource::source).collect(),
-        write,
-    )
-    .await
-    .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
+    let index: Vec<PatchIndexEntry> =
+        write_patch_files(&context_dir, inputs.sources.clone(), write)
+            .await
+            .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
     let write_file = |name: &str, text: &str| {
         std::fs::write(context_dir.join(name), text).map_err(ReviewWorkspaceError::internal)
@@ -783,7 +712,11 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         })
     };
 
+    // The commands the repo check asked for: taken off its answer when the run
+    // finishes, and run once it has, before the run ends.
+    let requested: Arc<Mutex<Vec<CommandRequest>>> = Arc::default();
     let finish_output = {
+        let requested = requested.clone();
         let index = index.clone();
         let cwd = pr.worktree_path.clone();
         let context_str = context_str.clone();
@@ -845,6 +778,9 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
             if let (Some(Value::Object(repo)), Some(instructions)) =
                 (report.get_mut("repoVerify"), instructions)
             {
+                let asked = repo.remove("requested").unwrap_or_default();
+                *requested.lock().expect("requested lock") =
+                    serde_json::from_value(asked).unwrap_or_default();
                 repo.insert("instructions".into(), instructions);
             }
             report.insert(
@@ -862,18 +798,26 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
         let pr = pr.clone();
         let head_sha = head_sha.clone();
         let run_id_cell = run_id_cell.clone();
-        Box::new(move |report: Value, cancel| {
+        let requested = requested.clone();
+        Box::new(move |mut report: Value, cancel| {
             Box::pin(async move {
-                let asked = report
-                    .get("repoVerify")
-                    .and_then(|r| r.get("requested"))
-                    .and_then(Value::as_array)
-                    .is_some_and(|r| !r.is_empty());
-                if !asked {
+                let asked = std::mem::take(&mut *requested.lock().expect("requested lock"));
+                let Some(Value::Object(check)) = report.get_mut("repoVerify") else {
+                    return Ok(report);
+                };
+                if asked.is_empty() {
                     return Ok(report);
                 }
                 let run_id = *run_id_cell.get().ok_or("the run has no id yet")?;
-                run_repo_commands(state, run_id, pr, head_sha, report, cancel).await
+                let run = CommandsRun {
+                    id: run_id.to_string(),
+                    workspace_id: pr.workspace_id.to_string(),
+                    pr_id: pr.id.to_string(),
+                    head_sha,
+                };
+                let results = run_repo_commands(&state, &run, &asked, cancel).await;
+                with_command_results(check, &results);
+                Ok(report)
             }) as futures_util::future::BoxFuture<'static, Result<Value, String>>
         }) as AfterAnswer
     });

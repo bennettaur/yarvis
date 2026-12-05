@@ -14,13 +14,18 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
-use super::service::{ReviewResult, ReviewWorkspacePr, get_review_pr};
+use super::patch_files::PATCH_LIMITS;
+use super::service::{
+    PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
+    safe_message,
+};
 use super::verification::report::{Report, ReportAudit, cross_check};
 use super::verification::{
-    CHECK_SECTIONS, REPORT_SECTIONS, ReportSection, VERIFICATION_RUN_KIND, VerificationSize,
-    repo_verification_settings, run_sections,
+    CHECK_SECTIONS, PatchSizing, REPORT_SECTIONS, ReportSection, SizedFile, VERIFICATION_RUN_KIND,
+    VerificationSize, repo_verification_settings, run_sections, verification_size,
 };
-use crate::settings::SettingsStore;
+use crate::AppState;
+use crate::features::pr::models::get_verification_run_config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -286,12 +291,13 @@ fn newest(answers: &[SectionAnswer]) -> Option<&SectionAnswer> {
 /// The PR's checklist: each section's latest run and newest result, and the
 /// report those results make. `is_live` says whether this server is running a run.
 pub async fn verification_checklist(
-    db: &PgPool,
-    settings: &SettingsStore,
+    state: &AppState,
     workspace_id: Uuid,
     pr_id: Uuid,
+    review: &dyn ReviewDeps,
     is_live: impl Fn(Uuid) -> bool,
 ) -> ReviewResult<VerificationChecklist> {
+    let db = state.db.pool()?;
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
     let default_sections = repo_verification_settings(db, &pr.pr_ref)
         .await?
@@ -332,9 +338,9 @@ pub async fn verification_checklist(
         });
     }
 
-    let size = if pr.status == "ready" {
-        // A failure only costs the notices.
-        match pr_size(&pr, settings).await {
+    let size = if pr.status == PR_READY {
+        // A cached read once the PR has been opened. A failure only costs the notices.
+        match pr_size(state, workspace_id, pr_id, review).await {
             Ok(size) => Some(size),
             Err(e) => {
                 tracing::error!("[verification] could not size the PR: {e}");
@@ -361,12 +367,46 @@ pub async fn verification_checklist(
 
 /// The PR's size and cost, from its diff and the run settings.
 async fn pr_size(
-    _pr: &ReviewWorkspacePr,
-    _settings: &SettingsStore,
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    review: &dyn ReviewDeps,
 ) -> Result<VerificationSize, String> {
-    // Needs `review_workspaces::service::review_diff_facts`, which isn't ported
-    // yet. Until it is, the checklist shows no size, as for a failed read.
-    Err("review_workspaces::service: review_diff_facts is not ported".into())
+    let (facts, config) = tokio::join!(
+        review_diff_facts(
+            state,
+            workspace_id,
+            pr_id,
+            review,
+            PATCH_LIMITS.max_patch_bytes
+        ),
+        get_verification_run_config(&state.settings)
+    );
+    let facts = facts.map_err(|e| safe_message(&e))?;
+    let config = config.map_err(|e| e.to_string())?;
+    let files: Vec<SizedFile> = facts
+        .files
+        .iter()
+        .map(|f| SizedFile {
+            path: f.path.clone(),
+            binary: f.binary,
+            additions: f.additions,
+            deletions: f.deletions,
+        })
+        .collect();
+    let skimmed: HashSet<String> = facts
+        .bulk
+        .iter()
+        .filter(|(_, class)| class.skim.is_some())
+        .map(|(path, _)| path.clone())
+        .collect();
+    Ok(verification_size(
+        &files,
+        facts.truncated,
+        &skimmed,
+        &config,
+        PatchSizing::DEFAULT,
+    ))
 }
 
 /// The report from the sections whose newest answer was made at the PR's

@@ -548,3 +548,55 @@ async fn refuses_git_on_a_clone_whose_git_data_holds_a_symlink() {
         .unwrap_err();
     assert!(err.to_string().contains("symlink"), "{err}");
 }
+
+/// Every review runner's git sees the server's hardening, and every diff
+/// leaves submodules out, so a PR's fake submodule can't run anything.
+#[tokio::test]
+async fn every_review_diff_is_hardened_and_ignores_submodules() {
+    let remote = TestRemote::new();
+    let root = tempfile::tempdir().unwrap();
+    let clone = root.path().join("clone");
+    let recording = Arc::new(Recording::default());
+    let options = ReviewGitOptions {
+        credentials: None,
+        allow_file_protocol: true,
+    };
+    let runners = review_git_with(&options, recording.clone());
+    ensure_review_clone(&runners, &remote.url, &clone)
+        .await
+        .unwrap();
+    let shas = fetch_pr(&runners, &clone, 1, &ref_head("1"), "main")
+        .await
+        .unwrap();
+    let (from, to) = (&shas.merge_base_sha, &shas.head_sha);
+    changed_files_between(&runners, &clone, from, to)
+        .await
+        .unwrap();
+    file_diff_between(&*runners.local, &clone, from, to, "src/a.ts", None)
+        .await
+        .unwrap();
+    file_diff_capped(&*runners.search, &clone, from, to, "src/a.ts", None, 10_000)
+        .await
+        .unwrap();
+
+    let calls = recording.calls.lock().unwrap();
+    let hardening = config_pairs(&hardened_git_env());
+    for (args, env) in calls.iter() {
+        let pairs = config_pairs(env);
+        for pair in &hardening {
+            assert!(pairs.contains(pair), "{args:?} lacks {pair:?}");
+        }
+    }
+    let diffs: Vec<&Vec<String>> = calls
+        .iter()
+        .map(|(args, _)| args)
+        .filter(|args| subcommand(args) == "diff")
+        .collect();
+    assert_eq!(diffs.len(), 3, "{diffs:?}");
+    for args in diffs {
+        assert!(
+            args.iter().any(|a| a == "--ignore-submodules=all"),
+            "{args:?}"
+        );
+    }
+}
