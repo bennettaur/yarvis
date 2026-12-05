@@ -20,12 +20,12 @@ use super::service::{
     safe_message,
 };
 use super::verification::report::{Report, ReportAudit, cross_check};
+use super::verification::run::VerificationDeps;
 use super::verification::{
     CHECK_SECTIONS, PatchSizing, REPORT_SECTIONS, ReportSection, SizedFile, VERIFICATION_RUN_KIND,
-    VerificationSize, repo_verification_settings, run_sections, verification_size,
+    VerificationSize, run_sections, verification_size,
 };
 use crate::AppState;
-use crate::features::pr::models::get_verification_run_config;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -295,11 +295,13 @@ pub async fn verification_checklist(
     workspace_id: Uuid,
     pr_id: Uuid,
     review: &dyn ReviewDeps,
+    verification: &dyn VerificationDeps,
     is_live: impl Fn(Uuid) -> bool,
 ) -> ReviewResult<VerificationChecklist> {
     let db = state.db.pool()?;
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
-    let default_sections = repo_verification_settings(db, &pr.pr_ref)
+    let default_sections = verification
+        .repo_settings(db, &pr.pr_ref)
         .await?
         .default_sections;
     let rows = verification_run_rows(db, &pr.ref_key).await?;
@@ -340,7 +342,7 @@ pub async fn verification_checklist(
 
     let size = if pr.status == PR_READY {
         // A cached read once the PR has been opened. A failure only costs the notices.
-        match pr_size(state, workspace_id, pr_id, review).await {
+        match pr_size(state, workspace_id, pr_id, review, verification).await {
             Ok(size) => Some(size),
             Err(e) => {
                 tracing::error!("[verification] could not size the PR: {e}");
@@ -371,6 +373,7 @@ async fn pr_size(
     workspace_id: Uuid,
     pr_id: Uuid,
     review: &dyn ReviewDeps,
+    verification: &dyn VerificationDeps,
 ) -> Result<VerificationSize, String> {
     let (facts, config) = tokio::join!(
         review_diff_facts(
@@ -380,10 +383,10 @@ async fn pr_size(
             review,
             PATCH_LIMITS.max_patch_bytes
         ),
-        get_verification_run_config(&state.settings)
+        verification.settings()
     );
     let facts = facts.map_err(|e| safe_message(&e))?;
-    let config = config.map_err(|e| e.to_string())?;
+    let config = config?;
     let files: Vec<SizedFile> = facts
         .files
         .iter()
