@@ -1,8 +1,9 @@
-//! Ported from `sidecar/src/workspaces/symlinkScan.ts`.
+//! Ported from `sidecar/src/workspaces/symlinkScan.ts`. The scan itself is
+//! `yarvis_git::symlink_scan`; this registers what tells the user about a refusal.
 
 use crate::AppState;
 
 /// Raises an attention item when a symlink is found in a repo's git data.
-pub fn register_alerts(_state: &AppState) {
-    // F0-STUB: workspaces::symlink_scan::register_alerts
+pub fn register_alerts(state: &AppState) {
+    super::service::register_symlink_alerts(state);
 }
