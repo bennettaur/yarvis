@@ -16,7 +16,7 @@ use yarvis_db::Timestamp;
 use yarvis_forge::azure::{AzureRef, is_allowed_azure_org_url, org_from_org_url};
 use yarvis_forge::github::{CommentReview, ReviewLineComment, review_external_id};
 
-use super::checklist::checklist_entry;
+use super::checklist::{checklist_entry, report_at_head};
 use super::review_marks::mark_reviewed;
 use super::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, get_review_pr, review_diff,
@@ -370,16 +370,6 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     let mut seen = HashSet::new();
     drafts.retain(|d| seen.insert(d.source_key.clone()));
     drafts
-}
-
-/// The verification report as it stands at the PR's head.
-// F0-STUB: review_workspaces::checklist::report_at_head is 2C's; until it
-// lands, no report is found and the verification drafts are cleared.
-async fn report_at_head(
-    _db: &PgPool,
-    _pr: &ReviewWorkspacePr,
-) -> sqlx::Result<Option<Map<String, Value>>> {
-    Ok(None)
 }
 
 /// Brings the verification drafts in line with the report at the PR's head.

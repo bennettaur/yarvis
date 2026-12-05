@@ -1507,8 +1507,8 @@ fn by_key<'a>(list: &'a [Value], key: &str) -> &'a Value {
 
 const HEAD_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const HEAD_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-/// The source tests sync under; the verification source is cleared on every
-/// list until 2C's report lands, so these use their own.
+/// The source tests sync under. Listing drafts resyncs the verification
+/// source from the report, which these tests have none of.
 const SOURCE: &str = "test-source";
 
 #[tokio::test]
