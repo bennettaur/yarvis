@@ -641,6 +641,33 @@ mod the_job {
     }
 
     #[tokio::test]
+    async fn marks_the_row_fired_before_its_turn_runs() {
+        let api = Api::new().await;
+        let task = due_task(&api, base(new_chat(api.db()).await)).await;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let db = api.db().clone();
+        let job = scheduled_tasks_job(runner({
+            let seen = seen.clone();
+            move |_: TurnInput| {
+                let seen = seen.clone();
+                let db = db.clone();
+                async move {
+                    let status: String =
+                        sqlx::query_scalar("SELECT status FROM chat_scheduled_tasks WHERE id = $1")
+                            .bind(task.id)
+                            .fetch_one(&db)
+                            .await
+                            .unwrap();
+                    seen.lock().unwrap().push(status);
+                    Ok(reply("done"))
+                }
+            }
+        }));
+        run_job(job, soon(&api)).await;
+        assert_eq!(*seen.lock().unwrap(), vec!["fired".to_string()]);
+    }
+
+    #[tokio::test]
     async fn says_so_when_a_chain_runs_out_of_runs() {
         let api = Api::new().await;
         due_task(
