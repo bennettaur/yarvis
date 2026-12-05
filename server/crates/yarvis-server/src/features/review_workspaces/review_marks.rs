@@ -89,9 +89,21 @@ pub struct LastReview {
     pub up_to_date: bool,
 }
 
-/// The PR's latest mark.
-pub async fn latest_mark(state: &AppState, pr_ref: &PrRef) -> ReviewResult<Option<PrReviewMark>> {
-    Ok(latest_review_mark(state.db.pool()?, pr_ref).await?)
+/// The PR's latest mark, with the viewer's reviews on the provider read in
+/// first (at most once a minute).
+pub async fn latest_mark(
+    state: &AppState,
+    pr_ref: &PrRef,
+    deps: &dyn ReviewDeps,
+) -> ReviewResult<Option<PrReviewMark>> {
+    let db = state.db.pool()?;
+    let provider = deps.mark_provider(pr_ref).await;
+    state
+        .pr
+        .provider_marks
+        .sync(db, pr_ref, provider.as_deref())
+        .await;
+    Ok(latest_review_mark(db, pr_ref).await?)
 }
 
 pub async fn review_last_review(
@@ -101,7 +113,7 @@ pub async fn review_last_review(
     deps: &dyn ReviewDeps,
 ) -> ReviewResult<LastReview> {
     let pr = get_review_pr(state.db.pool()?, workspace_id, pr_id).await?;
-    let Some(mark) = latest_mark(state, &pr.pr_ref).await? else {
+    let Some(mark) = latest_mark(state, &pr.pr_ref, deps).await? else {
         return Ok(LastReview {
             mark: None,
             sha_exists: None,

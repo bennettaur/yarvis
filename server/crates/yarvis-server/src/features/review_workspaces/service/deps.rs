@@ -11,10 +11,10 @@ use yarvis_forge::azure::is_allowed_azure_org_url;
 use super::{ReviewResult, ReviewWorkspaceError};
 use crate::AppState;
 use crate::features::azure::azure_credentials;
-use crate::features::core::Core;
 use crate::features::github::github_token;
 use crate::features::pr::source::pr_source_for;
 use crate::features::pr::types::PrRef;
+use crate::features::review_workspaces::claude_session::review_claude_deps;
 use crate::features::review_workspaces::git::{
     GitCredentials, ReviewGit, ReviewGitOptions, review_git,
 };
@@ -44,6 +44,15 @@ pub trait ReviewDeps: Send + Sync {
     /// Ends the workspace's Ask Claude session, whose checkouts are being
     /// removed.
     async fn end_claude_session(&self, workspace_id: Uuid) -> Result<(), String>;
+
+    /// Reads the viewer's reviews made on the provider; `None` when it isn't
+    /// configured, or in a test that has none.
+    async fn mark_provider(
+        &self,
+        _pr_ref: &PrRef,
+    ) -> Option<Arc<dyn crate::features::pr::review_marks::ReviewMarkProvider>> {
+        None
+    }
 }
 
 /// The deps routes and background work use: a test's, else the real ones.
@@ -237,9 +246,16 @@ impl ReviewDeps for DefaultReviewDeps {
         review_git(options)
     }
 
+    async fn mark_provider(
+        &self,
+        pr_ref: &PrRef,
+    ) -> Option<Arc<dyn crate::features::pr::review_marks::ReviewMarkProvider>> {
+        crate::features::pr::review_marks::review_mark_provider(&self.state, pr_ref).await
+    }
+
     async fn end_claude_session(&self, workspace_id: Uuid) -> Result<(), String> {
-        Core::new(&self.state)
-            .kill_review_session(&workspace_id.to_string())
+        review_claude_deps(&self.state)
+            .kill(&workspace_id.to_string())
             .await
             .map_err(|e| e.to_string())
     }

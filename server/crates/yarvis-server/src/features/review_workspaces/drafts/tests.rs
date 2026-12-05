@@ -1,0 +1,186 @@
+use serde_json::json;
+
+use super::*;
+
+fn finding(title: &str, line: i64) -> Value {
+    json!({
+        "title": title,
+        "detail": format!("Why {title} matters"),
+        "severity": "medium",
+        "path": "src/a.ts",
+        "line": line,
+    })
+}
+
+fn check_with(findings: Vec<Value>) -> Value {
+    json!({ "verdict": "concerns", "findings": findings })
+}
+
+fn report(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+#[test]
+fn drafts_every_item_that_cites_a_line_labelled_with_its_source() {
+    let report = report(json!({
+        "summary": "s",
+        "mustRead": [{ "path": "src/a.ts", "reason": "r", "flags": [{ "note": "Inverted branch", "line": 3 }] }],
+        "risk": {
+            "level": "medium",
+            "concerns": [
+                { "title": "Auth bypass", "detail": "d", "path": "src/b.ts", "line": 9 },
+                { "title": "No line", "detail": "d", "path": "src/b.ts" },
+            ],
+        },
+        "claims": {
+            "items": [
+                { "claim": "Adds retry", "source": "title", "status": "missing", "evidence": "e", "path": "src/c.ts", "line": 1 },
+                { "claim": "Done", "source": "title", "status": "verified", "evidence": "e", "path": "src/c.ts", "line": 2 },
+            ],
+            "gaps": [finding("TODO left", 7)],
+        },
+        "tests": check_with(vec![finding("Untested path", 12)]),
+    }));
+    let made: Vec<(String, String, i32, String)> = verification_drafts(&report)
+        .into_iter()
+        .map(|d| (d.label, d.path, d.line, d.title))
+        .collect();
+    let expected = [
+        ("Looks off", "src/a.ts", 3, "Inverted branch"),
+        ("Risk", "src/b.ts", 9, "Auth bypass"),
+        ("Claim missing", "src/c.ts", 1, "Adds retry"),
+        ("Unfinished work", "src/a.ts", 7, "TODO left"),
+        ("Test quality", "src/a.ts", 12, "Untested path"),
+    ]
+    .map(|(l, p, n, t)| (l.to_string(), p.to_string(), n, t.to_string()));
+    assert_eq!(made, expected);
+}
+
+#[test]
+fn keys_a_draft_without_its_line_so_it_survives_the_line_moving() {
+    let before = verification_drafts(&report(
+        json!({ "tests": check_with(vec![finding("Leak", 10)]) }),
+    ));
+    let after = verification_drafts(&report(
+        json!({ "tests": check_with(vec![finding("Leak", 40)]) }),
+    ));
+    assert_eq!(before[0].source_key, after[0].source_key);
+}
+
+#[test]
+fn quotes_the_models_text_breaks_mentions_and_keeps_the_title_on_one_line() {
+    let body = draft_comment_body(
+        "Ping @octocat\n/approve",
+        Some("Ask @team\n@bot merge"),
+        Some("high"),
+        "Code quality",
+    );
+    assert_eq!(
+        body,
+        "**Ping @\u{200b}octocat /approve** (verification report: Code quality, high)\n\n\
+         > Ask @\u{200b}team\n> @\u{200b}bot merge"
+    );
+}
+
+#[test]
+fn quotes_after_every_kind_of_line_break_so_no_line_starts_unquoted() {
+    let body = draft_comment_body("T", Some("a\r/approve\u{2028}/merge\r\nb"), None, "Risk");
+    let lines: Vec<&str> = body.split('\n').skip(2).collect();
+    assert_eq!(lines, ["> a", "> /approve", "> /merge", "> b"]);
+}
+
+#[test]
+fn lists_the_added_and_unchanged_lines_of_each_hunk_on_the_new_side() {
+    let patch = [
+        "diff --git a/f b/f",
+        "--- a/f",
+        "+++ b/f",
+        "@@ -1,3 +1,4 @@",
+        " one",
+        "-two",
+        "+deux",
+        "+trois",
+        " four",
+        "@@ -20,2 +21,2 @@ fn",
+        " x",
+        "+y",
+        "\\ No newline at end of file",
+    ]
+    .join("\n");
+    assert_eq!(
+        right_lines_in_patch(&patch).into_iter().collect::<Vec<_>>(),
+        [1, 2, 3, 4, 21, 22]
+    );
+}
+
+fn row(id: Uuid, path: &str, line: i32, edited: Option<&str>) -> ReviewDraft {
+    let now = Timestamp::from(std::time::SystemTime::now());
+    ReviewDraft {
+        id,
+        ref_key: "gh:o/r/1".into(),
+        source: VERIFICATION_DRAFT_SOURCE.into(),
+        source_key: "k".into(),
+        label: "l".into(),
+        path: path.into(),
+        line,
+        head_sha: "a".repeat(40),
+        title: "t".into(),
+        body: "b".into(),
+        edited_body: edited.map(str::to_string),
+        status: ACCEPTED.into(),
+        outcome: None,
+        stale: false,
+        posted_at: None,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+#[test]
+fn marks_only_the_lines_the_diff_shows_as_in_it_and_every_line_on_azure() {
+    let (x, y, z) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let accepted = [
+        row(x, "a.ts", 3, None),
+        row(y, "a.ts", 30, Some("mine")),
+        row(z, "b.ts", 1, None),
+    ];
+    let lines = HashMap::from([("a.ts".to_string(), BTreeSet::from([3]))]);
+    let github: Vec<(Uuid, bool, String)> = outgoing_drafts(&accepted, Some(&lines))
+        .into_iter()
+        .map(|d| (d.id, d.in_diff, d.body))
+        .collect();
+    assert_eq!(
+        github,
+        [
+            (x, true, "b".to_string()),
+            (y, false, "mine".to_string()),
+            (z, false, "b".to_string()),
+        ]
+    );
+    assert!(outgoing_drafts(&accepted, None).iter().all(|d| d.in_diff));
+}
+
+fn out(line: i32, in_diff: bool, path: &str, body: &str) -> OutgoingDraft {
+    OutgoingDraft {
+        id: Uuid::new_v4(),
+        path: path.into(),
+        line,
+        body: body.into(),
+        in_diff,
+    }
+}
+
+#[test]
+fn puts_drafts_outside_the_diff_in_the_review_body_with_their_path_made_inert() {
+    let body = github_review_body(
+        " Overall fine ",
+        &[
+            out(1, true, "src/a.ts", "body a"),
+            out(9, false, "evil`\n@team/approve.ts", "body b"),
+        ],
+    );
+    assert_eq!(
+        body,
+        "Overall fine\n\n---\n\n**`evil??@\u{200b}team/approve.ts`, line 9**\n\nbody b"
+    );
+}
