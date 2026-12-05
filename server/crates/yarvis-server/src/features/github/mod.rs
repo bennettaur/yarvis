@@ -3,6 +3,7 @@
 
 pub mod auth_routes;
 pub mod config;
+pub mod pr_hooks;
 pub mod reviewing;
 pub mod routes;
 pub mod service;
