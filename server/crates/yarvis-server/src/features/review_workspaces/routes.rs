@@ -87,6 +87,7 @@ pub fn router() -> Router<AppState> {
             patch(answer_draft_route),
         )
         .merge(super::mutation_routes::router())
+        .merge(super::evidence_routes::router())
 }
 
 // ---------------------------------------------------------------------------

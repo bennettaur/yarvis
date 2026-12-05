@@ -8,6 +8,7 @@ pub mod claude_session;
 pub mod coverage;
 pub mod definitions;
 pub mod drafts;
+pub mod evidence_routes;
 pub mod fake_agents;
 pub mod feedback;
 pub mod git;

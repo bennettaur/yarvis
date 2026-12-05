@@ -3,6 +3,7 @@ use std::sync::Arc;
 use super::cache::ShaCache;
 use super::claude_session::ReviewClaudeDeps;
 use super::drafts::DraftPoster;
+use super::evidence_routes::EvidenceSource;
 use super::kickoff::{KickoffTiming, Kickoffs};
 use super::mutation_testing::MutationState;
 use super::progress::Progress;
@@ -55,6 +56,9 @@ pub struct State {
     pub queues: Queues,
     /// Mutation-testing passes in flight, and a test's fakes for them.
     pub mutation: MutationState,
+    /// A test's provider for a PR's evidence and upstack layers; `None` reads
+    /// the real one.
+    pub evidence_source: Option<EvidenceSource>,
 }
 
 impl State {
@@ -109,6 +113,7 @@ impl Default for State {
             kickoff_timing: KickoffTiming::default(),
             queues: Queues::default(),
             mutation: MutationState::default(),
+            evidence_source: None,
         }
     }
 }
