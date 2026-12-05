@@ -1,3 +1,60 @@
+use std::sync::Arc;
+
+use super::cache::ShaCache;
+use super::progress::Progress;
+use super::service::ReviewDeps;
+use crate::features::lib::keyed_lock::KeyedLock;
+
+/// Review reads, keyed by sha. 64 MB holds the changed-file lists, trees and
+/// open files of a good few large PRs; past that the least recently read go.
+const CACHE_BUDGET: usize = 64 * 1024 * 1024;
+
 /// Progress and mutation-run registries, verification queues, the SHA cache and per-workspace locks.
-#[derive(Clone, Default)]
-pub struct State {}
+#[derive(Clone)]
+pub struct State {
+    /// Clone, refresh and setup runs per review PR.
+    pub progress: Progress,
+    pub cache: ShaCache,
+    /// Starting a workspace's Ask Claude session, starting a refresh or a
+    /// resumed clone, and removing what the session reads take this, keyed by
+    /// workspace, so a start can't land between a removal ending the session
+    /// and deleting the checkout, and no clone or refresh starts on a PR
+    /// being removed.
+    pub workspace_lock: KeyedLock,
+    /// Serializes what changes a review clone's refs, config or worktree
+    /// list: clone, fetch, registering a worktree, and restoring the config
+    /// after setup. Checkouts and reads don't hold it, so one PR's slow
+    /// checkout never queues another PR's fetch behind it.
+    pub clone_lock: KeyedLock,
+    /// One PR's drafts change one writer at a time, so a sync can't delete or
+    /// rewrite a draft the reviewer is answering, and two clicks can't post
+    /// the same drafts twice. Each write also re-checks the row's status,
+    /// which covers a second app instance on the same database except for two
+    /// posts at once.
+    pub draft_lock: KeyedLock,
+    /// A test's provider, remote and git; `None` uses the real ones
+    /// (`service::review_deps`).
+    pub review_deps: Option<Arc<dyn ReviewDeps>>,
+}
+
+impl State {
+    /// The same state with `deps` in place of the real provider, remote and
+    /// git. For tests.
+    pub fn with_review_deps(mut self, deps: Arc<dyn ReviewDeps>) -> Self {
+        self.review_deps = Some(deps);
+        self
+    }
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            progress: Progress::default(),
+            cache: ShaCache::new(CACHE_BUDGET),
+            workspace_lock: KeyedLock::new(),
+            clone_lock: KeyedLock::new(),
+            draft_lock: KeyedLock::new(),
+            review_deps: None,
+        }
+    }
+}
