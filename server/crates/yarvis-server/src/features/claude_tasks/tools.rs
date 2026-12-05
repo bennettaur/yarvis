@@ -17,7 +17,7 @@ use super::service::{
 };
 use crate::AppState;
 use crate::features::agent_runs::service::RunDeps;
-use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
+use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
 const REPORT_TAG: &str = "claude-task-report";
@@ -25,11 +25,16 @@ const REPORT_TAG: &str = "claude-task-report";
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: vec![
-            FamilyTool::plain(start(
-                deps.state.clone(),
-                deps.session_id.clone(),
-                deps.unattended,
-            )),
+            // Starts a Claude Code run that spends money and writes files
+            // with nobody reviewing the task it was given.
+            FamilyTool {
+                confirm: Confirm::Destructive,
+                ..FamilyTool::plain(start(
+                    deps.state.clone(),
+                    deps.session_id.clone(),
+                    deps.unattended,
+                ))
+            },
             FamilyTool::plain(get(deps.state.clone())),
         ],
         ..ToolFamily::empty("claudeTasks", ToolPolicy::Search)
