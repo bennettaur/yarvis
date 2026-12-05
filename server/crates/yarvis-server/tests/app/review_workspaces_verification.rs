@@ -16,7 +16,8 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_server::features::agent_runs::service::RunDeps;
 use yarvis_server::features::core::HarnessRunEnv;
@@ -25,6 +26,15 @@ use yarvis_server::features::pr::tickets::{LinkedTickets, LoadedTicket, Ticketed
 use yarvis_server::features::pr::types::{PrDetail, PrRef};
 use yarvis_server::features::review_workspaces::fake_agents::{
     print_agent_answer, write_agent_answers,
+};
+use yarvis_server::features::review_workspaces::mutation_config::MutationTestingConfig;
+use yarvis_server::features::review_workspaces::mutation_executor::ExecutorDeps;
+use yarvis_server::features::review_workspaces::mutation_testing::MutationTestingDeps;
+use yarvis_server::features::review_workspaces::repo_commands::{
+    CommandRequest, CommandsRun, run_repo_commands,
+};
+use yarvis_server::features::review_workspaces::test_sandbox::{
+    SandboxRunner, SandboxedCommand, SandboxedRun,
 };
 use yarvis_server::features::review_workspaces::verification::run::VerificationDeps;
 use yarvis_server::features::review_workspaces::verification::{
@@ -240,11 +250,61 @@ fn enabled() -> RepoVerificationSettings {
     }
 }
 
+/// Stands in for the test sandbox the repo check's commands run in.
+struct FakeSandbox {
+    /// Every command's argv, in the order they started.
+    ran: Mutex<Vec<Vec<String>>>,
+    /// Every command's exit code and output.
+    answer: Mutex<(i32, String)>,
+    /// Commands wait until this is true.
+    open: watch::Sender<bool>,
+}
+
+impl Default for FakeSandbox {
+    fn default() -> Self {
+        Self {
+            ran: Mutex::default(),
+            answer: Mutex::new((
+                1,
+                "src/a.test.ts:\n(fail) a > is two\n 3 pass\n 1 fail".into(),
+            )),
+            open: watch::channel(true).0,
+        }
+    }
+}
+
+impl FakeSandbox {
+    fn runner(self: &Arc<Self>) -> SandboxRunner {
+        let sandbox = self.clone();
+        Arc::new(move |command: SandboxedCommand| {
+            let sandbox = sandbox.clone();
+            Box::pin(async move {
+                sandbox.ran.lock().unwrap().push(command.argv);
+                let mut open = sandbox.open.subscribe();
+                let _ = open.wait_for(|open| *open).await;
+                let (code, output) = sandbox.answer.lock().unwrap().clone();
+                Ok(SandboxedRun {
+                    exit_code: Some(code),
+                    timed_out: false,
+                    aborted: false,
+                    duration_ms: 10,
+                    output,
+                })
+            })
+        })
+    }
+
+    fn ran(&self) -> Vec<Vec<String>> {
+        self.ran.lock().unwrap().clone()
+    }
+}
+
 /// [`Env`] with verification runs on a fake `claude`.
 struct Verify {
     env: Env,
     fake: tempfile::TempDir,
     deps: Arc<FakeVerification>,
+    sandbox: Arc<FakeSandbox>,
 }
 
 impl Verify {
@@ -294,9 +354,46 @@ printf '%s\n' '{read}' | sed "s#CONTEXT#$ctx#"
             harnesses_asked: Mutex::default(),
             slots: Arc::new(Semaphore::new(12)),
         });
+        let sandbox = Arc::new(FakeSandbox::default());
         let state = std::mem::take(&mut env.api.state.review_workspaces);
-        env.api.state.review_workspaces = state.with_verification_deps(deps.clone());
-        Self { env, fake, deps }
+        env.api.state.review_workspaces = state
+            .with_verification_deps(deps.clone())
+            .with_mutation_deps(MutationTestingDeps {
+                exec: ExecutorDeps {
+                    runner: Some(sandbox.runner()),
+                    check_sandbox: Some(Arc::new(|_, _, _| Box::pin(async { Ok(()) }))),
+                    kill_strays: Some(Arc::new(|_, _| Box::pin(async { Vec::new() }))),
+                    make_temp_dir: None,
+                },
+                config: Some(MutationTestingConfig::default()),
+                ..MutationTestingDeps::default()
+            });
+        Self {
+            env,
+            fake,
+            deps,
+            sandbox,
+        }
+    }
+
+    /// Records that the user agreed to run the PR's code at its head.
+    async fn consent(&self, pr: &str) {
+        sqlx::query(
+            "UPDATE review_workspace_prs SET setup_consent = 'granted', \
+             setup_head_sha = head_sha, setup_status = 'succeeded' WHERE id = $1::uuid",
+        )
+        .bind(pr)
+        .execute(self.env.api.db())
+        .await
+        .unwrap();
+    }
+
+    /// The commands the repo check ran, from its report.
+    async fn commands(&self, ws: &str, pr: &str) -> Vec<Value> {
+        self.checklist(ws, pr).await["report"]["repoVerify"]["commands"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn release(&self) {
@@ -601,6 +698,169 @@ async fn follows_the_repos_instructions_from_its_default_branch_never_the_prs_ow
         })
     );
     v.finish().await;
+}
+
+#[tokio::test]
+async fn doesnt_run_the_commands_it_names_until_the_user_agreed_to_run_the_prs_code() {
+    let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+    assert!(v.sandbox.ran().is_empty());
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands[0]["argv"], json!(["bun", "test"]));
+    assert_eq!(commands[0]["status"], "not-run");
+    assert_eq!(
+        commands[0]["reason"],
+        "running this pull request's code needs your consent first"
+    );
+    assert_eq!(commands[1]["argv"], json!(["make", "lint"]));
+    assert_eq!(commands[1]["status"], "not-run");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn runs_the_commands_in_the_sandbox_once_agreed_refusing_what_isnt_a_test_runner() {
+    let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    let (ws, pr, worktree) = v.ready().await;
+    v.consent(&pr).await;
+    v.sandbox.open.send_replace(false);
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.env
+        .until("the commands to start", || {
+            let started = !v.sandbox.ran().is_empty();
+            async move { started }
+        })
+        .await;
+    // The check is still running while its commands are, so nothing reads it as done.
+    let during = item(&v.checklist(&ws, &pr).await, "repoVerify").clone();
+    assert_eq!(during["latest"]["status"], "running");
+    assert_eq!(during["result"], Value::Null);
+    v.sandbox.open.send_replace(true);
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+
+    assert_eq!(v.sandbox.ran(), [["bun", "test"]]);
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands[0]["status"], "failed");
+    assert_eq!(commands[0]["reason"], "it exited with code 1");
+    assert!(
+        commands[0]["output"].as_str().unwrap().contains("1 fail"),
+        "{commands:?}"
+    );
+    assert_eq!(commands[1]["status"], "not-run");
+    assert!(
+        commands[1]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("is not an allowed test runner"),
+        "{commands:?}"
+    );
+    // A failed command is the server's finding, beside the agent's.
+    let repo = v.checklist(&ws, &pr).await["report"]["repoVerify"].clone();
+    let titles: Vec<&str> = repo["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["Breaks the repo's export rule", "`bun test` failed"]
+    );
+    assert_eq!(repo["status"], "issues");
+    // The copy the commands ran in is gone.
+    let copies: Vec<String> = std::fs::read_dir(worktree.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("-mutants-"))
+        .collect();
+    assert!(copies.is_empty(), "{copies:?}");
+    v.finish().await;
+}
+
+fn bun_test() -> Vec<CommandRequest> {
+    vec![CommandRequest {
+        argv: vec!["bun".into(), "test".into()],
+        why: "tests".into(),
+    }]
+}
+
+#[tokio::test]
+async fn passes_a_command_on_exit_code_0_unless_it_ran_no_tests() {
+    let v = Verify::new().await;
+    *v.deps.repo.lock().unwrap() = enabled();
+    let (ws, pr, _) = v.ready().await;
+    v.consent(&pr).await;
+    *v.sandbox.answer.lock().unwrap() = (0, " 4 pass\n 0 fail".into());
+    let (status, _) = v.verify_sections(&ws, &pr, &["repoVerify"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.release();
+    v.wait_for_result(&ws, &pr, "repoVerify").await;
+    let commands = v.commands(&ws, &pr).await;
+    assert_eq!(commands[0]["status"], "passed");
+    assert_eq!(commands[0]["reason"], Value::Null);
+    let repo = v.checklist(&ws, &pr).await["report"]["repoVerify"].clone();
+    let titles: Vec<&str> = repo["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Breaks the repo's export rule"]);
+
+    // A script the PR emptied exits 0 having run nothing.
+    *v.sandbox.answer.lock().unwrap() = (0, " 0 pass\n 0 fail\nRan 0 tests across 1 file.".into());
+    let run = CommandsRun {
+        id: Uuid::new_v4().to_string(),
+        workspace_id: ws,
+        pr_id: pr.clone(),
+        head_sha: v.head_sha(&pr).await,
+    };
+    let results = run_repo_commands(
+        &v.env.api.state,
+        &run,
+        &bun_test(),
+        CancellationToken::new(),
+    )
+    .await;
+    let empty = json!(results[0]);
+    assert_eq!(empty["status"], "failed", "{empty}");
+    assert_eq!(empty["reason"], "it ran no tests");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn runs_nothing_on_a_head_other_than_the_one_the_check_read() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.consent(&pr).await;
+    let run = CommandsRun {
+        id: Uuid::new_v4().to_string(),
+        workspace_id: ws,
+        pr_id: pr,
+        head_sha: "0".repeat(40),
+    };
+    let results = run_repo_commands(
+        &v.env.api.state,
+        &run,
+        &bun_test(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(v.sandbox.ran().is_empty());
+    let result = json!(results);
+    assert_eq!(result[0]["status"], "not-run", "{result}");
+    assert_eq!(
+        result[0]["reason"],
+        "the PR has moved to a new commit since the check read it"
+    );
 }
 
 #[tokio::test]
