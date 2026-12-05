@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::Serialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::tools::{AddWorktreeArgs, LinkPullRequestArgs};
 use crate::AppState;
 use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
-use crate::features::workspaces::poller::{LinkPrError, link_workspace_pr};
+use crate::features::workspaces::poller::{PrLinkError, link_workspace_pr};
 use crate::features::workspaces::service::{
     ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
 };
@@ -101,14 +102,18 @@ impl WorkspaceActions for LiveActions {
         )
         .await
         .map_err(|e| match e {
-            LinkPrError::Refused(refusal) => ActionError::Refused(refusal.0),
-            LinkPrError::Failed(e) => failed(&e),
+            PrLinkError::Refused(message) | PrLinkError::NotLinked(message) => {
+                ActionError::Refused(message)
+            }
+            PrLinkError::Provider(message) => ActionError::Failed(message),
+            PrLinkError::Db(e) => failed(&e),
         })?;
+        let text = |key: &str| pr.get(key).and_then(Value::as_str).map(str::to_owned);
         Ok(LinkPullRequestResult {
             repo: workspace_repo.repo.name.clone(),
             number: args.number,
-            url: pr.pr_url,
-            state: pr.pr_state,
+            url: text("prUrl"),
+            state: text("prState"),
         })
     }
 

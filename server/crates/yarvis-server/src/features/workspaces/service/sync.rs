@@ -11,7 +11,6 @@ use yarvis_git::{
 };
 
 use super::remote::{assert_safe_branch_name, error_text};
-use super::session_side::{check_before_write, describe_findings};
 use super::{
     WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult, WorkspaceStatus,
     get_repo, get_workspace, get_workspace_repo, raise_integrity_alert,
@@ -19,6 +18,9 @@ use super::{
 use crate::AppState;
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::issues::service::sanitize_issue_text;
+use crate::features::workspaces::integrity::{
+    IntegrityFinding, check_before_write, describe_findings,
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -241,7 +243,7 @@ pub async fn sync_workspace_with_base(
 }
 
 enum SyncStop {
-    Tampered(Vec<super::session_side::IntegrityFinding>),
+    Tampered(Vec<IntegrityFinding>),
     Failed(String),
 }
 

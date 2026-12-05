@@ -18,7 +18,7 @@ use yarvis_git::{
 };
 
 use super::remote::assert_safe_branch_name;
-use super::session_side::{sync_claude_assets, write_claude_settings, write_mcp_config};
+use super::session_side::{write_claude_settings, write_mcp_config};
 use super::{
     WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult,
     WorkspaceStatus, check_detail_integrity, get_workspace,
@@ -27,6 +27,7 @@ use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::workspaces::brief::write_workspace_brief;
+use crate::features::workspaces::claude_assets::sync_claude_assets;
 use crate::features::workspaces::harnesses::harness_still_startable;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

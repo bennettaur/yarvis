@@ -4,54 +4,81 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use serde_json::Value;
+use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::service::WorkspaceError;
+use super::service::Repo;
 use crate::AppState;
 
 pub fn start(_state: &AppState) {
     // F0-STUB: workspaces::poller::start
 }
 
-/// How many PRs a workspace repo may have before the agent's links are
-/// refused. Every linked PR is re-read on the user's provider rate limit.
-pub const MAX_AGENT_LINKED_PRS: usize = 20;
-
 /// GraphQL's `Int` is 32-bit, so a larger PR number can only fail at the provider.
 pub const MAX_PR_NUMBER: i64 = 2_147_483_647;
 
-/// A request to link or detect a PR that can't be met, as opposed to a
-/// provider failure. Its message is written for the caller.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct PrLinkRefusal(pub String);
+/// How many PRs a workspace repo may have before the agent's links are refused.
+pub const MAX_AGENT_LINKED_PRS: usize = 20;
 
+/// Why a PR link, unlink or lookup didn't happen.
 #[derive(Debug, thiserror::Error)]
-pub enum LinkPrError {
+pub enum PrLinkError {
+    /// A request that can't be met, as opposed to a provider failure: 400.
+    #[error("{0}")]
+    Refused(String),
+    /// An unlink naming a PR the repo doesn't have: 404.
+    #[error("{0}")]
+    NotLinked(String),
+    /// The provider failed. The message is redacted and safe to show: 502.
+    #[error("{0}")]
+    Provider(String),
     #[error(transparent)]
-    Refused(#[from] PrLinkRefusal),
-    #[error(transparent)]
-    Failed(#[from] WorkspaceError),
+    Db(#[from] sqlx::Error),
 }
 
-/// The PR a link recorded, as the provider reported it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkedPr {
-    pub pr_url: Option<String>,
-    pub pr_state: Option<String>,
+/// The newest PR on a branch, read live for the right column's view of one
+/// worktree. `None` when no configured provider can answer for this repo; the
+/// PR's `prNumber` is null when the branch has no PR.
+pub async fn lookup_branch_pr(
+    _state: &AppState,
+    _repo: &Repo,
+    _branch: &str,
+) -> Result<Option<Value>, PrLinkError> {
+    unimplemented!("poller: lookup_branch_pr")
 }
 
-/// Links PR `number` to one of a workspace's repos. Without `relink` (the
-/// agent's link) it refuses a PR the user unlinked, one from a fork, and a
-/// repo already holding [`MAX_AGENT_LINKED_PRS`].
+/// Searches every repo's branches for PRs now, adding what it finds. One entry
+/// per workspace repo.
+pub async fn detect_workspace_prs(
+    _state: &AppState,
+    _workspace_id: Uuid,
+) -> Result<Vec<Value>, PrLinkError> {
+    unimplemented!("poller: detect_workspace_prs")
+}
+
+/// Links one of a workspace repo's PRs by number, beside any it already has.
+/// `relink` undoes the user's earlier unlink, so only the user's own request
+/// sets it.
 pub async fn link_workspace_pr(
     _state: &AppState,
     _workspace_id: Uuid,
     _workspace_repo_id: Uuid,
     _number: i64,
     _relink: bool,
-) -> Result<LinkedPr, LinkPrError> {
-    unimplemented!("workspaces::poller: link_workspace_pr")
+) -> Result<Value, PrLinkError> {
+    unimplemented!("poller: link_workspace_pr")
+}
+
+/// Unlinks one of a workspace repo's PRs; a later search of its branch won't
+/// add it back.
+pub async fn unlink_workspace_pr(
+    _db: &PgPool,
+    _workspace_id: Uuid,
+    _workspace_repo_id: Uuid,
+    _number: i64,
+) -> Result<(), PrLinkError> {
+    unimplemented!("poller: unlink_workspace_pr")
 }
 
 /// When the UI last read each workspace's detail, by workspace id, and when

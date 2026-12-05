@@ -11,7 +11,7 @@ use yarvis_git::{
 };
 
 use super::remote::assert_safe_branch_name;
-use super::session_side::{is_safe_branch, resolve_admin_name, write_claude_settings};
+use super::session_side::write_claude_settings;
 use super::{
     WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceStatus,
     find_ready_repo, get_workspace, ready_repo_folders,
@@ -21,6 +21,7 @@ use crate::features::workspaces::extra_worktree::{
     AddExtraWorktreeInput, AddExtraWorktreeResult, WorktreeRefusal, branch_collision,
     is_reserved_branch_name,
 };
+use crate::features::workspaces::sandbox_paths::{is_safe_branch, resolve_admin_name};
 
 /// Why `add_extra_worktree` didn't add one. A refusal is written for the agent
 /// that asked; a failure is git or the database going wrong.

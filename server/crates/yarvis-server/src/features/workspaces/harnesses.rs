@@ -17,6 +17,11 @@ pub type HarnessId = String;
 
 pub use crate::harness::is_valid_id as is_valid_harness_id;
 
+/// [`is_valid_harness_id`] as a tool schema pattern, so a malformed id fails
+/// with a clear error before the tool runs.
+pub const HARNESS_ID_PATTERN: &str = "^[a-z0-9][a-z0-9-]{0,39}$";
+pub const HARNESS_ID_DESCRIPTION: &str = "Id of the agent harness to run, from list_agent_harnesses. Omit for the user's default. Only pass one the user asked for.";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessListing {
@@ -203,6 +208,26 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn the_schema_pattern_accepts_exactly_the_ids_the_core_does() {
+        let pattern = regex::Regex::new(HARNESS_ID_PATTERN).unwrap();
+        let forty = "a".repeat(40);
+        let forty_one = "a".repeat(41);
+        for id in [
+            "claude",
+            "0pi",
+            "my-harness",
+            "-x",
+            "Bad",
+            "a_b",
+            "",
+            &forty,
+            &forty_one,
+        ] {
+            assert_eq!(pattern.is_match(id), is_valid_harness_id(id), "{id:?}");
+        }
+    }
 
     fn stored(id: &str, kind: &str, command: &str, assistant_may_use: bool) -> AgentHarness {
         parse(serde_json::json!({

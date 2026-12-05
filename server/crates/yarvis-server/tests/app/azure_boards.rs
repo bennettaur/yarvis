@@ -1,7 +1,6 @@
 //! Tests for Azure Boards. Ported from `sidecar/src/azureBoards/routes.test.ts`.
 //!
-//! The upstream cases run against `fake_azure`, a stand-in transport. The
-//! start-work cases that reach a workspace wait on the workspaces port.
+//! The upstream cases run against `fake_azure`, a stand-in transport.
 
 use axum::http::StatusCode;
 use serde_json::json;
@@ -453,7 +452,7 @@ mod upstream_calls {
     }
 
     /// Enough for a detail load: the item, its comments and its type's states.
-    fn detail_routes() -> Vec<(&'static str, Result<Value, u16>)> {
+    pub(super) fn detail_routes() -> Vec<(&'static str, Result<Value, u16>)> {
         vec![
             (
                 "GET /_apis/wit/workitems/7",
@@ -579,5 +578,105 @@ mod upstream_calls {
         let (_, body) = api.call("GET", "/api/azure-boards/items?ids=", None).await;
         assert_eq!(body, json!([]));
         assert!(sent.lock().unwrap().is_empty());
+    }
+}
+
+mod start_work {
+    use serde_json::Value;
+
+    use super::*;
+    use crate::issues::offline_workspaces;
+
+    async fn start_work(api: &Api, body: Value) -> (StatusCode, Value) {
+        api.call("POST", "/api/azure-boards/start-work", Some(body))
+            .await
+    }
+
+    #[tokio::test]
+    async fn links_the_work_item_stores_the_prompt_and_moves_it_to_its_in_progress_state() {
+        let mut api = configured().await;
+        let _root = offline_workspaces(&mut api);
+        let mut routes = super::upstream_calls::detail_routes();
+        routes.push(("PATCH /_apis/wit/workitems/7", Ok(json!({ "id": 7 }))));
+        let sent = fake_azure::install_routes(&mut api, routes);
+
+        let (status, created) = start_work(
+            &api,
+            json!({
+                "sourceKey": "Web App",
+                "externalId": "7",
+                "title": "Fix the login bug",
+                "body": "It is broken.",
+                "assignSelf": false,
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["warnings"], json!([]));
+        let id = uuid::Uuid::parse_str(created["workspaceId"].as_str().unwrap()).unwrap();
+
+        let link: (String, String, String) = sqlx::query_as(
+            "SELECT provider, external_id, local_status::text FROM issue_links
+             WHERE workspace_id = $1",
+        )
+        .bind(id)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        assert_eq!(link, ("azure".into(), "7".into(), "in_progress".into()));
+
+        let (prompt,): (Option<String>,) =
+            sqlx::query_as("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+                .bind(id)
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        let prompt = prompt.unwrap_or_default();
+        assert!(
+            prompt.contains("Implement the following Web App issue #7."),
+            "{prompt}"
+        );
+        assert!(prompt.contains("It is broken."), "{prompt}");
+
+        let patch = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(m, _, _)| m == "PATCH")
+            .map(|(_, _, b)| b.clone());
+        assert_eq!(
+            patch,
+            Some(json!([{ "op": "add", "path": "/fields/System.State", "value": "Active" }]))
+        );
+    }
+
+    #[tokio::test]
+    async fn still_starts_work_with_warnings_when_azure_rejects_the_writes() {
+        let mut api = configured().await;
+        let _root = offline_workspaces(&mut api);
+        fake_azure::install_routes(&mut api, vec![("GET /_apis/connectionData", Err(401))]);
+
+        let (status, created) = start_work(
+            &api,
+            json!({ "sourceKey": "Web App", "externalId": "7", "title": "Fix it" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let warnings = created["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2, "{created}");
+        assert!(
+            warnings[0]
+                .as_str()
+                .unwrap()
+                .contains("could not assign work item"),
+            "{created}"
+        );
+        assert!(
+            warnings[1]
+                .as_str()
+                .unwrap()
+                .contains("could not change state"),
+            "{created}"
+        );
     }
 }
