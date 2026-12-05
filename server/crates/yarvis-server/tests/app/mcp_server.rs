@@ -1261,7 +1261,6 @@ mod workspace {
     }
 
     #[tokio::test]
-    #[ignore = "needs workspaces::poller::link_workspace_pr (2F)"]
     async fn refuses_a_link_no_provider_token_can_check() {
         let (mcp, workspace) = live_with_ready_repo().await;
         let reply = mcp
@@ -1281,7 +1280,6 @@ mod workspace {
     }
 
     #[tokio::test]
-    #[ignore = "needs workspaces::poller::link_workspace_pr (2F)"]
     async fn wont_link_again_a_pr_the_user_unlinked() {
         let (mcp, workspace) = live_with_ready_repo().await;
         sqlx::query(
