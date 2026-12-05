@@ -718,3 +718,249 @@ mod relay_process {
         client.cancel().await.unwrap();
     }
 }
+
+// ---- the relay as Claude Code runs it: this binary with `channel-relay` ----
+
+mod relay_subprocess {
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use rmcp::ServiceExt;
+    use rmcp::service::RunningService;
+    use rmcp::transport::TokioChildProcess;
+    use rmcp::{RoleClient, model::CallToolRequestParams};
+
+    use super::*;
+
+    const FLAG_ARGS: [&str; 2] = [
+        "--dangerously-load-development-channels",
+        "server:yarvis-channel",
+    ];
+
+    /// A stand-in for Claude Code: a script named `claude` that runs whatever
+    /// follows `--`, so the relay's parent has the command line given before
+    /// it. Run by its shebang, it shows in `ps` as `/bin/sh <dir>/claude ...`.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        api: Api,
+        port: u16,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let claude = dir.path().join("claude");
+            std::fs::write(
+                &claude,
+                "#!/bin/sh\nwhile [ \"$1\" != \"--\" ]; do shift; done\nshift\n\"$@\"\nexit $?\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let api = Api::new().await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let app = session_router().with_state(api.state.clone());
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            Self { dir, api, port }
+        }
+
+        fn claude(&self) -> PathBuf {
+            self.dir.path().join("claude")
+        }
+
+        /// A settings file holding `json`. Never the user's real one.
+        fn settings(&self, name: &str, json: Value) -> PathBuf {
+            let path = self.dir.path().join(name);
+            std::fs::write(&path, json.to_string()).unwrap();
+            path
+        }
+
+        fn settings_on(&self) -> PathBuf {
+            self.settings("settings-on.json", json!({ "channelMessaging": true }))
+        }
+
+        fn terminal_env(&self, key: &str, agent_command: &str) -> HashMap<String, String> {
+            [
+                ("YARVIS_CLAUDE_COMMAND", agent_command.to_string()),
+                ("YARVIS_SIDECAR_PORT", self.port.to_string()),
+                (
+                    "YARVIS_ATTENTION_TOKEN",
+                    self.api.state.session_tokens.attention.clone(),
+                ),
+                ("YARVIS_SESSION_KEY", key.to_string()),
+                (
+                    "YARVIS_SESSION_TOKEN",
+                    token_for(&self.api.state.session_tokens.signing_key, key),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect()
+        }
+
+        fn flagged_command() -> String {
+            format!("claude {}", FLAG_ARGS.join(" "))
+        }
+    }
+
+    /// The relay command, run under the fake `claude` with `claude_args` when
+    /// given, or straight from this test otherwise.
+    fn relay_command(
+        claude: Option<(&Path, &[&str])>,
+        settings: &Path,
+        env: &HashMap<String, String>,
+    ) -> tokio::process::Command {
+        let relay = env!("CARGO_BIN_EXE_yarvis-server");
+        let mut cmd = match claude {
+            Some((claude, args)) => {
+                let mut cmd = tokio::process::Command::new(claude);
+                cmd.args(args).arg("--").arg(relay);
+                cmd
+            }
+            None => tokio::process::Command::new(relay),
+        };
+        cmd.arg("channel-relay")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("YARVIS_SETTINGS_PATH", settings)
+            .envs(env);
+        cmd
+    }
+
+    async fn start(cmd: tokio::process::Command) -> RunningService<RoleClient, ()> {
+        ().serve(TokioChildProcess::new(cmd).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn offers_reply(client: &RunningService<RoleClient, ()>) -> bool {
+        client
+            .list_all_tools()
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "reply")
+    }
+
+    #[tokio::test]
+    async fn polls_for_its_terminal_from_under_a_flagged_claude_and_posts_replies() {
+        let f = Fixture::new().await;
+        let env = f.terminal_env(KEY, &Fixture::flagged_command());
+        let client = start(relay_command(
+            Some((&f.claude(), &FLAG_ARGS)),
+            &f.settings_on(),
+            &env,
+        ))
+        .await;
+        let hub = &f.api.state.channel;
+        until(|| hub.listener(KEY).is_some(), "the relay to poll").await;
+        // The shell, not this test, is the relay's parent.
+        let listener = hub.listener(KEY).unwrap();
+        assert_ne!(listener.pid, std::process::id());
+        let sent = send_over_channel(hub, KEY, "summarize", &[listener.pid]).unwrap();
+        let args = json!({ "message_id": sent.id, "text": "I fixed the parser" });
+        let result = client
+            .call_tool(
+                CallToolRequestParams::new("reply")
+                    .with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        assert_eq!(hub.replies(KEY, Some(&sent.id)).len(), 1);
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stays_idle_when_its_parents_command_line_doesnt_carry_the_flag() {
+        let f = Fixture::new().await;
+        let key = "ws-claude:22222222-2222-4222-8222-222222222222";
+        // Launched straight from this test, whose command line has no flag.
+        let env = f.terminal_env(key, &Fixture::flagged_command());
+        let client = start(relay_command(None, &f.settings_on(), &env)).await;
+        assert!(!offers_reply(&client).await);
+        assert!(f.api.state.channel.listener(key).is_none());
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stays_idle_when_the_flag_only_appears_in_text_after_the_agent_command() {
+        let f = Fixture::new().await;
+        let key = "ws-claude:33333333-3333-4333-8333-333333333333";
+        let env = f.terminal_env(key, "claude --permission-mode auto");
+        let prompt = format!("Fix it {}", FLAG_ARGS.join(" "));
+        let client = start(relay_command(
+            Some((&f.claude(), &["--permission-mode", "auto", &prompt])),
+            &f.settings_on(),
+            &env,
+        ))
+        .await;
+        assert!(!offers_reply(&client).await);
+        assert!(f.api.state.channel.listener(key).is_none());
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stays_idle_while_channel_messaging_is_off_in_settings_even_with_the_flag() {
+        let f = Fixture::new().await;
+        let key = "ws-claude:55555555-5555-4555-8555-555555555555";
+        let env = f.terminal_env(key, &Fixture::flagged_command());
+        let missing = f.dir.path().join("no-such-settings.json");
+        let client = start(relay_command(
+            Some((&f.claude(), &FLAG_ARGS)),
+            &missing,
+            &env,
+        ))
+        .await;
+        assert!(!offers_reply(&client).await);
+        assert!(f.api.state.channel.listener(key).is_none());
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reads_the_agent_command_from_settings_when_the_env_doesnt_override_it() {
+        let f = Fixture::new().await;
+        let key = "ws-claude:44444444-4444-4444-8444-444444444444";
+        let settings = f.settings(
+            "settings.json",
+            json!({ "channelMessaging": true, "agentCommand": Fixture::flagged_command() }),
+        );
+        let env = f.terminal_env(key, "");
+        let client = start(relay_command(
+            Some((&f.claude(), &FLAG_ARGS)),
+            &settings,
+            &env,
+        ))
+        .await;
+        let hub = &f.api.state.channel;
+        until(|| hub.listener(key).is_some(), "the relay to poll").await;
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn exits_when_claude_code_closes_its_stdin_so_it_cant_keep_holding_the_channel() {
+        let f = Fixture::new().await;
+        let env = f.terminal_env(KEY, &Fixture::flagged_command());
+        let mut child = relay_command(None, &f.settings_on(), &env)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(child.stdin.take());
+        let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("the relay to exit")
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[tokio::test]
+    async fn offers_no_tools_to_a_claude_code_started_outside_a_yarvis_terminal() {
+        let f = Fixture::new().await;
+        let client = start(relay_command(None, &f.settings_on(), &HashMap::new())).await;
+        assert!(client.list_all_tools().await.unwrap().is_empty());
+        client.cancel().await.unwrap();
+    }
+}
