@@ -1048,7 +1048,16 @@ pub async fn start_claude_fan_out_run(
     let registry = state.agent_runs.registry.clone();
     let sandboxed = match options.backend {
         FanOutBackend::ClaudeCode => None,
-        FanOutBackend::OpenCode => Some(open_code_setup(state, &options, &deps).await?),
+        FanOutBackend::OpenCode => Some(
+            open_code_setup(
+                state,
+                &options.policy,
+                &options.cwd,
+                &options.part_schema,
+                &deps,
+            )
+            .await?,
+        ),
         FanOutBackend::Pi => Some(pi_setup(&options, &deps)?),
     };
     let cwd = check_run_options(&options.cwd, &options.policy)?;
@@ -1392,14 +1401,19 @@ fn readable_dirs(cwd: &str, policy: &RunPolicy) -> Vec<PathBuf> {
 /// What an OpenCode fan-out run checks before anything is written, and how
 /// it readies each of its processes: a private folder holding the run's agent
 /// as config, under its own sandbox profile.
+/// Takes the options' fields rather than the whole struct: the hooks in it
+/// aren't Sync, so a borrow of it held across the catalog's await would make
+/// the run's future not Send.
 async fn open_code_setup(
     state: &AppState,
-    options: &FanOutRunOptions,
+    policy: &RunPolicy,
+    cwd: &str,
+    part_schema: &OutputSpec,
     deps: &RunDeps,
 ) -> Result<SandboxedSetup, String> {
-    let (program, model, sandbox_exec) = check_sandboxed_run("OpenCode", &options.policy, deps)?;
-    let actions = open_code_actions(&options.policy.allowed_tools)?;
-    let readable = readable_dirs(&options.cwd, &options.policy);
+    let (program, model, sandbox_exec) = check_sandboxed_run("OpenCode", policy, deps)?;
+    let actions = open_code_actions(&policy.allowed_tools)?;
+    let readable = readable_dirs(cwd, policy);
     let readable_text: Vec<String> = readable
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
@@ -1408,12 +1422,12 @@ async fn open_code_setup(
     let programs: Vec<PathBuf> = std::iter::once(program.clone())
         .chain(on_path("rg"))
         .collect();
-    let answer_schema = options.part_schema.json_schema().to_string();
+    let answer_schema = part_schema.json_schema().to_string();
     let catalog = match &deps.catalog {
         Some(catalog) => catalog.clone(),
         None => open_code_catalog(state).await,
     };
-    let append = options.policy.append_system_prompt.clone();
+    let append = policy.append_system_prompt.clone();
     let env = deps.env.clone();
     let program = program.to_string_lossy().into_owned();
     let prepare: Prepare = Box::new(move |part, _, checkout| {
@@ -1788,6 +1802,15 @@ mod tests {
             Ok(json!({ "count": 2 }))
         );
         assert!(spec.parse(json!({ "count": "many" })).is_err());
+    }
+
+    /// Route handlers and `tokio::spawn` need the future to be Send, so this
+    /// fails to compile if a non-Send value (a borrow of the options, whose
+    /// hooks aren't Sync) is held across an await. Type-checked, never called.
+    #[allow(dead_code)]
+    fn a_fan_out_run_can_start_on_another_thread(state: &AppState, options: FanOutRunOptions) {
+        fn assert_send<T: Send>(_: T) {}
+        assert_send(start_claude_fan_out_run(state, options, RunDeps::default()));
     }
 
     #[test]

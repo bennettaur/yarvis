@@ -788,7 +788,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 serde_json::to_value(&counted.coverage).map_err(|e| e.to_string())?,
             );
             Ok(Value::Object(report))
-        }) as Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send + Sync>
+        }) as Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send>
     };
 
     // The run id isn't known until the run starts, so the command runner reads it from here.
@@ -1000,6 +1000,25 @@ mod tests {
             harness_model(&open, &settings, VerificationModel::Sonnet).unwrap(),
             "anthropic/claude-sonnet-5"
         );
+    }
+
+    /// The start route and the kickoff queue spawn this, so its future must be
+    /// Send. Type-checked, never called.
+    #[allow(dead_code)]
+    fn starting_a_report_can_run_on_another_thread(
+        state: &AppState,
+        review: &dyn ReviewDeps,
+        deps: &dyn VerificationDeps,
+    ) {
+        fn assert_send<T: Send>(_: T) {}
+        assert_send(start_verification(
+            state,
+            Uuid::nil(),
+            Uuid::nil(),
+            review,
+            deps,
+            StartVerificationOptions::default(),
+        ));
     }
 
     #[test]
