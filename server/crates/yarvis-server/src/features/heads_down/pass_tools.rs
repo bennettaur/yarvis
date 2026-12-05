@@ -20,7 +20,11 @@ use yarvis_llm::schema::{UuidString, typed_tool};
 use super::attention::{
     MergeAnnouncement, MergeReview, MergeRisk, announce_merge, ask_user, merge_key,
 };
+use super::routines::{
+    EVERY_PATTERN, NAME_PATTERN, NewRoutine, NightShiftMode, RoutineFileError, write_routine_file,
+};
 use super::service::{QuestionInput, QuestionKind};
+use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
 use crate::features::web::extract::has_invisible_chars;
 use crate::features::work_streams::service::{
@@ -65,6 +69,7 @@ pub fn holds_merge(review: &MergeReview) -> bool {
 /// What the pass tools share with the pass that built them.
 #[derive(Clone)]
 pub struct PassToolDeps {
+    pub state: AppState,
     pub db: PgPool,
     pub outcome: Arc<Mutex<PassOutcome>>,
     /// Tells the page something changed.
@@ -79,17 +84,23 @@ pub struct PassToolDeps {
     pub merge_feedback: Option<MergeFeedbackLoader>,
     /// The watches this pass was given to check; `report_watch` takes only those.
     pub offered_watches: Vec<Uuid>,
+    /// Offers `create_routine`.
+    pub always_on: bool,
 }
 
-/// The pass-only tools. `create_routine`, offered with always-on, is added
-/// by the pass once routines can be written.
+/// The pass-only tools, with `create_routine` when always-on.
 pub fn build_pass_tools(deps: &PassToolDeps) -> Vec<Arc<dyn Tool>> {
-    vec![
+    let mut tools = Vec::with_capacity(5);
+    if deps.always_on {
+        tools.push(create_routine_tool(deps.clone()));
+    }
+    tools.extend([
         announce_merge_tool(deps.clone()),
         ask_user_tool(deps.clone()),
         report_watch_tool(deps.clone()),
         finish_pass_tool(deps.clone()),
-    ]
+    ]);
+    tools
 }
 
 fn failed(error: impl std::fmt::Display) -> ToolError {
@@ -98,6 +109,109 @@ fn failed(error: impl std::fmt::Display) -> ToolError {
 
 fn refusal(message: &str) -> Value {
     json!({ "error": message })
+}
+
+// ---- create_routine ----
+
+/// Kept well under what the approved-calls section of the prompt shows, so a
+/// later pass can make the approved call again exactly.
+const MAX_PROPOSED_BODY_CHARS: usize = 2500;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct CreateRoutineInput {
+    /// Lowercase letters, digits and hyphens
+    #[schemars(regex(pattern = NAME_PATTERN))]
+    name: String,
+    /// One line, shown on the Heads down page
+    #[schemars(length(min = 1, max = 200))]
+    description: String,
+    /// How long between runs, such as 30m, 3h or 1d; at least 15m
+    #[schemars(regex(pattern = EVERY_PATTERN))]
+    every: String,
+    /// True to run it only in working hours
+    working_hours: Option<bool>,
+    /// What it does during night shift: run as usual, slow (rarer) or skip
+    night_shift: Option<ProposedNightShift>,
+    /// What a pass is told to do each time
+    #[schemars(length(min = 1, max = 2500))]
+    body: String,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum ProposedNightShift {
+    Run,
+    Slow,
+    Skip,
+}
+
+impl From<ProposedNightShift> for NightShiftMode {
+    fn from(mode: ProposedNightShift) -> Self {
+        match mode {
+            ProposedNightShift::Run => NightShiftMode::Run,
+            ProposedNightShift::Slow => NightShiftMode::Slow,
+            ProposedNightShift::Skip => NightShiftMode::Skip,
+        }
+    }
+}
+
+const CREATE_ROUTINE: &str = "Propose a new recurring routine for heads-down mode, for work you see coming back on a schedule (e.g. checking a release channel every morning). It waits for the user's approval, who sees exactly these arguments; once approved, a later pass makes the same call and the routine is written to the user's routines folder. The body is what a pass is told to do each time, in your own words addressed to a future pass. It runs unattended under every heads-down rule, so keep it to what the user would want done without them. Don't propose one the user already turned down, or one that copies an existing routine.";
+
+/// Proposing a routine. The pass's approval rules make it ask first, so it
+/// only runs once the user approved these exact arguments.
+fn create_routine_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
+    typed_tool(
+        "create_routine",
+        CREATE_ROUTINE,
+        move |input: CreateRoutineInput, _| {
+            let deps = deps.clone();
+            async move {
+                for (field, text, max) in [
+                    ("description", &input.description, 200),
+                    ("body", &input.body, MAX_PROPOSED_BODY_CHARS),
+                ] {
+                    visible_text(text, max)
+                        .map_err(|e| ToolError::InvalidInput(format!("input.{field}: {e}")))?;
+                }
+                let routine = NewRoutine {
+                    name: input.name,
+                    description: input.description,
+                    every: Some(input.every),
+                    working_hours: input.working_hours.unwrap_or(false),
+                    night_shift: input.night_shift.map(Into::into).unwrap_or_default(),
+                    body: input.body,
+                    ..Default::default()
+                };
+                let state = &deps.state;
+                let path = match write_routine_file(
+                    &state.heads_down.routines,
+                    &state.settings,
+                    &routine,
+                    false,
+                )
+                .await
+                {
+                    Ok(path) => path,
+                    Err(RoutineFileError::Refused(error)) => {
+                        return Ok(json!({ "ok": false, "error": error }));
+                    }
+                    Err(e) => return Err(failed(e)),
+                };
+                // The page's routine list changed.
+                (deps.on_changed)();
+                Ok(json!({
+                    "ok": true,
+                    "message": format!(
+                        "Routine '{}' saved to {}. Passes are given it from now on when it is due.",
+                        routine.name,
+                        path.display()
+                    ),
+                }))
+            }
+            .boxed()
+        },
+    )
 }
 
 // ---- announce_merge ----

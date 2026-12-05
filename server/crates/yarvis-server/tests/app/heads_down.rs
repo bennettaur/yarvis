@@ -1718,15 +1718,22 @@ mod pass_tools {
 
     use super::*;
 
-    fn deps(db: &PgPool, offered_routines: &[&str], offered_watches: Vec<Uuid>) -> PassToolDeps {
+    fn deps(api: &Api, offered_routines: &[&str], offered_watches: Vec<Uuid>) -> PassToolDeps {
         PassToolDeps {
-            db: db.clone(),
+            state: api.state.clone(),
+            db: api
+                .state
+                .db
+                .pool()
+                .cloned()
+                .unwrap_or_else(|_| PgPool::connect_lazy("postgres://localhost/unused").unwrap()),
             outcome: Arc::new(Mutex::new(PassOutcome::default())),
             on_changed: Arc::new(|| {}),
             announced_merges: Arc::new(Mutex::new(HashSet::new())),
             offered_routines: offered_routines.iter().map(|s| s.to_string()).collect(),
             merge_feedback: None,
             offered_watches,
+            always_on: true,
         }
     }
 
@@ -1746,8 +1753,10 @@ mod pass_tools {
         let fixture: Value =
             serde_json::from_str(include_str!("../fixtures/tool_schemas/headsDownPass.json"))
                 .unwrap();
-        let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
-        for tool in build_pass_tools(&deps(&pool, &[], vec![])) {
+        let api = Api::without_db().await;
+        let tools = build_pass_tools(&deps(&api, &[], vec![]));
+        assert_eq!(tools.len(), fixture.as_object().unwrap().len());
+        for tool in tools {
             let spec = tool.spec();
             let want = &fixture[&spec.name];
             assert_eq!(spec.description.as_deref(), want["description"].as_str());
@@ -1762,7 +1771,7 @@ mod pass_tools {
         async fn shows_an_announced_merge_in_the_bell_with_its_risk_and_remembers_it_for_the_pass()
         {
             let api = Api::new().await;
-            let deps = deps(api.db(), &[], vec![]);
+            let deps = deps(&api, &[], vec![]);
             call(
                 &deps,
                 "announce_merge",
@@ -1804,7 +1813,7 @@ mod pass_tools {
         #[tokio::test]
         async fn keeps_the_higher_risk_when_a_pr_is_announced_again() {
             let api = Api::new().await;
-            let deps = deps(api.db(), &[], vec![]);
+            let deps = deps(&api, &[], vec![]);
             for (risk, why) in [
                 ("high", "touches the load balancer"),
                 ("low", "looks small"),
@@ -1846,7 +1855,7 @@ mod pass_tools {
         .await
         .unwrap();
         let result = call(
-            &deps(db, &[], vec![]),
+            &deps(&api, &[], vec![]),
             "ask_user",
             json!({ "question": "Ship it?", "situation": "CI is green", "streamId": stream.id }),
         )
@@ -1866,7 +1875,7 @@ mod pass_tools {
     async fn wont_report_a_watch_the_pass_wasnt_given() {
         let api = Api::new().await;
         let result = call(
-            &deps(api.db(), &[], vec![]),
+            &deps(&api, &[], vec![]),
             "report_watch",
             json!({ "id": Uuid::new_v4(), "met": true, "finding": "merged" }),
         )
@@ -1877,6 +1886,48 @@ mod pass_tools {
         );
     }
 
+    #[tokio::test]
+    async fn creates_an_approved_routine_but_not_one_with_invisible_text_or_a_taken_name() {
+        let mut api = Api::without_db().await;
+        let dir = tempfile::Builder::new()
+            .prefix("heads-down-routines-")
+            .tempdir()
+            .unwrap()
+            .keep();
+        api.state.heads_down.routines =
+            yarvis_server::features::heads_down::routines::Routines::with_dir(dir.clone());
+        let deps = deps(&api, &[], vec![]);
+        let proposal = |name: &str, body: &str| json!({ "name": name, "description": "Checks the release", "every": "1d", "body": body });
+        let tools = build_pass_tools(&deps);
+        let create = tools
+            .iter()
+            .find(|t| t.spec().name == "create_routine")
+            .unwrap();
+        let context = || ToolContext {
+            tool_call_id: "t1".into(),
+            messages: Arc::new(Vec::new()),
+            cancel: CancellationToken::new(),
+        };
+        let hidden = create
+            .execute(proposal("release", "Look\u{200B} at it"), context())
+            .await;
+        assert!(hidden.is_err(), "{hidden:?}");
+
+        let saved = call(
+            &deps,
+            "create_routine",
+            proposal("release", "Look at the release channel."),
+        )
+        .await;
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert!(dir.join("release.md").exists());
+        let again = call(&deps, "create_routine", proposal("release", "Again.")).await;
+        assert_eq!(
+            again,
+            json!({ "ok": false, "error": "a routine named 'release' already exists" })
+        );
+    }
+
     mod finish_pass {
         use super::*;
 
@@ -1884,8 +1935,8 @@ mod pass_tools {
             offered: &[&str],
             routines_done: Option<Vec<&str>>,
         ) -> (Value, Vec<String>) {
-            let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
-            let deps = deps(&pool, offered, vec![]);
+            let api = Api::without_db().await;
+            let deps = deps(&api, offered, vec![]);
             let mut input = json!({ "sleepMinutes": 30, "reason": "idle" });
             if let Some(done) = routines_done {
                 input["routinesDone"] = json!(done);
