@@ -265,7 +265,11 @@ pub async fn review_patch_sources(
                 unavailable: None,
                 skim: class.skim,
                 marked_by_pr: class.marked_by_pr,
-                read: Box::new(move || {
+                read: Arc::new(move || {
+                    let search = search.clone();
+                    let clone_path = clone_path.clone();
+                    let (from, to) = (from.clone(), to.clone());
+                    let (path, old_path) = (path.clone(), old_path.clone());
                     Box::pin(async move {
                         let capped = file_diff_capped(
                             search.as_ref(),
