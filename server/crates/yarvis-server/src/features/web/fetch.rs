@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use encoding_rs::{Encoding, UTF_8};
 use yarvis_llm::error::{LlmError, TransportKind};
 use yarvis_llm::untrusted::{UntrustedGetError, get_untrusted};
 use yarvis_llm::url_safety::OutboundUrlOptions;
@@ -184,16 +185,13 @@ fn looks_like_html(body: &str) -> bool {
     })
 }
 
-/// Decodes with the charset the server named. UTF-8 and the windows-1252
-/// family (which WHATWG maps latin1, ASCII and ISO-8859-1 to) are decoded;
-/// any other charset falls back to UTF-8.
+/// Decodes with the charset the server named, falling back to UTF-8 for one
+/// the Encoding Standard doesn't decode. A BOM matching the charset is dropped.
 fn decode(bytes: &[u8], content_type_header: &str) -> String {
-    let charset = charset_of(content_type_header);
-    if charset.as_deref().is_some_and(is_windows_1252_label) {
-        return bytes.iter().map(|&b| windows_1252(b)).collect();
-    }
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    String::from_utf8_lossy(bytes).into_owned()
+    let encoding = charset_of(content_type_header)
+        .and_then(|label| Encoding::for_label_no_replacement(label.as_bytes()))
+        .unwrap_or(UTF_8);
+    encoding.decode_with_bom_removal(bytes).0.into_owned()
 }
 
 fn charset_of(header: &str) -> Option<String> {
@@ -205,44 +203,6 @@ fn charset_of(header: &str) -> Option<String> {
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
         .collect();
     (!name.is_empty()).then_some(name)
-}
-
-fn is_windows_1252_label(label: &str) -> bool {
-    matches!(
-        label,
-        "ansi_x3.4-1968"
-            | "ascii"
-            | "cp1252"
-            | "cp819"
-            | "csisolatin1"
-            | "ibm819"
-            | "iso-8859-1"
-            | "iso-ir-100"
-            | "iso8859-1"
-            | "iso88591"
-            | "iso_8859-1"
-            | "l1"
-            | "latin1"
-            | "us-ascii"
-            | "windows-1252"
-            | "x-cp1252"
-    )
-}
-
-/// One windows-1252 byte. 0x80–0x9F hold punctuation rather than C1 controls,
-/// except the five unassigned bytes, which map to the control of the same value.
-fn windows_1252(byte: u8) -> char {
-    const HIGH: [char; 32] = [
-        '\u{20AC}', '\u{81}', '\u{201A}', '\u{192}', '\u{201E}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{2C6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8D}', '\u{17D}',
-        '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}',
-        '\u{2014}', '\u{2DC}', '\u{2122}', '\u{161}', '\u{203A}', '\u{153}', '\u{9D}', '\u{17E}',
-        '\u{178}',
-    ];
-    match byte {
-        0x80..=0x9F => HIGH[usize::from(byte - 0x80)],
-        b => char::from(b),
-    }
 }
 
 #[cfg(test)]
@@ -264,6 +224,18 @@ mod tests {
         );
         assert_eq!(decode(b"ok", "text/plain; charset=x-bogus"), "ok");
         assert_eq!(decode(b"\xEF\xBB\xBFok", "text/plain"), "ok");
+    }
+
+    #[test]
+    fn decodes_other_charsets_the_server_names() {
+        assert_eq!(
+            decode(&[0x93, 0xfa, 0x96, 0x7b], "text/html; charset=Shift_JIS"),
+            "日本"
+        );
+        assert_eq!(
+            decode(&[0xbc, 0xd8, 0xe0], "text/plain; charset=iso-8859-5"),
+            "Мир"
+        );
     }
 
     #[test]
