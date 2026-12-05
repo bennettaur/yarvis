@@ -4,6 +4,7 @@
 
 pub mod reconcile;
 pub mod similarity;
+pub(crate) mod tool_input;
 pub mod tools;
 
 use axum::body::Bytes;

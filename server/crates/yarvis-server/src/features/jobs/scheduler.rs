@@ -25,6 +25,7 @@ use super::store::{
     DEFAULT_LEASE, FinishJob, FinishStatus, claim_job, finish_job, get_job_run, list_job_runs,
 };
 use crate::AppState;
+use crate::features::activity::ActivityType;
 
 /// How often the scheduler checks whether anything is due.
 const TICK: Duration = Duration::from_secs(60);
@@ -142,7 +143,9 @@ async fn run_claimed(
     };
 
     let source = format!("job {}", job.name);
-    report_activity(&state, &source, "spawn", trigger.as_str());
+    state
+        .activity
+        .report_yarvis(&source, ActivityType::Spawn, trigger.as_str());
     let context = JobContext {
         state: state.clone(),
         cursor: claimed.cursor,
@@ -175,7 +178,9 @@ async fn run_claimed(
     };
     match result {
         Ok((status, detail)) => {
-            report_activity(&state, &source, "done", status.as_str());
+            state
+                .activity
+                .report_yarvis(&source, ActivityType::Done, status.as_str());
             if let Some(detail) = &detail {
                 tracing::info!("[jobs] {}: {detail}", job.name);
             }
@@ -193,7 +198,9 @@ async fn run_claimed(
             // carry a connection string or a key, and it is stored and shown.
             let message = redact_secrets(&message);
             tracing::error!("[jobs] {} failed: {message}", job.name);
-            report_activity(&state, &source, "error", "job failed");
+            state
+                .activity
+                .report_yarvis(&source, ActivityType::Error, "job failed");
             let finish = FinishJob {
                 status: FinishStatus::Error,
                 error: Some(message.clone()),
@@ -218,11 +225,6 @@ fn panic_message(error: tokio::task::JoinError) -> String {
         .map(|s| s.to_string())
         .or_else(|| payload.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "no message".into())
-}
-
-/// Tells the activity page a job started, finished or failed.
-fn report_activity(_state: &AppState, _source: &str, _kind: &str, _label: &str) {
-    // F0-STUB: activity::ActivityHub has no publisher yet (0G).
 }
 
 /// Claims and runs whatever is due, one job at a time. Public for tests,
