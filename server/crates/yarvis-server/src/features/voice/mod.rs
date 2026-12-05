@@ -7,14 +7,18 @@
 //! the model is still generating the rest of it.
 //!
 //! The speech server (`/server…`) and the turn detector (`/turn-detector…`)
-//! are child processes the sidecar still owns, so those paths aren't
-//! registered here and still reach the sidecar through the proxy.
+//! are child processes (`server.rs`, `turn_detector.rs`). The detector's
+//! address and token never leave the server: clients reach it through the
+//! `/api/voice/turn-detector/socket` relay.
 
 pub mod config;
+pub mod processes;
 pub mod profiles;
 pub mod providers;
+pub mod server;
 pub mod speech;
 pub mod studio;
+pub mod turn_detector;
 
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -76,6 +80,14 @@ pub fn router() -> Router<AppState> {
         .route("/studio/generate", post(generate_route))
         .route("/studio/takes/{file}", get(get_take_route))
         .route("/studio/takes/{file}/save", post(save_take_route))
+        .route("/server", get(server_status_route).patch(server_port_route))
+        .route("/server/start", post(server_start_route))
+        .route("/server/stop", post(server_stop_route))
+        .route("/server/models", get(server_models_route))
+        .route("/server/models/download", post(server_download_route))
+        .route("/server/provider", post(server_provider_route))
+        .route("/turn-detector", get(turn_detector_status_route))
+        .route("/turn-detector/start", post(turn_detector_start_route))
 }
 
 // --- Request checks. They repeat the sidecar's zod schemas; lengths count
@@ -756,6 +768,120 @@ async fn save_take_route(
         .await?
         .map(Json)
         .ok_or_else(take_not_found)
+}
+
+// --- The local speech server and the turn detector.
+
+async fn server_status_route(
+    State(state): State<AppState>,
+) -> ApiResult<Json<server::SpeechServerStatus>> {
+    let processes = processes::processes(&state);
+    Ok(Json(processes.speech_server.status().await?))
+}
+
+#[derive(Deserialize)]
+struct ServerSettingsBody {
+    #[serde(default)]
+    port: Patch<Value>,
+}
+
+async fn server_port_route(State(state): State<AppState>, body: Body) -> ApiResult<Response> {
+    let body: ServerSettingsBody = json_request(body).await?;
+    let port = match optional(body.port, "port")? {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|p| (1024..=65535).contains(p))
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or_else(|| {
+                    ApiError::bad_request("port must be a whole number from 1024 to 65535")
+                })?,
+        ),
+    };
+    let processes = processes::processes(&state);
+    let status = processes.speech_server.status().await?;
+    if matches!(
+        status.state,
+        server::SpeechServerState::Running | server::SpeechServerState::Starting
+    ) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "stop the speech server before changing its port",
+        ));
+    }
+    server::save_speech_server_settings(&state.settings, port).await?;
+    Ok(Json(processes.speech_server.status().await?).into_response())
+}
+
+async fn server_start_route(
+    State(state): State<AppState>,
+) -> ApiResult<Json<server::SpeechServerStatus>> {
+    let processes = processes::processes(&state);
+    Ok(Json(processes.speech_server.start().await?))
+}
+
+async fn server_stop_route(
+    State(state): State<AppState>,
+) -> ApiResult<Json<server::SpeechServerStatus>> {
+    let processes = processes::processes(&state);
+    Ok(Json(processes.speech_server.stop().await?))
+}
+
+async fn server_models_route(State(state): State<AppState>) -> Json<Vec<server::LocalModelStatus>> {
+    Json(processes::processes(&state).speech_server.models())
+}
+
+#[derive(Deserialize)]
+struct DownloadBody {
+    model: String,
+}
+
+async fn server_download_route(State(state): State<AppState>, body: Body) -> ApiResult<Response> {
+    let body: DownloadBody = json_request(body).await?;
+    check_len("model", &body.model, 1, 128)?;
+    let processes = processes::processes(&state);
+    let state = processes
+        .speech_server
+        .download(&body.model)
+        .map_err(ApiError::bad_request)?;
+    Ok((StatusCode::ACCEPTED, Json(state)).into_response())
+}
+
+/// Registers the server as a speech provider, so the pickers can offer its
+/// models.
+async fn server_provider_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let processes = processes::processes(&state);
+    let status = processes.speech_server.status().await?;
+    match status.state {
+        server::SpeechServerState::Occupied => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "another program answers on this port; choose a different one",
+        )),
+        // Only a port mlx-audio is answering on now becomes a provider,
+        // since a loopback provider is trusted with clip paths.
+        server::SpeechServerState::Running | server::SpeechServerState::External => {
+            let provider_id = processes.speech_server.ensure_provider(status.port).await?;
+            Ok(Json(serde_json::json!({ "providerId": provider_id })))
+        }
+        _ => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "start the speech server first",
+        )),
+    }
+}
+
+/// Continuous mode's turn detector: its state, without its address or token.
+async fn turn_detector_status_route(
+    State(state): State<AppState>,
+) -> Json<turn_detector::TurnDetectorStatus> {
+    Json(processes::processes(&state).turn_detector.status())
+}
+
+async fn turn_detector_start_route(
+    State(state): State<AppState>,
+) -> Json<turn_detector::TurnDetectorStatus> {
+    Json(processes::processes(&state).turn_detector.start())
 }
 
 #[cfg(test)]
