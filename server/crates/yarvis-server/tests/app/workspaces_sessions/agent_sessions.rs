@@ -1089,3 +1089,94 @@ fn opens_with_command_prefix_matches_what_the_core_refuses_as_a_command() {
         assert!(!opens_with_command_prefix(text), "{text:?}");
     }
 }
+
+// ---- the integrity check a session's end runs ----
+
+/// Puts a real clone with a planted replace ref behind the workspace, as a
+/// session that reached past its sandbox could leave it.
+async fn tampered_repo(c: &Ctx, workspace: &str) -> super::git_fixture::WorkspaceRepo {
+    use super::git_fixture::{git, workspace_repo};
+    let r = workspace_repo();
+    let head = git(&r.clone, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&r.clone, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    let other = git(&r.clone, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&r.clone, &["replace", &head, &other]);
+    let repo_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO repos (id, name, owner, repo, clone_url, primary_clone_path)
+         VALUES ($1, $2, 'acme', $2, 'https://github.com/acme/api.git', $3)",
+    )
+    .bind(repo_id)
+    .bind(format!("api-{repo_id}"))
+    .bind(r.clone.to_str().unwrap())
+    .execute(c.db())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workspace_repos (workspace_id, repo_id, status, branch, base_branch, worktree_path)
+         VALUES ($1::uuid, $2, 'ready', 'yarvis/fix', 'main', $3)",
+    )
+    .bind(workspace)
+    .bind(repo_id)
+    .bind(r.worktree.to_str().unwrap())
+    .execute(c.db())
+    .await
+    .unwrap();
+    r
+}
+
+async fn integrity_alerts(c: &Ctx, workspace: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM attention_items WHERE session_key = $1")
+        .bind(format!("workspace-integrity:{workspace}"))
+        .fetch_one(c.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn checks_the_workspaces_git_data_once_a_session_ends() {
+    let c = Ctx::new().await;
+    let _repo = tampered_repo(&c, WORKSPACE).await;
+    c.hook(start(S1), Hook::default()).await;
+    assert_eq!(integrity_alerts(&c, WORKSPACE).await, 0);
+
+    assert_eq!(
+        c.hook(end(S1, "exit"), Hook::default()).await,
+        StatusCode::NO_CONTENT
+    );
+    // The check runs after the hook has its answer.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while integrity_alerts(&c, WORKSPACE).await == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(integrity_alerts(&c, WORKSPACE).await, 1);
+}
+
+#[tokio::test]
+async fn leaves_a_workspace_that_isnt_active_unchecked_when_a_session_ends() {
+    let c = Ctx::new().await;
+    let _repo = tampered_repo(&c, WORKSPACE).await;
+    sqlx::query("UPDATE workspaces SET status = 'archiving' WHERE id = $1::uuid")
+        .bind(WORKSPACE)
+        .execute(c.db())
+        .await
+        .unwrap();
+    c.hook(start(S1), Hook::default()).await;
+    c.hook(end(S1, "exit"), Hook::default()).await;
+    // A session in the other workspace ending is a marker that the first
+    // check, had it run, would have had time to finish.
+    let _other = tampered_repo(&c, OTHER_WORKSPACE).await;
+    let other = Hook {
+        workspace_id: Some(OTHER_WORKSPACE.into()),
+        session_key: Some(other_tab()),
+        ..Hook::default()
+    };
+    c.hook(start(S2), other.clone()).await;
+    c.hook(end(S2, "exit"), other).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while integrity_alerts(&c, OTHER_WORKSPACE).await == 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(integrity_alerts(&c, OTHER_WORKSPACE).await, 1);
+    assert_eq!(integrity_alerts(&c, WORKSPACE).await, 0);
+}
