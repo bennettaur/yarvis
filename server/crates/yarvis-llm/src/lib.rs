@@ -76,6 +76,7 @@ pub mod providers;
 pub mod registry;
 pub mod schema;
 pub mod system_one;
+pub mod testing;
 pub mod types;
 pub mod untrusted;
 pub mod url_safety;
