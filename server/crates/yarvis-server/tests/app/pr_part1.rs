@@ -1920,13 +1920,35 @@ mod review_start_tools {
         assert!(starter.reports.lock().unwrap().is_empty());
     }
 
+    // Checks all five, including the four the family leaves out until 2A.
     #[tokio::test]
     async fn the_start_tool_schemas_match_the_sidecars() {
         let api = api_with(json!({})).await;
+        let all = build_pr_review_start_tools(PrReviewStartDeps::new(api.state.clone()));
+        assert_eq!(all.len(), 5);
+        let (ours, theirs) = schemas_of("prReview", &all);
+        assert_eq!(ours, theirs);
+    }
+
+    #[tokio::test]
+    async fn the_family_offers_only_the_guided_review_until_review_workspaces_lands() {
+        let api = api_with(json!({})).await;
         let family = tools(&deps(&api));
         assert_eq!(family.name, "prReview");
-        assert_eq!(family.tools.len(), 5);
-        let (ours, theirs) = schemas_of("prReview", family.tools.iter().map(|t| &t.tool));
-        assert_eq!(ours, theirs);
+        let names: Vec<_> = family
+            .tools
+            .iter()
+            .map(|t| t.tool.spec().name.clone())
+            .collect();
+        assert_eq!(names, ["start_pr_guided_review"]);
+    }
+
+    /// Fails once 2A's queue and kick-off are wired, as a reminder to put
+    /// the four tools back in the family.
+    #[tokio::test]
+    #[ignore = "needs review_workspaces queue/kickoff (2A)"]
+    async fn the_family_offers_all_five_start_tools() {
+        let api = api_with(json!({})).await;
+        assert_eq!(tools(&deps(&api)).tools.len(), 5);
     }
 }

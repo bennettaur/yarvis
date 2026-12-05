@@ -29,10 +29,12 @@ use crate::features::review_workspaces::verification::{REPORT_SECTIONS, ReportSe
 use crate::features::workspaces::service::is_safe_path_segment;
 
 /// Most PRs one queue takes: a deep stack, or a morning's review list.
-pub const MAX_QUEUE_PRS: usize = 10;
+/// `review_workspaces::queue` owns this once 2A ports it.
+const MAX_QUEUE_PRS: usize = 10;
 
-/// The sections a named preset runs.
-pub fn preset_sections(preset: &str) -> Option<Vec<ReportSection>> {
+/// The sections a named preset runs. `review_workspaces::queue` owns these
+/// once 2A ports it.
+fn preset_sections(preset: &str) -> Option<Vec<ReportSection>> {
     let sections = match preset {
         // What the PR does, what it is made of, and how risky it is.
         "quick" => vec![
@@ -203,7 +205,16 @@ impl PrReviewStartDeps {
     }
 }
 
-/// The five tools, with the flags the sidecar's confirmation lists gave them.
+/// Tools left out of the family until `ReviewWorkspaces` can call 2A's
+/// queue and kick-off; offered now, they would panic.
+pub const WAITING_ON_REVIEW_WORKSPACES: [&str; 4] = [
+    "start_pr_verification_queue",
+    "check_pr_verification_queue",
+    "cancel_pr_verification_queue",
+    "start_pr_verification_report",
+];
+
+/// The tools, with the flags the sidecar's confirmation lists gave them.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let tools = build_pr_review_start_tools(PrReviewStartDeps::new(deps.state.clone()));
     let confirm = |name: &str| match name {
@@ -226,6 +237,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: tools
             .into_iter()
+            .filter(|tool| !WAITING_ON_REVIEW_WORKSPACES.contains(&tool.spec().name.as_str()))
             .map(|tool| FamilyTool {
                 confirm: confirm(&tool.spec().name),
                 ..FamilyTool::plain(tool)
