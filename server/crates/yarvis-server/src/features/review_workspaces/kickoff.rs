@@ -383,11 +383,15 @@ async fn start_report(
     let db = state.db.pool()?;
     let (workspace_id, pr_id) = (pr.workspace_id, pr.id);
     let registry = &state.agent_runs.registry;
-    let checklist =
-        verification_checklist(state, workspace_id, pr_id, deps.review.as_ref(), |id| {
-            registry.is_live(&id.to_string())
-        })
-        .await?;
+    let checklist = verification_checklist(
+        state,
+        workspace_id,
+        pr_id,
+        deps.review.as_ref(),
+        deps.verification.as_ref(),
+        |id| registry.is_live(&id.to_string()),
+    )
+    .await?;
     let asked = normalize_sections(options.sections.as_deref(), &checklist.default_sections);
     let items: Vec<_> = checklist
         .items

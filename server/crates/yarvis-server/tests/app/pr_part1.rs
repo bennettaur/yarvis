@@ -1919,22 +1919,6 @@ mod review_start_tools {
     }
 
     #[tokio::test]
-    async fn the_family_offers_only_the_guided_review_until_review_workspaces_lands() {
-        let api = api_with(json!({})).await;
-        let family = tools(&deps(&api));
-        assert_eq!(family.name, "prReview");
-        let names: Vec<_> = family
-            .tools
-            .iter()
-            .map(|t| t.tool.spec().name.clone())
-            .collect();
-        assert_eq!(names, ["start_pr_guided_review"]);
-    }
-
-    /// Fails once 2A's queue and kick-off are wired, as a reminder to put
-    /// the four tools back in the family.
-    #[tokio::test]
-    #[ignore = "needs review_workspaces queue/kickoff (2A)"]
     async fn the_family_offers_all_five_start_tools() {
         let api = api_with(json!({})).await;
         assert_eq!(tools(&deps(&api)).tools.len(), 5);
