@@ -8,6 +8,7 @@ mod auto_approve;
 mod decide;
 mod hooks;
 mod merge_feedback;
+mod tools;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
