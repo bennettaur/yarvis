@@ -3,11 +3,9 @@
 //! with notes and a sleep length. Ported from
 //! `sidecar/src/headsDown/passTools.ts`.
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt;
-use futures_util::future::BoxFuture;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,9 +15,9 @@ use yarvis_db::Timestamp;
 use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::{UuidString, typed_tool};
 
-use super::attention::{
-    MergeAnnouncement, MergeReview, MergeRisk, announce_merge, ask_user, merge_key,
-};
+use super::attention::{MergeAnnouncement, MergeRisk, announce_merge, ask_user, merge_key};
+use super::merge_feedback::{MergeFeedbackLoader, MergeSubject, holds_merge};
+use super::policy::AnnouncedMerges;
 use super::routines::{
     EVERY_PATTERN, NAME_PATTERN, NewRoutine, NightShiftMode, RoutineFileError, write_routine_file,
 };
@@ -46,27 +44,6 @@ pub struct PassOutcome {
     pub routines_done: Vec<String>,
 }
 
-/// The PR a merge is for, as `announce_merge` names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeSubject {
-    pub repo: String,
-    pub number: i64,
-    /// Check only PRs on GitHub. `announce_merge` passes `false`: it can't tell
-    /// which merge tool the pass will call, so a PR no workspace owns comes
-    /// back unchecked, and the merge call is checked again when it's made.
-    pub github_only: bool,
-}
-
-/// Reads the open review feedback on a PR before a merge is announced.
-pub type MergeFeedbackLoader =
-    Arc<dyn Fn(MergeSubject) -> BoxFuture<'static, MergeReview> + Send + Sync>;
-
-/// True when the feedback holds the merge back: open feedback, or none could
-/// be read.
-pub fn holds_merge(review: &MergeReview) -> bool {
-    !review.prs.is_empty() || review.unchecked.is_some()
-}
-
 /// What the pass tools share with the pass that built them.
 #[derive(Clone)]
 pub struct PassToolDeps {
@@ -77,7 +54,7 @@ pub struct PassToolDeps {
     pub on_changed: Arc<dyn Fn() + Send + Sync>,
     /// The PRs this pass announced (see [`merge_key`]), so the approval hooks
     /// can tell a merge it didn't announce.
-    pub announced_merges: Arc<Mutex<HashSet<String>>>,
+    pub announced_merges: AnnouncedMerges,
     /// The routines this pass was given; `finish_pass` records only those.
     pub offered_routines: Vec<String>,
     /// Keeps a merge held for open review feedback from being announced as
@@ -261,15 +238,18 @@ fn announce_merge_tool(deps: PassToolDeps) -> Arc<dyn Tool> {
         move |input: AnnounceMergeInput, _| {
             let deps = deps.clone();
             async move {
+                // `github_only: false`, since announce_merge can't tell which
+                // merge tool the pass will call: a PR no workspace owns comes back
+                // unchecked here. The merge call itself is checked again when it's made.
                 if let Some(load) = &deps.merge_feedback {
-                    let review = load(MergeSubject {
+                    let feedback = load(MergeSubject::Pr {
                         repo: input.repo.clone(),
                         number: input.number,
                         github_only: false,
                     })
                     .await;
-                    if holds_merge(&review) {
-                        let why = if review.unchecked.is_some() {
+                    if holds_merge(Some(&feedback)) {
+                        let why = if feedback.unchecked.is_some() {
                             "Not announced: Yarvis can't check this PR for open review feedback before the merge call."
                         } else {
                             "Not announced: the PR has open review feedback, so the merge won't run yet."
