@@ -31,8 +31,9 @@ pub struct FakeSource {
     pub files: Vec<PrFile>,
     /// File contents at the head, by path; a missing path reads as "".
     pub contents: HashMap<String, String>,
-    /// Patches `file_diff` returns, by path. A missing path fails the read.
-    pub diffs: HashMap<String, String>,
+    /// Patches `file_diff` returns, by path; `None` is a file the provider
+    /// sends no patch for. A missing path fails the read.
+    pub diffs: HashMap<String, Option<String>>,
     /// The CI checks, when they differ from `detail.checks` (Azure's policies).
     pub ci_checks: Option<Vec<CheckItem>>,
     pub outputs: Answer<Option<Vec<CheckRunOutput>>>,
@@ -102,7 +103,7 @@ impl PrCodeSource for FakeSource {
             status: "modified".into(),
             additions: 0,
             deletions: 0,
-            patch: Some(patch.clone()),
+            patch: patch.clone(),
         });
         ready(found.ok_or_else(|| PrSourceError::Failed(format!("no diff for {path}"))))
     }
@@ -311,5 +312,83 @@ impl LanguageModel for ScriptedModel {
             }));
             Ok(futures_util::stream::iter(events).boxed())
         })
+    }
+}
+
+/// One answer a [`FakeOllama`] gives.
+#[derive(Clone)]
+pub enum OllamaReply {
+    /// A chat reply with this content and `done_reason`.
+    Says(String, &'static str),
+    /// Any other response, as a status and body.
+    Raw(u16, String),
+}
+
+/// Ollama's `/api/chat` on loopback, answering each call with the next reply
+/// (the last one repeating) and keeping every request body.
+pub struct FakeOllama {
+    /// The chat endpoint's full URL.
+    pub url: String,
+    bodies: Arc<Mutex<Vec<Value>>>,
+}
+
+type OllamaScript = (Vec<OllamaReply>, Arc<Mutex<Vec<Value>>>);
+
+impl FakeOllama {
+    pub async fn start(replies: Vec<OllamaReply>) -> Self {
+        use axum::extract::State;
+        use axum::response::IntoResponse;
+
+        async fn chat(
+            State(script): State<Arc<OllamaScript>>,
+            body: axum::body::Bytes,
+        ) -> axum::response::Response {
+            let (replies, bodies) = &*script;
+            let n = {
+                let mut bodies = bodies.lock().unwrap();
+                bodies.push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                bodies.len()
+            };
+            match replies[n.min(replies.len()) - 1].clone() {
+                OllamaReply::Says(content, done_reason) => axum::Json(json!({
+                    "message": { "role": "assistant", "content": content },
+                    "done_reason": done_reason,
+                }))
+                .into_response(),
+                OllamaReply::Raw(status, body) => (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    [("content-type", "application/json")],
+                    body,
+                )
+                    .into_response(),
+            }
+        }
+
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let app = axum::Router::new()
+            .route("/api/chat", axum::routing::post(chat))
+            .with_state(Arc::new((replies, bodies.clone())));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self {
+            url: format!("http://127.0.0.1:{port}/api/chat"),
+            bodies,
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.bodies.lock().unwrap().len()
+    }
+
+    pub fn body(&self, call: usize) -> Value {
+        self.bodies.lock().unwrap()[call].clone()
+    }
+
+    pub fn messages(&self, call: usize) -> Vec<Value> {
+        self.body(call)["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
     }
 }
