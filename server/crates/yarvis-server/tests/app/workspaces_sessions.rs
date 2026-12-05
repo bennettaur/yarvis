@@ -1,5 +1,6 @@
 //! Tests for workspace sessions: files, worktrees, agent sessions and ingest.
 
+mod activity;
 mod agent_send;
 mod agent_sessions;
 mod claude_assets;
