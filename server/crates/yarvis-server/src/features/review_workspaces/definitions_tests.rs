@@ -835,3 +835,13 @@ async fn keeps_gits_error_text_out_of_what_it_returns() {
         .unwrap_err();
     assert!(!err.to_string().contains(&*r.path.to_string_lossy()));
 }
+
+#[test]
+fn names_each_family_as_it_serializes() {
+    for family in LanguageFamily::ALL {
+        assert_eq!(
+            serde_json::to_value(family).unwrap(),
+            serde_json::json!(family.as_str())
+        );
+    }
+}
