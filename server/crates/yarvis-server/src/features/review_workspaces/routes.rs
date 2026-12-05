@@ -17,6 +17,7 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::checklist::verification_checklist;
 use super::claude_session::{StartOptions, start_review_claude_session};
 use super::definitions::is_valid_symbol;
 use super::drafts::{
@@ -24,18 +25,24 @@ use super::drafts::{
     list_review_drafts, post_accepted_drafts, sync_verification_drafts,
 };
 use super::git::assert_safe_repo_path;
+use super::kickoff::KickoffDeps;
 use super::review_marks::{mark_review_pr_here, review_last_review};
 use super::service::{
-    ReviewWorkspaceError, SymbolRequest, SymbolSearchKind, add_review_pr, archive_review_workspace,
-    create_review_workspace, get_review_pr, get_review_workspace, list_review_workspaces,
-    refresh_review_pr, remove_review_pr, rename_review_workspace, resume_if_stalled,
-    review_changed_files, review_deps, review_diff, review_file, review_symbol_search, review_tree,
-    touch_review_workspace,
+    ReviewWorkspaceError, SetupAnswer, SymbolRequest, SymbolSearchKind, add_review_pr,
+    answer_review_setup, archive_review_workspace, create_review_workspace, get_review_pr,
+    get_review_workspace, list_review_workspaces, refresh_review_pr, remove_review_pr,
+    rename_review_workspace, resume_if_stalled, review_changed_files, review_deps, review_diff,
+    review_file, review_setup_info, review_symbol_search, review_tree, touch_review_workspace,
 };
+use super::verification::run::{StartVerificationOptions, start_verification};
+use super::verification::{REPORT_SECTIONS, ReportSection};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::features::pr::models::RunChoice;
+use crate::features::pr::tickets::MAX_NAMED_TICKETS;
 use crate::features::pr::types::PrRef;
 use crate::features::workspaces::files::has_control_characters;
+use crate::features::workspaces::harnesses::is_valid_harness_id;
 use crate::features::workspaces::service::is_safe_path_segment;
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
@@ -64,6 +71,14 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/prs/{pr_id}/diff", get(diff_route))
         .route("/{id}/prs/{pr_id}/definitions", get(definitions_route))
         .route("/{id}/prs/{pr_id}/references", get(references_route))
+        .route(
+            "/{id}/prs/{pr_id}/setup",
+            get(setup_info_route).post(answer_setup_route),
+        )
+        .route(
+            "/{id}/prs/{pr_id}/verification",
+            get(verification_checklist_route).post(start_verification_route),
+        )
         .route("/{id}/prs/{pr_id}/last-review", get(last_review_route))
         .route("/{id}/prs/{pr_id}/review-mark", post(review_mark_route))
         .route("/{id}/prs/{pr_id}/drafts", get(drafts_route))
@@ -72,6 +87,11 @@ pub fn router() -> Router<AppState> {
             "/{id}/prs/{pr_id}/drafts/{draft_id}",
             patch(answer_draft_route),
         )
+        .merge(super::since_reads::router())
+        .merge(super::feedback::router())
+        .merge(super::rereview::run::router())
+        .merge(super::mutation_routes::router())
+        .merge(super::evidence_routes::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -469,6 +489,163 @@ async fn references_route(
 }
 
 /// The latest review mark, with its commit fetched into the clone.
+async fn setup_info_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = review_deps(&state);
+    let info = review_setup_info(&state, id, pr_id, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(info)))
+}
+
+/// A nullable string field of a JSON body, absent or null meaning `None`.
+fn nullable_string(
+    fields: &serde_json::Map<String, Value>,
+    key: &str,
+) -> ApiResult<Option<String>> {
+    match fields.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(ApiError::bad_request(format!(
+            "{key} must be a string or null"
+        ))),
+    }
+}
+
+/// On a yes, the script's output streams on `…/progress`.
+async fn answer_setup_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let Value::Object(fields) = body_value(&body) else {
+        return Err(ApiError::bad_request("expected an object"));
+    };
+    let Some(Value::Bool(grant)) = fields.get("grant") else {
+        return Err(ApiError::bad_request("grant must be a boolean"));
+    };
+    let answer = SetupAnswer {
+        grant: *grant,
+        script: nullable_string(&fields, "script")?,
+        head_sha: nullable_string(&fields, "headSha")?,
+    };
+    let deps = review_deps(&state);
+    let row = answer_review_setup(&state, id, pr_id, answer, deps.as_ref())
+        .await
+        .map_err(fail)?;
+    Ok(Json(json!(row)))
+}
+
+/// Longest named ticket key or link accepted.
+const MAX_TICKET_CHARS: usize = 300;
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartVerificationBody {
+    sections: Option<Vec<ReportSection>>,
+    named_tickets: Option<Vec<String>>,
+    /// A model or effort for every section this starts, over the settings.
+    #[serde(rename = "override")]
+    choice: Option<RunChoice>,
+    /// The harness every section this starts runs with, over the settings.
+    harness: Option<String>,
+}
+
+fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
+    let body: Option<StartVerificationBody> = if body.is_empty() {
+        None
+    } else {
+        json_body(body)?
+    };
+    let body = body.unwrap_or_default();
+    if body
+        .sections
+        .as_ref()
+        .is_some_and(|s| s.len() > REPORT_SECTIONS.len())
+    {
+        return Err(ApiError::bad_request("too many sections"));
+    }
+    let mut named_tickets = Vec::new();
+    if let Some(tickets) = body.named_tickets {
+        if tickets.len() > 50 {
+            return Err(ApiError::bad_request("too many tickets"));
+        }
+        for ticket in tickets {
+            let ticket = ticket.trim();
+            if ticket.is_empty() || ticket.chars().count() > MAX_TICKET_CHARS {
+                return Err(ApiError::bad_request("invalid ticket"));
+            }
+            named_tickets.push(ticket.to_string());
+        }
+        named_tickets.truncate(MAX_NAMED_TICKETS);
+    }
+    if let Some(harness) = &body.harness
+        && !is_valid_harness_id(harness)
+    {
+        return Err(ApiError::bad_request("invalid harness id"));
+    }
+    Ok(StartVerificationOptions {
+        sections: body.sections,
+        named_tickets,
+        choice: body.choice.unwrap_or_default(),
+        harness: body.harness,
+    })
+}
+
+/// 202 when some section started a run, 200 when every one joined a run
+/// already going.
+async fn start_verification_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> RwResult<(StatusCode, Json<Value>)> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let options = start_options(&body)?;
+    let deps = KickoffDeps::for_state(&state);
+    let started = start_verification(
+        &state,
+        id,
+        pr_id,
+        deps.review.as_ref(),
+        deps.verification.as_ref(),
+        options,
+    )
+    .await
+    .map_err(fail)?;
+    let status = if started.runs.iter().any(|r| !r.existing) {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(json!(started))))
+}
+
+/// Each section's latest run and newest result, and the report those
+/// results make.
+async fn verification_checklist_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+) -> RwResult<Json<Value>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let deps = KickoffDeps::for_state(&state);
+    let registry = &state.agent_runs.registry;
+    let checklist = verification_checklist(
+        &state,
+        id,
+        pr_id,
+        deps.review.as_ref(),
+        deps.verification.as_ref(),
+        |run| registry.is_live(&run.to_string()),
+    )
+    .await
+    .map_err(fail)?;
+    Ok(Json(json!(checklist)))
+}
+
 async fn last_review_route(
     AxumState(state): AxumState<AppState>,
     Path((id, pr_id)): Path<(String, String)>,

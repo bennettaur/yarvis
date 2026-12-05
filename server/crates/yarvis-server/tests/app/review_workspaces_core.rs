@@ -3,7 +3,8 @@
 //! `drafts.test.ts`. The provider is faked; git is real, against a local
 //! `file://` remote.
 
-mod fixture;
+pub(crate) mod fixture;
+pub(crate) mod kickoff;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -51,14 +52,14 @@ use fixture::{TestRemote, sh};
 
 /// A gate a fake dependency waits on until the test opens it.
 #[derive(Clone)]
-struct Gate(Arc<watch::Sender<bool>>);
+pub(crate) struct Gate(Arc<watch::Sender<bool>>);
 
 impl Gate {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(Arc::new(watch::channel(false).0))
     }
 
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         self.0.send_replace(true);
     }
 
@@ -70,14 +71,14 @@ impl Gate {
 
 /// What the fake provider, git and core do, set per test.
 #[derive(Default)]
-struct Knobs {
+pub(crate) struct Knobs {
     remote_url: Mutex<String>,
     meta: Mutex<Option<PrMeta>>,
     setup_script: Mutex<Option<String>>,
     load_fails: AtomicBool,
     checkout_fails: AtomicBool,
     load_gate: Mutex<Option<Gate>>,
-    checkout_gate: Mutex<Option<Gate>>,
+    pub(crate) checkout_gate: Mutex<Option<Gate>>,
     /// Workspaces whose Ask Claude session a removal or archive ended.
     ended: Mutex<Vec<Uuid>>,
     end_gate: Mutex<Option<Gate>>,
@@ -243,15 +244,15 @@ impl DraftPoster for FakePoster {
     }
 }
 
-struct Env {
-    api: Api,
+pub(crate) struct Env {
+    pub(crate) api: Api,
     root: tempfile::TempDir,
-    remote: TestRemote,
-    knobs: Arc<Knobs>,
+    pub(crate) remote: TestRemote,
+    pub(crate) knobs: Arc<Knobs>,
     poster: Arc<FakePoster>,
 }
 
-fn github(number: i64) -> PrRef {
+pub(crate) fn github(number: i64) -> PrRef {
     PrRef::Github {
         owner: "o".into(),
         repo: "r".into(),
@@ -259,12 +260,12 @@ fn github(number: i64) -> PrRef {
     }
 }
 
-fn github_json(number: i64) -> Value {
+pub(crate) fn github_json(number: i64) -> Value {
     json!({ "provider": "github", "owner": "o", "repo": "r", "number": number })
 }
 
 impl Env {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let mut api = Api::new().await;
         let root = tempfile::Builder::new()
             .prefix("yarvis-review-root-")
@@ -295,18 +296,23 @@ impl Env {
         }
     }
 
-    fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Path {
         self.root.path()
     }
 
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         self.api
             .call(method, &format!("/api/review-workspaces{path}"), body)
             .await
     }
 
     /// The progress stream's events, read to its end.
-    async fn progress(&self, ws: &str, pr: &str) -> Vec<Value> {
+    pub(crate) async fn progress(&self, ws: &str, pr: &str) -> Vec<Value> {
         let request = Request::builder()
             .method("GET")
             .uri(format!(
@@ -333,7 +339,7 @@ impl Env {
             .collect()
     }
 
-    async fn pr_row(&self, pr: &str) -> Value {
+    pub(crate) async fn pr_row(&self, pr: &str) -> Value {
         let (status, ws) = self
             .call("GET", &format!("/{}", self.ws_of(pr).await), None)
             .await;
@@ -365,7 +371,7 @@ impl Env {
             .unwrap();
     }
 
-    async fn until<F, Fut>(&self, what: &str, mut check: F)
+    pub(crate) async fn until<F, Fut>(&self, what: &str, mut check: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -388,7 +394,7 @@ impl Env {
     }
 
     /// Creates a workspace holding `refs` and starts their clones, without waiting.
-    async fn start_workspace(&self, refs: Vec<Value>) -> (String, Vec<String>) {
+    pub(crate) async fn start_workspace(&self, refs: Vec<Value>) -> (String, Vec<String>) {
         let (status, ws) = self
             .call("POST", "", Some(json!({ "name": "Review", "refs": refs })))
             .await;
@@ -402,7 +408,7 @@ impl Env {
         (ws["id"].as_str().unwrap().to_string(), ids)
     }
 
-    async fn ready_workspace(&self, pr_ref: Value) -> (String, String, PathBuf) {
+    pub(crate) async fn ready_workspace(&self, pr_ref: Value) -> (String, String, PathBuf) {
         let (ws, ids) = self.start_workspace(vec![pr_ref]).await;
         let pr = ids[0].clone();
         let events = self.progress(&ws, &pr).await;
@@ -415,6 +421,15 @@ impl Env {
         let row = self.pr_row(&pr).await;
         let worktree = PathBuf::from(row["worktreePath"].as_str().unwrap());
         (ws, pr, worktree)
+    }
+
+    async fn setup(&self, ws: &str, pr: &str, answer: Value) -> (StatusCode, Value) {
+        self.call("POST", &format!("/{ws}/prs/{pr}/setup"), Some(answer))
+            .await
+    }
+
+    fn set_setup_script(&self, script: Option<&str>) {
+        *self.knobs.setup_script.lock().unwrap() = script.map(str::to_string);
     }
 
     fn spawned(&self) -> Vec<Spawn> {
@@ -639,10 +654,11 @@ async fn reviews_an_azure_pr_cloned_into_a_four_segment_folder() {
 }
 
 #[tokio::test]
-async fn serves_reads_while_the_checkout_runs() {
+async fn serves_reads_while_the_checkout_runs_and_holds_setup_until_it_is_done() {
     let env = Env::new().await;
     let gate = Gate::new();
     *env.knobs.checkout_gate.lock().unwrap() = Some(gate.clone());
+    *env.knobs.setup_script.lock().unwrap() = Some("true".into());
     let (ws, ids) = env.start_workspace(vec![github_json(1)]).await;
     let pr = ids[0].clone();
     env.until("ready", || async {
@@ -661,6 +677,15 @@ async fn serves_reads_while_the_checkout_runs() {
         file["content"],
         "export const a = 2;\nexport const b = 3;\n"
     );
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    let (status, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": "true", "headSha": head }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     gate.open();
     let events = env.progress(&ws, &pr).await;
@@ -829,6 +854,175 @@ async fn waits_for_the_checkout_which_is_what_puts_every_head_blob_on_disk() {
     assert_eq!(env.call("GET", &path, None).await.0, StatusCode::CONFLICT);
     gate.open();
     env.progress(&ws, &pr).await;
+}
+
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn shows_the_script_author_branch_commit_and_withheld_environment() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    env.set_setup_script(Some("echo hello > setup-ran.txt"));
+    let (status, info) = env
+        .call("GET", &format!("/{ws}/prs/{pr}/setup"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let notes = info["sandboxNotes"].as_str().unwrap().to_string();
+    assert!(notes.contains("setup script runs without a sandbox"));
+    assert_eq!(
+        info,
+        json!({
+            "script": "echo hello > setup-ran.txt",
+            "author": "octocat",
+            "branch": "feature",
+            "headSha": env.pr_row(&pr).await["headSha"],
+            "withheldEnv": ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND"],
+            "sandboxNotes": notes,
+            "consent": null,
+            "consentHeadSha": null,
+            "status": null,
+            "log": null,
+        })
+    );
+}
+
+#[tokio::test]
+async fn runs_only_the_script_and_commit_that_were_shown() {
+    let env = Env::new().await;
+    let (ws, pr, worktree) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    let script = "echo hello > setup-ran.txt";
+    env.set_setup_script(Some(script));
+
+    let (stale_script, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": "echo other", "headSha": head }),
+        )
+        .await;
+    assert_eq!(stale_script, StatusCode::CONFLICT);
+    let (stale_head, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": script, "headSha": "0".repeat(40) }),
+        )
+        .await;
+    assert_eq!(stale_head, StatusCode::CONFLICT);
+    assert!(!worktree.join("setup-ran.txt").exists());
+
+    let (status, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": script, "headSha": head }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let events = env.progress(&ws, &pr).await;
+    let done = events.last().unwrap();
+    assert_eq!(
+        (&done["type"], &done["phase"], &done["status"]),
+        (&json!("done"), &json!("setup"), &json!("succeeded")),
+        "{events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("setup-ran.txt")).unwrap(),
+        "hello\n"
+    );
+    assert_eq!(env.pr_row(&pr).await["setupHeadSha"], head);
+
+    let (_, declined) = env.setup(&ws, &pr, json!({ "grant": false })).await;
+    assert_eq!(
+        (&declined["setupConsent"], &declined["setupHeadSha"]),
+        (&json!("declined"), &head)
+    );
+}
+
+#[tokio::test]
+async fn runs_one_of_two_grants_made_at_once() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    env.set_setup_script(Some("sleep 0.3"));
+    let answer = json!({ "grant": true, "script": "sleep 0.3", "headSha": head });
+    let (a, b) = tokio::join!(
+        env.setup(&ws, &pr, answer.clone()),
+        env.setup(&ws, &pr, answer.clone())
+    );
+    let mut statuses = [a.0, b.0];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT]);
+    env.progress(&ws, &pr).await;
+    assert_eq!(env.pr_row(&pr).await["setupStatus"], "succeeded");
+}
+
+#[tokio::test]
+async fn refuses_a_grant_while_the_pr_is_syncing_leaving_nothing_marked_running() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    env.set_setup_script(Some("true"));
+    let gate = Gate::new();
+    *env.knobs.load_gate.lock().unwrap() = Some(gate.clone());
+    env.call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+        .await;
+    let (status, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": "true", "headSha": head }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(env.pr_row(&pr).await["setupStatus"], Value::Null);
+    gate.open();
+    env.progress(&ws, &pr).await;
+}
+
+#[tokio::test]
+async fn records_skipped_with_no_script_and_failed_with_the_log_tail_on_a_non_zero_exit() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    let (_, skipped) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": null, "headSha": head }),
+        )
+        .await;
+    assert_eq!(skipped["setupStatus"], "skipped");
+
+    let script = "echo about to fail; exit 3";
+    env.set_setup_script(Some(script));
+    env.setup(
+        &ws,
+        &pr,
+        json!({ "grant": true, "script": script, "headSha": head }),
+    )
+    .await;
+    let events = env.progress(&ws, &pr).await;
+    let done = events.last().unwrap();
+    assert_eq!(
+        (&done["phase"], &done["status"], &done["error"]),
+        (
+            &json!("setup"),
+            &json!("failed"),
+            &json!("setup script exited 3")
+        )
+    );
+    let (log,): (Option<String>,) =
+        sqlx::query_as("SELECT setup_log FROM review_workspace_prs WHERE id = $1::uuid")
+            .bind(&pr)
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+    assert_eq!(env.pr_row(&pr).await["setupStatus"], "failed");
+    assert_eq!(log.as_deref(), Some("about to fail\n"));
 }
 
 // ---------------------------------------------------------------------------
