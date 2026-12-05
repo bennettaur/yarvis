@@ -1,1 +1,4 @@
-//! Tests for the workspace poller, stacks and tools.
+//! Tests for the workspace poller and stacks.
+
+mod poller;
+mod stack;
