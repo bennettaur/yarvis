@@ -53,7 +53,6 @@ async fn refuses_to_read_a_worktree_while_its_archive_is_still_running() {
 }
 
 #[tokio::test]
-#[ignore = "needs poller::lookup_branch_pr (2F)"]
 async fn answers_the_pr_route_with_no_pr_when_no_provider_is_configured() {
     let (api, _root) = api().await;
     let ws = provisioned(&api, "pr route").await;
@@ -92,7 +91,6 @@ async fn rejects_a_malformed_id_or_worktree_on_the_pr_route() {
 }
 
 #[tokio::test]
-#[ignore = "needs poller::link_workspace_pr (2F)"]
 async fn refuses_to_link_a_pr_when_no_provider_can_read_the_repo() {
     let (api, _root) = api().await;
     let ws = provisioned(&api, "linking").await;
@@ -120,7 +118,6 @@ async fn refuses_a_pr_number_that_isnt_one_before_linking() {
 }
 
 #[tokio::test]
-#[ignore = "needs poller::unlink_workspace_pr (2F)"]
 async fn unlinks_a_pr_and_answers_404_for_one_the_repo_doesnt_have() {
     let (api, _root) = api().await;
     let ws = provisioned(&api, "unlinking").await;
@@ -165,7 +162,6 @@ async fn refuses_an_unlink_whose_pr_number_isnt_one() {
 }
 
 #[tokio::test]
-#[ignore = "needs poller::detect_workspace_prs (2F)"]
 async fn detects_nothing_when_no_provider_is_configured() {
     let (api, _root) = api().await;
     let ws = provisioned(&api, "detecting").await;
