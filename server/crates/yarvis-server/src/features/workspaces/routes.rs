@@ -28,6 +28,8 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
+mod views;
+
 /// The verification report's sections, in report order. Mirrors
 /// `REPORT_SECTIONS` in the sidecar's `reviewWorkspaces/verification.ts`.
 const REPORT_SECTIONS: [&str; 17] = [
@@ -298,10 +300,11 @@ async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> A
 // Workspaces
 // ---------------------------------------------------------------------------
 
-/// `/api/sidecar/api/workspaces`. The routes for files, diffs, review
-/// comments, PRs and stacks are added with the modules they call.
+/// `/api/sidecar/api/workspaces`. The review-comment routes are added with
+/// the module they call.
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
         .route("/{id}", get(get_workspace).patch(rename_workspace))
