@@ -1,0 +1,1506 @@
+//! Ported from `sidecar/src/reviewWorkspaces/verification.test.ts`: the report
+//! schema, removing duplicates, and putting a section's answers together.
+
+use serde_json::{Value, json};
+
+use super::answer::{MAX_MERMAID_CHARS, MAX_MUST_READ, MAX_MUST_READ_FLAGS};
+use super::report::*;
+use super::{REPORT_SECTIONS, ReportSection, default_sections, section_parts};
+
+fn limits_for(sections: Vec<ReportSection>) -> ReportLimits {
+    ReportLimits {
+        summary_words: 10,
+        must_read_max: 2,
+        changed_paths: ["src/a.ts", "src/b.ts", "src/c.ts"]
+            .map(String::from)
+            .into(),
+        checkout_dir: None,
+        sections,
+    }
+}
+
+fn limits() -> ReportLimits {
+    limits_for(default_sections())
+}
+
+fn pass() -> Value {
+    json!({ "status": "pass", "findings": [] })
+}
+
+fn report_with(overrides: Value) -> Value {
+    let mut report = json!({
+        "summary": "Retries failed uploads.",
+        "mustRead": [],
+        "changeMap": {
+            "intent": "Retry failed uploads.",
+            "themes": [{
+                "title": "Retry uploads",
+                "description": "d",
+                "risk": "low",
+                "cohesion": "core",
+                "question": "",
+                "files": [{ "path": "src/a.ts" }],
+            }],
+        },
+        "claims": { "items": [], "gaps": [] },
+        "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
+        "malice": pass(),
+        "tests": pass(),
+        "complexity": pass(),
+        "performance": pass(),
+        "comments": pass(),
+        "observability": pass(),
+        "bugs": pass(),
+        "improvements": pass(),
+        "quality": pass(),
+        "approach": { "rating": "no-simpler", "reason": "Fits.", "alternative": "" },
+    });
+    for (k, v) in overrides.as_object().unwrap() {
+        report[k] = v.clone();
+    }
+    report
+}
+
+fn base_risk() -> Value {
+    report_with(json!({}))["risk"].clone()
+}
+
+fn risk_with(extra: Value) -> Value {
+    let mut risk = base_risk();
+    for (k, v) in extra.as_object().unwrap() {
+        risk[k] = v.clone();
+    }
+    risk
+}
+
+fn finding(title: &str, extra: Value) -> Value {
+    let mut f = json!({ "title": title, "detail": "d", "severity": "medium" });
+    for (k, v) in extra.as_object().unwrap() {
+        f[k] = v.clone();
+    }
+    f
+}
+
+fn parse_with(limits: &ReportLimits, answer: Value) -> (Report, ReportAudit) {
+    let mut audit = ReportAudit::default();
+    let report = parse_report(&answer, limits, &mut audit).expect("the answer parses");
+    (report, audit)
+}
+
+fn parse(answer: Value) -> Report {
+    parse_with(&limits(), answer).0
+}
+
+fn titles(report: &Report, section: &str) -> Vec<String> {
+    report[section]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn cuts_the_summary_to_the_word_cap_at_a_sentence_end_when_one_keeps_most_of_it() {
+    let parsed = parse(report_with(json!({
+        "summary": "One two three four five six seven. Eight nine ten eleven twelve.",
+    })));
+    assert_eq!(parsed["summary"], "One two three four five six seven.");
+}
+
+#[test]
+fn keeps_only_must_reads_that_are_changed_files_once_each_up_to_the_prs_cap() {
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({ "mustRead": [
+            { "path": "src/a.ts", "reason": "core", "lines": { "start": 40, "end": 10 } },
+            { "path": "../../etc/passwd", "reason": "not changed" },
+            { "path": "src/a.ts", "reason": "again" },
+            { "path": "src/b.ts", "reason": "second", "lines": null },
+            { "path": "src/c.ts", "reason": "over the cap" },
+        ]})),
+    );
+    assert_eq!(
+        parsed["mustRead"],
+        json!([
+            { "path": "src/a.ts", "reason": "core", "why": "", "lines": { "start": 10, "end": 40 }, "flags": [] },
+            { "path": "src/b.ts", "reason": "second", "why": "", "flags": [] },
+        ])
+    );
+    assert_eq!(audit.dropped_must_reads, vec!["../../etc/passwd"]);
+}
+
+#[test]
+fn keeps_a_must_reads_flags_capped_with_any_invalid_line_dropped() {
+    let parsed = parse(report_with(json!({ "mustRead": [{
+        "path": "src/a.ts",
+        "reason": "core",
+        "flags": [
+            { "note": "retries never decremented", "line": 17 },
+            { "note": "no line", "line": -1 },
+            { "note": "third" },
+            { "note": "over the cap", "line": 4 },
+        ],
+    }]})));
+    assert_eq!(
+        parsed["mustRead"][0]["flags"],
+        json!([
+            { "note": "retries never decremented", "line": 17 },
+            { "note": "no line" },
+            { "note": "third" },
+        ])
+    );
+}
+
+#[test]
+fn reads_null_flags_as_none() {
+    let parsed = parse(report_with(
+        json!({ "mustRead": [{ "path": "src/a.ts", "reason": "core", "flags": null }] }),
+    ));
+    assert_eq!(parsed["mustRead"][0]["flags"], json!([]));
+}
+
+#[test]
+fn reads_an_invalid_line_range_as_no_range_or_as_its_one_valid_end() {
+    let parsed = parse(report_with(json!({ "mustRead": [
+        { "path": "src/a.ts", "reason": "r", "lines": { "start": -3, "end": 12 } },
+        { "path": "src/b.ts", "reason": "r", "lines": { "start": 0, "end": 1.5 } },
+    ]})));
+    assert_eq!(
+        parsed["mustRead"][0]["lines"],
+        json!({ "start": 12, "end": 12 })
+    );
+    assert!(parsed["mustRead"][1].get("lines").is_none());
+}
+
+#[test]
+fn derives_a_checks_status_from_its_findings_most_severe_first_capped() {
+    let parsed = parse(report_with(json!({
+        "tests": { "status": "pass", "findings": [
+            finding("f1", json!({ "severity": "low", "path": null, "line": 0 })),
+            finding("f2", json!({ "severity": "high" })),
+        ]},
+        "complexity": { "status": "issues", "findings": [] },
+        "performance": { "status": "issues", "findings": (1..=7).map(|n| finding(&format!("p{n}"), json!({}))).collect::<Vec<_>>() },
+    })));
+    assert_eq!(parsed["tests"]["status"], "issues");
+    assert_eq!(titles(&parsed, "tests"), ["f2", "f1"]);
+    assert!(parsed["tests"]["findings"][1].get("path").is_none());
+    assert!(parsed["tests"]["findings"][1].get("line").is_none());
+    assert_eq!(parsed["complexity"], pass());
+    assert_eq!(
+        parsed["performance"]["findings"].as_array().unwrap().len(),
+        5
+    );
+}
+
+#[test]
+fn cuts_over_long_text_instead_of_failing_the_run() {
+    let parsed = parse(report_with(json!({ "risk": {
+        "level": "high",
+        "clientImpact": "x".repeat(1000),
+        "mitigations": (["a", "b", "c", "d", "e", "f"].map(|text| json!({ "text": text }))),
+        "concerns": [{ "title": "t".repeat(500), "detail": "d" }],
+    }})));
+    let impact = parsed["risk"]["clientImpact"].as_str().unwrap();
+    assert_eq!(impact.chars().count(), 240);
+    assert!(impact.ends_with('…'));
+    let texts: Vec<&str> = parsed["risk"]["mitigations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["a", "b", "c", "d", "e"]);
+    assert_eq!(
+        parsed["risk"]["concerns"][0]["title"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        100
+    );
+}
+
+#[test]
+fn ties_each_mitigation_to_the_risk_it_limits_or_to_none_in_particular() {
+    let parsed = parse(report_with(json!({ "risk": {
+        "level": "low",
+        "clientImpact": "",
+        "mitigations": [
+            { "text": "Older answer", "addresses": null },
+            { "text": "Tests cover the retry", "addresses": "Retry failed uploads", "path": "./src/a.test.ts", "line": 12 },
+        ],
+        "concerns": [],
+    }})));
+    assert_eq!(
+        parsed["risk"]["mitigations"],
+        json!([
+            { "text": "Older answer", "addresses": "" },
+            { "text": "Tests cover the retry", "addresses": "Retry failed uploads", "path": "src/a.test.ts", "line": 12 },
+        ])
+    );
+}
+
+#[test]
+fn orders_concerns_by_severity_and_keeps_the_fix_reading_a_concern_with_neither_as_medium() {
+    let parsed = parse(report_with(json!({ "risk": {
+        "level": "low",
+        "clientImpact": "",
+        "mitigations": [],
+        "concerns": [
+            { "title": "Old shape", "detail": "d" },
+            { "title": "Minor", "detail": "d", "severity": "low", "fix": null },
+            { "title": "Mic stays live", "detail": "d", "severity": "high", "fix": "Stop it on hide." },
+        ],
+    }})));
+    let got: Vec<(String, String, String)> = parsed["risk"]["concerns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["title"].as_str().unwrap().into(),
+                c["severity"].as_str().unwrap().into(),
+                c["fix"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "Mic stays live".into(),
+                "high".into(),
+                "Stop it on hide.".into()
+            ),
+            ("Old shape".into(), "medium".into(), String::new()),
+            ("Minor".into(), "low".into(), String::new()),
+        ]
+    );
+}
+
+fn change(extra: Value) -> Value {
+    let mut c = json!({
+        "title": "Retry failed uploads",
+        "kind": "logic",
+        "reach": "core",
+        "evidence": "partial",
+        "check": "A retry can't upload twice",
+        "path": "src/a.ts",
+        "line": 4,
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        c[k] = v.clone();
+    }
+    c
+}
+
+fn risk_of(changes: Value) -> Value {
+    parse(report_with(
+        json!({ "risk": risk_with(json!({ "changes": changes })) }),
+    ))["risk"]
+        .clone()
+}
+
+#[test]
+fn risk_scores_the_changes_and_sets_the_level_from_the_band() {
+    let risk = risk_of(json!([
+        change(json!({})),
+        change(json!({ "kind": "passive" }))
+    ]));
+    assert_eq!(risk["level"], "high");
+    assert_eq!(risk["impact"]["band"], 4);
+    assert_eq!(risk["impact"]["load"], 4);
+    assert_eq!(risk["impact"]["raisedByVolume"], 0);
+    let bands: Vec<(String, u64)> = risk["impact"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["kind"].as_str().unwrap().into(),
+                c["band"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(bands, [("logic".into(), 4), ("passive".into(), 1)]);
+}
+
+#[test]
+fn risk_takes_the_stricter_of_the_agents_level_and_the_bands() {
+    let level = |agent: &str, extra: Value| {
+        parse(report_with(json!({ "risk": risk_with(json!({
+            "level": agent,
+            "changes": [change(extra)],
+        })) })))["risk"]["level"]
+            .clone()
+    };
+    // An agent that saw a failing CI check keeps its level over a small change.
+    assert_eq!(
+        level(
+            "high",
+            json!({ "kind": "addition", "reach": "leaf", "evidence": "proven" })
+        ),
+        "high"
+    );
+    assert_eq!(
+        level("low", json!({ "kind": "logic", "reach": "local" })),
+        "medium"
+    );
+}
+
+#[test]
+fn risk_gives_a_high_change_with_nothing_to_check_a_prompt_to_read_it() {
+    let risk = risk_of(json!([change(json!({ "check": null }))]));
+    assert_eq!(risk["impact"]["changes"][0]["check"], MISSING_CHECK);
+}
+
+#[test]
+fn risk_clamps_a_count_to_between_1_and_1000() {
+    let counts: Vec<Value> = [0, -3, 5000]
+        .into_iter()
+        .map(|count| {
+            risk_of(json!([change(
+                json!({ "kind": "passive", "count": count })
+            )]))["impact"]["changes"][0]["count"]
+                .clone()
+        })
+        .collect();
+    assert_eq!(counts, [json!(1), json!(1), json!(1000)]);
+}
+
+#[test]
+fn risk_scores_what_the_pr_would_be_with_nothing_proven_beside_what_its_tests_leave() {
+    let risk = risk_of(json!([change(json!({
+        "reach": "local",
+        "evidence": "proven",
+        "proof": { "text": "Fails without the retry", "path": "./src/a.test.ts", "line": 9 },
+    }))]));
+    // Logic in local code: 3 by the table, 2 once proven, 4 with no proof.
+    assert_eq!(risk["impact"]["band"], 2);
+    assert_eq!(risk["impact"]["potentialBand"], 4);
+    assert_eq!(
+        risk["impact"]["changes"][0]["proof"],
+        json!({ "text": "Fails without the retry", "path": "src/a.test.ts", "line": 9 })
+    );
+    assert_eq!(risk["impact"]["changes"][0]["fix"], "");
+}
+
+#[test]
+fn risk_gives_the_same_potential_band_as_the_band_when_nothing_is_proven() {
+    let risk = risk_of(json!([change(json!({ "evidence": "unproven" }))]));
+    assert_eq!(risk["impact"]["potentialBand"], risk["impact"]["band"]);
+}
+
+#[test]
+fn risk_keeps_the_agents_level_when_it_listed_no_changes() {
+    let risk = risk_of(Value::Null);
+    assert_eq!(risk["level"], "low");
+    assert!(risk.get("impact").is_none());
+}
+
+#[test]
+fn risk_scores_and_keeps_every_change_highest_band_first() {
+    let mut changes = vec![change(json!({}))];
+    changes
+        .extend((0..40).map(|_| {
+            change(json!({ "kind": "removal", "reach": "local", "evidence": "partial" }))
+        }));
+    let risk = risk_of(Value::Array(changes));
+    assert_eq!(risk["impact"]["load"], 44);
+    assert_eq!(risk["impact"]["band"], 5);
+    assert_eq!(risk["impact"]["changes"].as_array().unwrap().len(), 41);
+    assert_eq!(risk["impact"]["changes"][0]["band"], 4);
+}
+
+#[test]
+fn risk_lowers_the_level_for_an_internal_only_change() {
+    let risk = risk_of(json!([change(
+        json!({ "kind": "logic", "reach": "local", "internal": true })
+    )]));
+    assert_eq!(risk["impact"]["band"], 2);
+    assert_eq!(risk["impact"]["changes"][0]["internal"], true);
+}
+
+#[test]
+fn risk_defaults_a_missing_count_sensitivity_internal_flag_and_check() {
+    let risk = risk_of(
+        json!([{ "title": "t", "kind": "passive", "reach": "leaf", "evidence": "proven" }]),
+    );
+    let c = &risk["impact"]["changes"][0];
+    assert_eq!(
+        (&c["count"], &c["sensitive"], &c["internal"], &c["check"]),
+        (&json!(1), &json!(false), &json!(false), &json!(""))
+    );
+}
+
+fn fails(limits: &ReportLimits, answer: Value) -> bool {
+    parse_report(&answer, limits, &mut ReportAudit::default()).is_err()
+}
+
+#[test]
+fn refuses_values_outside_its_enums_and_missing_sections() {
+    assert!(fails(
+        &limits(),
+        report_with(json!({ "risk": risk_with(json!({ "level": "critical" })) }))
+    ));
+    assert!(fails(
+        &limits(),
+        report_with(
+            json!({ "tests": { "status": "issues", "findings": [finding("t", json!({ "severity": "blocker" }))] } })
+        )
+    ));
+    let mut partial = report_with(json!({}));
+    partial.as_object_mut().unwrap().remove("comments");
+    assert!(fails(&limits(), partial));
+}
+
+fn flow() -> Value {
+    json!({ "title": "How uploads retry", "explanation": "e", "mermaid": "flowchart TD\n a --> b" })
+}
+
+#[test]
+fn asks_for_only_the_picked_sections_and_drops_any_it_wasnt_asked_for() {
+    let picked = limits_for(vec![ReportSection::Tests, ReportSection::Flow]);
+    let parsed = parse_with(&picked, report_with(json!({ "flow": flow() }))).0;
+    let mut keys: Vec<&String> = parsed.keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["flow", "tests"]);
+    assert_eq!(parsed["flow"], flow());
+    assert!(fails(&picked, report_with(json!({}))));
+    // Only the picked sections are required of the answer.
+    let mut required: Vec<String> =
+        serde_json::from_value(report_schema(&picked)["required"].clone()).unwrap();
+    required.sort();
+    assert_eq!(required, ["flow", "tests"]);
+}
+
+#[test]
+fn asks_for_the_summary_and_must_reads_together_as_one_section() {
+    let picked = limits_for(vec![ReportSection::Summary]);
+    let parsed = parse_with(
+        &picked,
+        report_with(json!({ "mustRead": [{ "path": "src/a.ts", "reason": "core" }] })),
+    )
+    .0;
+    let mut keys: Vec<&String> = parsed.keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["mustRead", "summary"]);
+    assert_eq!(parsed["mustRead"][0]["path"], "src/a.ts");
+    let mut required: Vec<String> =
+        serde_json::from_value(report_schema(&picked)["required"].clone()).unwrap();
+    required.sort();
+    assert_eq!(required, ["mustRead", "summary"]);
+}
+
+#[test]
+fn keeps_the_simpler_way_only_when_the_rating_says_there_is_one() {
+    let picked = ReportLimits {
+        checkout_dir: Some("/tmp/co".into()),
+        ..limits_for(vec![ReportSection::Approach])
+    };
+    let approach =
+        |value: Value| parse_with(&picked, json!({ "approach": value })).0["approach"].clone();
+    assert_eq!(
+        approach(json!({
+            "rating": "simpler", "reason": "r", "alternative": "Reuse the upload queue.",
+            "path": "/tmp/co/src/queue.ts", "line": 4,
+        })),
+        json!({
+            "rating": "simpler", "reason": "r", "alternative": "Reuse the upload queue.",
+            "path": "src/queue.ts", "line": 4,
+        })
+    );
+    let no_simpler = approach(json!({
+        "rating": "no-simpler", "reason": "r", "alternative": "stray", "path": "src/a.ts",
+    }));
+    assert_eq!(no_simpler["alternative"], "");
+    assert!(no_simpler.get("path").is_none());
+    let unrated =
+        approach(json!({ "rating": "unrated", "reason": "failed", "alternative": "stray" }));
+    assert_eq!(
+        (&unrated["rating"], &unrated["alternative"]),
+        (&json!("unrated"), &json!(""))
+    );
+    let much = approach(
+        json!({ "rating": "much-simpler", "reason": "r", "alternative": "Reuse it.", "line": 2 }),
+    );
+    assert_eq!(
+        (&much["alternative"], &much["line"]),
+        (&json!("Reuse it."), &json!(2))
+    );
+}
+
+#[test]
+fn drops_a_diagram_too_long_to_render_rather_than_cutting_it() {
+    let picked = limits_for(vec![ReportSection::Flow]);
+    let parsed = parse_with(
+        &picked,
+        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": "x".repeat(MAX_MERMAID_CHARS + 1) } }),
+    )
+    .0;
+    assert_eq!(parsed["flow"]["mermaid"], "");
+    assert_eq!(parsed["flow"]["tooLarge"], true);
+}
+
+#[test]
+fn keeps_a_diagram_right_at_the_limit_trimmed() {
+    // With its trailing newline the answer is exactly MAX_MERMAID_CHARS long.
+    let mermaid = format!("flowchart TD\n{}", "x".repeat(MAX_MERMAID_CHARS - 14));
+    let picked = limits_for(vec![ReportSection::Flow]);
+    let parsed = parse_with(
+        &picked,
+        json!({ "flow": { "title": "t", "explanation": "e", "mermaid": format!("{mermaid}\n") } }),
+    )
+    .0;
+    assert_eq!(
+        parsed["flow"],
+        json!({ "title": "t", "explanation": "e", "mermaid": mermaid })
+    );
+}
+
+#[test]
+fn strips_a_section_it_didnt_ask_for_unread_so_a_malformed_one_cant_fail_the_run() {
+    let picked = limits_for(vec![ReportSection::Flow]);
+    let parsed = parse_with(
+        &picked,
+        json!({
+            "summary": "s",
+            "mustRead": [],
+            "flow": { "title": "t", "explanation": "e", "mermaid": "flowchart TD\n a --> b" },
+            "tests": { "status": "ok", "findings": "not a list" },
+            "risk": { "level": "extreme" },
+        }),
+    )
+    .0;
+    assert_eq!(parsed.keys().collect::<Vec<_>>(), ["flow"]);
+    // Claude Code is shown only the fields to write.
+    let sent = report_schema(&picked);
+    assert_eq!(
+        sent["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["flow"]
+    );
+}
+
+#[test]
+fn gives_claude_code_its_limits_as_descriptions_never_as_bounds_it_would_enforce() {
+    let schema = report_schema(&limits());
+    let sent = schema.to_string();
+    // Claude Code rejects output breaking a maxLength/maxItems, and a model can
+    // refuse to shorten its answer, ending the run with no report at all.
+    assert!(!sent.contains("maxLength"));
+    assert!(!sent.contains("maxItems"));
+    assert_eq!(
+        schema["properties"]["summary"]["description"],
+        "At most 10 words."
+    );
+    assert_eq!(
+        schema["properties"]["mustRead"]["description"],
+        format!("At most {MAX_MUST_READ} items.")
+    );
+    assert_eq!(
+        schema["properties"]["mustRead"]["items"]["properties"]["flags"]["description"],
+        format!("At most {MAX_MUST_READ_FLAGS} items.")
+    );
+    assert_eq!(
+        schema["properties"]["risk"]["properties"]["level"]["enum"],
+        json!(["low", "medium", "high"])
+    );
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("comments"))
+    );
+    // Every section's part schema is one a run can be handed.
+    for section in REPORT_SECTIONS {
+        let part = section_answer_schema(section, &limits()).to_string();
+        assert!(
+            !part.contains("maxLength") && !part.contains("$schema"),
+            "{section:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Must-read flags a finding already reports
+// ---------------------------------------------------------------------------
+
+const RETRY: &str = "retry count never decremented, check the loop ends";
+
+fn flagged(flags: Value, path: &str) -> Value {
+    json!([{ "path": path, "reason": "core", "flags": flags }])
+}
+
+fn quality(title: &str, line: u64, path: &str) -> Value {
+    json!({ "status": "issues", "findings": [finding(title, json!({ "path": path, "line": line }))] })
+}
+
+fn kept_notes(overrides: Value, sections: Vec<ReportSection>) -> Vec<String> {
+    parse_with(&limits_for(sections), report_with(overrides)).0["mustRead"][0]["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["note"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn drops_a_flag_a_check_finding_reports_within_a_few_lines_and_records_it() {
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({
+            "mustRead": flagged(json!([
+                { "note": RETRY, "line": 20 },
+                { "note": "cache key ignores the locale", "line": 40 },
+            ]), "src/a.ts"),
+            "quality": quality("Retry count is never decremented", 17, "src/a.ts"),
+        })),
+    );
+    assert_eq!(
+        parsed["mustRead"][0]["flags"],
+        json!([{ "note": "cache key ignores the locale", "line": 40 }])
+    );
+    assert_eq!(
+        audit.dropped_flags,
+        [DroppedFlag {
+            path: "src/a.ts".into(),
+            line: 20,
+            note: RETRY.into()
+        }]
+    );
+}
+
+#[test]
+fn drops_a_flag_a_risk_concern_reports() {
+    let notes = kept_notes(
+        json!({
+            "mustRead": flagged(json!([{ "note": RETRY, "line": 18 }]), "src/a.ts"),
+            "risk": {
+                "level": "medium",
+                "clientImpact": "Uploads can hang.",
+                "mitigations": [],
+                "concerns": [{ "title": "Retry count is never decremented", "detail": "d", "path": "src/a.ts", "line": 17 }],
+            },
+        }),
+        default_sections(),
+    );
+    assert!(notes.is_empty());
+}
+
+#[test]
+fn drops_a_flag_a_high_impact_change_reports_but_not_one_a_low_impact_change_does() {
+    let with_change = |kind: &str| {
+        kept_notes(
+            json!({
+                "mustRead": flagged(json!([{ "note": RETRY, "line": 18 }]), "src/a.ts"),
+                "risk": {
+                    "level": "low",
+                    "clientImpact": "Uploads can hang.",
+                    "mitigations": [],
+                    "concerns": [],
+                    "changes": [{
+                        "title": "Retry count is never decremented",
+                        "kind": kind, "reach": "core", "evidence": "partial",
+                        "check": "c", "path": "src/a.ts", "line": 17,
+                    }],
+                },
+            }),
+            default_sections(),
+        )
+    };
+    assert!(with_change("logic").is_empty());
+    assert_eq!(with_change("passive"), [RETRY]);
+}
+
+#[test]
+fn still_drops_a_flag_when_the_run_wasnt_asked_for_risk() {
+    let notes = kept_notes(
+        json!({
+            "mustRead": flagged(json!([{ "note": RETRY, "line": 18 }]), "src/a.ts"),
+            "quality": quality("Retry count is never decremented", 17, "src/a.ts"),
+        }),
+        vec![ReportSection::Summary, ReportSection::Quality],
+    );
+    assert!(notes.is_empty());
+}
+
+#[test]
+fn caps_the_flags_left_once_duplicates_are_gone() {
+    let notes = kept_notes(
+        json!({
+            "mustRead": flagged(json!([
+                { "note": RETRY, "line": 17 },
+                { "note": "first", "line": 30 },
+                { "note": "second", "line": 40 },
+                { "note": "third", "line": 50 },
+                { "note": "fourth", "line": 60 },
+            ]), "src/a.ts"),
+            "quality": quality("Retry count is never decremented", 17, "src/a.ts"),
+        }),
+        default_sections(),
+    );
+    assert_eq!(notes, ["first", "second", "third"]);
+}
+
+#[test]
+fn reads_only_a_few_flags_past_the_cap_so_the_audit_of_dropped_ones_stays_small() {
+    let flags: Vec<Value> = (0..20)
+        .map(|_| json!({ "note": RETRY, "line": 17 }))
+        .collect();
+    let (_, audit) = parse_with(
+        &limits(),
+        report_with(json!({
+            "mustRead": flagged(Value::Array(flags), "src/a.ts"),
+            "quality": quality("Retry count is never decremented", 17, "src/a.ts"),
+        })),
+    );
+    assert_eq!(audit.dropped_flags.len(), 2 * MAX_MUST_READ_FLAGS);
+}
+
+#[test]
+fn keeps_a_flag_that_differs_in_place_or_wording() {
+    let check = quality("Retry count is never decremented", 17, "src/a.ts");
+    let notes = |flags: Value, path: &str| {
+        kept_notes(
+            json!({ "mustRead": flagged(flags, path), "quality": check.clone() }),
+            default_sections(),
+        )
+    };
+    // More than NEARBY_LINES away.
+    assert_eq!(
+        notes(json!([{ "note": RETRY, "line": 21 }]), "src/a.ts"),
+        [RETRY]
+    );
+    // On the same line, about something else.
+    let other = "cache key ignores the locale";
+    assert_eq!(
+        notes(json!([{ "note": other, "line": 17 }]), "src/a.ts"),
+        [other]
+    );
+    // The same words, in another file.
+    assert_eq!(
+        notes(json!([{ "note": RETRY, "line": 17 }]), "src/b.ts"),
+        [RETRY]
+    );
+    // No line to place it by.
+    assert_eq!(notes(json!([{ "note": RETRY }]), "src/a.ts"), [RETRY]);
+}
+
+#[test]
+fn the_audit_is_kept_only_when_something_was_dropped() {
+    assert!(ReportAudit::default().is_empty());
+    let dropped = DroppedDuplicate {
+        section: ReportSection::Tests,
+        kept_in: ReportSection::Quality,
+        title: "t".into(),
+        path: "a".into(),
+        line: 1,
+    };
+    assert!(
+        !ReportAudit {
+            dropped_duplicates: vec![dropped],
+            ..Default::default()
+        }
+        .is_empty()
+    );
+    assert!(
+        !ReportAudit {
+            dropped_must_reads: vec!["a".into()],
+            ..Default::default()
+        }
+        .is_empty()
+    );
+    assert!(
+        !ReportAudit {
+            dropped_flags: vec![DroppedFlag {
+                path: "a".into(),
+                line: 1,
+                note: "n".into()
+            }],
+            ..Default::default()
+        }
+        .is_empty()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Duplicate findings across checks
+// ---------------------------------------------------------------------------
+
+fn issues(findings: Vec<Value>) -> Value {
+    json!({ "status": "issues", "findings": findings })
+}
+
+fn at(title: &str, line: u64, path: &str) -> Value {
+    finding(title, json!({ "path": path, "line": line }))
+}
+
+#[test]
+fn keeps_a_problem_the_malicious_intent_check_also_reported_under_that_check() {
+    let token = || at("Hard-coded admin token bypasses auth", 12, "src/a.ts");
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({ "quality": issues(vec![token()]), "malice": issues(vec![token()]) })),
+    );
+    assert_eq!(titles(&parsed, "malice").len(), 1);
+    assert_eq!(parsed["quality"], pass());
+    assert_eq!(audit.dropped_duplicates.len(), 1);
+    assert_eq!(
+        (
+            audit.dropped_duplicates[0].section,
+            audit.dropped_duplicates[0].kept_in
+        ),
+        (ReportSection::Quality, ReportSection::Malice)
+    );
+}
+
+#[test]
+fn keeps_a_finding_in_the_first_section_to_report_it_and_records_the_rest() {
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({
+            "quality": issues(vec![at("rename does not validate the new label name", 38, "src/a.ts")]),
+            "tests": issues(vec![
+                at("rename does not validate and has no test", 40, "src/a.ts"),
+                at("rename does not validate the new label name", 40, "src/b.ts"),
+                at("usedLabels has no tests", 43, "src/a.ts"),
+            ]),
+            "performance": issues(vec![at("N+1 query loop in usedLabels", 46, "src/a.ts")]),
+            "complexity": issues(vec![
+                at("usedLabels runs one query per name in a loop", 46, "src/a.ts"),
+                // Same section, same place: one agent wrote both, so both stay.
+                at("Factory wraps a trivial class", 19, "src/a.ts"),
+                at("Factory wraps a trivial class", 19, "src/a.ts"),
+                finding("no location", json!({})),
+            ]),
+            // Next to the rename finding, but a different problem.
+            "comments": issues(vec![at("Docstring says null but it throws", 36, "src/a.ts")]),
+        })),
+    );
+    assert!(titles(&parsed, "quality").is_empty());
+    assert_eq!(
+        titles(&parsed, "tests"),
+        [
+            "rename does not validate and has no test",
+            "rename does not validate the new label name",
+            "usedLabels has no tests",
+        ]
+    );
+    assert_eq!(
+        titles(&parsed, "performance"),
+        ["N+1 query loop in usedLabels"]
+    );
+    assert_eq!(
+        titles(&parsed, "complexity"),
+        [
+            "Factory wraps a trivial class",
+            "Factory wraps a trivial class",
+            "no location"
+        ]
+    );
+    assert_eq!(
+        titles(&parsed, "comments"),
+        ["Docstring says null but it throws"]
+    );
+    assert_eq!(
+        audit.dropped_duplicates,
+        [
+            DroppedDuplicate {
+                section: ReportSection::Complexity,
+                kept_in: ReportSection::Performance,
+                title: "usedLabels runs one query per name in a loop".into(),
+                path: "src/a.ts".into(),
+                line: 46,
+            },
+            DroppedDuplicate {
+                section: ReportSection::Quality,
+                kept_in: ReportSection::Tests,
+                title: "rename does not validate the new label name".into(),
+                path: "src/a.ts".into(),
+                line: 38,
+            },
+        ]
+    );
+}
+
+#[test]
+fn keeps_a_bug_over_the_same_problem_in_tests_quality_or_improvements_which_cant_block() {
+    let one = |title: &str, line| issues(vec![at(title, line, "src/a.ts")]);
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({
+            "bugs": one("saveFeedback: a second save drops the first", 20),
+            "tests": one("saveFeedback second save has no test", 21),
+            "quality": one("saveFeedback second save is not awaited", 20),
+            "improvements": one("saveFeedback: queue saves so a second save waits", 22),
+        })),
+    );
+    assert_eq!(
+        titles(&parsed, "bugs"),
+        ["saveFeedback: a second save drops the first"]
+    );
+    let pairs: Vec<_> = audit
+        .dropped_duplicates
+        .iter()
+        .map(|d| (d.section, d.kept_in))
+        .collect();
+    use ReportSection as S;
+    assert_eq!(
+        pairs,
+        [
+            (S::Tests, S::Bugs),
+            (S::Quality, S::Bugs),
+            (S::Improvements, S::Bugs)
+        ]
+    );
+}
+
+#[test]
+fn tells_the_same_problem_from_a_different_one_at_the_same_place() {
+    // Pairs a real run's checks reported within three lines of each other.
+    let same = [
+        (
+            "Test mocks the module under test and proves nothing",
+            "Validation test mocks the module under test",
+        ),
+        (
+            "rename does not validate the new label name",
+            "rename does not validate and has no test",
+        ),
+        (
+            "Test mocks the module under test and proves nothing",
+            "Test mocks the module it claims to test",
+        ),
+        (
+            "N+1 queries with full-row selects in usedLabels",
+            "N+1 queries to find used labels",
+        ),
+    ];
+    let different = [
+        (
+            "usedLabels has no tests",
+            "N+1 full-row memory queries inside loop in usedLabels",
+        ),
+        (
+            "No test for rejecting invalid label names",
+            "Docstring says returns null but function throws",
+        ),
+        (
+            "usedLabels has no tests",
+            "Missing why for matching labels against memory content",
+        ),
+        (
+            "usedLabels is untested",
+            "N+1 queries with full-row selects in usedLabels",
+        ),
+        (
+            "usedLabels matches labels against memory content",
+            "N+1 queries with full-row selects in usedLabels",
+        ),
+        (
+            "Rename validation has no test",
+            "rename does not validate the new label name",
+        ),
+    ];
+    for (a, b) in same {
+        assert!(similar_titles(a, b), "{a} / {b}");
+    }
+    for (a, b) in different {
+        assert!(!similar_titles(a, b), "{a} / {b}");
+    }
+}
+
+#[test]
+fn paths_are_made_relative_to_the_checkout_before_must_reads_are_matched_and_duplicates_found() {
+    let root = "/work/checkout";
+    let picked = ReportLimits {
+        checkout_dir: Some(format!("{root}/")),
+        ..limits()
+    };
+    let (parsed, audit) = parse_with(
+        &picked,
+        report_with(json!({
+            "mustRead": [{
+                "path": format!("{root}/src/a.ts"),
+                "reason": "core",
+                "flags": [{ "note": "uploads retried forever, check the limit", "line": 9 }],
+            }],
+            "risk": {
+                "level": "medium",
+                "clientImpact": "Uploads can hang.",
+                "mitigations": [],
+                "concerns": [{ "title": "Uploads are retried forever", "detail": "d", "path": format!("{root}/src/a.ts"), "line": 9 }],
+            },
+            "quality": issues(vec![at("retry loop never stops", 5, "./src/a.ts")]),
+            "complexity": issues(vec![at("retry loop never stops", 6, &format!("{root}/src/a.ts"))]),
+        })),
+    );
+    assert_eq!(parsed["mustRead"][0]["path"], "src/a.ts");
+    // The concern's absolute path still matches the must-read's flag.
+    assert_eq!(parsed["mustRead"][0]["flags"], json!([]));
+    assert_eq!(
+        audit.dropped_flags,
+        [DroppedFlag {
+            path: "src/a.ts".into(),
+            line: 9,
+            note: "uploads retried forever, check the limit".into()
+        }]
+    );
+    assert_eq!(parsed["complexity"]["findings"][0]["path"], "src/a.ts");
+    assert_eq!(parsed["quality"]["findings"], json!([]));
+    assert_eq!(audit.dropped_duplicates.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// The change map and claims
+// ---------------------------------------------------------------------------
+
+fn theme(title: &str, cohesion: &str, paths: &[&str], question: &str) -> Value {
+    json!({
+        "title": title,
+        "description": "d",
+        "risk": "medium",
+        "cohesion": cohesion,
+        "question": question,
+        "files": paths.iter().map(|p| json!({ "path": p })).collect::<Vec<_>>(),
+    })
+}
+
+fn with(mut value: Value, extra: Value) -> Value {
+    for (k, v) in extra.as_object().unwrap() {
+        value[k] = v.clone();
+    }
+    value
+}
+
+fn change_map(limits: &ReportLimits, themes: Vec<Value>) -> Value {
+    parse_with(
+        limits,
+        json!({ "changeMap": { "intent": "Retry failed uploads.", "themes": themes } }),
+    )
+    .0["changeMap"]
+        .clone()
+}
+
+#[test]
+fn change_map_keeps_why_a_theme_is_risky_and_the_proof_against_it_and_puts_no_risk_themes_last() {
+    let mut proofs = vec![
+        json!({ "text": "A retry after success is a no-op", "path": "./src/a.test.ts", "line": 3 }),
+    ];
+    proofs.extend(["b", "c", "d", "e"].map(|t| json!({ "text": t })));
+    let map = change_map(
+        &limits_for(vec![ReportSection::ChangeMap]),
+        vec![
+            with(
+                theme("Docs", "core", &["src/c.ts"], ""),
+                json!({ "risk": "none" }),
+            ),
+            with(
+                theme("Wire the option", "core", &["src/b.ts"], ""),
+                json!({ "risk": "low", "proofs": null }),
+            ),
+            with(
+                theme("Retry uploads", "core", &["src/a.ts"], ""),
+                json!({
+                    "risk": "high",
+                    "riskWhy": "A retry that repeats a finished upload stores the file twice.",
+                    "proofs": proofs,
+                    "unmitigated": "Add a test for a retry after a timeout.",
+                }),
+            ),
+        ],
+    );
+    let themes = map["themes"].as_array().unwrap();
+    let risks: Vec<&str> = themes.iter().map(|t| t["risk"].as_str().unwrap()).collect();
+    assert_eq!(risks, ["high", "low", "none"]);
+    // At most four proofs; none given reads as an empty list.
+    assert_eq!(themes[0]["proofs"].as_array().unwrap().len(), 4);
+    assert_eq!(themes[1]["proofs"], json!([]));
+    assert_eq!(
+        themes[0]["riskWhy"],
+        "A retry that repeats a finished upload stores the file twice."
+    );
+    assert_eq!(
+        themes[0]["unmitigated"],
+        "Add a test for a retry after a timeout."
+    );
+    assert_eq!(
+        themes[0]["proofs"][0],
+        json!({ "text": "A retry after success is a no-op", "path": "src/a.test.ts", "line": 3 })
+    );
+}
+
+#[test]
+fn change_map_keeps_an_outlier_that_shares_a_file_with_the_core_orders_themes_and_asks_only_outliers()
+ {
+    let picked = ReportLimits {
+        checkout_dir: Some("/work".into()),
+        ..limits_for(vec![ReportSection::ChangeMap])
+    };
+    let map = change_map(
+        &picked,
+        vec![
+            // A few lines inside a file the core also changes: still its own theme.
+            with(
+                theme("Bump the timeout", "outlier", &[], ""),
+                json!({ "files": [{ "path": "/work/src/a.ts", "lines": { "start": 40, "end": 41 } }] }),
+            ),
+            theme("Tests", "supporting", &["src/b.ts", "src/b.ts"], "Why?"),
+            // Listed twice and with a path outside the change: each kept once, the other dropped.
+            theme(
+                "Retry uploads",
+                "core",
+                &["src/a.ts", "src/a.ts", "src/elsewhere.ts"],
+                "",
+            ),
+            theme("Only unchanged files", "core", &["src/elsewhere.ts"], ""),
+        ],
+    );
+    let full = |title: &str, cohesion: &str, question: &str, files: Value| {
+        json!({
+            "title": title, "description": "d", "risk": "medium", "cohesion": cohesion,
+            "question": question, "riskWhy": "", "proofs": [], "unmitigated": "", "files": files,
+        })
+    };
+    assert_eq!(
+        map,
+        json!({
+            "intent": "Retry failed uploads.",
+            "themes": [
+                full("Retry uploads", "core", "", json!([{ "path": "src/a.ts" }])),
+                full("Tests", "supporting", "", json!([{ "path": "src/b.ts" }])),
+                // The agent left it empty; an outlier always gets something to ask.
+                full("Bump the timeout", "outlier", "Why is \"Bump the timeout\" part of this PR?",
+                    json!([{ "path": "src/a.ts", "lines": { "start": 40, "end": 41 } }])),
+            ],
+            "unmapped": ["src/c.ts"],
+        })
+    );
+}
+
+#[test]
+fn change_map_orders_themes_riskiest_first_within_each_kind() {
+    let map = change_map(
+        &limits_for(vec![ReportSection::ChangeMap]),
+        vec![
+            with(
+                theme("Low", "core", &["src/a.ts"], ""),
+                json!({ "risk": "low" }),
+            ),
+            with(
+                theme("High", "core", &["src/b.ts"], ""),
+                json!({ "risk": "high" }),
+            ),
+        ],
+    );
+    let order: Vec<&str> = map["themes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["High", "Low"]);
+}
+
+#[test]
+fn claims_make_cited_paths_relative_to_the_checkout() {
+    let picked = ReportLimits {
+        checkout_dir: Some("/work".into()),
+        ..limits_for(vec![ReportSection::Claims])
+    };
+    let parsed = parse_with(
+        &picked,
+        json!({ "claims": {
+            "items": [{
+                "claim": "Retries uploads", "source": "ABC-12", "status": "partial",
+                "evidence": "only for images", "path": "/work/src/a.ts", "line": 4,
+            }],
+            "gaps": [finding("TODO left on the retry path", json!({ "path": "/work/src/b.ts", "line": 9 }))],
+        }}),
+    )
+    .0;
+    assert_eq!(parsed["claims"]["items"][0]["source"], "ABC-12");
+    assert_eq!(parsed["claims"]["items"][0]["path"], "src/a.ts");
+    assert_eq!(parsed["claims"]["gaps"][0]["path"], "src/b.ts");
+}
+
+#[test]
+fn makes_a_verdict_about_the_code_with_no_place_in_it_unverifiable_and_records_it() {
+    let claim = |status: &str, path: Option<&str>| {
+        let mut c = json!({ "claim": format!("{status} claim"), "source": "description", "status": status, "evidence": "e" });
+        if let Some(path) = path {
+            c["path"] = path.into();
+            c["line"] = 3.into();
+        }
+        c
+    };
+    let (parsed, audit) = parse_with(
+        &limits_for(vec![ReportSection::Claims]),
+        json!({ "claims": {
+            "items": [
+                claim("verified", None),
+                claim("contradicted", None),
+                claim("verified", Some("src/a.ts")),
+                claim("missing", None),
+                claim("unverifiable", None),
+            ],
+            "gaps": [],
+        }}),
+    );
+    let statuses: Vec<&str> = parsed["claims"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            "unverifiable",
+            "unverifiable",
+            "verified",
+            "missing",
+            "unverifiable"
+        ]
+    );
+    assert_eq!(
+        audit.unplaced_claims,
+        ["verified claim", "contradicted claim"]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A section's answers put together
+// ---------------------------------------------------------------------------
+
+fn sev(title: &str, severity: &str) -> Value {
+    json!({ "title": title, "detail": "d", "severity": severity, "path": "src/a.ts" })
+}
+
+fn all_limits() -> ReportLimits {
+    ReportLimits {
+        summary_words: 40,
+        must_read_max: 5,
+        changed_paths: ["src/a.ts".to_string()].into(),
+        checkout_dir: None,
+        sections: REPORT_SECTIONS.to_vec(),
+    }
+}
+
+#[test]
+fn keeps_a_checks_five_most_severe_findings_across_groups_in_group_order_within_a_severity() {
+    let combined = combine_section_answers(
+        ReportSection::Tests,
+        &[
+            json!({ "status": "issues", "findings": [sev("a-low", "low"), sev("a-high", "high")] }),
+            json!({ "status": "pass", "findings": [] }),
+            json!({ "status": "issues", "findings": (["b1", "b2", "b3", "b4"].map(|t| sev(t, "medium"))) }),
+        ],
+        &[],
+    );
+    let mut expected = vec![sev("a-high", "high")];
+    expected.extend(["b1", "b2", "b3", "b4"].map(|t| sev(t, "medium")));
+    assert_eq!(
+        combined,
+        json!({ "tests": { "status": "issues", "findings": expected } })
+    );
+    assert_eq!(
+        combine_section_answers(
+            ReportSection::Tests,
+            &[json!({ "status": "issues", "findings": [] })],
+            &[]
+        ),
+        json!({ "tests": pass() })
+    );
+}
+
+fn raw_risk(level: &str, concerns: Value) -> Value {
+    json!({ "level": level, "clientImpact": "", "mitigations": [], "concerns": concerns, "changes": [] })
+}
+
+#[test]
+fn keeps_a_lower_groups_high_concern_over_the_top_groups_medium_ones() {
+    let mediums: Vec<Value> = ["m1", "m2", "m3", "m4", "m5"]
+        .map(|t| json!({ "title": t, "detail": "d", "severity": "medium" }))
+        .into();
+    let combined = combine_section_answers(
+        ReportSection::Risk,
+        &[
+            raw_risk("high", Value::Array(mediums)),
+            raw_risk(
+                "low",
+                json!([{ "title": "Mic stays live", "detail": "d", "severity": "high" }]),
+            ),
+        ],
+        &[],
+    );
+    let picked = ReportLimits {
+        sections: vec![ReportSection::Risk],
+        ..all_limits()
+    };
+    let parsed = parse_with(&picked, combined).0;
+    let concerns: Vec<&str> = parsed["risk"]["concerns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(concerns, ["Mic stays live", "m1", "m2", "m3", "m4"]);
+}
+
+#[test]
+fn takes_risks_level_and_client_impact_from_its_highest_group_and_every_groups_changes() {
+    let risk = |level: &str, n: u32| {
+        json!({
+            "level": level,
+            "clientImpact": format!("impact {n}"),
+            "mitigations": [format!("m{n}a"), format!("m{n}b")],
+            "concerns": [{ "title": format!("c{n}"), "detail": "d" }],
+            "changes": [{ "title": format!("change {n}"), "kind": "logic", "reach": "local", "evidence": "partial" }],
+        })
+    };
+    let combined = combine_section_answers(
+        ReportSection::Risk,
+        &[risk("low", 1), risk("high", 2), risk("high", 3)],
+        &[],
+    );
+    let risk = &combined["risk"];
+    assert_eq!(risk["level"], "high");
+    assert_eq!(risk["clientImpact"], "impact 2");
+    assert_eq!(
+        risk["mitigations"],
+        json!(["m1a", "m1b", "m2a", "m2b", "m3a"])
+    );
+    assert_eq!(
+        risk["concerns"],
+        json!([
+            { "title": "c2", "detail": "d" },
+            { "title": "c1", "detail": "d" },
+            { "title": "c3", "detail": "d" },
+        ])
+    );
+    let changes: Vec<&str> = risk["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(changes, ["change 1", "change 2", "change 3"]);
+}
+
+#[test]
+fn moves_a_whole_pr_sections_answer_into_place() {
+    let summary = json!({ "summary": "s", "mustRead": [] });
+    assert_eq!(
+        combine_section_answers(ReportSection::Summary, std::slice::from_ref(&summary), &[]),
+        summary
+    );
+    let flow = json!({ "title": "t", "explanation": "e", "mermaid": "flowchart TD" });
+    assert_eq!(
+        combine_section_answers(ReportSection::Flow, std::slice::from_ref(&flow), &[]),
+        json!({ "flow": flow })
+    );
+}
+
+#[test]
+fn gives_each_group_of_a_grouped_section_a_fallback_its_schemas_take_and_none_to_a_whole_pr_run() {
+    for section in REPORT_SECTIONS {
+        let parts = section_parts(section, "", 2);
+        if parts.len() == 1 {
+            assert!(parts[0].fallback.is_none(), "{section:?}");
+            continue;
+        }
+        let fallback = parts[1].fallback.clone().unwrap();
+        check_section_answer(section, &fallback).unwrap();
+        let combined =
+            combine_section_answers(section, &[fallback.clone(), fallback], &[false, true]);
+        let picked = ReportLimits {
+            sections: vec![section],
+            ..all_limits()
+        };
+        let report = parse_with(&picked, combined).0;
+        assert!(
+            Value::Object(report)
+                .to_string()
+                .contains("did not complete"),
+            "{section:?}"
+        );
+    }
+    assert!(
+        section_parts(ReportSection::Tests, "", 0)[0]
+            .fallback
+            .is_none()
+    );
+}
+
+#[test]
+fn keeps_a_groups_did_not_complete_finding_however_many_findings_the_others_have() {
+    let failed = section_parts(ReportSection::Malice, "", 2)[1]
+        .fallback
+        .clone()
+        .unwrap();
+    let busy = json!({ "status": "issues", "findings": (["a", "b", "c", "d", "e", "f"].map(|t| sev(t, "high"))) });
+    let combined = combine_section_answers(ReportSection::Malice, &[busy, failed], &[false, true]);
+    let got: Vec<&str> = combined["malice"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, ["a", "b", "c", "d", "Check did not complete"]);
+}
+
+#[test]
+fn raises_risk_to_medium_for_a_group_that_fell_back_keeping_the_answered_groups_impact_and_changes()
+{
+    let failed = section_parts(ReportSection::Risk, "", 2)[1]
+        .fallback
+        .clone()
+        .unwrap();
+    let answered = json!({
+        "level": "low",
+        "clientImpact": "None.",
+        "mitigations": ["m"],
+        "concerns": (0..6).map(|i| json!({ "title": format!("c{i}"), "detail": "d" })).collect::<Vec<_>>(),
+        "changes": [{ "title": "change", "kind": "logic", "reach": "local", "evidence": "partial" }],
+    });
+    let combined =
+        combine_section_answers(ReportSection::Risk, &[answered, failed], &[false, true]);
+    let risk = &combined["risk"];
+    assert_eq!(risk["level"], "medium");
+    assert_eq!(risk["clientImpact"], "None.");
+    let concerns: Vec<&str> = risk["concerns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(concerns, ["c0", "c1", "c2", "c3", "Check did not complete"]);
+    assert_eq!(risk["changes"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn passes_a_single_groups_risk_through_and_takes_a_missing_list_of_changes_as_none() {
+    let one = json!({ "level": "high", "clientImpact": "i", "mitigations": [], "concerns": [], "changes": null });
+    let mut expected = one.clone();
+    expected["changes"] = json!([]);
+    assert_eq!(
+        combine_section_answers(ReportSection::Risk, &[one], &[]),
+        json!({ "risk": expected })
+    );
+}
+
+#[test]
+fn asks_an_approach_agent_again_when_it_answers_unrated() {
+    let answer = json!({ "rating": "simpler", "reason": "r", "alternative": "a" });
+    assert!(check_section_answer(ReportSection::Approach, &answer).is_ok());
+    let mut unrated = answer;
+    unrated["rating"] = "unrated".into();
+    assert!(check_section_answer(ReportSection::Approach, &unrated).is_err());
+}

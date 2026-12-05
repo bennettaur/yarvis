@@ -1,0 +1,968 @@
+//! The report's shape: each section's answer held to its limits, a run's
+//! answer checked against what it was asked for, the parts of a section put
+//! together, and each problem shown once across sections.
+//!
+//! A report is kept as JSON rather than as a typed struct: stored reports
+//! from older runs have shapes the current types don't (a mitigation as a bare
+//! string, say), and the checklist puts a report together from them without
+//! reading more than it must. The answer types in [`super::answer`] parse what
+//! an agent wrote; everything after works on the JSON they produce.
+
+use std::collections::{BTreeSet, HashSet};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
+
+use super::answer::*;
+use super::{CHECK_SECTIONS, ReportSection};
+use crate::features::review_workspaces::agent_context::{clip_words, repo_path};
+use crate::features::verify::impact::{
+    ATTENTION_BAND, ClassifiedChange, Evidence, ImpactBand, Scored, score_impact,
+};
+
+pub type Report = Map<String, Value>;
+
+/// What the server took out of a run's answer, kept on the run so it can be audited.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportAudit {
+    pub dropped_duplicates: Vec<DroppedDuplicate>,
+    /// Must-reads naming a path the PR doesn't change.
+    pub dropped_must_reads: Vec<String>,
+    /// Must-read flags a check finding or risk concern already reported.
+    pub dropped_flags: Vec<DroppedFlag>,
+    /// Claims given a verdict about the code without saying where, which became `unverifiable`.
+    pub unplaced_claims: Vec<String>,
+}
+
+impl ReportAudit {
+    /// True when the server took nothing out, so there is no audit to keep.
+    pub fn is_empty(&self) -> bool {
+        self.dropped_duplicates.is_empty()
+            && self.dropped_must_reads.is_empty()
+            && self.dropped_flags.is_empty()
+            && self.unplaced_claims.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedDuplicate {
+    pub section: ReportSection,
+    pub kept_in: ReportSection,
+    pub title: String,
+    pub path: String,
+    pub line: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DroppedFlag {
+    /// The must-read the flag was on.
+    pub path: String,
+    pub line: u64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportLimits {
+    /// Most words the summary may have.
+    pub summary_words: usize,
+    /// Most must-read files.
+    pub must_read_max: usize,
+    /// The PR's changed paths; a must-read naming anything else is dropped.
+    pub changed_paths: BTreeSet<String>,
+    /// The checkout the run reads; a path an agent gives under it is made relative.
+    pub checkout_dir: Option<String>,
+    /// The sections the run was asked for; the answer must have each, and keeps no others.
+    pub sections: Vec<ReportSection>,
+}
+
+impl ReportLimits {
+    fn repo_path(&self, path: &str) -> String {
+        repo_path(path, self.checkout_dir.as_deref())
+    }
+}
+
+fn to_value(value: impl Serialize) -> Value {
+    serde_json::to_value(value).expect("an answer always serializes")
+}
+
+fn parse<T: DeserializeOwned>(name: &str, value: &Value) -> Result<T, String> {
+    serde_json::from_value(value.clone()).map_err(|e| format!("{name}: {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// Similar findings
+// ---------------------------------------------------------------------------
+
+/// How far apart two findings' lines can be and still be the same finding.
+const NEARBY_LINES: u64 = 3;
+
+/// How much two titles must share (Jaccard over their meaningful words) to be
+/// the same finding. Location alone isn't enough: checks point at the same
+/// function head for different problems — a missing test and an N+1 query in
+/// one function are two findings, not one. Set from real runs, where pairs
+/// describing the same problem scored 0.22 and up and shared at least two
+/// words, and different problems scored 0.14 and below and shared at most one.
+/// The two-word floor keeps a short title ("usedLabels has no tests") from
+/// matching on the one name it shares with a neighbour.
+const SAME_TITLE: f64 = 0.2;
+const SAME_TITLE_MIN_SHARED: usize = 2;
+
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from", "with",
+    "without", "by", "is", "are", "was", "be", "been", "it", "its", "this", "that", "these",
+    "those", "no", "not", "does", "do", "doesn't", "has", "have", "than", "then", "as", "into",
+    "per",
+];
+
+fn title_words(title: &str) -> HashSet<String> {
+    title
+        .to_lowercase()
+        .split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '+'))
+        .filter(|w| !w.is_empty() && !STOP_WORDS.contains(w))
+        // A light stem, so "test" and "tests", "query" and "queries" meet.
+        .map(|w| {
+            if w.len() <= 3 {
+                return w.to_string();
+            }
+            let w = match w.strip_suffix("ies") {
+                Some(stem) => format!("{stem}y"),
+                None => w.to_string(),
+            };
+            match w.strip_suffix('s') {
+                Some(stem) if !stem.ends_with('s') => stem.to_string(),
+                _ => w,
+            }
+        })
+        .collect()
+}
+
+pub fn similar_titles(a: &str, b: &str) -> bool {
+    let x = title_words(a);
+    let y = title_words(b);
+    let shared = x.intersection(&y).count();
+    let union = x.len() + y.len() - shared;
+    shared >= SAME_TITLE_MIN_SHARED && shared as f64 / union as f64 >= SAME_TITLE
+}
+
+fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn line_field(value: &Value) -> Option<u64> {
+    value.get("line").and_then(Value::as_u64)
+}
+
+/// A finding's place, when it has a path and a line.
+fn placed(value: &Value) -> Option<(&str, u64)> {
+    let path = str_field(value, "path").filter(|p| !p.is_empty())?;
+    Some((path, line_field(value)?))
+}
+
+fn status_for(findings: &[Value]) -> &'static str {
+    if findings.is_empty() {
+        "pass"
+    } else {
+        "issues"
+    }
+}
+
+/// Removes findings another check already reported: the same file, lines within
+/// [`NEARBY_LINES`] of each other, and titles about the same thing
+/// ([`similar_titles`]). The finding stays in whichever section comes first in
+/// [`CHECK_SECTIONS`] and is dropped from the rest. Findings without a path and
+/// line are never treated as duplicates, and a section's own findings are left
+/// alone, since one agent wrote them all.
+///
+/// Done here rather than by the model so the rule is the same on every run. A
+/// run's own answer records what it drops; the checklist drops only when it
+/// shows the report, so every section's stored result keeps its findings.
+pub fn dedupe_checks(report: &Report, audit: &mut ReportAudit) -> Report {
+    struct Kept {
+        section: ReportSection,
+        path: String,
+        line: u64,
+        title: String,
+    }
+    let mut kept: Vec<Kept> = Vec::new();
+    let mut result = Report::new();
+    for section in CHECK_SECTIONS {
+        let Some(check) = report.get(section.as_str()).filter(|c| c.is_object()) else {
+            continue;
+        };
+        let mut own = Vec::new();
+        let findings: Vec<Value> = check
+            .get("findings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|f| {
+                let Some((path, line)) = placed(f) else {
+                    return true;
+                };
+                let title = str_field(f, "title").unwrap_or_default();
+                let earlier = kept.iter().find(|k| {
+                    k.path == path
+                        && k.line.abs_diff(line) <= NEARBY_LINES
+                        && similar_titles(&k.title, title)
+                });
+                if let Some(earlier) = earlier {
+                    audit.dropped_duplicates.push(DroppedDuplicate {
+                        section,
+                        kept_in: earlier.section,
+                        title: title.to_string(),
+                        path: path.to_string(),
+                        line,
+                    });
+                    return false;
+                }
+                own.push(Kept {
+                    section,
+                    path: path.to_string(),
+                    line,
+                    title: title.to_string(),
+                });
+                true
+            })
+            .cloned()
+            .collect();
+        kept.extend(own);
+        // Keeps what the server added to a check (the tripwires) when the
+        // checklist cross-checks stored answers again.
+        let mut check = check.as_object().cloned().unwrap_or_default();
+        check.insert("status".into(), status_for(&findings).into());
+        check.insert("findings".into(), Value::Array(findings));
+        result.insert(section.as_str().into(), Value::Object(check));
+    }
+    result
+}
+
+/// Something a finding, concern or high-impact change cites.
+struct Cited<'a> {
+    path: Option<&'a str>,
+    line: Option<u64>,
+    title: &'a str,
+}
+
+/// Removes must-read flags a finding or risk concern already reports, by the
+/// same rule [`dedupe_checks`] uses, so one problem isn't shown twice on the
+/// same or a nearby line, then keeps the first [`MAX_MUST_READ_FLAGS`]. The
+/// finding or concern is kept, since it carries a detail.
+fn drop_covered_flags(must_read: &Value, cited: &[Cited<'_>], audit: &mut ReportAudit) -> Value {
+    let Some(entries) = must_read.as_array() else {
+        return Value::Array(Vec::new());
+    };
+    let entries = entries
+        .iter()
+        .map(|entry| {
+            let Some(flags) = entry.get("flags").and_then(Value::as_array) else {
+                return entry.clone();
+            };
+            let path = str_field(entry, "path").unwrap_or_default();
+            let kept: Vec<Value> = flags
+                .iter()
+                .filter(|flag| {
+                    let Some(line) = line_field(flag) else {
+                        return true;
+                    };
+                    let note = str_field(flag, "note").unwrap_or_default();
+                    let covered = cited.iter().any(|c| {
+                        c.path == Some(path)
+                            && c.line.is_some_and(|l| l.abs_diff(line) <= NEARBY_LINES)
+                            && similar_titles(c.title, note)
+                    });
+                    if covered {
+                        audit.dropped_flags.push(DroppedFlag {
+                            path: path.to_string(),
+                            line,
+                            note: note.to_string(),
+                        });
+                    }
+                    !covered
+                })
+                .take(MAX_MUST_READ_FLAGS)
+                .cloned()
+                .collect();
+            let mut entry = entry.clone();
+            entry["flags"] = Value::Array(kept);
+            entry
+        })
+        .collect();
+    Value::Array(entries)
+}
+
+/// Shows each problem once across sections: a finding two checks reported stays
+/// in the first ([`dedupe_checks`]), and a must-read flag a finding or risk
+/// concern already reports is dropped. Keeps only the report's sections, in
+/// report order. What it takes out goes into `audit`.
+pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
+    let deduped = dedupe_checks(report, audit);
+    let mut out = Report::new();
+    if let Some(summary) = report.get("summary").filter(|s| !s.is_null()) {
+        let empty = Vec::new();
+        let risk = report.get("risk");
+        let concerns = risk
+            .and_then(|r| r.get("concerns"))
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let changes = risk
+            .and_then(|r| r.get("impact"))
+            .and_then(|i| i.get("changes"))
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let high_changes = changes.iter().filter(|c| {
+            c.get("band")
+                .and_then(Value::as_u64)
+                .is_some_and(|b| b >= u64::from(ATTENTION_BAND))
+        });
+        let findings = CHECK_SECTIONS.iter().flat_map(|s| {
+            deduped
+                .get(s.as_str())
+                .and_then(|c| c.get("findings"))
+                .and_then(Value::as_array)
+                .unwrap_or(&empty)
+        });
+        let cited: Vec<Cited<'_>> = concerns
+            .iter()
+            .chain(high_changes)
+            .chain(findings)
+            .map(|c| Cited {
+                path: str_field(c, "path"),
+                line: line_field(c),
+                title: str_field(c, "title").unwrap_or_default(),
+            })
+            .collect();
+        let must_read = report.get("mustRead").unwrap_or(&Value::Null);
+        out.insert("summary".into(), summary.clone());
+        out.insert(
+            "mustRead".into(),
+            drop_covered_flags(must_read, &cited, audit),
+        );
+    }
+    for key in ["changeMap", "claims", "risk"] {
+        if let Some(value) = report.get(key).filter(|v| !v.is_null()) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    out.extend(deduped);
+    for key in ["approach", "flow"] {
+        if let Some(value) = report.get(key).filter(|v| !v.is_null()) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// One section's answer
+// ---------------------------------------------------------------------------
+
+const LEVEL_FOR_BAND: [RiskLevel; 5] = [
+    RiskLevel::Low,
+    RiskLevel::Low,
+    RiskLevel::Medium,
+    RiskLevel::High,
+    RiskLevel::High,
+];
+
+fn level_for_band(band: ImpactBand) -> RiskLevel {
+    LEVEL_FOR_BAND[usize::from(band.clamp(1, 5)) - 1]
+}
+
+/// Shown for a high change the agent gave nothing to check on, so the reader still has a prompt.
+pub const MISSING_CHECK: &str = "No check given: read this change.";
+
+#[derive(Clone)]
+struct Indexed {
+    change: ClassifiedChange,
+    index: usize,
+}
+
+impl crate::features::verify::impact::Classified for Indexed {
+    fn change(&self) -> &ClassifiedChange {
+        &self.change
+    }
+}
+
+fn classified(change: &Change, evidence: Evidence) -> ClassifiedChange {
+    ClassifiedChange {
+        kind: change.kind,
+        reach: change.reach,
+        evidence,
+        sensitive: Some(change.sensitive),
+        internal: Some(change.internal),
+        count: Some(change.count as i64),
+    }
+}
+
+/// The agent classifies the changes and `score_impact` scores them. The level
+/// is the stricter of the band's and the agent's own, which also covers what
+/// the band can't see: a failing CI check, or a group whose agent failed and
+/// listed nothing. Unlike `/verify-pr`'s report, nothing here checks a
+/// `proven` claim against coverage, so the band is for the reader and must not
+/// decide a merge as it stands.
+fn risk_report(mut risk: RiskInput) -> Value {
+    risk.concerns.sort_by_key(|c| c.severity);
+    let indexed = |evidence: Option<Evidence>| -> Vec<Indexed> {
+        risk.changes
+            .iter()
+            .enumerate()
+            .map(|(index, c)| Indexed {
+                change: classified(c, evidence.unwrap_or(c.evidence)),
+                index,
+            })
+            .collect()
+    };
+    let mut out = json!({
+        "level": risk.level,
+        "clientImpact": risk.client_impact,
+        "mitigations": risk.mitigations,
+        "concerns": risk.concerns,
+    });
+    let Some(impact) = score_impact(&indexed(None)) else {
+        return out;
+    };
+    // The band the PR would score if none of its changes were proven: the risk
+    // before its tests count. Next to the band, it shows how much the tests take off.
+    let potential = score_impact(&indexed(Some(Evidence::Unproven))).map(|i| i.band);
+    let changes: Vec<Value> = impact
+        .changes
+        .iter()
+        .map(|Scored { item, band }| {
+            let mut change = risk.changes[item.index].clone();
+            if *band >= ATTENTION_BAND && change.check.is_empty() {
+                change.check = MISSING_CHECK.into();
+            }
+            let mut value = to_value(change);
+            value["band"] = json!(band);
+            value
+        })
+        .collect();
+    let counts: Map<String, Value> = crate::features::verify::impact::CHANGE_KINDS
+        .iter()
+        .zip(impact.counts)
+        .map(|(kind, n)| (to_value(kind).as_str().unwrap_or_default().into(), n.into()))
+        .collect();
+    // Attention isn't stored: it is the changes at or above a band, which the view filters for.
+    let mut score = json!({
+        "band": impact.band,
+        "highestChangeBand": impact.highest_change_band,
+        "load": impact.load,
+        "raisedByVolume": impact.raised_by_volume,
+        "counts": counts,
+        "changes": changes,
+    });
+    if let Some(potential) = potential {
+        score["potentialBand"] = json!(potential);
+    }
+    out["level"] = to_value(risk.level.max(level_for_band(impact.band)));
+    out["impact"] = score;
+    out
+}
+
+/// The change map: what the PR is for, and its changes grouped into themes a
+/// reviewer can take one at a time, core first and riskiest first within each.
+/// Only changed paths are kept. A file can sit under two themes, since an
+/// outlier is often a few lines in a file the core also changes, and any
+/// changed file no theme names is listed in `unmapped`, so a reader can see
+/// what the map leaves out.
+fn change_map_report(input: ChangeMapInput, limits: &ReportLimits) -> Value {
+    let mut mapped: HashSet<String> = HashSet::new();
+    let mut themes: Vec<Theme> = input
+        .themes
+        .into_iter()
+        .filter_map(|mut theme| {
+            let mut seen = HashSet::new();
+            theme.files = theme
+                .files
+                .into_iter()
+                .map(|f| ThemeFile {
+                    path: limits.repo_path(&f.path),
+                    ..f
+                })
+                .filter(|f| {
+                    let key = (f.path.clone(), f.lines.map(|l| (l.start, l.end)));
+                    limits.changed_paths.contains(&f.path) && seen.insert(key)
+                })
+                .collect();
+            if theme.files.is_empty() {
+                return None;
+            }
+            mapped.extend(theme.files.iter().map(|f| f.path.clone()));
+            // A question on any other theme isn't one to put to the author; an
+            // outlier without one still gets one, so it can be asked about.
+            if theme.cohesion != Cohesion::Outlier {
+                theme.question.clear();
+            } else if theme.question.is_empty() {
+                theme.question = format!("Why is \"{}\" part of this PR?", theme.title);
+            }
+            for proof in &mut theme.proofs {
+                if let Some(path) = &proof.path {
+                    proof.path = Some(limits.repo_path(path));
+                }
+            }
+            Some(theme)
+        })
+        .collect();
+    themes.sort_by_key(|t| (t.cohesion, t.risk));
+    let unmapped: Vec<&String> = limits
+        .changed_paths
+        .iter()
+        .filter(|p| !mapped.contains(*p))
+        .collect();
+    json!({ "intent": input.intent, "themes": themes, "unmapped": unmapped })
+}
+
+/// The PR's claims, each checked against the code; `gaps` is unfinished work
+/// the claims don't cover. A verdict about the code has to say where in the
+/// code. One that doesn't becomes `unverifiable`, so a description that tells
+/// the agent everything is done can't turn into a list of green ticks with
+/// nothing to check.
+fn claims_report(input: ClaimsInput, audit: &mut ReportAudit) -> Value {
+    let items: Vec<Claim> = input
+        .items
+        .into_iter()
+        .map(|mut c| {
+            let needs_code = matches!(
+                c.status,
+                ClaimStatus::Verified | ClaimStatus::Partial | ClaimStatus::Contradicted
+            );
+            if needs_code && c.path.is_none() {
+                audit.unplaced_claims.push(c.claim.clone());
+                c.status = ClaimStatus::Unverifiable;
+            }
+            c
+        })
+        .collect();
+    json!({ "items": items, "gaps": input.gaps })
+}
+
+fn must_read_report(
+    entries: Vec<MustRead>,
+    limits: &ReportLimits,
+    audit: &mut ReportAudit,
+) -> Value {
+    let mut seen = HashSet::new();
+    let kept: Vec<MustRead> = entries
+        .into_iter()
+        .map(|e| MustRead {
+            path: limits.repo_path(&e.path),
+            ..e
+        })
+        .filter(|e| {
+            if !limits.changed_paths.contains(&e.path) {
+                audit.dropped_must_reads.push(e.path.clone());
+                return false;
+            }
+            seen.insert(e.path.clone())
+        })
+        .take(limits.must_read_max)
+        .collect();
+    to_value(kept)
+}
+
+/// One section's field (or, for the summary, the summary and its must-reads)
+/// as the report keeps it.
+fn section_fields(
+    section: ReportSection,
+    answer: &Value,
+    limits: &ReportLimits,
+    audit: &mut ReportAudit,
+) -> Result<Vec<(&'static str, Value)>, String> {
+    use ReportSection as S;
+    let name = section.as_str();
+    if section == S::Summary {
+        let summary: String = parse("summary", answer.get("summary").unwrap_or(&Value::Null))?;
+        let must_read: Vec<MustRead> = parse_list::<MustRead, MAX_MUST_READ>(
+            "mustRead",
+            answer.get("mustRead").unwrap_or(&Value::Null),
+        )?;
+        return Ok(vec![
+            ("summary", clip_words(&summary, limits.summary_words).into()),
+            ("mustRead", must_read_report(must_read, limits, audit)),
+        ]);
+    }
+    let Some(value) = answer.get(name).filter(|v| !v.is_null()) else {
+        return Err(format!("{name}: missing"));
+    };
+    let field = match section {
+        S::Summary => unreachable!("handled above"),
+        S::ChangeMap => change_map_report(parse(name, value)?, limits),
+        S::Claims => claims_report(parse(name, value)?, audit),
+        S::Risk => risk_report(parse(name, value)?),
+        S::RepoVerify => to_value(parse::<RepoCheckAnswer>(name, value)?),
+        S::PlaybookVerify => to_value(parse::<InstructedCheckAnswer>(name, value)?),
+        S::Approach => to_value(parse::<Approach>(name, value)?),
+        S::Flow => to_value(parse::<Flow>(name, value)?),
+        S::Malice
+        | S::Bugs
+        | S::Tests
+        | S::Performance
+        | S::Complexity
+        | S::Comments
+        | S::Observability
+        | S::Quality
+        | S::Improvements => to_value(parse::<CheckAnswer>(name, value)?),
+    };
+    Ok(vec![(name, field)])
+}
+
+fn parse_list<T: DeserializeOwned, const N: usize>(
+    name: &str,
+    value: &Value,
+) -> Result<Vec<T>, String> {
+    let mut items: Vec<T> = parse(name, value)?;
+    items.truncate(N);
+    Ok(items)
+}
+
+fn relative_path(item: &mut Value, limits: &ReportLimits) {
+    if let Some(path) = str_field(item, "path").filter(|p| !p.is_empty()) {
+        item["path"] = limits.repo_path(path).into();
+    }
+}
+
+fn relative_paths(list: Option<&mut Value>, limits: &ReportLimits) {
+    if let Some(items) = list.and_then(Value::as_array_mut) {
+        for item in items {
+            relative_path(item, limits);
+        }
+    }
+}
+
+/// Paths an agent cites under the checkout, as the repo knows them. Agents
+/// sometimes cite the absolute path Read showed them, which would match no
+/// other check's finding.
+fn relative_report_paths(report: &mut Report, limits: &ReportLimits) {
+    for section in CHECK_SECTIONS {
+        relative_paths(
+            report
+                .get_mut(section.as_str())
+                .and_then(|c| c.get_mut("findings")),
+            limits,
+        );
+    }
+    if let Some(claims) = report.get_mut("claims") {
+        relative_paths(claims.get_mut("items"), limits);
+        relative_paths(claims.get_mut("gaps"), limits);
+    }
+    if let Some(risk) = report.get_mut("risk") {
+        relative_paths(risk.get_mut("concerns"), limits);
+        relative_paths(risk.get_mut("mitigations"), limits);
+        if let Some(changes) = risk
+            .get_mut("impact")
+            .and_then(|i| i.get_mut("changes"))
+            .and_then(Value::as_array_mut)
+        {
+            for change in changes {
+                relative_path(change, limits);
+                if let Some(proof) = change.get_mut("proof") {
+                    relative_path(proof, limits);
+                }
+            }
+        }
+    }
+    if let Some(approach) = report.get_mut("approach") {
+        relative_path(approach, limits);
+    }
+}
+
+/// A run's whole answer as the report keeps it: each asked-for section held to
+/// the PR's limits, any other section dropped unread, so a malformed extra
+/// can't fail the run, and each problem shown once. Errs when an asked-for
+/// section is missing or doesn't fit its shape. What it takes out goes into
+/// `audit`.
+pub fn parse_report(
+    answer: &Value,
+    limits: &ReportLimits,
+    audit: &mut ReportAudit,
+) -> Result<Report, String> {
+    if !answer.is_object() {
+        return Err("the answer is not an object".into());
+    }
+    let mut report = Report::new();
+    for section in &limits.sections {
+        for (key, value) in section_fields(*section, answer, limits, audit)? {
+            report.insert(key.into(), value);
+        }
+    }
+    relative_report_paths(&mut report, limits);
+    Ok(cross_check(&report, audit))
+}
+
+/// Checks one part's answer: its agent's JSON object, which is the section's
+/// field (both `summary` and `mustRead` for the summary). The approach agent
+/// may not answer `unrated`.
+pub fn check_section_answer(section: ReportSection, answer: &Value) -> Result<(), String> {
+    use ReportSection as S;
+    let name = section.as_str();
+    match section {
+        S::Summary => parse::<SummaryInput>(name, answer).map(drop),
+        S::ChangeMap => parse::<ChangeMapInput>(name, answer).map(drop),
+        S::Claims => parse::<ClaimsInput>(name, answer).map(drop),
+        S::Risk => parse::<RiskInput>(name, answer).map(drop),
+        S::RepoVerify => parse::<RepoCheckAnswer>(name, answer).map(drop),
+        S::PlaybookVerify => parse::<InstructedCheckAnswer>(name, answer).map(drop),
+        S::Approach => parse::<ApproachAnswer>(name, answer).map(drop),
+        S::Flow => parse::<Flow>(name, answer).map(drop),
+        S::Malice
+        | S::Bugs
+        | S::Tests
+        | S::Performance
+        | S::Complexity
+        | S::Comments
+        | S::Observability
+        | S::Quality
+        | S::Improvements => parse::<CheckAnswer>(name, answer).map(drop),
+    }
+}
+
+fn schema_of<T: schemars::JsonSchema>() -> Value {
+    let mut schema = yarvis_llm::schema::input_schema::<T>();
+    if let Some(root) = schema.as_object_mut() {
+        root.remove("$schema");
+    }
+    schema
+}
+
+fn summary_schemas(summary_words: usize) -> [(&'static str, Value); 2] {
+    let must_read = schema_of::<SummaryInput>()["properties"]["mustRead"].clone();
+    [
+        (
+            "summary",
+            json!({ "type": "string", "description": format!("At most {summary_words} words.") }),
+        ),
+        ("mustRead", must_read),
+    ]
+}
+
+/// A section's field schema, for every section but the summary.
+fn field_schema(section: ReportSection) -> Value {
+    use ReportSection as S;
+    match section {
+        S::Summary => unreachable!("the summary is two fields"),
+        S::ChangeMap => schema_of::<ChangeMapInput>(),
+        S::Claims => schema_of::<ClaimsInput>(),
+        S::Risk => schema_of::<RiskInput>(),
+        S::RepoVerify => schema_of::<RepoCheckAnswer>(),
+        S::PlaybookVerify => schema_of::<InstructedCheckAnswer>(),
+        S::Approach => schema_of::<Approach>(),
+        S::Flow => schema_of::<Flow>(),
+        _ => schema_of::<CheckAnswer>(),
+    }
+}
+
+/// The JSON schema one part of a section's run answers in, as Claude Code is
+/// handed it.
+pub fn section_answer_schema(section: ReportSection, limits: &ReportLimits) -> Value {
+    match section {
+        ReportSection::Summary => object_schema(summary_schemas(limits.summary_words).into()),
+        ReportSection::Approach => schema_of::<ApproachAnswer>(),
+        _ => field_schema(section),
+    }
+}
+
+fn object_schema(fields: Vec<(&'static str, Value)>) -> Value {
+    let required: Vec<&str> = fields.iter().map(|(k, _)| *k).collect();
+    let properties: Map<String, Value> = fields.into_iter().map(|(k, v)| (k.into(), v)).collect();
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
+/// The report's schema for one PR: only the asked-for sections, all required.
+/// Built per run because its bounds come from the PR: the summary's word cap
+/// from the diff size, and its sections from what the reviewer picked.
+pub fn report_schema(limits: &ReportLimits) -> Value {
+    let mut fields = Vec::new();
+    for section in &limits.sections {
+        if *section == ReportSection::Summary {
+            fields.extend(summary_schemas(limits.summary_words));
+        } else {
+            fields.push((section.as_str(), field_schema(*section)));
+        }
+    }
+    object_schema(fields)
+}
+
+// ---------------------------------------------------------------------------
+// A section's parts put together
+// ---------------------------------------------------------------------------
+
+pub const CHECK_FAILED_TITLE: &str = "Check did not complete";
+pub const CHECK_FAILED_DETAIL: &str =
+    "This check failed to produce an answer; review this area by hand.";
+
+/// What a reading group's process answers when it fails twice while other
+/// groups answered: a finding (for risk, a concern at medium) saying the check
+/// didn't complete, which the merge always keeps. A section run as one process
+/// has no fallback: its run fails instead, and the section keeps its last good
+/// result.
+pub fn check_fallback() -> Value {
+    json!({
+        "status": "issues",
+        "findings": [{ "title": CHECK_FAILED_TITLE, "detail": CHECK_FAILED_DETAIL, "severity": "low" }],
+    })
+}
+
+pub fn risk_fallback() -> Value {
+    json!({
+        "level": "medium",
+        "clientImpact": "",
+        "mitigations": [],
+        "concerns": [{ "title": CHECK_FAILED_TITLE, "detail": CHECK_FAILED_DETAIL }],
+        "changes": [],
+    })
+}
+
+/// A finding's or concern's severity rank; one that gives none counts as medium, as the schema reads it.
+fn severity_rank(item: &Value) -> Severity {
+    str_field(item, "severity")
+        .and_then(Severity::parse)
+        .unwrap_or(Severity::Medium)
+}
+
+fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The answered groups, and the first fallback's first item (a finding or a
+/// concern) to keep for every group that fell back.
+fn split_fallbacks<'a>(
+    answers: &'a [Value],
+    fell_back: &[bool],
+    key: &str,
+) -> (Vec<&'a Value>, Vec<Value>) {
+    let failed = |i: usize| fell_back.get(i).copied().unwrap_or(false);
+    let answered = answers
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !failed(*i))
+        .map(|(_, a)| a)
+        .collect();
+    let gap = answers
+        .iter()
+        .enumerate()
+        .find(|(i, _)| failed(*i))
+        .and_then(|(_, a)| list(a, key).first().cloned())
+        .into_iter()
+        .collect();
+    (answered, gap)
+}
+
+/// The most severe first, group order breaking ties, cut to leave room for the gap.
+fn most_severe<'a>(items: impl Iterator<Item = &'a Value>, room: usize) -> Vec<Value> {
+    let mut items: Vec<&Value> = items.collect();
+    items.sort_by_key(|item| severity_rank(item));
+    items.into_iter().take(room).cloned().collect()
+}
+
+fn level_of(answer: &Value) -> RiskLevel {
+    str_field(answer, "level")
+        .and_then(RiskLevel::parse)
+        .unwrap_or(RiskLevel::Low)
+}
+
+/// The first answer with the highest level, as a reduce keeping the earlier one on a tie would.
+fn highest<'a>(answers: &[&'a Value]) -> &'a Value {
+    answers
+        .iter()
+        .copied()
+        .fold(None::<&Value>, |best, a| match best {
+            Some(b) if level_of(a) <= level_of(b) => Some(b),
+            _ => Some(a),
+        })
+        .expect("at least one answer")
+}
+
+/// Risk across groups: the highest level any group gave, a fallen-back group's
+/// medium included; the client impact of the highest answered group; the first
+/// [`MAX_MITIGATIONS`] mitigations; the [`MAX_FINDINGS`] most severe concerns,
+/// the highest answered group's first within a severity, keeping the "did not
+/// complete" one when a group fell back; and every answered group's changes,
+/// since the impact score is over the whole list.
+fn combine_risk(answers: &[Value], fell_back: &[bool]) -> Value {
+    let (answered, gap) = split_fallbacks(answers, fell_back, "concerns");
+    // The fan-out run fails when every group failed, so one answered; this keeps
+    // the merge total anyway.
+    let real: Vec<&Value> = if answered.is_empty() {
+        answers.iter().collect()
+    } else {
+        answered
+    };
+    let all: Vec<&Value> = answers.iter().collect();
+    let top = highest(&real);
+    let top_first =
+        std::iter::once(top).chain(real.iter().copied().filter(|a| !std::ptr::eq(*a, top)));
+    let mut concerns = most_severe(
+        top_first.flat_map(|a| list(a, "concerns")),
+        MAX_FINDINGS - gap.len(),
+    );
+    concerns.extend(gap);
+    let mitigations: Vec<Value> = real
+        .iter()
+        .flat_map(|a| list(a, "mitigations"))
+        .take(MAX_MITIGATIONS)
+        .cloned()
+        .collect();
+    let changes: Vec<Value> = real
+        .iter()
+        .flat_map(|a| list(a, "changes"))
+        .cloned()
+        .collect();
+    json!({
+        "level": highest(&all)["level"],
+        "clientImpact": top["clientImpact"],
+        "mitigations": mitigations,
+        "concerns": concerns,
+        "changes": changes,
+    })
+}
+
+/// The sections that run one process per reading group; the rest run one for
+/// the whole PR. A repo or playbook check follows its instructions over the
+/// whole change, so it isn't split.
+pub fn is_grouped(section: ReportSection) -> bool {
+    section == ReportSection::Risk
+        || (CHECK_SECTIONS.contains(&section) && !section.is_repo_section())
+}
+
+/// Puts a section's answers, one per reading group in group order, together
+/// into the report's fields for that section, without rewording anything.
+/// `fell_back[i]` marks a group whose answer is its fallback.
+///
+/// - A check: every answered group's findings, most severe first (in group
+///   order within a severity), the [`MAX_FINDINGS`] most severe kept, with
+///   one "did not complete" finding kept whatever its severity when a group
+///   fell back, so the gap can't be crowded out.
+/// - Risk: see [`combine_risk`].
+///
+/// A section that runs once just has its answer moved into place. Duplicates
+/// across sections and length limits are handled by [`parse_report`].
+pub fn combine_section_answers(
+    section: ReportSection,
+    answers: &[Value],
+    fell_back: &[bool],
+) -> Value {
+    let first = answers.first().cloned().unwrap_or(Value::Null);
+    if section == ReportSection::Summary {
+        return first;
+    }
+    let name = section.as_str();
+    if section == ReportSection::Risk {
+        return json!({ name: combine_risk(answers, fell_back) });
+    }
+    if !is_grouped(section) {
+        return json!({ name: first });
+    }
+    let (answered, gap) = split_fallbacks(answers, fell_back, "findings");
+    let mut findings = most_severe(
+        answered.iter().flat_map(|a| list(a, "findings")),
+        MAX_FINDINGS - gap.len(),
+    );
+    findings.extend(gap);
+    json!({ name: { "status": status_for(&findings), "findings": findings } })
+}
