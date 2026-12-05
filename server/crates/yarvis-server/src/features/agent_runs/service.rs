@@ -10,13 +10,16 @@
 //! guardrail, the built environment) is `yarvis_agent_cli`'s; this module
 //! checks the options, records the run, and turns its output into an outcome.
 
+use std::any::Any;
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -778,13 +781,16 @@ pub async fn start_claude_run(
                 Some(_) if result.structured_output.is_null() => {
                     failure("the run finished without a structured answer", base)
                 }
-                Some(_) => answer_outcome(
-                    options.output.as_ref(),
-                    options.finish_output,
-                    redact_deep(result.structured_output),
-                    base,
-                    &activity,
-                ),
+                Some(_) => {
+                    let duration_ms = base.duration_ms;
+                    let output = options.output.as_ref();
+                    let finish_output = options.finish_output;
+                    let answer = redact_deep(result.structured_output);
+                    std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        answer_outcome(output, finish_output, answer, base, &activity)
+                    }))
+                    .unwrap_or_else(|panic| hook_panicked(id, panic, duration_ms))
+                }
             },
         };
         for event in parser.close_open_delegations() {
@@ -1178,25 +1184,35 @@ pub async fn start_claude_fan_out_run(
                 .map(|(index, part)| fan_out.run_part(part, index)),
         )
         .await;
-        let outcome = finish_fan_out(
-            &fan_out,
-            FanOutEnd {
-                parts: &parts,
-                results,
-                cancelled: cancelled.is_cancelled(),
-                timed_out: timed_out.load(Ordering::SeqCst),
-                timeout,
-                combine,
-                output: &output,
-                finish_output,
-            },
-        );
-        let outcome = match after_answer {
-            Some(after) => {
-                settle_after_answer(outcome, after, &cancelled, fan_out.started_at).await
+        // The hooks are the caller's code: a panic in one fails the run
+        // rather than leaving its row running.
+        let settled = AssertUnwindSafe(async {
+            let outcome = finish_fan_out(
+                &fan_out,
+                FanOutEnd {
+                    parts: &parts,
+                    results,
+                    cancelled: cancelled.is_cancelled(),
+                    timed_out: timed_out.load(Ordering::SeqCst),
+                    timeout,
+                    combine,
+                    output: &output,
+                    finish_output,
+                },
+            );
+            match after_answer {
+                Some(after) => {
+                    settle_after_answer(outcome, after, &cancelled, fan_out.started_at).await
+                }
+                None => outcome,
             }
-            None => outcome,
-        };
+        })
+        .catch_unwind()
+        .await;
+        let outcome = settled.unwrap_or_else(|panic| {
+            let duration_ms = Some(fan_out.started_at.elapsed().as_millis() as i64);
+            hook_panicked(id, panic, duration_ms)
+        });
         deadline.abort();
         finish_run(fan_out.pool.clone(), &registry, id, outcome).await
     });
@@ -1289,6 +1305,27 @@ fn finish_fan_out(fan_out: &FanOut, end: FanOutEnd) -> AgentRunOutcome {
         combined,
         base,
         &activity,
+    )
+}
+
+/// The failed outcome of a run whose answer hook panicked, with the panic logged.
+fn hook_panicked(
+    id: Uuid,
+    panic: Box<dyn Any + Send>,
+    duration_ms: Option<i64>,
+) -> AgentRunOutcome {
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("no message");
+    tracing::error!("[agent-runs] handling the answer of run {id} panicked: {message}");
+    failure(
+        &format!("handling the run's answer panicked: {message}"),
+        OutcomeBase {
+            duration_ms,
+            ..OutcomeBase::default()
+        },
     )
 }
 
