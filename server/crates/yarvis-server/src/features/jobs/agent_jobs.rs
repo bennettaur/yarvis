@@ -9,17 +9,22 @@
 //! Ported from `sidecar/src/jobs/agentJobs.ts`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
+use yarvis_llm::error::redact_secrets;
 
 use super::cron::{is_valid_cron, next_cron_run};
-use super::scheduler::{JobDefinition, JobTrigger};
+use super::runners::{AgentJobRunInput, RunnerSet, default_runners};
+use super::schedule::JobSchedule;
+use super::scheduler::{JobContext, JobDefinition, JobError, JobResult, JobTrigger};
 use crate::AppState;
 
 /// Prefix of the scheduler name a stored job runs under.
@@ -533,20 +538,134 @@ pub async fn agent_job_statuses(
         .collect())
 }
 
+/// Wraps a stored job as a scheduler job definition.
+///
+/// Everything the user sees about a run (that it started, what the agent
+/// said, why it failed) is written here rather than in the runner, so both
+/// backends produce the same history. `job_runs` still records the latest
+/// outcome for the lease; this adds the row the panel reads.
+pub fn to_job_definition(job: AgentJob, runners: RunnerSet, timeout: Duration) -> JobDefinition {
+    let job = Arc::new(job);
+    JobDefinition {
+        name: job_scheduler_name(job.id).into(),
+        description: job
+            .description
+            .clone()
+            .unwrap_or_else(|| job.name.clone())
+            .into(),
+        schedule: JobSchedule::Cron(job.cron.clone()),
+        lease: Some(AGENT_JOB_LEASE),
+        run: Arc::new(move |ctx| {
+            Box::pin(run_agent_job(job.clone(), ctx, runners.clone(), timeout))
+        }),
+    }
+}
+
+async fn run_agent_job(
+    job: Arc<AgentJob>,
+    ctx: JobContext,
+    runners: RunnerSet,
+    timeout: Duration,
+) -> Result<JobResult, JobError> {
+    let db = ctx.state.db.pool().map_err(|e| e.to_string())?.clone();
+    let stale_before =
+        ctx.now - chrono::Duration::from_std(timeout).unwrap_or(chrono::Duration::MAX);
+    fail_stale_runs(&db, job.id, stale_before)
+        .await
+        .map_err(|e| e.to_string())?;
+    let run = start_agent_job_run(&db, job.id, ctx.trigger, ctx.now)
+        .await
+        .map_err(|e| e.to_string())?;
+    if matches!(&job.target, AgentJobTarget::Yarvis { specialist: Some(s) } if s == UNREADABLE_TARGET)
+    {
+        let message =
+            "this job's agent configuration was written by another version and can't be read";
+        finish_agent_job_run(&db, run.id, AgentJobRunStatus::Error, None, Some(message))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Err(message.into());
+    }
+
+    let cancel = CancellationToken::new();
+    let input = AgentJobRunInput {
+        state: ctx.state.clone(),
+        target: job.target.clone(),
+        prompt: job.prompt.clone(),
+        cancel: cancel.clone(),
+        timeout,
+    };
+    let runner = runners.for_target(&job.target);
+    // Cancelled rather than dropped at the deadline, so a runner gets to stop
+    // what it started (a Claude Code process group) before it returns.
+    let deadline = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            cancel.cancel();
+        })
+    };
+    let answer = runner(input).await;
+    deadline.abort();
+    let answer = match answer {
+        Err(_) if cancel.is_cancelled() => Err(format!(
+            "the run took longer than {} minute(s) and was stopped",
+            timeout.as_secs().div_ceil(60)
+        )),
+        answer => answer,
+    };
+    match answer {
+        Ok(output) => {
+            // The output is model-composed from material the agent read, and it
+            // is stored and shown; a provider error or a leaked env var reaching
+            // it would be kept, so it gets the redaction error text gets.
+            let output = truncate_output(&redact_secrets(&output), MAX_STORED_OUTPUT_CHARS);
+            finish_agent_job_run(&db, run.id, AgentJobRunStatus::Ok, Some(&output), None)
+                .await
+                .map_err(|e| e.to_string())?;
+            prune_agent_job_runs(&db, job.id, MAX_RUNS_KEPT, Utc::now())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(JobResult {
+                detail: Some(format!("{}: {} chars", job.name, output.chars().count())),
+                ..Default::default()
+            })
+        }
+        Err(error) => {
+            let message = redact_secrets(&error);
+            finish_agent_job_run(&db, run.id, AgentJobRunStatus::Error, None, Some(&message))
+                .await
+                .map_err(|e| e.to_string())?;
+            prune_agent_job_runs(&db, job.id, MAX_RUNS_KEPT, Utc::now())
+                .await
+                .map_err(|e| e.to_string())?;
+            Err(message)
+        }
+    }
+}
+
 /// The user's enabled scheduled jobs, as the scheduler runs them. Each one
 /// leases under `agent-job:<id>`.
-pub async fn enabled_job_definitions(_state: &AppState) -> Result<Vec<JobDefinition>, String> {
-    // F0-STUB: jobs::agent_jobs::enabled_job_definitions (3E). Empty until
-    // then, so the built-in jobs still run on every tick.
-    Ok(Vec::new())
+pub async fn enabled_job_definitions(state: &AppState) -> Result<Vec<JobDefinition>, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let jobs = list_agent_jobs(db).await.map_err(|e| e.to_string())?;
+    let runners = default_runners();
+    Ok(jobs
+        .into_iter()
+        .filter(|job| job.enabled)
+        .map(|job| to_job_definition(job, runners.clone(), RUN_TIMEOUT))
+        .collect())
 }
 
 /// A user's job by its scheduler name (`agent-job:<id>`), a disabled one
 /// included, for run now. `None` for a name that isn't one or an unknown id.
 pub async fn job_definition_by_scheduler_name(
-    _state: &AppState,
-    _name: &str,
+    state: &AppState,
+    name: &str,
 ) -> Result<Option<JobDefinition>, String> {
-    // F0-STUB: jobs::agent_jobs::job_definition_by_scheduler_name (3E).
-    Ok(None)
+    let Some(id) = job_id_from_scheduler_name(name) else {
+        return Ok(None);
+    };
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let job = get_agent_job(db, id).await.map_err(|e| e.to_string())?;
+    Ok(job.map(|job| to_job_definition(job, default_runners(), RUN_TIMEOUT)))
 }

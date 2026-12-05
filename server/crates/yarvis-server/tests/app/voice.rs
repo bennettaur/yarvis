@@ -1,7 +1,7 @@
 //! Ported from `sidecar/src/voice/*.test.ts`: `routes`, `config`,
-//! `providers`, `roundTrip`, `speech`, `profiles` and `studio`. The speech
-//! server and turn detector tests stay with the sidecar, which still owns
-//! those processes.
+//! `providers`, `roundTrip`, `speech`, `profiles`, `studio` and the route
+//! cases of `server`. The speech server and turn detector's own tests are
+//! unit tests beside them.
 //!
 //! Every provider is a local fake. Nothing here reaches a real one.
 
@@ -22,11 +22,16 @@ use yarvis_server::custom_providers::set_custom_provider_secret;
 use yarvis_server::features::voice::config::{
     VoiceConfigPatch, get_voice_config, save_voice_config,
 };
+use yarvis_server::features::voice::processes::{
+    ChildEvent, ChildSink, VoiceProcesses, install, turn_detector_upstream,
+};
 use yarvis_server::features::voice::profiles::{clip_path, wav_sample_rate};
+use yarvis_server::features::voice::server::{LocalSpeechServer, SpeechServerDeps, record_file};
 use yarvis_server::features::voice::speech::{
     AudioBody, GeminiSpeech, HuggingFaceSpeech, MAX_TRANSCRIPT_CHARS, OpenAiCompatibleSpeech,
     SpeechAudio, SpeechError, SpeechTimeouts, SynthesizeInput, TranscribeInput,
 };
+use yarvis_server::features::voice::turn_detector::{TurnDetector, TurnDetectorDeps};
 use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_store::memory::MemoryBackend;
 use yarvis_server::settings::{SectionUpdate, SettingsStore};
@@ -726,19 +731,267 @@ mod routes {
         assert_eq!(rest, "cd");
     }
 
-    /// The speech server and the turn detector are still the sidecar's.
+    // the turn detector routes
+
     #[tokio::test]
-    async fn the_process_routes_still_reach_the_sidecar() {
+    async fn the_turn_detector_routes_require_the_bearer_token() {
         let env = env().await;
-        for path in [
-            "/api/voice/server",
-            "/api/voice/server/models",
-            "/api/voice/turn-detector",
-        ] {
-            let (status, body) = env.api.get(path).await;
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
-            assert_eq!(body["error"], "the sidecar isn't running right now");
+        let (status, _) = env
+            .api
+            .call_as(None, "GET", "/api/voice/turn-detector", None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = env
+            .api
+            .call_as(None, "POST", "/api/voice/turn-detector/start", None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, body) = env.api.get("/api/voice/turn-detector").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"], "stopped");
+    }
+
+    #[tokio::test]
+    async fn the_turn_detector_routes_start_the_detector_and_report_its_status() {
+        let env = env().await;
+        let sinks: Arc<Mutex<Vec<ChildSink>>> = Arc::default();
+        let turn_detector = TurnDetector::new(TurnDetectorDeps {
+            spawn: {
+                let sinks = sinks.clone();
+                Arc::new(move |_, sink| {
+                    sinks.lock().unwrap().push(sink);
+                    Ok(Some(1))
+                })
+            },
+            write_script: Arc::new(|| Ok("/tmp/turn_server.py".into())),
+            new_token: Arc::new(|| "token".into()),
+            kill: Arc::new(|_| {}),
+            start_timeout: Duration::from_secs(60),
+            report: Arc::new(|_, _| {}),
+        });
+        let processes = install(
+            &env.api.state,
+            VoiceProcesses {
+                speech_server: fake_speech_server(&env, false, None),
+                turn_detector,
+            },
+        );
+
+        let (status, started) = env
+            .api
+            .call("POST", "/api/voice/turn-detector/start", None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(started["state"], "starting");
+        assert_eq!(sinks.lock().unwrap().len(), 1);
+
+        let sink = sinks.lock().unwrap()[0].clone();
+        sink(ChildEvent::Stdout(b"YARVIS_TURN_READY 5123\n".to_vec()));
+        let (_, body) = env.api.get("/api/voice/turn-detector").await;
+        assert_eq!(body["state"], "running");
+        // The address carries the detector's token, so only the relay has it.
+        assert!(body.get("url").is_none());
+        assert_eq!(
+            processes.turn_detector.upstream_url().as_deref(),
+            Some("ws://127.0.0.1:5123/?token=token")
+        );
+        assert_eq!(
+            turn_detector_upstream(&env.api.state).as_deref(),
+            Some("ws://127.0.0.1:5123/?token=token")
+        );
+    }
+
+    /// A no-op upstream route would hand the token to any client.
+    #[tokio::test]
+    async fn the_turn_detector_upstream_is_not_served() {
+        let env = env().await;
+        let (status, _) = env.api.get("/api/voice/turn-detector/upstream").await;
+        assert!(
+            status == StatusCode::NOT_FOUND || status == StatusCode::SERVICE_UNAVAILABLE,
+            "{status}"
+        );
+    }
+
+    // speech server routes (server.test.ts)
+
+    /// A speech server whose port answers when `answering`, held by a
+    /// listener with `listener` as its command line.
+    fn fake_speech_server(
+        env: &Env,
+        answering: bool,
+        listener: Option<&'static str>,
+    ) -> LocalSpeechServer {
+        fake_speech_server_with(env, answering, listener).0
+    }
+
+    type Spawns = Arc<Mutex<usize>>;
+
+    fn fake_speech_server_with(
+        env: &Env,
+        answering: bool,
+        listener: Option<&'static str>,
+    ) -> (LocalSpeechServer, Spawns) {
+        let spawns: Spawns = Arc::default();
+        let settings = env.settings().clone();
+        let deps = SpeechServerDeps {
+            spawn: {
+                let spawns = spawns.clone();
+                Arc::new(move |_, _| {
+                    *spawns.lock().unwrap() += 1;
+                    Ok(None)
+                })
+            },
+            probe: Arc::new(move |_| Box::pin(async move { answering })),
+            hub_cache_dir: Arc::new(|| "/nonexistent-hub".into()),
+            process_start_time: Arc::new(|_| Box::pin(async { Ok(None) })),
+            listener_command: Arc::new(move |_| {
+                Box::pin(async move { listener.map(String::from) })
+            }),
+            kill: Arc::new(|_| {}),
+            instance: "main".into(),
+            record_file: record_file(&settings),
+        };
+        (LocalSpeechServer::new(settings, deps), spawns)
+    }
+
+    fn fake_turn_detector() -> TurnDetector {
+        TurnDetector::new(TurnDetectorDeps {
+            spawn: Arc::new(|_, _| Ok(None)),
+            write_script: Arc::new(|| Ok("/tmp/turn_server.py".into())),
+            new_token: Arc::new(|| "token".into()),
+            kill: Arc::new(|_| {}),
+            start_timeout: Duration::from_secs(60),
+            report: Arc::new(|_, _| {}),
+        })
+    }
+
+    fn install_speech_server(env: &Env, speech_server: LocalSpeechServer) {
+        install(
+            &env.api.state,
+            VoiceProcesses {
+                speech_server,
+                turn_detector: fake_turn_detector(),
+            },
+        );
+    }
+
+    async fn custom_providers(env: &Env) -> Vec<Value> {
+        let (_, body) = env.api.get("/api/custom-providers").await;
+        body.as_array().cloned().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn wont_register_a_port_some_other_program_answers_on_as_the_speech_provider() {
+        let env = env().await;
+        install_speech_server(
+            &env,
+            fake_speech_server(&env, true, Some("node vite --port 8000")),
+        );
+        let (status, _) = env
+            .api
+            .call("POST", "/api/voice/server/provider", None)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(custom_providers(&env).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn wont_register_a_port_nothing_is_serving() {
+        let env = env().await;
+        install_speech_server(&env, fake_speech_server(&env, false, None));
+        let (status, _) = env
+            .api
+            .call("POST", "/api/voice/server/provider", None)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(custom_providers(&env).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn registers_the_port_mlx_audio_is_running_on() {
+        let env = env().await;
+        install_speech_server(
+            &env,
+            fake_speech_server(&env, true, Some("python -m mlx_audio.server --port 8000")),
+        );
+        let (status, body) = env
+            .api
+            .call("POST", "/api/voice/server/provider", None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["providerId"].as_str().unwrap().starts_with("custom:"));
+        assert_eq!(
+            custom_providers(&env).await[0]["baseUrl"],
+            "http://127.0.0.1:8000/v1"
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_port_change_while_this_instances_server_runs() {
+        let env = env().await;
+        let (server, spawns) = fake_speech_server_with(&env, false, None);
+        install_speech_server(&env, server);
+        let (status, body) = env.api.call("POST", "/api/voice/server/start", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"], "starting");
+        assert_eq!(*spawns.lock().unwrap(), 1);
+        let (status, _) = env
+            .api
+            .call("PATCH", "/api/voice/server", Some(json!({ "port": 9000 })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn saves_a_port_while_stopped_and_refuses_one_out_of_range() {
+        let env = env().await;
+        install_speech_server(&env, fake_speech_server(&env, false, None));
+        let (status, body) = env
+            .api
+            .call("PATCH", "/api/voice/server", Some(json!({ "port": 9000 })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["port"], 9000);
+        assert_eq!(body["baseUrl"], "http://127.0.0.1:9000/v1");
+        for port in [json!(80), json!(9000.5), json!("9000"), Value::Null] {
+            let (status, _) = env
+                .api
+                .call("PATCH", "/api/voice/server", Some(json!({ "port": port })))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{port}");
         }
+    }
+
+    #[tokio::test]
+    async fn lists_the_models_and_refuses_a_flag_shaped_download() {
+        let env = env().await;
+        install_speech_server(&env, fake_speech_server(&env, false, None));
+        let (status, models) = env.api.get("/api/voice/server/models").await;
+        assert_eq!(status, StatusCode::OK);
+        let first = &models.as_array().unwrap()[0];
+        assert_eq!(first["id"], "mlx-community/Soprano-1.1-80M-bf16");
+        assert_eq!(first["kind"], "tts");
+        assert_eq!(first["state"], "absent");
+
+        let (status, _) = env
+            .api
+            .call(
+                "POST",
+                "/api/voice/server/models/download",
+                Some(json!({ "model": "--token" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, body) = env
+            .api
+            .call(
+                "POST",
+                "/api/voice/server/models/download",
+                Some(json!({ "model": "mlx-community/Kokoro-82M-bf16" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(body["state"], "downloading");
     }
 }
 

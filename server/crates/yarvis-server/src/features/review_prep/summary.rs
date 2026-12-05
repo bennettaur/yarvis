@@ -1,0 +1,335 @@
+//! What a prepared PR's attention item says: a verdict from the checks, the
+//! files to read first and how long the review should take.
+//!
+//! The verdict is a short form of the Decision panel's suggestion, read from
+//! the checks alone. CI and bot comments are left out, since they are read from
+//! the provider when the panel opens, so the item never says "approve".
+//!
+//! Ported from `sidecar/src/reviewPrep/summary.ts`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::features::review_workspaces::verification::report::Report;
+use crate::features::review_workspaces::verification::{CHECK_SECTIONS, ReportSection};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewPrepVerdict {
+    ChangesNeeded,
+    ReviewDeeper,
+    NoProblems,
+}
+
+impl ReviewPrepVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChangesNeeded => "changes-needed",
+            Self::ReviewDeeper => "review-deeper",
+            Self::NoProblems => "no-problems",
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::ChangesNeeded => "Changes likely needed",
+            Self::ReviewDeeper => "Review deeper first",
+            Self::NoProblems => "The checks found no problems",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepSummary {
+    pub verdict: ReviewPrepVerdict,
+    /// Why, in Yarvis's words; empty for no-problems.
+    pub reasons: Vec<String>,
+    pub must_read: Vec<String>,
+    /// `None` when the PR couldn't be sized.
+    pub review_minutes: Option<u64>,
+}
+
+/// A checklist section and whether its result is for the PR's current head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionResult {
+    pub section: ReportSection,
+    pub current: bool,
+}
+
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+fn list(value: Option<&Value>) -> &[Value] {
+    value.and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
+fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// The same blockers and concerns the Decision panel counts, minus CI and the
+/// bots: a high finding or a missing claim means changes; high risk, an
+/// outlier, a partial claim, a medium finding, a simpler approach or a check
+/// not run on this commit means a closer look. `asked` is the sections the
+/// prep asked for; one it didn't ask for isn't missing.
+pub fn summarize_prep(
+    report: Option<&Report>,
+    items: &[SectionResult],
+    size: Option<(usize, u64)>,
+    asked: &[ReportSection],
+) -> PrepSummary {
+    let field = |key: &str| report.and_then(|r| r.get(key));
+    let mut blockers = Vec::new();
+    let mut concerns = Vec::new();
+    let findings: Vec<&Value> = CHECK_SECTIONS
+        .iter()
+        .flat_map(|s| list(field(s.as_str()).and_then(|v| v.get("findings"))))
+        .chain(list(field("claims").and_then(|v| v.get("gaps"))))
+        .collect();
+    let severity = |level: &str| {
+        findings
+            .iter()
+            .filter(|f| str_at(f, "severity") == Some(level))
+            .count()
+    };
+    let (high, medium) = (severity("high"), severity("medium"));
+    if high > 0 {
+        blockers.push(plural(high, "high finding", "high findings"));
+    }
+    let claims = list(field("claims").and_then(|v| v.get("items")));
+    let claims_in = |states: &[&str]| {
+        claims
+            .iter()
+            .filter(|c| str_at(c, "status").is_some_and(|s| states.contains(&s)))
+            .count()
+    };
+    let unmet = claims_in(&["missing", "contradicted"]);
+    if unmet > 0 {
+        blockers.push(plural(unmet, "claim not met", "claims not met"));
+    }
+
+    if field("risk").and_then(|r| str_at(r, "level")) == Some("high") {
+        concerns.push("high risk".to_string());
+    }
+    let outliers = list(field("changeMap").and_then(|v| v.get("themes")))
+        .iter()
+        .filter(|t| str_at(t, "cohesion") == Some("outlier"))
+        .count();
+    if outliers > 0 {
+        concerns.push(plural(outliers, "outlier", "outliers"));
+    }
+    let partial = claims_in(&["partial"]);
+    if partial > 0 {
+        concerns.push(plural(partial, "claim partly met", "claims partly met"));
+    }
+    if medium > 0 {
+        concerns.push(plural(medium, "medium finding", "medium findings"));
+    }
+    if matches!(
+        field("approach").and_then(|a| str_at(a, "rating")),
+        Some("simpler" | "much-simpler")
+    ) {
+        concerns.push("a simpler approach".to_string());
+    }
+    let not_run = items
+        .iter()
+        .filter(|i| asked.contains(&i.section) && !i.current)
+        .count();
+    if not_run > 0 {
+        concerns.push(plural(
+            not_run,
+            "check without a result",
+            "checks without a result",
+        ));
+    }
+
+    let verdict = if !blockers.is_empty() {
+        ReviewPrepVerdict::ChangesNeeded
+    } else if !concerns.is_empty() {
+        ReviewPrepVerdict::ReviewDeeper
+    } else {
+        ReviewPrepVerdict::NoProblems
+    };
+    blockers.extend(concerns);
+    PrepSummary {
+        verdict,
+        reasons: blockers,
+        must_read: list(field("mustRead"))
+            .iter()
+            .filter_map(|m| str_at(m, "path").map(str::to_string))
+            .collect(),
+        review_minutes: size.map(|(files, lines)| estimate_review_minutes(files, lines)),
+    }
+}
+
+/// About 300 changed lines an hour, plus a minute per file to find your way
+/// around it, rounded up to 5 minutes. Skimmed files (lockfiles, generated
+/// code) and binaries add only the per-file time.
+pub fn estimate_review_minutes(files: usize, changed_lines: u64) -> u64 {
+    let minutes = changed_lines as f64 / 5.0 + files as f64;
+    ((minutes / 5.0).ceil() as u64 * 5).max(5)
+}
+
+/// "45 min", "1 h 30 min".
+pub fn format_minutes(minutes: u64) -> String {
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    let (hours, rest) = (minutes / 60, minutes % 60);
+    if rest == 0 {
+        format!("{hours} h")
+    } else {
+        format!("{hours} h {rest} min")
+    }
+}
+
+/// Most must-read paths the item lists; the report has the rest.
+const MAX_MUST_READ_LISTED: usize = 5;
+
+/// The item's body. `name` is `repo#12`; `title` is the PR's, written by its
+/// author, which is why the whole thing goes in the body and never the title.
+pub fn prep_body(name: &str, title: Option<&str>, summary: &PrepSummary) -> String {
+    let mut lines = vec![match title {
+        Some(title) => format!("{name}: {title}"),
+        None => name.to_string(),
+    }];
+    let reasons = if summary.reasons.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", summary.reasons.join(", "))
+    };
+    lines.push(format!("Verdict: {}{reasons}.", summary.verdict.text()));
+    if !summary.must_read.is_empty() {
+        let listed = &summary.must_read[..summary.must_read.len().min(MAX_MUST_READ_LISTED)];
+        let more = summary.must_read.len() - listed.len();
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        lines.push(format!("Must read: {}{more}.", listed.join(", ")));
+    }
+    if let Some(minutes) = summary.review_minutes {
+        lines.push(format!(
+            "Estimated review time: about {}.",
+            format_minutes(minutes)
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::review_workspaces::verification::default_sections;
+    use serde_json::json;
+
+    fn finding(severity: &str) -> Value {
+        json!({ "title": "t", "detail": "d", "severity": severity })
+    }
+
+    fn report(value: Value) -> Report {
+        value.as_object().unwrap().clone()
+    }
+
+    fn all_current() -> Vec<SectionResult> {
+        default_sections()
+            .into_iter()
+            .map(|section| SectionResult {
+                section,
+                current: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_no_problems_when_every_check_ran_and_found_nothing() {
+        let r = report(json!({ "summary": "s", "mustRead": [] }));
+        assert_eq!(
+            summarize_prep(Some(&r), &all_current(), None, &default_sections()),
+            PrepSummary {
+                verdict: ReviewPrepVerdict::NoProblems,
+                reasons: vec![],
+                must_read: vec![],
+                review_minutes: None,
+            }
+        );
+    }
+
+    #[test]
+    fn needs_changes_for_a_high_finding_or_an_unmet_claim_and_lists_concerns_after() {
+        let r = report(json!({
+            "tests": { "status": "issues", "findings": [finding("high"), finding("medium")] },
+            "claims": { "items": [{ "status": "missing" }, { "status": "partial" }], "gaps": [] },
+            "risk": { "level": "high" },
+        }));
+        let summary = summarize_prep(Some(&r), &all_current(), None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::ChangesNeeded);
+        assert_eq!(
+            summary.reasons,
+            [
+                "1 high finding",
+                "1 claim not met",
+                "high risk",
+                "1 claim partly met",
+                "1 medium finding",
+            ]
+        );
+    }
+
+    #[test]
+    fn wants_a_closer_look_at_an_outlier_a_simpler_approach_or_a_check_with_no_result() {
+        let r = report(json!({
+            "changeMap": { "themes": [{ "cohesion": "outlier" }, { "cohesion": "core" }] },
+            "approach": { "rating": "much-simpler" },
+        }));
+        let mut missing = all_current();
+        missing[0].current = false;
+        let summary = summarize_prep(Some(&r), &missing, None, &default_sections());
+        assert_eq!(summary.verdict, ReviewPrepVerdict::ReviewDeeper);
+        assert_eq!(
+            summary.reasons,
+            [
+                "1 outlier",
+                "a simpler approach",
+                "1 check without a result"
+            ]
+        );
+    }
+
+    #[test]
+    fn rounds_up_to_five_minutes_with_five_at_least() {
+        assert_eq!(estimate_review_minutes(1, 3), 5);
+        assert_eq!(estimate_review_minutes(10, 300), 70);
+        assert_eq!(format_minutes(45), "45 min");
+        assert_eq!(format_minutes(120), "2 h");
+        assert_eq!(format_minutes(95), "1 h 35 min");
+    }
+
+    #[test]
+    fn lists_at_most_five_must_reads_and_counts_the_rest() {
+        let body = prep_body(
+            "r#1",
+            Some("Add retries"),
+            &PrepSummary {
+                verdict: ReviewPrepVerdict::NoProblems,
+                reasons: vec![],
+                must_read: ["a", "b", "c", "d", "e", "f", "g"]
+                    .map(String::from)
+                    .to_vec(),
+                review_minutes: Some(25),
+            },
+        );
+        assert_eq!(
+            body,
+            [
+                "r#1: Add retries",
+                "Verdict: The checks found no problems.",
+                "Must read: a, b, c, d, e, and 2 more.",
+                "Estimated review time: about 25 min.",
+            ]
+            .join("\n")
+        );
+    }
+}
