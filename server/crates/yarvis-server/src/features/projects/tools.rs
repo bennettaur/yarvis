@@ -12,18 +12,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_llm::generate::Tool;
-use yarvis_llm::schema::typed_tool;
+use yarvis_llm::schema::{UuidString, typed_tool};
 
 use super::{
     NewProject, NewProjectItem, ProjectItem, ProjectItemKind, ProjectItemPatch, ProjectPatch,
     ProjectStatus, add_project_item, list_project_items, list_projects, project_overview,
     remove_project_item, update_project, update_project_item, upsert_project,
 };
+
 use crate::AppState;
 use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
-use crate::features::tasks::tool_input::{
-    UuidString, check_len, check_opt_len, failed, pool, priority_schema, string_enum,
-};
+use crate::features::tasks::tool_input::{failed, pool, priority_schema, string_enum};
 use crate::features::todos::Priority;
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
@@ -87,9 +86,6 @@ fn upsert(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_len(&input.name, 1, 120, "name")?;
-                check_opt_len(input.summary.as_deref(), 0, 2000, "summary")?;
-                check_opt_len(input.focus.as_deref(), 0, 500, "focus")?;
                 let db = pool(&state)?;
                 let (project, created) = upsert_project(
                     &db,
@@ -239,8 +235,6 @@ fn update(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_opt_len(input.summary.as_deref(), 0, 2000, "summary")?;
-                check_opt_len(input.focus.as_deref(), 0, 500, "focus")?;
                 let patch = ProjectPatch {
                     status: input.status,
                     summary: input.summary.map(Some),
@@ -294,9 +288,6 @@ fn track_item(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_opt_len(input.external_key.as_deref(), 0, 200, "externalKey")?;
-                check_len(&input.title, 1, 500, "title")?;
-                check_opt_len(input.note.as_deref(), 0, 1000, "note")?;
                 let item = add_project_item(
                     &pool(&state)?,
                     NewProjectItem {
@@ -341,7 +332,6 @@ fn update_item(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_opt_len(input.note.as_deref(), 0, 1000, "note")?;
                 let patch = ProjectItemPatch {
                     priority: input.priority,
                     note: input.note.map(Some),

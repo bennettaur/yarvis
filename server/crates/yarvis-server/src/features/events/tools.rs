@@ -19,10 +19,7 @@ use super::{
 };
 use crate::AppState;
 use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
-use crate::features::tasks::tool_input::{check_opt_len, check_range, failed, pool};
-
-/// Cap on rows handed back to the model, so a busy day can't fill the context.
-const MAX_RESULTS: i64 = 100;
+use crate::features::tasks::tool_input::{failed, pool};
 
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let scheduled_ok = |tool| FamilyTool {
@@ -65,6 +62,7 @@ struct SearchInput {
     since_hours: Option<i64>,
     #[schemars(range(min = 1, max = 90))]
     since_days: Option<i64>,
+    // Capped so a busy day can't fill the context.
     #[schemars(range(min = 1, max = 100))]
     limit: Option<i64>,
 }
@@ -76,10 +74,6 @@ fn search(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_opt_len(input.query.as_deref(), 0, 200, "query")?;
-                check_range(input.since_hours, 1, 24 * 90, "sinceHours")?;
-                check_range(input.since_days, 1, 90, "sinceDays")?;
-                check_range(input.limit, 1, MAX_RESULTS, "limit")?;
                 let types = input
                     .types
                     .unwrap_or_default()
@@ -141,7 +135,6 @@ fn summary(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                check_range(input.since_days, 1, 90, "sinceDays")?;
                 let since = window_from(None, Some(input.since_days.unwrap_or(7)));
                 let counts = count_events_by_type(
                     &pool(&state)?,
