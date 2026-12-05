@@ -878,11 +878,11 @@ fn matches_object(actual: &Value, expected: &Value) -> bool {
     }
 }
 
-// The verification route's tests are ignored until the report's sections and
-// the harness list it shows are ported.
+// The verification route lists the harnesses a run can use, so its tests are
+// ignored until 1A ports that list.
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_answers_the_defaults_before_anything_is_saved_with_each_sections_own() {
     let api = Api::without_db().await;
     let (_, body) = api.get("/api/pr-models/verification").await;
@@ -904,7 +904,7 @@ async fn verification_answers_the_defaults_before_anything_is_saved_with_each_se
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_saves_one_field_and_keeps_the_other() {
     let api = Api::without_db().await;
     let (_, saved) = patch_verification(&api, json!({ "maxBudgetUsd": 0.75 })).await;
@@ -933,7 +933,7 @@ async fn verification_saves_one_field_and_keeps_the_other() {
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_puts_a_section_back_on_its_default_when_its_override_is_emptied() {
     let api = Api::without_db().await;
     patch_verification(
@@ -946,7 +946,7 @@ async fn verification_puts_a_section_back_on_its_default_when_its_override_is_em
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_replaces_a_sections_override_whole_rather_than_merging_into_it() {
     let api = Api::without_db().await;
     patch_verification(
@@ -963,7 +963,7 @@ async fn verification_replaces_a_sections_override_whole_rather_than_merging_int
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_reads_hand_edited_or_older_settings_leniently_keeping_what_still_validates() {
     let api = Api::without_db().await;
     write_settings(
@@ -1001,7 +1001,7 @@ async fn verification_reads_hand_edited_or_older_settings_leniently_keeping_what
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_offers_only_claude_code_and_opencode_harnesses_that_run_their_cli_and_saves_one_of_them()
  {
     let api = Api::without_db().await;
@@ -1082,7 +1082,7 @@ async fn verification_offers_only_claude_code_and_opencode_harnesses_that_run_th
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_saves_an_opencode_harnesss_model_for_each_tier_replacing_that_harnesss_whole()
 {
     let api = Api::without_db().await;
@@ -1121,7 +1121,7 @@ async fn verification_saves_an_opencode_harnesss_model_for_each_tier_replacing_t
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_refuses_an_opencode_model_that_isnt_provider_slash_model_and_a_tier_it_doesnt_know()
  {
     let api = Api::without_db().await;
@@ -1139,7 +1139,7 @@ async fn verification_refuses_an_opencode_model_that_isnt_provider_slash_model_a
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_refuses_opencodes_variant_on_a_pi_harnesss_model_and_takes_its_level() {
     let api = Api::without_db().await;
     write_settings(
@@ -1164,7 +1164,7 @@ async fn verification_refuses_opencodes_variant_on_a_pi_harnesss_model_and_takes
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_takes_a_budget_of_any_size_since_it_only_warns() {
     let api = Api::without_db().await;
     let (_, saved) = patch_verification(&api, json!({ "maxBudgetUsd": 500 })).await;
@@ -1172,7 +1172,7 @@ async fn verification_takes_a_budget_of_any_size_since_it_only_warns() {
 }
 
 #[tokio::test]
-#[ignore = "needs REPORT_SECTIONS, SECTION_RUN_DEFAULTS and CHECKLIST_ENTRIES (2C) and list_verification_harnesses (1A)"]
+#[ignore = "needs list_verification_harnesses (1A)"]
 async fn verification_refuses_unknown_models_efforts_and_sections_and_a_budget_below_the_minimum() {
     let api = Api::without_db().await;
     for body in [

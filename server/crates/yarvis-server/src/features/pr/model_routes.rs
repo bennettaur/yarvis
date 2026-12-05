@@ -25,6 +25,10 @@ use super::models::{
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::features::review_workspaces::checklist::checklist_entry;
+use crate::features::review_workspaces::verification::{
+    REPORT_SECTIONS, ReportSection, section_run_default,
+};
 use crate::features::{Patch, json_body};
 use crate::harness;
 
@@ -169,9 +173,18 @@ struct VerificationHarness {
 }
 
 fn section_defaults() -> Vec<SectionDefault> {
-    unimplemented!(
-        "review_workspaces::verification: REPORT_SECTIONS and SECTION_RUN_DEFAULTS, review_workspaces::checklist: CHECKLIST_ENTRIES"
-    )
+    REPORT_SECTIONS
+        .into_iter()
+        .map(|section| {
+            let run = section_run_default(section);
+            SectionDefault {
+                section: section.as_str(),
+                label: checklist_entry(section).label,
+                model: run.model,
+                effort: run.effort,
+            }
+        })
+        .collect()
 }
 
 async fn verification_harnesses(_state: &AppState) -> ApiResult<Vec<VerificationHarness>> {
@@ -205,16 +218,14 @@ async fn patch_verification_route(
         return Err(ApiError::bad_request("maxBudgetUsd is below the minimum"));
     }
     let sections = body.sections.non_null("sections")?;
-    if let Some(sections) = &sections {
-        let known = section_defaults();
-        if let Some(name) = sections
-            .keys()
-            .find(|name| !known.iter().any(|d| d.section == name.as_str()))
-        {
-            return Err(ApiError::bad_request(format!(
-                "\"{name}\" isn't a report section"
-            )));
-        }
+    if let Some(name) = sections
+        .iter()
+        .flat_map(BTreeMap::keys)
+        .find(|name| ReportSection::parse(name).is_none())
+    {
+        return Err(ApiError::bad_request(format!(
+            "\"{name}\" isn't a report section"
+        )));
     }
     let harness = body.harness.into_option();
     if let Some(Some(id)) = &harness

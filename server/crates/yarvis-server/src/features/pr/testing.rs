@@ -1,10 +1,19 @@
-//! A `PrCodeSource` held in memory, for tests of the code that reads a pull
-//! request through one: evidence, asks, tours and guided reviews.
+//! A `PrCodeSource` held in memory and a scripted model, for tests of the
+//! code that reads a pull request through one: evidence, asks, tours and
+//! guided reviews.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use serde_json::json;
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use yarvis_llm::error::LlmError;
+use yarvis_llm::model::{LanguageModel, ModelStream};
+use yarvis_llm::types::{
+    AssistantPart, FinishReason, ModelEvent, ModelRequest, ModelResponse, ToolCall, Usage,
+};
 
 use super::source::{CodeHit, DirEntry, PrCodeSource, PrSourceError, SourceResult, Upstack};
 use super::types::{
@@ -148,5 +157,159 @@ impl PrCodeSource for FakeSource {
 
     fn upstack_layers(&self) -> SourceResult<'_, Option<Upstack>> {
         ready(Ok(None))
+    }
+}
+
+/// One answer a [`ScriptedModel`] gives.
+#[derive(Clone)]
+pub enum Reply {
+    Parts(Vec<AssistantPart>, FinishReason),
+    Fail(LlmError),
+}
+
+/// A reply that only says `text`.
+pub fn says(text: &str) -> Reply {
+    Reply::Parts(
+        vec![AssistantPart::Text { text: text.into() }],
+        FinishReason::Stop,
+    )
+}
+
+/// A reply that makes these tool calls.
+pub fn calls(calls: &[(&str, &str, Value)]) -> Reply {
+    Reply::Parts(
+        calls
+            .iter()
+            .map(|(id, name, input)| tool_call(id, name, input.clone()))
+            .collect(),
+        FinishReason::ToolCalls,
+    )
+}
+
+pub fn tool_call(id: &str, name: &str, input: Value) -> AssistantPart {
+    AssistantPart::ToolCall(ToolCall {
+        id: id.into(),
+        name: name.into(),
+        input,
+        signature: None,
+        item_id: None,
+    })
+}
+
+type Script = Box<dyn Fn(usize, &ModelRequest) -> Reply + Send + Sync>;
+
+/// A model that answers from a script and keeps every request it was sent.
+pub struct ScriptedModel {
+    script: Script,
+    pub requests: Mutex<Vec<ModelRequest>>,
+}
+
+impl ScriptedModel {
+    /// Answers call `n` (from 1) with `script(n, request)`.
+    pub fn new(
+        script: impl Fn(usize, &ModelRequest) -> Reply + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            script: Box::new(script),
+            requests: Mutex::default(),
+        })
+    }
+
+    /// Answers each call with the next reply, the last one repeating. Tool
+    /// call ids get the call's number appended, so a repeated reply doesn't
+    /// reuse one.
+    pub fn replies(replies: Vec<Reply>) -> Arc<Self> {
+        Self::new(
+            move |n, _| match replies[n.min(replies.len()) - 1].clone() {
+                Reply::Parts(parts, finish) => Reply::Parts(
+                    parts
+                        .into_iter()
+                        .map(|part| match part {
+                            AssistantPart::ToolCall(mut call) => {
+                                call.id = format!("{}-{n}", call.id);
+                                AssistantPart::ToolCall(call)
+                            }
+                            other => other,
+                        })
+                        .collect(),
+                    finish,
+                ),
+                fail => fail,
+            },
+        )
+    }
+
+    pub fn calls(&self) -> usize {
+        self.requests.lock().unwrap().len()
+    }
+
+    /// Every request's messages, as JSON text, for checking what was sent.
+    pub fn sent(&self, call: usize) -> String {
+        let requests = self.requests.lock().unwrap();
+        serde_json::to_string(requests[call].messages.as_ref()).unwrap()
+    }
+
+    fn answer(&self, request: &ModelRequest) -> Result<ModelResponse, LlmError> {
+        let n = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(request.clone());
+            requests.len()
+        };
+        match (self.script)(n, request) {
+            Reply::Parts(content, finish_reason) => Ok(ModelResponse {
+                content,
+                finish_reason,
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    ..Usage::default()
+                },
+            }),
+            Reply::Fail(error) => Err(error),
+        }
+    }
+}
+
+impl LanguageModel for ScriptedModel {
+    fn provider(&self) -> &str {
+        "scripted"
+    }
+
+    fn model_id(&self) -> &str {
+        "scripted"
+    }
+
+    fn generate<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelResponse, LlmError>> {
+        let answer = self.answer(request);
+        Box::pin(async move { answer })
+    }
+
+    fn stream<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelStream, LlmError>> {
+        let answer = self.answer(request);
+        Box::pin(async move {
+            let response = answer?;
+            let mut events: Vec<Result<ModelEvent, LlmError>> = response
+                .content
+                .into_iter()
+                .filter_map(|part| match part {
+                    AssistantPart::Text { text } => Some(Ok(ModelEvent::TextDelta(text))),
+                    AssistantPart::ToolCall(call) => Some(Ok(ModelEvent::ToolCall(call))),
+                    AssistantPart::Reasoning(_) => None,
+                })
+                .collect();
+            events.push(Ok(ModelEvent::Finish {
+                finish_reason: response.finish_reason,
+                usage: response.usage,
+            }));
+            Ok(futures_util::stream::iter(events).boxed())
+        })
     }
 }
