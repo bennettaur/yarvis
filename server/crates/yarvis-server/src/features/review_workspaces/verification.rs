@@ -288,6 +288,25 @@ pub fn repo_verification_settings_of(
     }
 }
 
+/// The verification settings of the registered repo a PR belongs to.
+pub async fn repo_verification_settings(
+    db: &sqlx::PgPool,
+    pr_ref: &crate::features::pr::types::PrRef,
+) -> sqlx::Result<RepoVerificationSettings> {
+    let repo = crate::features::workspaces::service::find_repo_for_pr(
+        db,
+        &super::service::locator_for(pr_ref),
+    )
+    .await?;
+    Ok(repo_verification_settings_of(repo.as_ref().map(|r| {
+        RepoVerificationRow {
+            verification_checks: r.verification_checks.as_deref(),
+            playbooks: &r.playbooks,
+            default_branch: r.default_branch.as_deref(),
+        }
+    })))
+}
+
 /// Why a repo's settings don't let `section` run, or `None` when they do.
 pub fn repo_section_refusal(
     section: ReportSection,
