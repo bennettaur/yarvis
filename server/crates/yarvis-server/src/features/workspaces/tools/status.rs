@@ -27,15 +27,12 @@ use crate::features::workspaces::activity::{
     recap_workspace_session, recap_workspace_session_with,
 };
 use crate::features::workspaces::agent_sessions::{pid_is_alive, reap_and_list_agent_sessions};
+use crate::features::workspaces::poller::{FRESH_ENOUGH, refresh_workspace_prs};
 use crate::features::workspaces::prs::is_on_branch;
 use crate::features::workspaces::service::{
     WorkspaceDetail, WorkspaceRepoPr, WorkspaceRepoStatus, WorkspaceStatus, issue_label,
     list_workspaces as all_workspaces, workspace_pr_ref,
 };
-
-/// A repo read this recently counts as fresh, so a refresh doesn't read it
-/// again. The poller's `FRESH_ENOUGH_MS`.
-const FRESH_ENOUGH: chrono::TimeDelta = chrono::TimeDelta::seconds(30);
 
 /// Recaps run at most this many at a time. Each is a model call, and asking
 /// about every workspace would otherwise fire one per workspace at once.
@@ -344,11 +341,12 @@ struct StatusInput {
 async fn refresh_prs(ctx: &Ctx, ids: Vec<Uuid>, fresh_since: Timestamp) {
     match &ctx.seams.refresh_prs {
         Some(refresh) => refresh(ids, fresh_since).await,
-        // Becomes `poller::refresh_workspace_prs(&ctx.state, &ids, fresh_since.0)`,
-        // its error logged, once 2F's poller lands.
+        // A refresh that failed leaves the cache untouched, so the status
+        // still flags each repo it didn't reach as refreshFailed.
         None => {
-            let _ = (&ctx.state, ids, fresh_since);
-            unimplemented!("workspaces::poller: refresh_workspace_prs")
+            if let Err(e) = refresh_workspace_prs(&ctx.state, &ids, fresh_since.0).await {
+                tracing::warn!("[workspaces] refreshing PRs for get_workspace_status failed: {e}");
+            }
         }
     }
 }

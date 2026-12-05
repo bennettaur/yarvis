@@ -12,7 +12,7 @@ use uuid::Uuid;
 use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
-use super::{Ctx, NoInput, UuidArg, error, failed, uuid_of, workspace};
+use super::{Ctx, NoInput, UuidArg, db, error, failed, uuid_of, workspace};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::issues::service::IssueLocalStatus;
 use crate::features::workspaces::service::{
@@ -229,19 +229,50 @@ pub(super) fn dismiss_revert_investigation(ctx: Ctx) -> Arc<dyn Tool> {
 /// The revert-investigation service the three tools call.
 mod revert {
     use super::*;
+    use crate::features::revert_investigation::service::{
+        StartDeps, dismiss_investigation, list_investigations, start_investigation,
+    };
 
     pub(super) async fn list(ctx: &Ctx) -> Result<Value, ToolError> {
-        let _ = ctx;
-        unimplemented!("revert_investigation: list_investigations")
+        let rows = list_investigations(db(&ctx.state)?).await.map_err(failed)?;
+        let investigations: Vec<Value> = rows
+            .into_iter()
+            .map(|row| {
+                json!({
+                    "id": row.id,
+                    "originalPr": row.original_number,
+                    "originalUrl": row.original_url,
+                    "revertUrl": row.revert_url,
+                    "status": row.status,
+                    "workspaceId": row.workspace_id,
+                })
+            })
+            .collect();
+        Ok(json!({ "investigations": investigations }))
     }
 
     pub(super) async fn start(ctx: &Ctx, id: Uuid) -> Result<Value, ToolError> {
-        let _ = (ctx, id);
-        unimplemented!("revert_investigation: start_investigation")
+        let deps = StartDeps {
+            remote_control: ctx.remote_control,
+            ..StartDeps::default()
+        };
+        match start_investigation(&ctx.state, id, &deps)
+            .await
+            .map_err(failed)?
+        {
+            Ok(workspace_id) => Ok(json!({ "workspaceId": workspace_id })),
+            Err(e) => Ok(error(e)),
+        }
     }
 
     pub(super) async fn dismiss(ctx: &Ctx, id: Uuid) -> Result<Value, ToolError> {
-        let _ = (ctx, id);
-        unimplemented!("revert_investigation: dismiss_investigation")
+        if dismiss_investigation(db(&ctx.state)?, id)
+            .await
+            .map_err(failed)?
+        {
+            Ok(json!({ "ok": true }))
+        } else {
+            Ok(error("not found or already acted on"))
+        }
     }
 }

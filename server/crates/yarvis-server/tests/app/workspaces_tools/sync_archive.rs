@@ -841,3 +841,75 @@ mod linked_issues {
         );
     }
 }
+
+/// The sidecar's file had no cases for these; they check the tools hand 2H's
+/// service results back in the sidecar's shapes.
+mod revert_investigations {
+    use super::*;
+
+    async fn detected(ctx: &Ctx) -> Uuid {
+        let repo = ctx.repo("https://github.com/acme/widget.git").await;
+        sqlx::query_scalar(
+            "INSERT INTO revert_investigations
+                 (repo_id, original_number, original_title, original_url, revert_kind, revert_ref, revert_title, revert_url)
+             VALUES ($1, 12, 'Add caching', 'https://github.com/acme/widget/pull/12', 'pr', '13',
+                     'Revert \"Add caching\"', 'https://github.com/acme/widget/pull/13')
+             RETURNING id",
+        )
+        .bind(repo.id)
+        .fetch_one(ctx.api.db())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn lists_each_investigation_with_its_prs_and_status() {
+        let ctx = Ctx::new().await;
+        let id = detected(&ctx).await;
+
+        let result = ctx.run("list_revert_investigations", json!({})).await;
+
+        assert_eq!(
+            result,
+            json!({ "investigations": [{
+                "id": id,
+                "originalPr": 12,
+                "originalUrl": "https://github.com/acme/widget/pull/12",
+                "revertUrl": "https://github.com/acme/widget/pull/13",
+                "status": "detected",
+                "workspaceId": null,
+            }] })
+        );
+    }
+
+    #[tokio::test]
+    async fn dismisses_a_detected_one_once() {
+        let ctx = Ctx::new().await;
+        let id = detected(&ctx).await;
+
+        let first = ctx
+            .run("dismiss_revert_investigation", json!({ "id": id }))
+            .await;
+        let again = ctx
+            .run("dismiss_revert_investigation", json!({ "id": id }))
+            .await;
+
+        assert_eq!(first, json!({ "ok": true }));
+        assert_eq!(again, json!({ "error": "not found or already acted on" }));
+    }
+
+    #[tokio::test]
+    async fn returns_a_refused_start_as_an_error() {
+        let ctx = Ctx::new().await;
+        let id = detected(&ctx).await;
+        ctx.run("dismiss_revert_investigation", json!({ "id": id }))
+            .await;
+
+        let result = ctx
+            .run("start_revert_investigation", json!({ "id": id }))
+            .await;
+
+        assert!(result["error"].is_string(), "{result}");
+        assert!(result.get("workspaceId").is_none());
+    }
+}
