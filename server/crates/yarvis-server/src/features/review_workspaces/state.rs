@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use super::cache::ShaCache;
+use super::claude_session::ReviewClaudeDeps;
+use super::drafts::DraftPoster;
 use super::progress::Progress;
 use super::service::ReviewDeps;
 use crate::features::lib::keyed_lock::KeyedLock;
@@ -35,6 +37,10 @@ pub struct State {
     /// A test's provider, remote and git; `None` uses the real ones
     /// (`service::review_deps`).
     pub review_deps: Option<Arc<dyn ReviewDeps>>,
+    /// A test's Ask Claude spawn and kill; `None` goes to the core.
+    pub claude_deps: Option<Arc<dyn ReviewClaudeDeps>>,
+    /// A test's provider for posting drafts; `None` posts to GitHub or Azure.
+    pub draft_poster: Option<Arc<dyn DraftPoster>>,
 }
 
 impl State {
@@ -42,6 +48,19 @@ impl State {
     /// git. For tests.
     pub fn with_review_deps(mut self, deps: Arc<dyn ReviewDeps>) -> Self {
         self.review_deps = Some(deps);
+        self
+    }
+
+    /// The same state with Ask Claude sessions spawned and killed by `deps`
+    /// instead of the core. For tests.
+    pub fn with_claude_deps(mut self, deps: Arc<dyn ReviewClaudeDeps>) -> Self {
+        self.claude_deps = Some(deps);
+        self
+    }
+
+    /// The same state with accepted drafts sent to `poster`. For tests.
+    pub fn with_draft_poster(mut self, poster: Arc<dyn DraftPoster>) -> Self {
+        self.draft_poster = Some(poster);
         self
     }
 }
@@ -55,6 +74,8 @@ impl Default for State {
             clone_lock: KeyedLock::new(),
             draft_lock: KeyedLock::new(),
             review_deps: None,
+            claude_deps: None,
+            draft_poster: None,
         }
     }
 }
