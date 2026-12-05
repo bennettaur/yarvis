@@ -1,1 +1,1350 @@
 //! Tests for the heads-down loop.
+//! Ported from `sidecar/src/headsDown/{service,loop,routes,pass,prompt}.test.ts`.
+//! The policy cases in `service.test.ts` ("what a pass may do", merge calls,
+//! reverts and deploys) are `heads_down_policy`'s.
+
+use chrono::{Duration, Utc};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use yarvis_server::features::heads_down::service::{
+    AnswerError, AnswerInput, HeadsDownQuestion, QuestionInput, QuestionKind, QuestionStatus,
+    StopAtChange, add_message, answer_question, answered_since, ask_question, get_active_run,
+    last_user_activity_at, mark_messages_seen, may_run_passes, pause_run, resume_run, set_stop_at,
+    spend_approval, start_run, stop_run, unseen_messages,
+};
+use yarvis_server::features::memory::MemoryKind;
+use yarvis_server::features::memory::decisions::read_decision;
+use yarvis_server::features::memory::embedder::Embedder;
+use yarvis_server::features::memory::store::{MemoryListOptions, MemoryStore};
+
+use crate::common::features::Api;
+
+const WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+async fn answer(
+    db: &PgPool,
+    id: uuid::Uuid,
+    input: AnswerInput,
+) -> Result<HeadsDownQuestion, AnswerError> {
+    answer_question(
+        db,
+        &MemoryStore::new(db.clone()),
+        &Embedder::Hash,
+        id,
+        &input,
+    )
+    .await
+}
+
+fn choice(choice: &str) -> AnswerInput {
+    AnswerInput {
+        choice: Some(choice.into()),
+        answer: None,
+    }
+}
+
+fn approval(action: &str, args: Value) -> QuestionInput {
+    QuestionInput {
+        kind: QuestionKind::Approval,
+        action: Some(action.into()),
+        tool_args: Some(args),
+        ..QuestionInput::question(format!("Heads-down mode wants to run {action}."))
+    }
+}
+
+mod runs_and_messages {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_one_run_going_and_updates_its_focus_when_started_again() {
+        let api = Api::new().await;
+        let db = api.db();
+        let first = start_run(db, Some("ship billing"), StopAtChange::Keep)
+            .await
+            .unwrap();
+        let again = start_run(db, Some("ship billing, then docs"), StopAtChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(again.id, first.id);
+        assert_eq!(
+            get_active_run(db).await.unwrap().unwrap().focus.as_deref(),
+            Some("ship billing, then docs")
+        );
+        stop_run(db).await.unwrap();
+        assert!(get_active_run(db).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_stop_time_when_started_again_without_one_and_clears_it_on_null() {
+        let api = Api::new().await;
+        let db = api.db();
+        let stop_at = (Utc::now() + Duration::hours(1)).trunc_subsecs_micros();
+        start_run(db, Some("ship billing"), StopAtChange::Set(Some(stop_at)))
+            .await
+            .unwrap();
+        let kept = start_run(db, Some("ship docs"), StopAtChange::Keep)
+            .await
+            .unwrap();
+        assert_eq!(kept.stop_at.map(|t| t.0), Some(stop_at));
+        let cleared = start_run(db, None, StopAtChange::Set(None)).await.unwrap();
+        assert_eq!(cleared.stop_at, None);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_paused_run_as_the_active_one_so_starting_again_doesnt_open_another() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        let paused = pause_run(db).await.unwrap();
+        assert!(paused.unwrap().paused_at.is_some());
+        assert!(!may_run_passes(db, run.id).await.unwrap());
+        assert_eq!(
+            start_run(db, None, StopAtChange::Keep).await.unwrap().id,
+            run.id
+        );
+
+        resume_run(db).await.unwrap();
+        assert!(may_run_passes(db, run.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn resumes_only_a_paused_run() {
+        let api = Api::new().await;
+        let db = api.db();
+        start_run(db, None, StopAtChange::Keep).await.unwrap();
+        assert!(resume_run(db).await.unwrap().is_none());
+        pause_run(db).await.unwrap();
+        assert_eq!(resume_run(db).await.unwrap().unwrap().paused_at, None);
+    }
+
+    #[tokio::test]
+    async fn lets_a_runs_passes_go_on_only_until_its_stop_time() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(
+            db,
+            None,
+            StopAtChange::Set(Some(Utc::now() + Duration::hours(1))),
+        )
+        .await
+        .unwrap();
+        assert!(may_run_passes(db, run.id).await.unwrap());
+        set_stop_at(db, Some(Utc::now() - Duration::seconds(1)))
+            .await
+            .unwrap();
+        assert!(!may_run_passes(db, run.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn hands_each_message_to_a_pass_until_it_is_marked_seen() {
+        let api = Api::new().await;
+        let db = api.db();
+        let message = add_message(db, "When Alex asks if X is ready, send him the PR link")
+            .await
+            .unwrap();
+        let unseen: Vec<_> = unseen_messages(db, 20)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(unseen, vec![message.id]);
+
+        mark_messages_seen(db, &[message.id]).await.unwrap();
+        assert!(unseen_messages(db, 20).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn counts_a_message_or_an_answer_as_the_users_latest_activity() {
+        let api = Api::new().await;
+        let db = api.db();
+        start_run(db, None, StopAtChange::Keep).await.unwrap();
+        sqlx::query("UPDATE heads_down_runs SET started_at = now() - interval '3 hours'")
+            .execute(db)
+            .await
+            .unwrap();
+        let message = add_message(db, "keep going").await.unwrap();
+
+        let run = get_active_run(db).await.unwrap().unwrap();
+        let latest = last_user_activity_at(db, &run).await.unwrap();
+        assert_eq!(latest, message.created_at.0);
+    }
+}
+
+mod questions {
+    use super::*;
+
+    #[tokio::test]
+    async fn returns_the_open_question_instead_of_asking_it_twice() {
+        let api = Api::new().await;
+        let db = api.db();
+        let input = QuestionInput::question("Where should I ask for review?");
+        let first = ask_question(db, &input).await.unwrap();
+        assert_eq!(ask_question(db, &input).await.unwrap().id, first.id);
+    }
+
+    #[tokio::test]
+    async fn stores_the_users_answer_as_a_decision_memory_it_can_weigh_later() {
+        let api = Api::new().await;
+        let db = api.db();
+        let question = ask_question(
+            db,
+            &QuestionInput {
+                situation: Some("PR acme/api#12 is ready in the billing project".into()),
+                options: vec!["#billing-reviews".into(), "ask Sam directly".into()],
+                ..QuestionInput::question("Where should I ask for review?")
+            },
+        )
+        .await
+        .unwrap();
+
+        let answered = answer(db, question.id, choice("#billing-reviews"))
+            .await
+            .unwrap();
+        assert_eq!(answered.status, QuestionStatus::Answered);
+        assert_eq!(answered.choice.as_deref(), Some("#billing-reviews"));
+
+        let stored = MemoryStore::new(db.clone())
+            .list(&MemoryListOptions {
+                kinds: vec![MemoryKind::Decision],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let stored = &stored[0];
+        let decision = read_decision(stored.kind, stored.metadata.as_ref()).unwrap();
+        assert_eq!(
+            decision.situation,
+            "PR acme/api#12 is ready in the billing project"
+        );
+        assert_eq!(decision.choice, "#billing-reviews");
+        assert_eq!(
+            stored.source_ref,
+            Some(json!({ "type": "heads-down-question", "questionId": question.id }))
+        );
+        let since: Vec<_> = answered_since(db, chrono::DateTime::UNIX_EPOCH)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|q| q.id)
+            .collect();
+        assert_eq!(since, vec![question.id]);
+    }
+
+    #[tokio::test]
+    async fn wont_answer_a_question_twice() {
+        let api = Api::new().await;
+        let db = api.db();
+        let question = ask_question(db, &QuestionInput::question("Which repo?"))
+            .await
+            .unwrap();
+        let by_answer = |text: &str| AnswerInput {
+            choice: None,
+            answer: Some(text.into()),
+        };
+        answer(db, question.id, by_answer("api")).await.unwrap();
+        let again = answer(db, question.id, by_answer("web")).await;
+        assert!(
+            matches!(again, Err(AnswerError::Refused(m)) if m == "no open question with that id")
+        );
+    }
+
+    #[tokio::test]
+    async fn lets_an_approved_call_run_once_with_exactly_the_arguments_approved() {
+        let api = Api::new().await;
+        let db = api.db();
+        let args = json!({ "workspaceId": WORKSPACE_ID, "archiveBranches": true });
+        let question = ask_question(db, &approval("archive_workspace", args.clone()))
+            .await
+            .unwrap();
+        let maybe = answer(db, question.id, choice("maybe")).await;
+        assert!(matches!(maybe, Err(AnswerError::Refused(m)) if m.contains("approve or deny")));
+        answer(db, question.id, choice("approve")).await.unwrap();
+
+        let since = chrono::DateTime::UNIX_EPOCH;
+        let other = json!({ "workspaceId": WORKSPACE_ID, "archiveBranches": false });
+        assert!(
+            !spend_approval(db, "archive_workspace", &other, since)
+                .await
+                .unwrap()
+        );
+        // Key order doesn't make it a different call.
+        let reordered = json!({ "archiveBranches": true, "workspaceId": WORKSPACE_ID });
+        assert!(
+            spend_approval(db, "archive_workspace", &reordered, since)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !spend_approval(db, "archive_workspace", &args, since)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn wont_spend_an_approval_given_before_the_time_asked_about() {
+        let api = Api::new().await;
+        let db = api.db();
+        let args = json!({ "workspaceId": WORKSPACE_ID });
+        let question = ask_question(db, &approval("archive_workspace", args.clone()))
+            .await
+            .unwrap();
+        answer(db, question.id, choice("approve")).await.unwrap();
+        let later = Utc::now() + Duration::minutes(1);
+        assert!(
+            !spend_approval(db, "archive_workspace", &args, later)
+                .await
+                .unwrap()
+        );
+    }
+}
+
+/// Postgres keeps microseconds, so a time compared after a round trip is cut
+/// to them first.
+trait TruncMicros {
+    fn trunc_subsecs_micros(self) -> Self;
+}
+
+impl TruncMicros for chrono::DateTime<Utc> {
+    fn trunc_subsecs_micros(self) -> Self {
+        chrono::SubsecRound::trunc_subsecs(self, 6)
+    }
+}
+
+mod the_loop {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration as StdDuration;
+
+    use chrono::Local;
+    use yarvis_server::features::chat::service::create_session;
+    use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+    use yarvis_server::features::heads_down::attention::ask_user;
+    use yarvis_server::features::heads_down::config::{
+        HeadsDownConfig, get_heads_down_config, save_heads_down_config,
+    };
+    use yarvis_server::features::heads_down::control::stop_heads_down;
+    use yarvis_server::features::heads_down::r#loop::{
+        HeadsDownLoop, IDLE_CHECK, LoopDeps, RunPass, Timer, until_next_day,
+    };
+    use yarvis_server::features::heads_down::pass::PassResult;
+    use yarvis_server::features::heads_down::service::{
+        ListQuestionsOptions, RunStatus, list_questions, start_pass,
+    };
+    use yarvis_server::features::scheduled_tasks::service::{
+        ScheduleTaskInput, list_pending_wakes, schedule_task,
+    };
+
+    use super::*;
+
+    const MIN_SLEEP: StdDuration = StdDuration::from_secs(5 * 60);
+    const PASS_TIMEOUT_MINUTES: i64 = 90;
+
+    fn mins(n: u64) -> StdDuration {
+        StdDuration::from_secs(n * 60)
+    }
+
+    fn result(minutes: i64) -> PassResult {
+        PassResult {
+            pass_id: uuid::Uuid::nil(),
+            sleep_minutes: minutes,
+            sleep_reason: "test".into(),
+        }
+    }
+
+    /// A pass that counts its runs and asks to sleep `minutes`.
+    fn counting(minutes: i64) -> (RunPass, Arc<AtomicUsize>) {
+        let passes = Arc::new(AtomicUsize::new(0));
+        let count = passes.clone();
+        let run: RunPass = Arc::new(move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { Ok(result(minutes)) })
+        });
+        (run, passes)
+    }
+
+    /// A loop whose timers are recorded rather than run, and whose pass is a
+    /// stub.
+    fn test_loop(
+        api: &Api,
+        run_pass: RunPass,
+        config: HeadsDownConfig,
+    ) -> (HeadsDownLoop, Arc<Mutex<Vec<StdDuration>>>) {
+        let scheduled = Arc::new(Mutex::new(Vec::new()));
+        let heads_down = HeadsDownLoop::new(LoopDeps {
+            state: api.state.clone(),
+            db: api.db().clone(),
+            run_pass,
+            timer: Timer::Recorded(scheduled.clone()),
+            config: Some(HeadsDownConfig {
+                pass_timeout_minutes: PASS_TIMEOUT_MINUTES,
+                ..config
+            }),
+        });
+        (heads_down, scheduled)
+    }
+
+    fn delays(scheduled: &Arc<Mutex<Vec<StdDuration>>>) -> Vec<StdDuration> {
+        scheduled.lock().unwrap().clone()
+    }
+
+    async fn lease(db: &PgPool) -> (Option<chrono::DateTime<Utc>>, Option<String>) {
+        sqlx::query_as("SELECT lease_until, last_status FROM job_runs WHERE name = 'heads-down'")
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    async fn start(db: &PgPool) -> yarvis_server::features::heads_down::service::HeadsDownRun {
+        start_run(db, None, StopAtChange::Keep).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn checks_back_later_and_runs_no_pass_while_heads_down_mode_is_off() {
+        let api = Api::new().await;
+        let (run, passes) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+        assert_eq!(delays(&scheduled), vec![IDLE_CHECK]);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn sleeps_for_as_long_as_the_pass_decided_and_releases_the_lease() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(delays(&scheduled), vec![mins(10)]);
+        assert_eq!(lease(api.db()).await, (None, Some("ok".into())));
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn gives_the_pass_the_configured_timeout_and_holds_the_lease_past_it() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let seen = Arc::new(Mutex::new((StdDuration::ZERO, 0i64)));
+        let (db, record) = (api.db().clone(), seen.clone());
+        let run: RunPass = Arc::new(move |_, timeout| {
+            let (db, record) = (db.clone(), record.clone());
+            Box::pin(async move {
+                let (until, _) = lease(&db).await;
+                let lease_ms = (until.unwrap() - Utc::now()).num_milliseconds();
+                *record.lock().unwrap() = (timeout, lease_ms);
+                Ok(result(10))
+            })
+        });
+        let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        let (timeout, lease_ms) = *seen.lock().unwrap();
+        assert_eq!(timeout, mins(PASS_TIMEOUT_MINUTES as u64));
+        assert!(lease_ms > PASS_TIMEOUT_MINUTES * 60_000);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn looks_again_soon_when_woken_during_a_pass() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let waker: Arc<Mutex<Option<HeadsDownLoop>>> = Arc::default();
+        let w = waker.clone();
+        let run: RunPass = Arc::new(move |_, _| {
+            if let Some(l) = w.lock().unwrap().as_ref() {
+                l.wake();
+            }
+            Box::pin(async move { Ok(result(60)) })
+        });
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        *waker.lock().unwrap() = Some(l.clone());
+        l.cycle().await;
+        assert_eq!(delays(&scheduled), vec![MIN_SLEEP]);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn keeps_going_after_a_pass_throws_and_records_the_failure_on_the_lease() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let run: RunPass = Arc::new(|_, _| Box::pin(async { Err("provider down".to_string()) }));
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(delays(&scheduled), vec![IDLE_CHECK]);
+        assert_eq!(lease(api.db()).await.1.as_deref(), Some("error"));
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn runs_no_pass_while_paused_and_checks_back_later() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        pause_run(api.db()).await.unwrap();
+        let (run, passes) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+        assert_eq!(delays(&scheduled), vec![IDLE_CHECK]);
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn stops_the_run_once_its_stop_time_has_come_without_a_pass() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        set_stop_at(api.db(), Some(Utc::now() - Duration::seconds(1)))
+            .await
+            .unwrap();
+        let (run, passes) = counting(10);
+        let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+        assert!(get_active_run(api.db()).await.unwrap().is_none());
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn stops_a_paused_run_once_its_stop_time_has_passed_dismissing_its_questions() {
+        let api = Api::new().await;
+        let db = api.db();
+        start(db).await;
+        ask_user(db, &QuestionInput::question("Which repo?"), None)
+            .await
+            .unwrap();
+        pause_run(db).await.unwrap();
+        set_stop_at(db, Some(Utc::now() - Duration::seconds(1)))
+            .await
+            .unwrap();
+        let (run, _) = counting(10);
+        let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert!(get_active_run(db).await.unwrap().is_none());
+        assert!(
+            list_questions(db, &ListQuestionsOptions::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn counts_a_stop_time_a_moment_away_as_come_rather_than_starting_a_pass() {
+        let api = Api::new().await;
+        start_run(
+            api.db(),
+            None,
+            StopAtChange::Set(Some(Utc::now() + Duration::milliseconds(500))),
+        )
+        .await
+        .unwrap();
+        let (run, passes) = counting(10);
+        let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(passes.load(Ordering::SeqCst), 0);
+        assert!(get_active_run(api.db()).await.unwrap().is_none());
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn sleeps_no_later_than_the_stop_time() {
+        let api = Api::new().await;
+        start_run(
+            api.db(),
+            None,
+            StopAtChange::Set(Some(Utc::now() + Duration::minutes(3))),
+        )
+        .await
+        .unwrap();
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        let first = delays(&scheduled)[0];
+        assert!(first <= mins(3) && first > mins(2), "{first:?}");
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn wakes_in_time_for_a_stop_time_set_while_it_sleeps_without_a_pass() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, passes) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+        assert_eq!(delays(&scheduled), vec![mins(60)]);
+
+        set_stop_at(api.db(), Some(Utc::now() + Duration::minutes(5)))
+            .await
+            .unwrap();
+        l.reschedule().await;
+        assert_eq!(passes.load(Ordering::SeqCst), 1);
+        let second = delays(&scheduled)[1];
+        assert!(second <= mins(5) && second > mins(4), "{second:?}");
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn goes_back_to_the_sleep_the_pass_chose_when_the_stop_time_moves_later_again() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(60);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.cycle().await;
+
+        set_stop_at(api.db(), Some(Utc::now() + Duration::minutes(5)))
+            .await
+            .unwrap();
+        l.reschedule().await;
+        assert!(delays(&scheduled)[1] <= mins(5));
+
+        set_stop_at(api.db(), Some(Utc::now() + Duration::hours(3)))
+            .await
+            .unwrap();
+        l.reschedule().await;
+        let third = delays(&scheduled)[2];
+        assert!(third <= mins(60) && third > mins(59), "{third:?}");
+        l.stop();
+    }
+
+    #[tokio::test]
+    async fn schedules_nothing_once_stopped() {
+        let api = Api::new().await;
+        start(api.db()).await;
+        let (run, _) = counting(10);
+        let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+        l.stop();
+        l.cycle().await;
+        assert!(delays(&scheduled).is_empty());
+    }
+
+    mod always_on {
+        use super::*;
+
+        #[tokio::test]
+        async fn starts_a_run_with_no_focus_when_none_is_going_and_runs_a_pass_in_it() {
+            let api = Api::new().await;
+            let (run, passes) = counting(10);
+            let (l, _) = test_loop(
+                &api,
+                run,
+                HeadsDownConfig {
+                    always_on: true,
+                    ..Default::default()
+                },
+            );
+            l.cycle().await;
+            let active = get_active_run(api.db()).await.unwrap().unwrap();
+            assert_eq!(active.focus, None);
+            assert_eq!(active.status, RunStatus::Active);
+            assert_eq!(passes.load(Ordering::SeqCst), 1);
+            l.stop();
+        }
+
+        #[tokio::test]
+        async fn starts_nothing_while_it_is_off() {
+            let api = Api::new().await;
+            let (run, _) = counting(10);
+            let (l, _) = test_loop(&api, run, HeadsDownConfig::default());
+            l.cycle().await;
+            assert!(get_active_run(api.db()).await.unwrap().is_none());
+            l.stop();
+        }
+
+        #[tokio::test]
+        async fn is_turned_off_by_stopping_the_run_so_the_loop_doesnt_start_another() {
+            let api = Api::new().await;
+            let settings = &api.state.settings;
+            save_heads_down_config(
+                settings,
+                HeadsDownConfig {
+                    always_on: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            start(api.db()).await;
+            stop_heads_down(&api.state, api.db()).await.unwrap();
+            assert!(!get_heads_down_config(settings).await.unwrap().always_on);
+        }
+    }
+
+    mod the_daily_pass_limit {
+        use super::*;
+
+        #[tokio::test]
+        async fn runs_no_pass_once_todays_passes_reach_it_and_looks_again_after_midnight() {
+            let api = Api::new().await;
+            let db = api.db();
+            let run_row = start(db).await;
+            for _ in 0..3 {
+                let session = create_session(db, None, false).await.unwrap();
+                start_pass(db, run_row.id, session.id, &[]).await.unwrap();
+            }
+            let (run, passes) = counting(10);
+            let (l, scheduled) = test_loop(
+                &api,
+                run,
+                HeadsDownConfig {
+                    max_passes_per_day: Some(3),
+                    ..Default::default()
+                },
+            );
+            l.cycle().await;
+            assert_eq!(passes.load(Ordering::SeqCst), 0);
+            let first = delays(&scheduled)[0];
+            let to_midnight = until_next_day(&Local::now());
+            assert!(first > to_midnight.saturating_sub(mins(1)), "{first:?}");
+            assert!(
+                first <= to_midnight + StdDuration::from_secs(2),
+                "{first:?}"
+            );
+            l.stop();
+        }
+
+        #[tokio::test]
+        async fn runs_passes_while_under_it() {
+            let api = Api::new().await;
+            let db = api.db();
+            let run_row = start(db).await;
+            let session = create_session(db, None, false).await.unwrap();
+            start_pass(db, run_row.id, session.id, &[]).await.unwrap();
+            let (run, passes) = counting(10);
+            let (l, _) = test_loop(
+                &api,
+                run,
+                HeadsDownConfig {
+                    max_passes_per_day: Some(3),
+                    ..Default::default()
+                },
+            );
+            l.cycle().await;
+            assert_eq!(passes.load(Ordering::SeqCst), 1);
+            l.stop();
+        }
+    }
+
+    mod wake_ups {
+        use super::*;
+
+        async fn schedule_wake(db: &PgPool, delay_minutes: i64) {
+            let session = create_session(db, None, false).await.unwrap();
+            schedule_task(
+                db,
+                ScheduleTaskInput {
+                    session_id: session.id,
+                    title: "Check PR 42".into(),
+                    prompt: "Check whether PR 42 is green.".into(),
+                    delay_minutes,
+                    origin: ScheduledTaskOrigin::HeadsDown,
+                    provider: None,
+                    model: None,
+                    attempt: 1,
+                    parent_id: None,
+                    wakes_pass: true,
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test]
+        async fn sleeps_no_later_than_the_next_wake_up_a_pass_scheduled() {
+            let api = Api::new().await;
+            start(api.db()).await;
+            schedule_wake(api.db(), 20).await;
+            let (run, _) = counting(60);
+            let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+            l.cycle().await;
+            let first = delays(&scheduled)[0];
+            assert!(first <= mins(20) && first > mins(19), "{first:?}");
+            l.stop();
+        }
+
+        #[tokio::test]
+        async fn never_wake_the_loop_sooner_than_the_shortest_sleep() {
+            let api = Api::new().await;
+            start(api.db()).await;
+            schedule_wake(api.db(), 20).await;
+            sqlx::query("UPDATE chat_scheduled_tasks SET due_at = now() + interval '1 minute'")
+                .execute(api.db())
+                .await
+                .unwrap();
+            let (run, _) = counting(60);
+            let (l, scheduled) = test_loop(&api, run, HeadsDownConfig::default());
+            l.cycle().await;
+            assert_eq!(delays(&scheduled)[0], MIN_SLEEP);
+            l.stop();
+        }
+
+        #[tokio::test]
+        async fn are_cancelled_when_heads_down_mode_stops() {
+            let api = Api::new().await;
+            start(api.db()).await;
+            schedule_wake(api.db(), 20).await;
+            stop_heads_down(&api.state, api.db()).await.unwrap();
+            assert!(list_pending_wakes(api.db()).await.unwrap().is_empty());
+        }
+    }
+}
+
+mod routes {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use chrono::SecondsFormat;
+    use yarvis_llm::registry::default_provider_model;
+    use yarvis_server::features::chat::service::create_session;
+    use yarvis_server::features::heads_down::attention::ask_user;
+    use yarvis_server::features::heads_down::service::start_pass;
+    use yarvis_server::features::llm::provider_context;
+
+    use super::*;
+
+    const BASE: &str = "/api/heads-down";
+
+    async fn post(api: &Api, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        api.call("POST", &format!("{BASE}{path}"), body).await
+    }
+
+    async fn put(api: &Api, path: &str, body: Value) -> (StatusCode, Value) {
+        api.call("PUT", &format!("{BASE}{path}"), Some(body)).await
+    }
+
+    async fn get(api: &Api, path: &str) -> Value {
+        api.get(&format!("{BASE}{path}")).await.1
+    }
+
+    fn iso(at: chrono::DateTime<Utc>) -> String {
+        at.to_rfc3339_opts(SecondsFormat::Millis, true)
+    }
+
+    /// A finished pass of the active run that chose to sleep `minutes`.
+    async fn seed_finished_pass(db: &PgPool, minutes: i32) {
+        sqlx::query(
+            "INSERT INTO heads_down_passes (run_id, finished_at, sleep_minutes)
+             SELECT id, now(), $1 FROM heads_down_runs WHERE status = 'active'",
+        )
+        .bind(minutes)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    async fn item_statuses(db: &PgPool) -> Vec<String> {
+        sqlx::query_scalar("SELECT status::text FROM attention_items")
+            .fetch_all(db)
+            .await
+            .unwrap()
+    }
+
+    async fn which_repo(db: &PgPool) -> HeadsDownQuestion {
+        ask_user(db, &QuestionInput::question("Which repo?"), None)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn turns_heads_down_mode_on_and_off() {
+        let api = Api::new().await;
+        let (status, _) = post(&api, "/start", Some(json!({ "focus": "ship billing" }))).await;
+        assert_eq!(status, StatusCode::OK);
+        let run = &get(&api, "").await["run"];
+        assert_eq!(run["focus"], "ship billing");
+        assert_eq!(run["status"], "active");
+
+        which_repo(api.db()).await;
+        post(&api, "/stop", None).await;
+        assert_eq!(get(&api, "").await["run"], Value::Null);
+        // Nothing is left in the bell asking for an answer no pass will read.
+        assert_eq!(get(&api, "/questions").await, json!([]));
+        assert_eq!(item_statuses(api.db()).await, ["resolved"]);
+    }
+
+    #[tokio::test]
+    async fn pauses_and_resumes_without_dropping_the_questions_it_asked() {
+        let api = Api::new().await;
+        assert_eq!(post(&api, "/pause", None).await.0, StatusCode::CONFLICT);
+        post(&api, "/start", Some(json!({}))).await;
+        which_repo(api.db()).await;
+        seed_finished_pass(api.db(), 30).await;
+        assert!(get(&api, "").await["nextPassAt"].is_string());
+        assert_eq!(post(&api, "/resume", None).await.0, StatusCode::CONFLICT);
+
+        assert_eq!(post(&api, "/pause", None).await.0, StatusCode::OK);
+        // No pass is due while paused.
+        let status = get(&api, "").await;
+        assert_eq!(status["run"]["status"], "active");
+        assert_eq!(status["nextPassAt"], Value::Null);
+        assert!(!status["run"]["pausedAt"].is_null());
+        let questions = get(&api, "/questions").await;
+        assert_eq!(questions[0]["question"], "Which repo?");
+        assert_eq!(questions.as_array().unwrap().len(), 1);
+
+        assert_eq!(post(&api, "/resume", None).await.0, StatusCode::OK);
+        assert_eq!(get(&api, "").await["run"]["pausedAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn shows_no_next_pass_when_the_run_stops_before_it() {
+        let api = Api::new().await;
+        let stop_at = iso(Utc::now() + Duration::minutes(10));
+        post(&api, "/start", Some(json!({ "stopAt": stop_at }))).await;
+        seed_finished_pass(api.db(), 30).await;
+        assert_eq!(get(&api, "").await["nextPassAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn sets_and_clears_the_stop_time_and_refuses_one_already_passed() {
+        let api = Api::new().await;
+        let later = iso(Utc::now() + Duration::hours(1));
+        let earlier = iso(Utc::now() - Duration::minutes(1));
+        assert_eq!(
+            put(&api, "/stop-at", json!({ "stopAt": later })).await.0,
+            StatusCode::CONFLICT
+        );
+
+        let start = |stop_at: &str| json!({ "stopAt": stop_at });
+        assert_eq!(
+            post(&api, "/start", Some(start(&earlier))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post(&api, "/start", Some(start("7pm"))).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post(&api, "/start", Some(start(&later))).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(get(&api, "").await["run"]["stopAt"], later.as_str());
+        assert_eq!(
+            put(&api, "/stop-at", json!({ "stopAt": earlier })).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put(&api, "/stop-at", json!({ "stopAt": null })).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(get(&api, "").await["run"]["stopAt"], Value::Null);
+        // A local time is its next occurrence.
+        assert_eq!(
+            put(&api, "/stop-at", json!({ "stopAt": "23:59" })).await.0,
+            StatusCode::OK
+        );
+        let stop_at: chrono::DateTime<Utc> = get(&api, "").await["run"]["stopAt"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(stop_at > Utc::now());
+    }
+
+    #[tokio::test]
+    async fn takes_a_message_for_the_next_pass_and_refuses_an_empty_one() {
+        let api = Api::new().await;
+        let body = |text: &str| Some(json!({ "body": text }));
+        assert_eq!(
+            post(&api, "/messages", body("Send Alex the PR link"))
+                .await
+                .0,
+            StatusCode::CREATED
+        );
+        assert_eq!(
+            post(&api, "/messages", body("  ")).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let messages = get(&api, "/messages").await;
+        assert_eq!(messages.as_array().unwrap().len(), 1);
+        assert_eq!(messages[0]["body"], "Send Alex the PR link");
+        assert_eq!(messages[0]["seenAt"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn answers_a_question_once_and_clears_it_from_the_attention_bell() {
+        let api = Api::new().await;
+        let question = ask_user(
+            api.db(),
+            &QuestionInput {
+                options: vec!["#billing-reviews".into()],
+                ..QuestionInput::question("Where should I ask for review?")
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        let path = format!("/questions/{}/answer", question.id);
+        let body = json!({ "choice": "#billing-reviews" });
+        assert_eq!(
+            post(&api, &path, Some(body.clone())).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(post(&api, &path, Some(body)).await.0, StatusCode::CONFLICT);
+        assert_eq!(get(&api, "/questions").await, json!([]));
+        let items: Vec<(String, Value)> =
+            sqlx::query_as("SELECT status::text, nav_target FROM attention_items")
+                .fetch_all(api.db())
+                .await
+                .unwrap();
+        assert_eq!(
+            items,
+            [("resolved".to_string(), json!({ "type": "heads-down" }))]
+        );
+    }
+
+    fn valid() -> Value {
+        json!({
+            "minSleepMinutes": 5,
+            "maxSleepMinutes": 120,
+            "idleSleepMinutes": 60,
+            "workingHours": null,
+            "userAwayAfterMinutes": 120,
+            "provider": null,
+            "model": null,
+        })
+    }
+
+    fn with(base: &Value, extra: Value) -> Value {
+        let mut out = base.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            out[k] = v.clone();
+        }
+        out
+    }
+
+    async fn put_config(api: &Api, body: Value) -> StatusCode {
+        put(api, "/config", body).await.0
+    }
+
+    #[tokio::test]
+    async fn saves_working_hours_and_refuses_a_min_sleep_above_the_max() {
+        let api = Api::new().await;
+        let valid = with(
+            &valid(),
+            json!({
+                "workingHours": { "days": [1, 2, 3, 4, 5], "start": "09:00", "end": "17:00" },
+                "passTimeoutMinutes": 20,
+            }),
+        );
+        let put_ = |extra: Value| put_config(&api, with(&valid, extra));
+
+        assert_eq!(put_(json!({ "workingHours": null })).await, StatusCode::OK);
+        assert_eq!(get(&api, "/config").await["workingHours"], Value::Null);
+        assert_eq!(
+            put_(json!({ "minSleepMinutes": 200 })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put_(json!({ "passTimeoutMinutes": 0 })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put_(json!({ "passTimeoutMinutes": 5 * 60 })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            put_(json!({ "passTimeoutMinutes": 90 })).await,
+            StatusCode::OK
+        );
+        assert_eq!(get(&api, "/config").await["passTimeoutMinutes"], 90);
+        // A client that doesn't send it keeps the saved one.
+        let mut without_timeout = valid.clone();
+        without_timeout
+            .as_object_mut()
+            .unwrap()
+            .remove("passTimeoutMinutes");
+        assert_eq!(
+            put_config(
+                &api,
+                with(&without_timeout, json!({ "passTimeoutMinutes": 90 }))
+            )
+            .await,
+            StatusCode::OK
+        );
+        assert_eq!(put_config(&api, without_timeout).await, StatusCode::OK);
+        assert_eq!(get(&api, "/config").await["passTimeoutMinutes"], 90);
+        assert_eq!(
+            put_(json!({ "workingHours": { "days": [1, 2, 3, 4, 5], "start": "9am", "end": "17:00" } }))
+                .await,
+            StatusCode::BAD_REQUEST
+        );
+
+        // The page names the model passes run on, and whether it was saved or
+        // is the default.
+        assert_eq!(
+            put_(json!({ "provider": "anthropic", "model": "claude-test" })).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get(&api, "").await["model"],
+            json!({ "provider": "anthropic", "model": "claude-test", "source": "saved" })
+        );
+        put_config(&api, valid.clone()).await;
+        // With none saved, the same default chat model a pass would fall back to.
+        let ctx = provider_context(&api.state.secrets, &api.state.settings)
+            .await
+            .unwrap();
+        let expected = default_provider_model(&ctx)
+            .map(|d| json!({ "provider": d.provider, "model": d.model, "source": "default" }));
+        assert_eq!(
+            get(&api, "").await["model"],
+            expected.unwrap_or(Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn saves_the_standing_guidance_and_treats_a_blank_one_as_none() {
+        let api = Api::new().await;
+        let put_ = |extra: Value| put_config(&api, with(&valid(), extra));
+        assert_eq!(
+            put_(json!({ "guidance": "  Merging is fine on my repos.  " })).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            get(&api, "/config").await["guidance"],
+            "Merging is fine on my repos."
+        );
+        assert_eq!(put_(json!({ "guidance": "   " })).await, StatusCode::OK);
+        assert_eq!(get(&api, "/config").await["guidance"], Value::Null);
+        assert_eq!(
+            put_(json!({ "guidance": "x".repeat(4001) })).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(put_(json!({ "guidance": null })).await, StatusCode::OK);
+        // A client that doesn't send it can still save.
+        assert_eq!(put_config(&api, valid()).await, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn saves_how_many_routines_a_pass_takes_on_0_to_10() {
+        let api = Api::new().await;
+        let put_ = |extra: Value| put_config(&api, with(&valid(), extra));
+        assert_eq!(
+            put_(json!({ "maxRoutinesPerPass": 0 })).await,
+            StatusCode::OK
+        );
+        assert_eq!(get(&api, "/config").await["maxRoutinesPerPass"], 0);
+        assert_eq!(
+            put_(json!({ "maxRoutinesPerPass": 10 })).await,
+            StatusCode::OK
+        );
+        for bad in [json!(11), json!(-1), json!(1.5)] {
+            assert_eq!(
+                put_(json!({ "maxRoutinesPerPass": bad })).await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        // A client that doesn't know about the setting keeps the stored value.
+        assert_eq!(put_config(&api, valid()).await, StatusCode::OK);
+        assert_eq!(get(&api, "/config").await["maxRoutinesPerPass"], 10);
+    }
+
+    mod always_on_night_shift_and_the_pass_limit {
+        use super::*;
+
+        /// An api whose loop wake-ups are counted, starting from a config
+        /// with all three off.
+        async fn counting_wakes() -> (Api, Arc<AtomicUsize>) {
+            let api = Api::new().await;
+            let wakes = Arc::new(AtomicUsize::new(0));
+            let count = wakes.clone();
+            api.state
+                .heads_down
+                .set_wake_handler(Some(Arc::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })));
+            put_config(
+                &api,
+                with(
+                    &valid(),
+                    json!({ "alwaysOn": false, "nightShift": null, "maxPassesPerDay": null }),
+                ),
+            )
+            .await;
+            wakes.store(0, Ordering::SeqCst);
+            (api, wakes)
+        }
+
+        #[tokio::test]
+        async fn keeps_them_when_a_client_doesnt_send_them_and_clears_night_shift_and_the_limit_with_null()
+         {
+            let (api, _) = counting_wakes().await;
+            let set = json!({
+                "alwaysOn": true,
+                "nightShift": { "start": "23:00", "end": "07:00" },
+                "nightShiftMinSleepMinutes": 90,
+                "maxPassesPerDay": 40,
+            });
+            assert_eq!(
+                put_config(&api, with(&valid(), set.clone())).await,
+                StatusCode::OK
+            );
+            assert_eq!(put_config(&api, valid()).await, StatusCode::OK);
+            let config = get(&api, "/config").await;
+            for (k, v) in set.as_object().unwrap() {
+                assert_eq!(&config[k], v, "{k}");
+            }
+            assert_eq!(
+                put_config(
+                    &api,
+                    with(
+                        &valid(),
+                        json!({ "nightShift": null, "maxPassesPerDay": null })
+                    )
+                )
+                .await,
+                StatusCode::OK
+            );
+            let config = get(&api, "/config").await;
+            assert_eq!(config["nightShift"], Value::Null);
+            assert_eq!(config["maxPassesPerDay"], Value::Null);
+        }
+
+        #[tokio::test]
+        async fn refuses_values_it_cant_use() {
+            let (api, _) = counting_wakes().await;
+            for bad in [
+                json!({ "maxPassesPerDay": 0 }),
+                json!({ "maxPassesPerDay": 1441 }),
+                json!({ "maxPassesPerDay": 1.5 }),
+                json!({ "nightShiftMinSleepMinutes": 0 }),
+                json!({ "nightShift": { "start": "9pm", "end": "07:00" } }),
+                json!({ "alwaysOn": "yes" }),
+            ] {
+                assert_eq!(
+                    put_config(&api, with(&valid(), bad.clone())).await,
+                    StatusCode::BAD_REQUEST,
+                    "{bad}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn wakes_the_loop_when_always_on_is_turned_on_and_not_for_other_changes() {
+            let (api, wakes) = counting_wakes().await;
+            put_config(&api, with(&valid(), json!({ "alwaysOn": true }))).await;
+            assert_eq!(wakes.load(Ordering::SeqCst), 1);
+            put_config(&api, with(&valid(), json!({ "alwaysOn": true }))).await;
+            put_config(&api, with(&valid(), json!({ "guidance": "be brief" }))).await;
+            assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn wakes_the_loop_when_a_raised_limit_lets_it_run_again_and_counts_todays_passes() {
+            let (api, wakes) = counting_wakes().await;
+            let db = api.db();
+            let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+            for _ in 0..3 {
+                let session = create_session(db, None, false).await.unwrap();
+                start_pass(db, run.id, session.id, &[]).await.unwrap();
+            }
+            let session = create_session(db, None, false).await.unwrap();
+            let yesterday = start_pass(db, run.id, session.id, &[]).await.unwrap();
+            sqlx::query(
+                "UPDATE heads_down_passes SET started_at = now() - interval '1 day' WHERE id = $1",
+            )
+            .bind(yesterday.id)
+            .execute(db)
+            .await
+            .unwrap();
+            put_config(&api, with(&valid(), json!({ "maxPassesPerDay": 3 }))).await;
+            let status = get(&api, "").await;
+            assert_eq!(status["passesToday"], 3);
+            assert_eq!(status["maxPassesPerDay"], 3);
+
+            put_config(&api, with(&valid(), json!({ "maxPassesPerDay": 2 }))).await;
+            assert_eq!(wakes.load(Ordering::SeqCst), 0);
+            put_config(&api, with(&valid(), json!({ "maxPassesPerDay": 5 }))).await;
+            assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn allows_an_mcp_tool_for_heads_down_mode_and_refuses_a_tool_that_isnt_one() {
+        let api = Api::new().await;
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, name, content_hash)
+             VALUES ('mcp:slack:post_message', 'mcp', 'post_message', 'h'),
+                    ('builtin:archive_workspace', 'builtin', 'archive_workspace', 'h')",
+        )
+        .execute(api.db())
+        .await
+        .unwrap();
+        let allow = |id: &str| {
+            let path = format!(
+                "/allowed-tools/{}",
+                url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()
+            );
+            let api = &api;
+            async move { put(api, &path, json!({ "allowed": true })).await.0 }
+        };
+        assert_eq!(allow("mcp:slack:post_message").await, StatusCode::OK);
+        assert_eq!(
+            get(&api, "/allowed-tools").await,
+            json!([{ "id": "mcp:slack:post_message", "name": "post_message" }])
+        );
+        // A built-in's go-ahead comes from the pass policy, never from this list.
+        assert_eq!(
+            allow("builtin:archive_workspace").await,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_404_for_a_pass_that_doesnt_exist() {
+        let api = Api::new().await;
+        let (status, _) = api
+            .get("/api/heads-down/passes/00000000-0000-4000-8000-000000000000")
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn lists_each_pass_with_how_many_calls_it_made_and_which_failed() {
+        let api = Api::new().await;
+        let db = api.db();
+        let run = start_run(db, None, StopAtChange::Keep).await.unwrap();
+        let session = create_session(db, Some("Heads down"), true).await.unwrap();
+        let pass = start_pass(db, run.id, session.id, &[]).await.unwrap();
+        let add = |calls: Value| async move {
+            sqlx::query(
+                "INSERT INTO chat_messages (session_id, role, content, tool_calls)
+                 VALUES ($1, 'assistant', '(Failed here: overloaded)', $2)",
+            )
+            .bind(session.id)
+            .bind(calls)
+            .execute(db)
+            .await
+            .unwrap();
+        };
+        add(json!([
+            { "id": "1", "name": "list_work_streams", "status": "ok", "result": "[]" },
+            { "id": "2", "name": "post_message", "server": "Slack", "status": "error",
+              "result": "channel_not_found" },
+            { "id": "3", "name": "send_workspace_instruction", "status": "error",
+              "result": yarvis_server::features::chat::types::CUT_SHORT_RESULT },
+        ]))
+        .await;
+        // A retry in the same pass is a second assistant row; both count.
+        add(json!([{ "id": "4", "name": "get_workspace_status", "status": "pending" }])).await;
+
+        let listed = &get(&api, "/passes").await[0];
+        assert_eq!(listed["id"], json!(pass.id));
+        assert_eq!(listed["callCount"], 4);
+        let failed = listed["failedCalls"].as_array().unwrap();
+        assert_eq!(
+            failed[0],
+            json!({ "name": "post_message", "server": "Slack", "error": "channel_not_found",
+                    "noResult": false })
+        );
+        assert_eq!(failed[1]["name"], "send_workspace_instruction");
+        assert_eq!(failed[1]["noResult"], true);
+        assert_eq!(failed[2]["name"], "get_workspace_status");
+        assert_eq!(failed[2]["noResult"], true);
+        assert_eq!(failed.len(), 3);
+    }
+}
