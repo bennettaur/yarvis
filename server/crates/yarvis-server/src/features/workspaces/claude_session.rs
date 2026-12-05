@@ -53,11 +53,11 @@ pub struct ClaudeSessionResult {
 /// How a tool's description refers to the session it starts. The model relays
 /// this to the user as fact, so a turn that won't enable Remote Control must
 /// not advertise a session the user can drive from their phone.
-pub fn session_description(remote_control: bool) -> String {
+pub fn session_description(remote_control: bool) -> &'static str {
     if remote_control {
-        "a remote-controllable Claude Code session (drivable from claude.ai/code or the Claude mobile app by its name, and visible as a live terminal in the Workspaces tab)".into()
+        "a remote-controllable Claude Code session (drivable from claude.ai/code or the Claude mobile app by its name, and visible as a live terminal in the Workspaces tab)"
     } else {
-        "a Claude Code session (visible as a live terminal in the Workspaces tab)".into()
+        "a Claude Code session (visible as a live terminal in the Workspaces tab)"
     }
 }
 
@@ -77,7 +77,7 @@ pub fn session_started_message(name: &str, remote_control: bool) -> String {
 
 /// The PTY id of a workspace's agent tab, which the core and the channel both
 /// key by.
-pub fn agent_tab_session_key(workspace_id: &str) -> String {
+pub fn agent_tab_session_key(workspace_id: impl std::fmt::Display) -> String {
     format!("ws-claude:{workspace_id}")
 }
 
@@ -109,7 +109,7 @@ pub async fn start_claude_session(
 /// when the kill doesn't reach the core. The kill is still attempted when that
 /// write fails.
 pub async fn stop_claude_session(state: &AppState, workspace_id: Uuid) -> Result<(), String> {
-    let key = agent_tab_session_key(&workspace_id.to_string());
+    let key = agent_tab_session_key(workspace_id);
     // The session's replies go with it, so an archived workspace's don't linger.
     state.channel.forget(&key);
     let ended = match state.db.pool() {
@@ -260,7 +260,7 @@ pub fn opens_with_command_prefix(text: &str) -> bool {
 /// Pids of the Claude sessions registered in a workspace's agent tab, oldest
 /// first.
 pub async fn agent_tab_pids(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<u32>> {
-    let key = agent_tab_session_key(&workspace_id.to_string());
+    let key = agent_tab_session_key(workspace_id);
     let sessions = reap_and_list_agent_sessions(db, &[workspace_id], pid_is_alive).await?;
     Ok(sessions
         .get(&workspace_id)

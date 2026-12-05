@@ -1009,6 +1009,50 @@ async fn carries_on_past_a_failed_launch_and_gives_that_session_no_second_attemp
     assert_eq!(ids, vec![json!(OTHER_WORKSPACE)]);
 }
 
+#[tokio::test]
+async fn waits_for_every_launch_even_when_recording_a_resume_fails() {
+    let c = Ctx::new().await;
+    c.hook(start(S1), pid("999999")).await;
+    let other = Hook {
+        workspace_id: Some(OTHER_WORKSPACE.into()),
+        session_key: Some(other_tab()),
+        ..pid("999998")
+    };
+    c.hook(start(S2), other).await;
+    // Reads work and every write to the registry fails, as with a database
+    // that drops mid-sweep.
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'database went away'; END $$;
+         CREATE TRIGGER refuse_write BEFORE UPDATE ON workspace_agent_sessions
+           FOR EACH ROW EXECUTE FUNCTION refuse_write();",
+    )
+    .execute(c.db())
+    .await
+    .unwrap();
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    resume_agent_sessions_with(
+        c.db(),
+        |g| {
+            let launched = launched.clone();
+            let workspace = g.workspace_id().to_string();
+            async move {
+                // The other workspace's launch is still running when this one's write fails.
+                if workspace != WORKSPACE {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                launched.lock().unwrap().push(workspace);
+                Ok(())
+            }
+        },
+        only_this_process,
+    )
+    .await;
+    let mut launched = launched.lock().unwrap().clone();
+    launched.sort();
+    assert_eq!(launched, vec![WORKSPACE, OTHER_WORKSPACE]);
+}
+
 // ---- session wording and command prefixes (tools.test.ts) ----
 
 #[test]
