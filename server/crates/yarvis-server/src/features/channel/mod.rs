@@ -2,6 +2,7 @@
 //! Ported from `sidecar/src/channel/`.
 
 pub mod protocol;
+pub mod relay;
 pub mod routes;
 pub mod send;
 pub mod state;

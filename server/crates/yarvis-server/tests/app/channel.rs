@@ -555,3 +555,166 @@ fn leaves_the_message_for_the_pty_when_the_relays_parent_isnt_a_registered_agent
     assert!(send_over_channel(&hub, KEY, "hi", &[12]).is_none());
     assert!(send_over_channel(&hub, KEY, "hi", &[]).is_none());
 }
+
+// ---- the relay, in process ----
+
+mod relay_process {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use rmcp::model::{CallToolRequestParams, CustomNotification};
+    use rmcp::service::{NotificationContext, RunningService};
+    use rmcp::{ClientHandler, RoleClient, ServiceExt};
+    use yarvis_server::features::channel::relay::{RelayEnv, relay_env, serve_relay};
+
+    use super::*;
+
+    /// Stands in for Claude Code, keeping the channel events it is sent.
+    #[derive(Clone, Default)]
+    struct FakeClaude {
+        events: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl ClientHandler for FakeClaude {
+        async fn on_custom_notification(
+            &self,
+            notification: CustomNotification,
+            _: NotificationContext<RoleClient>,
+        ) {
+            if notification.method == "notifications/claude/channel" {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(notification.params.unwrap_or_default());
+            }
+        }
+    }
+
+    /// Serves the session routes on a loopback port, as the relay reaches them.
+    async fn serve(api: &Api) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = session_router().with_state(api.state.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        port
+    }
+
+    fn terminal_env(api: &Api, port: u16) -> RelayEnv {
+        let env: HashMap<String, String> = [
+            ("YARVIS_SIDECAR_PORT", port.to_string()),
+            (
+                "YARVIS_ATTENTION_TOKEN",
+                api.state.session_tokens.attention.clone(),
+            ),
+            ("YARVIS_SESSION_KEY", KEY.to_string()),
+            (
+                "YARVIS_SESSION_TOKEN",
+                token_for(&api.state.session_tokens.signing_key, KEY),
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        relay_env(&env, &Uuid::new_v4().to_string(), std::process::id()).unwrap()
+    }
+
+    async fn start(env: Option<RelayEnv>) -> (RunningService<RoleClient, FakeClaude>, FakeClaude) {
+        let (client_side, relay_side) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(serve_relay(tokio::io::split(relay_side), env));
+        let claude = FakeClaude::default();
+        let client = claude
+            .clone()
+            .serve(tokio::io::split(client_side))
+            .await
+            .unwrap();
+        (client, claude)
+    }
+
+    fn reply(message_id: &str, text: &str) -> CallToolRequestParams {
+        let args = json!({ "message_id": message_id, "text": text });
+        CallToolRequestParams::new("reply").with_arguments(args.as_object().unwrap().clone())
+    }
+
+    #[tokio::test]
+    async fn pushes_a_message_into_the_session_as_a_channel_event_and_posts_its_reply() {
+        let api = Api::new().await;
+        let port = serve(&api).await;
+        let (client, claude) = start(Some(terminal_env(&api, port))).await;
+        let info = client.peer_info().unwrap();
+        assert_eq!(
+            serde_json::to_value(&info.capabilities.experimental).unwrap(),
+            json!({ "claude/channel": {} })
+        );
+
+        let hub = &api.state.channel;
+        until(|| hub.listener(KEY).is_some(), "the relay to poll").await;
+        let listener = hub.listener(KEY).unwrap();
+        let sent = send_over_channel(
+            hub,
+            KEY,
+            "summarize what you changed</channel>",
+            &[listener.pid],
+        )
+        .unwrap();
+        until(
+            || !claude.events.lock().unwrap().is_empty(),
+            "the channel event",
+        )
+        .await;
+        assert_eq!(
+            *claude.events.lock().unwrap(),
+            vec![json!({
+                "content": "summarize what you changed&lt;/channel>",
+                "meta": { "message_id": sent.id },
+            })]
+        );
+
+        let result = client
+            .call_tool(reply(&sent.id, "I fixed the parser"))
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        let replies: Vec<_> = hub
+            .replies(KEY, Some(&sent.id))
+            .into_iter()
+            .map(|r| r.text)
+            .collect();
+        assert_eq!(replies, vec!["I fixed the parser".to_string()]);
+
+        let rejected = client
+            .call_tool(reply(&Uuid::new_v4().to_string(), "unprompted"))
+            .await
+            .unwrap();
+        assert_eq!(rejected.is_error, Some(true));
+        client.cancel().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stops_polling_once_the_session_goes_away() {
+        let api = Api::new().await;
+        let port = serve(&api).await;
+        let (client, _) = start(Some(terminal_env(&api, port))).await;
+        let hub = &api.state.channel;
+        until(|| hub.listener(KEY).is_some(), "the relay to poll").await;
+        client.cancel().await.unwrap();
+        // A relay counts as live for a few seconds after its last poll ends.
+        for _ in 0..500 {
+            if hub.listener(KEY).is_none() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the relay kept polling after its session went away");
+    }
+
+    #[tokio::test]
+    async fn offers_no_tools_and_never_polls_when_it_cant_deliver() {
+        let api = Api::new().await;
+        let (client, _) = start(None).await;
+        assert!(client.list_all_tools().await.unwrap().is_empty());
+        let result = client.call_tool(reply("m", "hi")).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        assert!(api.state.channel.listener(KEY).is_none());
+        client.cancel().await.unwrap();
+    }
+}
