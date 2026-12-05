@@ -1005,8 +1005,7 @@ mod tools {
 }
 
 /// Closing a linked issue on its tracker. Ported from
-/// `sidecar/src/issues/close.test.ts`. The JIRA cases wait on a JIRA test
-/// transport.
+/// `sidecar/src/issues/close.test.ts`.
 mod closing {
     use std::time::Duration;
 
@@ -1016,6 +1015,7 @@ mod closing {
 
     use super::*;
     use crate::azure_boards::{configure as configure_azure, fake_azure};
+    use crate::jira::fake_jira;
 
     fn link<'a>(provider: &'a str, source_key: &'a str, external_id: &'a str) -> LinkedIssue<'a> {
         LinkedIssue {
@@ -1287,5 +1287,108 @@ mod closing {
             .await
             .unwrap();
         assert!(!sent.lock().unwrap().iter().any(|(m, _, _)| m == "PATCH"));
+    }
+
+    async fn jira() -> Api {
+        let api = Api::new().await;
+        configure_jira(
+            &api,
+            Some("https://acme.atlassian.net"),
+            Some("me@example.com"),
+            Some("jira-token"),
+        );
+        api
+    }
+
+    /// The reply to the status lookup for one JIRA issue.
+    fn jira_status(key: &str, category: &str) -> Value {
+        json!({ "key": key, "fields": {
+            "summary": key,
+            "status": { "name": key, "statusCategory": { "key": category } },
+        }})
+    }
+
+    #[tokio::test]
+    async fn moves_a_jira_issue_to_its_done_status() {
+        let mut api = jira().await;
+        let sent = fake_jira::install(
+            &mut api,
+            vec![
+                (
+                    "GET /issue/PROJ-4",
+                    Ok(jira_status("PROJ-4", "indeterminate")),
+                ),
+                (
+                    "GET /issue/PROJ-4/transitions",
+                    Ok(json!({ "transitions": [
+                        { "id": "21", "to": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } } },
+                        { "id": "31", "to": { "name": "Done", "statusCategory": { "key": "done" } } },
+                    ]})),
+                ),
+                ("POST /issue/PROJ-4/transitions", Ok(json!({}))),
+            ],
+        );
+        close_issue(&api.state, &link("jira", "PROJ", "PROJ-4"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fake_jira::writes(&sent),
+            [(
+                "POST /issue/PROJ-4/transitions".to_string(),
+                json!({ "transition": { "id": "31" } })
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_jira_issue_that_is_already_done_alone() {
+        let mut api = jira().await;
+        let sent = fake_jira::install(
+            &mut api,
+            vec![("GET /issue/PROJ-5", Ok(jira_status("PROJ-5", "done")))],
+        );
+        close_issue(&api.state, &link("jira", "PROJ", "PROJ-5"))
+            .await
+            .unwrap();
+        let methods: Vec<String> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _, _)| m.clone())
+            .collect();
+        assert_eq!(methods, ["GET"]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_jira_key_that_isnt_one() {
+        let mut api = jira().await;
+        let sent = fake_jira::install(&mut api, Vec::new());
+        let err = close_issue(&api.state, &link("jira", "PROJ", ".."))
+            .await
+            .unwrap_err();
+        assert!(err.contains("not a JIRA issue key"), "{err}");
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_a_jira_issue_with_no_transition_to_a_done_status() {
+        let mut api = jira().await;
+        fake_jira::install(
+            &mut api,
+            vec![
+                (
+                    "GET /issue/PROJ-4",
+                    Ok(jira_status("PROJ-4", "indeterminate")),
+                ),
+                (
+                    "GET /issue/PROJ-4/transitions",
+                    Ok(json!({ "transitions": [] })),
+                ),
+            ],
+        );
+        let err = close_issue(&api.state, &link("jira", "PROJ", "PROJ-4"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("no transition to a done status"), "{err}");
     }
 }

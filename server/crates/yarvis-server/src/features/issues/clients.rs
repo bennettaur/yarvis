@@ -140,11 +140,10 @@ impl BoardsUnavailable {
     }
 }
 
-/// What the JIRA client sends through: always the network, since the app
-/// state has no JIRA fake to offer.
+/// What the JIRA client sends through: the network, unless a test put a JIRA
+/// fake in the app state.
 fn jira_transport(state: &AppState) -> Option<Arc<dyn Transport>> {
-    let _ = state;
-    None
+    state.forge.jira_transport()
 }
 
 /// What the Boards client sends through: the network, unless a test put an
