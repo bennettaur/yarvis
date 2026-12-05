@@ -14,7 +14,6 @@ async fn an_unported_modules_paths_still_reach_the_sidecar() {
         "/api/workspaces/abc/files",
         "/api/pr/github/o/r/1",
         "/api/jobs",
-        "/api/mutation-testing-config",
     ] {
         let (status, _) = api.get(path).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");

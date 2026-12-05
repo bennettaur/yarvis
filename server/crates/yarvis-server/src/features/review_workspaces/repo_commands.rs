@@ -10,12 +10,22 @@
 //! those limits is recorded as not run, with the reason.
 //! Ported from `sidecar/src/reviewWorkspaces/repoCommands.ts`.
 
+use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use yarvis_llm::error::redact_secrets;
 
+use super::mutant_copy::{CopiedPr, create_mutant_copy, remove_mutant_copy};
+use super::mutants::{MutationPlan, PlannedTestCommand};
+use super::mutation_config::{MutationTestingConfig, get_mutation_testing_config};
+use super::mutation_executor::{ExecutionInput, ExecutorError, execute_mutation_plan};
+use super::mutation_testing::{GatedPr, local_service_ports, mutation_testing_gate};
+use super::service::get_review_pr;
+use super::test_sandbox::{SandboxError, SandboxPaths, assert_sandbox_available};
 use crate::AppState;
 
 /// Longest all of a check's commands may take together.
@@ -175,16 +185,169 @@ pub struct CommandsRun {
 /// Never fails: a failure comes back as the commands not running. `cancel`
 /// is the verification run's own, so cancelling the run stops the commands
 /// rather than waiting out [`COMMANDS_TIMEOUT`].
-///
-/// Needs the mutation testing gate, the scratch copy, the sandbox check and
-/// the mutation executor, none of which are ported yet.
 pub async fn run_repo_commands(
-    _state: &AppState,
-    _run: &CommandsRun,
-    _requested: &[CommandRequest],
-    _cancel: CancellationToken,
+    state: &AppState,
+    run: &CommandsRun,
+    requested: &[CommandRequest],
+    cancel: CancellationToken,
 ) -> Vec<RepoCommandResult> {
-    unimplemented!("repo_commands: run_repo_commands")
+    match execute(state, run, requested, cancel).await {
+        Ok(results) => results,
+        Err(Refusal::NotRun(reason)) => not_run(requested, &reason),
+        Err(Refusal::Failed(e)) => {
+            tracing::error!(
+                "[verification] repo commands for run {} failed: {}",
+                run.id,
+                redact_secrets(&e)
+            );
+            not_run(requested, "running them failed; see Settings → Diagnostics")
+        }
+    }
+}
+
+/// Why the commands didn't run: a reason to show, or an error to log.
+enum Refusal {
+    NotRun(String),
+    Failed(String),
+}
+
+async fn execute(
+    state: &AppState,
+    run: &CommandsRun,
+    requested: &[CommandRequest],
+    cancel: CancellationToken,
+) -> Result<Vec<RepoCommandResult>, Refusal> {
+    let parse = |id: &str| Uuid::parse_str(id).map_err(|e| Refusal::Failed(e.to_string()));
+    let (run_id, workspace_id, pr_id) = (
+        parse(&run.id)?,
+        parse(&run.workspace_id)?,
+        parse(&run.pr_id)?,
+    );
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| Refusal::Failed(e.to_string()))?;
+    let pr = get_review_pr(db, workspace_id, pr_id)
+        .await
+        .map_err(|e| Refusal::Failed(e.to_string()))?;
+    let head_sha =
+        mutation_testing_gate(GatedPr::from(&pr), false).map_err(|b| Refusal::NotRun(b.reason))?;
+    if head_sha != run.head_sha {
+        return Err(Refusal::NotRun(
+            "the PR has moved to a new commit since the check read it".into(),
+        ));
+    }
+    let mutation = &state.review_workspaces.mutation;
+    // A test's fake runner stands in for the sandbox, so only the real one
+    // has to be available.
+    if mutation.deps.exec.runner.is_none() {
+        assert_sandbox_available().map_err(|e| Refusal::NotRun(e.to_string()))?;
+    }
+    let settings = match &mutation.deps.config {
+        Some(config) => config.clone(),
+        None => get_mutation_testing_config(&state.settings)
+            .await
+            .map_err(|e| Refusal::Failed(e.to_string()))?,
+    };
+    let root = state.workspaces.root();
+    mutation.mark_copy_in_use(run_id, true);
+    let copy = create_mutant_copy(
+        root,
+        &CopiedPr::from(&pr),
+        run_id,
+        &run.head_sha,
+        &mutation.deps.copy,
+    )
+    .await;
+    let result = match &copy {
+        Ok(copy) => run_in_copy(state, &copy.path, requested, &settings, cancel).await,
+        Err(e) => Err(Refusal::Failed(e.clone())),
+    };
+    if let Ok(copy) = copy
+        && let Err(e) = remove_mutant_copy(root, workspace_id, &copy.path).await
+    {
+        tracing::error!(
+            "[verification] could not remove the copy for {}: {e}",
+            run.id
+        );
+    }
+    mutation.mark_copy_in_use(run_id, false);
+    result
+}
+
+async fn run_in_copy(
+    state: &AppState,
+    copy_path: &std::path::Path,
+    requested: &[CommandRequest],
+    settings: &MutationTestingConfig,
+    cancel: CancellationToken,
+) -> Result<Vec<RepoCommandResult>, Refusal> {
+    let plan = MutationPlan {
+        test_commands: requested
+            .iter()
+            .enumerate()
+            .map(|(i, c)| PlannedTestCommand {
+                id: command_id(i),
+                argv: c.argv.clone(),
+                test_files: Vec::new(),
+            })
+            .collect(),
+        positive_controls: Vec::new(),
+        mutants: Vec::new(),
+        notes: String::new(),
+    };
+    let stop = cancel.child_token();
+    let deadline = {
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(COMMANDS_TIMEOUT).await;
+            stop.cancel();
+        })
+    };
+    let executed = execute_mutation_plan(
+        ExecutionInput {
+            copy_root: copy_path.to_path_buf(),
+            plan,
+            changed_paths: HashSet::new(),
+            changed_ranges: None,
+            max_mutants: 0,
+            timeout_cap: Duration::from_secs(settings.test_timeout_cap_seconds),
+            cancel: stop,
+            sandbox: SandboxPaths {
+                workspaces_root: state.workspaces.root().to_path_buf(),
+                extra_blocked_ports: local_service_ports(state),
+                ..SandboxPaths::default()
+            },
+            on_event: Arc::new(|_| {}),
+            on_update: Arc::new(|_| Box::pin(async {})),
+            on_spawn: None,
+        },
+        state.review_workspaces.mutation.deps.exec.clone(),
+    )
+    .await;
+    deadline.abort();
+    let execution = match executed {
+        Ok(execution) => execution,
+        Err(ExecutorError::Sandbox(SandboxError::Unavailable(reason))) => {
+            return Err(Refusal::NotRun(
+                SandboxError::Unavailable(reason).to_string(),
+            ));
+        }
+        Err(e) => return Err(Refusal::Failed(e.to_string())),
+    };
+    Ok(requested
+        .iter()
+        .enumerate()
+        .map(|(i, command)| {
+            let id = command_id(i);
+            let baseline = execution
+                .baselines
+                .iter()
+                .find(|b| b.id == id)
+                .map(BaselineRun::from);
+            from_baseline(command, baseline.as_ref())
+        })
+        .collect())
 }
 
 #[cfg(test)]
