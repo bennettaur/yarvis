@@ -19,6 +19,10 @@ use yarvis_server::features::workspaces::service::{
 
 use crate::common::features::Api;
 
+mod extra_worktree;
+mod kick_off;
+mod views;
+
 /// The sidecar's `fakeGit`: answers ls-remote so the default branch is found,
 /// says no branch exists yet, and makes or removes the worktree folder the way
 /// real git would.

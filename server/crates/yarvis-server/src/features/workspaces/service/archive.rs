@@ -18,9 +18,7 @@ use yarvis_git::{
     remove_worktree, set_symlink_handler, unpushed_commit_count,
 };
 
-use super::session_side::{
-    delete_workspace_review_comments, issue_closer_for, stop_claude_session,
-};
+use super::session_side::{issue_closer_for, stop_claude_session};
 use super::{
     WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult,
     WorkspaceStatus, get_workspace,
@@ -41,6 +39,7 @@ use crate::features::workspaces::integrity::{
     IntegrityFinding, check_repo_integrity, describe_findings,
 };
 use crate::features::workspaces::prs::is_on_branch;
+use crate::features::workspaces::review_comments::delete_workspace_review_comments;
 use crate::features::workspaces::workspace_folder::remove_workspace_folder;
 use crate::features::workspaces::worktrees::extra_worktrees;
 

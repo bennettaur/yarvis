@@ -1,16 +1,16 @@
 //! Adapters from this service's types to the session-side workspace modules
-//! (claude_settings, mcp_config, issues::close), whose inputs are shaped for
-//! their own callers.
+//! (claude_settings, mcp_config, claude_session, issues::close), whose inputs
+//! are shaped for their own callers.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{IssueCloser, WorkspaceDetail};
 use crate::AppState;
 use crate::features::issues::close::{LinkedIssue, close_issue};
+use crate::features::workspaces::claude_session;
 use crate::features::workspaces::claude_settings::{
     self, ExtraWorktreeForSettings, RepoForSettings, WorkspaceForSettings,
 };
@@ -54,7 +54,7 @@ pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool
         match current_relay_command() {
             Ok(relay) => Some(relay),
             Err(e) => {
-                tracing::error!("[workspaces] can't name the channel relay: {e}");
+                tracing::error!("[workspaces] can't name the channel relay's binary: {e}");
                 None
             }
         }
@@ -64,18 +64,12 @@ pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool
     mcp_config::write_mcp_config(root, &workspace_id.to_string(), relay.as_ref());
 }
 
-/// `claude_session::stop_claude_session`: closes the session's registration,
-/// then kills it through the core.
-pub async fn stop_claude_session(_state: &AppState, _workspace_id: Uuid) {
-    unimplemented!("claude_session: stop_claude_session")
-}
-
-/// `review_comments::delete_workspace_review_comments`.
-pub async fn delete_workspace_review_comments(
-    _db: &PgPool,
-    _workspace_id: Uuid,
-) -> sqlx::Result<()> {
-    unimplemented!("review_comments: delete_workspace_review_comments")
+/// Closes the session's registration, then kills it through the core.
+/// Best-effort: a failure is logged, since archiving goes on either way.
+pub async fn stop_claude_session(state: &AppState, workspace_id: Uuid) {
+    if let Err(e) = claude_session::stop_claude_session(state, workspace_id).await {
+        tracing::error!("[workspaces] could not stop the agent session for {workspace_id}: {e}");
+    }
 }
 
 /// Closes a linked issue on its tracker with the configured credentials.

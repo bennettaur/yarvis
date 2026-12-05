@@ -31,9 +31,8 @@ use crate::features::issues::service::{
 use crate::features::issues::tools::UuidArg;
 use crate::features::issues::types::IssueSummary;
 use crate::features::parse_uuid;
-use crate::features::workspaces::brief::{
-    WORKSPACE_BRIEF_FILE, kick_off_result, session_description,
-};
+use crate::features::workspaces::brief::{WORKSPACE_BRIEF_FILE, kick_off_result};
+use crate::features::workspaces::claude_session::session_description;
 use crate::features::workspaces::harnesses::{
     HARNESS_ID_DESCRIPTION, HARNESS_ID_PATTERN, harness_choice_error, is_valid_harness_id,
     list_agent_harnesses,

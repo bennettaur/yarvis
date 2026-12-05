@@ -1,6 +1,5 @@
-//! The workspace routes that read and write inside a repo's worktrees (the
-//! right column's files, changes, diffs and editor), the PRs and stacks read
-//! from them, and closing the agent tab.
+//! The workspace routes for a repo's pull requests and stacks. The right
+//! column's worktree and file routes are in `session_routes`.
 
 use std::path::PathBuf;
 
@@ -14,42 +13,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_forge::types::pr::MergeMethod;
-use yarvis_git::{GitError, file_diff, list_changed_files, list_files};
-use yarvis_llm::error::redact_secrets;
 
 use super::{db, error_status, has_control_characters, uuid_param};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::workspaces::agent_sessions::{
-    STOPPED_END_REASON, end_workspace_agent_sessions,
-};
-use crate::features::workspaces::brief::agent_tab_session_key;
-use crate::features::workspaces::files::{MAX_FILE_BYTES, read_worktree_file, write_worktree_file};
 use crate::features::workspaces::poller::{
     MAX_PR_NUMBER, PrLinkError, detect_workspace_prs, link_workspace_pr, lookup_branch_pr,
     unlink_workspace_pr,
 };
 use crate::features::workspaces::service::get_repo;
 use crate::features::workspaces::stack::{merge_workspace_repo_stack, workspace_repo_stack};
-use crate::features::workspaces::worktrees::{
-    ResolvedWorktree, list_workspace_worktrees, resolve_worktree, worktree_diff_base,
-};
+use crate::features::workspaces::worktrees::resolve_worktree;
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
-        .route("/{id}/worktrees", get(worktrees))
-        .route("/{id}/repos/{wr_id}/files", get(files))
-        .route("/{id}/repos/{wr_id}/changes", get(changes))
-        .route("/{id}/repos/{wr_id}/diff", get(diff))
-        .route("/{id}/repos/{wr_id}/file", get(read_file).put(save_file))
         .route("/{id}/repos/{wr_id}/pr", get(branch_pr))
         .route("/{id}/prs/detect", post(detect_prs))
         .route("/{id}/repos/{wr_id}/prs", post(link_pr))
         .route("/{id}/repos/{wr_id}/prs/{number}", delete(unlink_pr))
         .route("/{id}/repos/{wr_id}/stack", get(stack))
         .route("/{id}/repos/{wr_id}/stack/merge", post(merge_stack))
-        .route("/{id}/agent/stop", post(stop_agent))
 }
 
 /// Which of a repo's worktrees a request means, when it isn't the one the
@@ -71,187 +55,6 @@ fn worktree_param(raw: Option<&str>) -> ApiResult<Option<PathBuf>> {
         ));
     }
     Ok(Some(PathBuf::from(raw)))
-}
-
-/// A path naming a file inside a worktree, held to a relative path on one
-/// line. `resolve_in_worktree` is still the boundary; this keeps the read and
-/// save routes agreeing about what a path is.
-fn worktree_file_path(raw: Option<&str>) -> ApiResult<String> {
-    let raw = raw.unwrap_or_default();
-    if raw.is_empty() || raw.chars().count() > 1024 {
-        return Err(ApiError::bad_request("path must be 1 to 1024 characters"));
-    }
-    if raw.starts_with('/') {
-        return Err(ApiError::bad_request(
-            "path must be relative to the worktree",
-        ));
-    }
-    if raw.split('/').any(|s| s == "..") {
-        return Err(ApiError::bad_request("path must not escape the worktree"));
-    }
-    if has_control_characters(raw) {
-        return Err(ApiError::bad_request(
-            "path must not contain control characters",
-        ));
-    }
-    Ok(raw.to_string())
-}
-
-/// A workspace repo id from the path. A malformed one names no repo, so it
-/// gets the same 404 an unknown one does.
-fn workspace_repo_id(raw: &str) -> ApiResult<Uuid> {
-    parse_uuid(raw).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "workspace repo not found"))
-}
-
-/// A git failure in a worktree view, with the status the sidecar's routes
-/// gave it by message: "not found" is 404, anything else 400.
-fn git_error(e: GitError) -> ApiError {
-    let message = redact_secrets(&e.to_string());
-    let status = if message.contains("not found") {
-        StatusCode::NOT_FOUND
-    } else {
-        StatusCode::BAD_REQUEST
-    };
-    ApiError::new(status, message)
-}
-
-async fn resolve(state: &AppState, wr_id: &str, query: &QueryPairs) -> ApiResult<ResolvedWorktree> {
-    let wr_id = workspace_repo_id(wr_id)?;
-    let worktree = worktree_param(query.get("worktree"))?;
-    Ok(resolve_worktree(
-        db(state)?,
-        wr_id,
-        worktree.as_deref(),
-        state.workspaces.git(),
-    )
-    .await?)
-}
-
-/// Every worktree of each repo inside the workspace folder: the provisioned
-/// one and any an agent added, such as one per layer of a stack.
-async fn worktrees(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let id = uuid_param(&id, "workspace id")?;
-    let listed = list_workspace_worktrees(db(&state)?, id, state.workspaces.git()).await?;
-    Ok(Json(json!(listed)))
-}
-
-async fn files(
-    State(state): State<AppState>,
-    Path((_id, wr_id)): Path<(String, String)>,
-    query: QueryPairs,
-) -> ApiResult<Json<Value>> {
-    let target = resolve(&state, &wr_id, &query).await?;
-    let files = list_files(state.workspaces.git(), &target.path)
-        .await
-        .map_err(git_error)?;
-    Ok(Json(json!(files)))
-}
-
-/// Files changed on a worktree's branch versus the branch it is stacked on,
-/// or the repo's base branch.
-async fn changes(
-    State(state): State<AppState>,
-    Path((_id, wr_id)): Path<(String, String)>,
-    query: QueryPairs,
-) -> ApiResult<Json<Value>> {
-    let target = resolve(&state, &wr_id, &query).await?;
-    let git = state.workspaces.git();
-    let base = worktree_diff_base(git, &target).await.map_err(git_error)?;
-    let changed: Vec<Value> = list_changed_files(git, &target.path, &base)
-        .await
-        .map_err(git_error)?
-        .into_iter()
-        .map(|f| {
-            json!({
-                "path": f.path,
-                "status": f.status,
-                "additions": f.additions,
-                "deletions": f.deletions,
-            })
-        })
-        .collect();
-    Ok(Json(json!(changed)))
-}
-
-/// The unified diff for one changed file, opened in a workspace diff tab.
-async fn diff(
-    State(state): State<AppState>,
-    Path((_id, wr_id)): Path<(String, String)>,
-    query: QueryPairs,
-) -> ApiResult<Json<Value>> {
-    let path = query
-        .get("path")
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| ApiError::bad_request("path query parameter is required"))?
-        .to_string();
-    let target = resolve(&state, &wr_id, &query).await?;
-    let git = state.workspaces.git();
-    let base = worktree_diff_base(git, &target).await.map_err(git_error)?;
-    let patch = file_diff(git, &target.path, &base, &path)
-        .await
-        .map_err(git_error)?;
-    Ok(Json(json!({ "path": path, "patch": patch })))
-}
-
-/// One file's contents for the editor, read from disk rather than through
-/// git: the same view the agent session in that worktree has.
-async fn read_file(
-    State(state): State<AppState>,
-    Path((_id, wr_id)): Path<(String, String)>,
-    query: QueryPairs,
-) -> ApiResult<Json<Value>> {
-    let path = worktree_file_path(query.get("path"))?;
-    let target = resolve(&state, &wr_id, &query).await?;
-    let file = tokio::task::spawn_blocking(move || read_worktree_file(&target.path, &path))
-        .await
-        .map_err(ApiError::internal)??;
-    Ok(Json(json!(file)))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SaveFileBody {
-    path: String,
-    content: String,
-    /// The hash the editor was handed when it opened the file.
-    expected_hash: String,
-    worktree: Option<String>,
-}
-
-/// Saves an edit back into the worktree. A hash that no longer matches the
-/// file on disk means the agent wrote since, and the save is refused.
-async fn save_file(
-    State(state): State<AppState>,
-    Path((_id, wr_id)): Path<(String, String)>,
-    body: Bytes,
-) -> ApiResult<Json<Value>> {
-    let body: SaveFileBody = json_body(&body)?;
-    let path = worktree_file_path(Some(&body.path))?;
-    // A cheap cap in characters; the write measures the encoded bytes.
-    if body.content.chars().count() as u64 > MAX_FILE_BYTES {
-        return Err(ApiError::bad_request("content is too large"));
-    }
-    if body.expected_hash.chars().count() != 64 {
-        return Err(ApiError::bad_request("expectedHash must be 64 characters"));
-    }
-    let worktree = worktree_param(body.worktree.as_deref())?;
-    let wr_id = workspace_repo_id(&wr_id)?;
-    let target = resolve_worktree(
-        db(&state)?,
-        wr_id,
-        worktree.as_deref(),
-        state.workspaces.git(),
-    )
-    .await?;
-    let written = tokio::task::spawn_blocking(move || {
-        write_worktree_file(&target.path, &path, &body.content, &body.expected_hash)
-    })
-    .await
-    .map_err(ApiError::internal)??;
-    Ok(Json(json!(written)))
 }
 
 fn pr_link_error(route: &str, e: PrLinkError) -> ApiError {
@@ -289,6 +92,7 @@ async fn branch_pr(
     Ok(Json(json!({ "branch": branch, "pr": pr })))
 }
 
+/// Searches every repo's branches for PRs now, adding what it finds.
 async fn detect_prs(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -409,25 +213,6 @@ async fn merge_stack(
     Ok(Json(result))
 }
 
-/// The user closed the agent tab, which already killed its PTY. Ending its
-/// registration here keeps that session from being resumed on the next
-/// start, whether or not Claude reported its own end.
-async fn stop_agent(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Json<Value>> {
-    let id = uuid_param(&id, "workspace id")?;
-    end_workspace_agent_sessions(
-        db(&state)?,
-        id,
-        STOPPED_END_REASON,
-        Some(&agent_tab_session_key(id)),
-    )
-    .await
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "ok": true })))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,14 +236,5 @@ mod tests {
         for bad in ["", "a/b", "/a\nb"] {
             assert!(worktree_param(Some(bad)).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_file_path_stays_relative_and_inside_the_worktree() {
-        assert_eq!(worktree_file_path(Some("src/a.rs")).unwrap(), "src/a.rs");
-        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a\tb"] {
-            assert!(worktree_file_path(Some(bad)).is_err(), "{bad:?}");
-        }
-        assert!(worktree_file_path(None).is_err());
     }
 }
