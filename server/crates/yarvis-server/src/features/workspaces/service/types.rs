@@ -1,0 +1,289 @@
+//! The workspace rows, as Drizzle returned them, and the detail shapes the
+//! routes and the other workspace modules read.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+use yarvis_db::Timestamp;
+
+use crate::features::issues::service::IssueLink;
+use crate::features::tasks::Task;
+use crate::features::workspaces::prs::LinkedPr;
+use crate::features::workspaces::tracker::RepoTracker;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "workspace_status", rename_all = "snake_case")]
+pub enum WorkspaceStatus {
+    Creating,
+    Active,
+    Archiving,
+    Archived,
+    Error,
+}
+
+impl WorkspaceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Creating => "creating",
+            Self::Active => "active",
+            Self::Archiving => "archiving",
+            Self::Archived => "archived",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "workspace_repo_status", rename_all = "snake_case")]
+pub enum WorkspaceRepoStatus {
+    Pending,
+    Provisioning,
+    Ready,
+    Removed,
+    Error,
+}
+
+impl WorkspaceRepoStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Provisioning => "provisioning",
+            Self::Ready => "ready",
+            Self::Removed => "removed",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "check_rollup", rename_all = "snake_case")]
+pub enum CheckRollup {
+    Success,
+    Failure,
+    Pending,
+    None,
+}
+
+/// A registered repo: one primary clone that workspaces cut worktrees from.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Repo {
+    pub id: Uuid,
+    pub name: String,
+    pub owner: String,
+    pub repo: String,
+    pub clone_url: String,
+    pub default_branch: Option<String>,
+    pub primary_clone_path: String,
+    pub setup_script: Option<String>,
+    pub run_script: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub pull_issues: bool,
+    #[sqlx(json(nullable))]
+    pub tracker: Option<RepoTracker>,
+    /// Trimmed prompts by playbook key; see `playbooks.rs`.
+    pub playbooks: Value,
+    /// Verification report sections its PRs run when none are picked; `None`
+    /// for the app's defaults.
+    #[sqlx(json(nullable))]
+    pub verification_checks: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: WorkspaceStatus,
+    pub root_path: String,
+    pub summary: Option<String>,
+    pub merged_pr_url: Option<String>,
+    pub error: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    /// What the workspace's first agent session should work on, held until
+    /// that session is launched. Provisioning writes it to the brief file and
+    /// launches the agent itself, so the kick-off survives the UI navigating
+    /// away. Server-side only: no route sends it.
+    #[sqlx(rename = "pending_issue_prompt")]
+    pub pending_brief: Option<String>,
+    /// The harness the brief's session runs; `None` is the default.
+    pub pending_harness: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRepo {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub repo_id: Uuid,
+    pub status: WorkspaceRepoStatus,
+    pub branch: String,
+    pub base_branch: String,
+    pub worktree_path: String,
+    pub setup_log: Option<String>,
+    pub setup_exit_code: Option<i32>,
+    pub error: Option<String>,
+    pub created_at: Timestamp,
+    /// The user picked an existing branch rather than having one cut.
+    pub existing_branch: bool,
+    pub prs_polled_at: Option<Timestamp>,
+    pub prs_poll_error: Option<String>,
+}
+
+/// The poller's cache of one PR linked to a workspace repo.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRepoPr {
+    pub id: Uuid,
+    pub workspace_repo_id: Uuid,
+    pub pr_number: i32,
+    pub pr_url: Option<String>,
+    pub pr_state: Option<String>,
+    pub is_draft: Option<bool>,
+    pub mergeable: Option<String>,
+    pub check_rollup: CheckRollup,
+    pub checks: Option<Value>,
+    pub last_polled_at: Option<Timestamp>,
+    pub last_error: Option<String>,
+    pub updated_at: Timestamp,
+    pub review_decision: Option<String>,
+    pub head_sha: Option<String>,
+    pub head_branch: Option<String>,
+    /// The user unlinked it; a later search of its branch won't add it back.
+    pub dismissed: bool,
+}
+
+impl LinkedPr for WorkspaceRepoPr {
+    fn pr_number(&self) -> i32 {
+        self.pr_number
+    }
+    fn pr_state(&self) -> Option<&str> {
+        self.pr_state.as_deref()
+    }
+    fn head_branch(&self) -> Option<&str> {
+        self.head_branch.as_deref()
+    }
+    fn dismissed(&self) -> bool {
+        self.dismissed
+    }
+}
+
+/// A worktree `add_extra_worktree` added beside a repo's own.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceExtraWorktree {
+    pub id: Uuid,
+    pub workspace_repo_id: Uuid,
+    pub branch: String,
+    pub worktree_path: String,
+    pub created_at: Timestamp,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRepoDetail {
+    #[serde(flatten)]
+    pub row: WorkspaceRepo,
+    pub repo: Repo,
+    /// The repo's main PR (see `prs.rs`), for what needs one.
+    pub pr: Option<WorkspaceRepoPr>,
+    /// Every PR linked to the repo, the main one first, the unlinked ones left out.
+    pub prs: Vec<WorkspaceRepoPr>,
+    /// Worktrees added beside this one (`add_extra_worktree`).
+    pub extra_worktrees: Vec<WorkspaceExtraWorktree>,
+}
+
+impl std::ops::Deref for WorkspaceRepoDetail {
+    type Target = WorkspaceRepo;
+    fn deref(&self) -> &WorkspaceRepo {
+        &self.row
+    }
+}
+
+impl WorkspaceRepoDetail {
+    /// The worktree's folder name inside the workspace.
+    pub fn folder(&self) -> &str {
+        std::path::Path::new(&self.row.worktree_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDetail {
+    #[serde(flatten)]
+    pub workspace: Workspace,
+    pub repos: Vec<WorkspaceRepoDetail>,
+    pub tasks: Vec<Task>,
+    /// GitHub, JIRA and Azure Boards issues linked to this workspace.
+    pub issues: Vec<IssueLink>,
+}
+
+impl std::ops::Deref for WorkspaceDetail {
+    type Target = Workspace;
+    fn deref(&self) -> &Workspace {
+        &self.workspace
+    }
+}
+
+/// The slice of a workspace repo's PR cache the list rows render.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSummaryPr {
+    pub repo_name: String,
+    pub pr_number: i32,
+    pub pr_state: Option<String>,
+    pub is_draft: Option<bool>,
+    pub mergeable: Option<String>,
+    pub check_rollup: CheckRollup,
+    pub review_decision: Option<String>,
+}
+
+/// A workspace list row: everything on the workspace except the pending
+/// kick-off brief and harness. The brief holds a whole ticket body and is
+/// wanted only by the one workspace being opened, and this list is polled for
+/// every workspace at once.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: WorkspaceStatus,
+    pub root_path: String,
+    pub summary: Option<String>,
+    pub merged_pr_url: Option<String>,
+    pub error: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub archived_at: Option<Timestamp>,
+    /// Names of the repos in this workspace, for grouping in the sidebar.
+    pub repo_names: Vec<String>,
+    /// Cached PR state per repo that has one. Repos with no PR are left out.
+    pub prs: Vec<WorkspaceSummaryPr>,
+    /// The last time the user opened the workspace or its agent session wrote
+    /// to its transcript, falling back to when it was created. `None` for an
+    /// archived workspace, and unless the list was asked `with_activity`.
+    pub last_active_at: Option<Timestamp>,
+}
+
+/// A workspace the PR view can link back to, keyed by a cached PR match.
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceForPr {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub status: WorkspaceStatus,
+    /// The workspace's repo the PR is on, for anchoring a review comment there.
+    pub workspace_repo_id: Uuid,
+}

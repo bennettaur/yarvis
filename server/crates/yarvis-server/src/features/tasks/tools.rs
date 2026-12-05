@@ -11,13 +11,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_llm::generate::{Tool, parse_input, tool};
-use yarvis_llm::schema::{UUID_PATTERN, input_schema, typed_tool};
+use yarvis_llm::generate::Tool;
+use yarvis_llm::schema::{UUID_PATTERN, UuidString, double_option, typed_tool};
 
 use super::reconcile::{ReconcileOptions, complete_tasks, completion_candidates};
-use super::tool_input::{
-    ISO_DATE_PATTERN, UuidString, double_option, failed, iso_date, loose_uuid, make_nullable, pool,
-};
+use super::tool_input::{ISO_DATE_PATTERN, failed, iso_date, loose_uuid, pool};
 use super::{
     NewTask, SimilarOptions, TaskFilter, TaskPatch, TaskScope, TaskStatus, complete_task,
     create_task_deduped, delete_task, find_similar_tasks, list_tasks, rollover_tasks, update_task,
@@ -368,23 +366,19 @@ struct UpdateInput {
     title: Option<String>,
     scope: Option<Scope>,
     status: Option<Status>,
+    // zod's `isoDate.nullable().optional()`: null clears the date.
     #[serde(default, deserialize_with = "double_option")]
-    #[schemars(with = "Option<String>", regex(pattern = ISO_DATE_PATTERN))]
+    #[schemars(with = "Option<String>", extend("nullable" = true), regex(pattern = ISO_DATE_PATTERN))]
     target_date: Option<Option<String>>,
 }
 
 fn update(state: AppState) -> Arc<dyn Tool> {
-    let mut schema = input_schema::<UpdateInput>();
-    // zod's `isoDate.nullable().optional()`: null clears the date.
-    make_nullable(&mut schema, "targetDate");
-    tool(
+    typed_tool::<UpdateInput, _>(
         "update_task",
         "Update a task's title, scope, status, or target date.",
-        schema,
         move |input, _| {
             let state = state.clone();
             async move {
-                let input: UpdateInput = parse_input(input)?;
                 let db = pool(&state)?;
                 let target_date = match input.target_date {
                     None => None,

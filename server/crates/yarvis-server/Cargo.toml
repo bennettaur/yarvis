@@ -15,6 +15,8 @@ chacha20poly1305 = "0.10"
 # `yarvis_db::Timestamp`.
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 croner = "5"
+# Decodes `read_web_page` bodies in whatever charset the page declares.
+encoding_rs = "0.8"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hkdf = "0.12"
 hmac = "0.12"

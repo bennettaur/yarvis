@@ -1,0 +1,214 @@
+//! The repo registry.
+
+use std::path::Path;
+
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
+
+use super::remote::{
+    assert_safe_clone_url, is_github_clone_url, parse_git_url, primary_clone_path,
+};
+use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
+use crate::AppState;
+use crate::features::workspaces::tracker::RepoTracker;
+
+#[derive(Debug, Clone, Default)]
+pub struct CreateRepoInput {
+    pub clone_url: String,
+    pub name: Option<String>,
+    pub setup_script: Option<String>,
+    pub run_script: Option<String>,
+    pub pull_issues: Option<bool>,
+    pub tracker: Option<RepoTracker>,
+    /// Already normalized (`playbooks::normalize_playbooks`).
+    pub playbooks: Option<Value>,
+    /// Verification report sections its PRs run when none are picked; `None`
+    /// for the app's defaults.
+    pub verification_checks: Option<Vec<String>>,
+}
+
+/// A repo edit. `None` leaves a field alone; `Some(None)` clears a nullable one.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateRepoInput {
+    pub name: Option<String>,
+    pub clone_url: Option<String>,
+    pub setup_script: Option<Option<String>>,
+    pub run_script: Option<Option<String>>,
+    pub pull_issues: Option<bool>,
+    pub tracker: Option<Option<RepoTracker>>,
+    /// Already normalized; replaces every prompt.
+    pub playbooks: Option<Value>,
+    pub verification_checks: Option<Option<Vec<String>>>,
+}
+
+fn json_or_null<T: serde::Serialize>(value: Option<&T>) -> Option<Value> {
+    value.map(|v| serde_json::to_value(v).unwrap_or(Value::Null))
+}
+
+pub async fn create_repo(
+    db: &PgPool,
+    root: &Path,
+    input: CreateRepoInput,
+) -> WorkspaceResult<Repo> {
+    assert_safe_clone_url(&input.clone_url).map_err(WorkspaceError::Invalid)?;
+    let parsed = parse_git_url(&input.clone_url).ok_or_else(|| {
+        WorkspaceError::invalid(format!(
+            "could not parse owner/repo from clone URL: {}",
+            input.clone_url
+        ))
+    })?;
+    let name = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&parsed.repo)
+        .to_string();
+    let clone_path = primary_clone_path(root, &parsed.owner, &parsed.repo);
+    let row = sqlx::query_as(
+        "INSERT INTO repos
+           (name, owner, repo, clone_url, primary_clone_path, setup_script, run_script,
+            pull_issues, tracker, playbooks, verification_checks)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         RETURNING *",
+    )
+    .bind(name)
+    .bind(&parsed.owner)
+    .bind(&parsed.repo)
+    .bind(input.clone_url.trim())
+    .bind(clone_path.to_string_lossy().as_ref())
+    .bind(input.setup_script)
+    .bind(input.run_script)
+    .bind(input.pull_issues.unwrap_or(false))
+    .bind(json_or_null(input.tracker.as_ref()))
+    .bind(
+        input
+            .playbooks
+            .unwrap_or_else(|| Value::Object(Default::default())),
+    )
+    .bind(json_or_null(input.verification_checks.as_ref()))
+    .fetch_one(db)
+    .await
+    .map_err(|e| {
+        if is_unique_violation(&e) {
+            WorkspaceError::invalid(format!(
+                "{}/{} is already registered",
+                parsed.owner, parsed.repo
+            ))
+        } else {
+            e.into()
+        }
+    })?;
+    Ok(row)
+}
+
+pub async fn list_repos(db: &PgPool) -> sqlx::Result<Vec<Repo>> {
+    sqlx::query_as("SELECT * FROM repos ORDER BY name")
+        .fetch_all(db)
+        .await
+}
+
+/// The registered repo a clone URL names, if any. On github.com an SSH and an
+/// HTTPS URL for one repo are the same repo, so owner/repo decides,
+/// case-insensitively. Elsewhere only the exact (trimmed) URL does:
+/// `parse_git_url` reads the last two path segments, so every Azure DevOps URL
+/// parses to owner `_git`, and owner/repo would match the wrong repo.
+pub async fn find_registered_repo(db: &PgPool, clone_url: &str) -> sqlx::Result<Option<Repo>> {
+    let url = clone_url.trim();
+    let rows = list_repos(db).await?;
+    if !is_github_clone_url(url) {
+        return Ok(rows.into_iter().find(|r| r.clone_url == url));
+    }
+    let Some(parsed) = parse_git_url(url) else {
+        return Ok(None);
+    };
+    Ok(rows.into_iter().find(|r| {
+        is_github_clone_url(&r.clone_url)
+            && r.owner.eq_ignore_ascii_case(&parsed.owner)
+            && r.repo.eq_ignore_ascii_case(&parsed.repo)
+    }))
+}
+
+pub async fn get_repo(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Repo>> {
+    sqlx::query_as("SELECT * FROM repos WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+pub async fn update_repo(
+    db: &PgPool,
+    id: Uuid,
+    patch: UpdateRepoInput,
+) -> WorkspaceResult<Option<Repo>> {
+    let mut query = sqlx::QueryBuilder::new("UPDATE repos SET updated_at = now()");
+    if let Some(name) = patch.name {
+        query.push(", name = ").push_bind(name);
+    }
+    if let Some(script) = patch.setup_script {
+        query.push(", setup_script = ").push_bind(script);
+    }
+    if let Some(script) = patch.run_script {
+        query.push(", run_script = ").push_bind(script);
+    }
+    if let Some(pull) = patch.pull_issues {
+        query.push(", pull_issues = ").push_bind(pull);
+    }
+    if let Some(tracker) = patch.tracker {
+        query
+            .push(", tracker = ")
+            .push_bind(json_or_null(tracker.as_ref()));
+    }
+    if let Some(playbooks) = patch.playbooks {
+        query.push(", playbooks = ").push_bind(playbooks);
+    }
+    if let Some(checks) = patch.verification_checks {
+        query
+            .push(", verification_checks = ")
+            .push_bind(json_or_null(checks.as_ref()));
+    }
+    if let Some(url) = patch.clone_url {
+        assert_safe_clone_url(&url).map_err(WorkspaceError::Invalid)?;
+        let parsed = parse_git_url(&url).ok_or_else(|| {
+            WorkspaceError::invalid(format!("could not parse owner/repo from clone URL: {url}"))
+        })?;
+        query
+            .push(", clone_url = ")
+            .push_bind(url.trim().to_string());
+        query.push(", owner = ").push_bind(parsed.owner);
+        query.push(", repo = ").push_bind(parsed.repo);
+    }
+    query
+        .push(" WHERE id = ")
+        .push_bind(id)
+        .push(" RETURNING *");
+    Ok(query.build_query_as().fetch_optional(db).await?)
+}
+
+/// Deletes a repo. A repo still used by a workspace is refused by its
+/// foreign key, which the caller reports as a conflict.
+pub async fn delete_repo(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let deleted = sqlx::query("DELETE FROM repos WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(deleted.rows_affected() > 0)
+}
+
+/// The repo's remote branch names, so a workspace can be created on an
+/// existing branch. Ensures the primary clone exists and fetches first, under
+/// the repo lock so it never races a worktree add or remove.
+pub async fn list_repo_branches(state: &AppState, repo_id: Uuid) -> WorkspaceResult<Vec<String>> {
+    let db = state.db.pool()?;
+    let repo = get_repo(db, repo_id)
+        .await?
+        .ok_or_else(|| WorkspaceError::not_found("repo not found"))?;
+    let ws = &state.workspaces;
+    let _lock = ws.repo_locks().lock(&repo.id.to_string()).await;
+    let clone = Path::new(&repo.primary_clone_path);
+    ensure_primary_clone(ws.git(), &repo.clone_url, clone).await?;
+    fetch_remote(ws.git(), clone).await?;
+    Ok(list_remote_branches(ws.git(), clone).await?)
+}

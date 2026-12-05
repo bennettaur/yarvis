@@ -1,7 +1,7 @@
 use std::sync::{Arc, OnceLock};
 
-use yarvis_forge::azure::Transport as AzureTransport;
 use yarvis_forge::github::{GithubConfig, GithubEndpoints};
+use yarvis_forge::rest::Transport;
 
 use super::auth_routes::DeviceFlow;
 
@@ -19,16 +19,26 @@ struct Inner {
     /// Where Azure DevOps requests go instead of the network. Tests only: the
     /// client refuses any org URL but Azure DevOps's, so a local fake can't
     /// stand in the way it does for GitHub.
-    azure_transport: Option<Arc<dyn AzureTransport>>,
+    azure_transport: Option<Arc<dyn Transport>>,
+    /// Where JIRA requests go instead of the network. Tests only, for the
+    /// same reason: the client refuses any host but `*.atlassian.net`.
+    jira_transport: Option<Arc<dyn Transport>>,
+}
+
+impl Inner {
+    fn new(endpoints: GithubEndpoints) -> Self {
+        Self {
+            github: GithubConfig::new(endpoints),
+            device_flow: OnceLock::new(),
+            azure_transport: None,
+            jira_transport: None,
+        }
+    }
 }
 
 impl State {
     pub fn new(endpoints: GithubEndpoints) -> Self {
-        Self(Arc::new(Inner {
-            github: GithubConfig::new(endpoints),
-            device_flow: OnceLock::new(),
-            azure_transport: None,
-        }))
+        Self(Arc::new(Inner::new(endpoints)))
     }
 
     /// The config every GitHub client is built from, with
@@ -44,11 +54,19 @@ impl State {
         self.0.device_flow.get_or_init(build).clone()
     }
 
-    pub(crate) fn azure_transport(&self) -> Option<Arc<dyn AzureTransport>> {
+    /// The transport Azure DevOps clients (PRs and Boards) use instead of
+    /// the network, set only in tests.
+    pub fn azure_transport(&self) -> Option<Arc<dyn Transport>> {
         self.0.azure_transport.clone()
     }
 
+    /// The transport JIRA clients use instead of the network, set only in tests.
+    pub fn jira_transport(&self) -> Option<Arc<dyn Transport>> {
+        self.0.jira_transport.clone()
+    }
+
     /// For tests: sign-in runs through `flow`, or is off with `None`.
+    #[doc(hidden)]
     pub fn with_device_flow(endpoints: GithubEndpoints, flow: Option<Arc<dyn DeviceFlow>>) -> Self {
         let state = Self::new(endpoints);
         let _ = state.0.device_flow.set(flow);
@@ -56,14 +74,20 @@ impl State {
     }
 
     /// For tests: Azure DevOps requests go to `transport`.
-    pub fn with_azure_transport(
-        endpoints: GithubEndpoints,
-        transport: Arc<dyn AzureTransport>,
-    ) -> Self {
+    #[doc(hidden)]
+    pub fn with_azure_transport(endpoints: GithubEndpoints, transport: Arc<dyn Transport>) -> Self {
         Self(Arc::new(Inner {
-            github: GithubConfig::new(endpoints),
-            device_flow: OnceLock::new(),
             azure_transport: Some(transport),
+            ..Inner::new(endpoints)
+        }))
+    }
+
+    /// For tests: JIRA requests go to `transport`.
+    #[doc(hidden)]
+    pub fn with_jira_transport(endpoints: GithubEndpoints, transport: Arc<dyn Transport>) -> Self {
+        Self(Arc::new(Inner {
+            jira_transport: Some(transport),
+            ..Inner::new(endpoints)
         }))
     }
 }

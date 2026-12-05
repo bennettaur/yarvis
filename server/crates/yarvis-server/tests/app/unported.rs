@@ -10,12 +10,10 @@ async fn an_unported_modules_paths_still_reach_the_sidecar() {
     // The proxy's 503, since no sidecar runs here. A native route would be a
     // 404 or the route's own answer.
     for path in [
-        "/api/chat/sessions",
         "/api/workspaces",
         "/api/workspaces/abc/files",
         "/api/pr/github/o/r/1",
         "/api/jobs",
-        "/api/model-catalog",
         "/api/mutation-testing-config",
     ] {
         let (status, _) = api.get(path).await;
