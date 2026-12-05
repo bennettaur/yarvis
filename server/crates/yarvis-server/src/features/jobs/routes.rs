@@ -1,9 +1,6 @@
 //! `/api/sidecar/api/jobs`: the built-in jobs' state and run now, the
 //! consent settings for the jobs that reach off the machine, and the user's
 //! own scheduled jobs.
-//!
-//! `POST /agent-jobs/{id}/run` isn't registered here yet: running a user's
-//! job needs its runners, so that path still reaches the sidecar.
 //! Ported from `sidecar/src/jobs/routes.ts`.
 
 use axum::body::Bytes;
@@ -18,13 +15,13 @@ use uuid::Uuid;
 
 use super::agent_jobs::{
     AgentJob, AgentJobInput, AgentJobTarget, CLAUDE_PERMISSION_MODES, RUNS_LISTED,
-    agent_job_statuses, create_agent_job, delete_agent_job, get_agent_job, list_agent_job_runs,
-    update_agent_job,
+    agent_job_statuses, create_agent_job, delete_agent_job, get_agent_job, job_scheduler_name,
+    list_agent_job_runs, update_agent_job,
 };
 use super::config::{JobConfig, get_job_config, save_job_config};
 use super::cron::is_valid_cron;
-use super::registry::{all_jobs, find_job};
-use super::scheduler::{JobTrigger, RunOutcome, RunStatus, job_statuses, run_job};
+use super::registry::{all_jobs, find_any_job, find_job};
+use super::scheduler::{JobDefinition, JobTrigger, RunOutcome, RunStatus, job_statuses, run_job};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::cc::list_projects;
@@ -37,6 +34,7 @@ pub fn router() -> Router<AppState> {
         .route("/agent-jobs", get(list_agent_jobs_route).post(create_route))
         .route("/agent-jobs/{id}", put(update_route).delete(delete_route))
         .route("/agent-jobs/{id}/runs", get(runs_route))
+        .route("/agent-jobs/{id}/run", post(run_agent_job_route))
         .route("/{name}/run", post(run_route))
 }
 
@@ -53,7 +51,14 @@ async fn run_route(
     Path(name): Path<String>,
 ) -> ApiResult<(StatusCode, Json<RunOutcome>)> {
     let job = find_job(&name).ok_or_else(unknown_job)?;
-    let outcome = run_job(&job, &state, Utc::now(), JobTrigger::Manual).await?;
+    run_now(&job, &state).await
+}
+
+async fn run_now(
+    job: &JobDefinition,
+    state: &AppState,
+) -> ApiResult<(StatusCode, Json<RunOutcome>)> {
+    let outcome = run_job(job, state, Utc::now(), JobTrigger::Manual).await?;
     let status = if outcome.status == RunStatus::Busy {
         StatusCode::CONFLICT
     } else {
@@ -284,4 +289,19 @@ async fn runs_route(
     let job = get_agent_job(db, id).await?.ok_or_else(unknown_job)?;
     let runs = list_agent_job_runs(db, job.id, RUNS_LISTED).await?;
     Ok(Json(json!({ "runs": runs })))
+}
+
+/// Runs a user's job now, schedule or not, a paused one included: trying a
+/// job before putting it on a schedule is the point. A copy already in
+/// flight answers 409 with `busy`.
+async fn run_agent_job_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<RunOutcome>)> {
+    let id = job_id(&id)?;
+    state.db.pool()?;
+    let job = find_any_job(&state, &job_scheduler_name(id))
+        .await
+        .ok_or_else(unknown_job)?;
+    run_now(&job, &state).await
 }

@@ -340,7 +340,10 @@ describe("writeTurnServerScript", () => {
 
 describe("the embedded server script", () => {
   it("is the turn server, pinned to fixed model revisions", async () => {
-    const script = await readFile(new URL("./turn_server.py", import.meta.url), "utf8");
+    const script = await readFile(new URL(
+        "../../../server/crates/yarvis-server/assets/voice/turn_server.py",
+        import.meta.url,
+      ), "utf8");
     expect(script).toContain("YARVIS_TURN_READY");
     expect(script).toMatch(/SILERO_REVISION = "[0-9a-f]{40}"/);
     expect(script).toMatch(/SMART_TURN_REVISION = "[0-9a-f]{40}"/);
