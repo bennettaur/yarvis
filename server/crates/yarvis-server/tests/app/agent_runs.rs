@@ -1062,6 +1062,47 @@ mod a_fan_out_run {
     }
 
     #[tokio::test]
+    async fn fails_the_run_and_its_row_when_an_answer_hook_panics() {
+        let api = Api::new().await;
+        let (_d, dir) = temp_dir("yarvis-agent-runs-");
+        let program = fake_printing(
+            &dir,
+            "fan-panicking-hook",
+            &[result_line(json!({ "structured_output": { "count": 1 } }))],
+        );
+        let mut in_combine = fan_out_options(&dir, vec![part("one")]);
+        in_combine.combine = Box::new(|_, _| panic!("combine blew up"));
+        let mut in_finish = fan_out_options(&dir, vec![part("one")]);
+        in_finish.finish_output = Some(Box::new(|_, _| panic!("finish blew up")));
+        let mut in_after = fan_out_options(&dir, vec![part("one")]);
+        in_after.after_answer = Some(Box::new(|_, _| Box::pin(async { panic!("after blew up") })));
+
+        for (options, message) in [
+            (in_combine, "combine blew up"),
+            (in_finish, "finish blew up"),
+            (in_after, "after blew up"),
+        ] {
+            let handle = start_claude_fan_out_run(&api.state, options, deps(&program))
+                .await
+                .unwrap();
+            let outcome = handle.done.await.unwrap();
+            assert_eq!(outcome.status, AgentRunFinalStatus::Failed, "{message}");
+            let error = outcome.error.unwrap();
+            assert!(
+                error.contains("panicked") && error.contains(message),
+                "{error}"
+            );
+            let (status,): (String,) =
+                sqlx::query_as("SELECT status FROM agent_runs WHERE id = $1")
+                    .bind(handle.id)
+                    .fetch_one(api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(status, "failed", "{message}");
+        }
+    }
+
+    #[tokio::test]
     async fn stops_every_part_on_a_cancel_without_retrying_any() {
         let api = Api::new().await;
         let (_d, dir) = temp_dir("yarvis-agent-runs-");

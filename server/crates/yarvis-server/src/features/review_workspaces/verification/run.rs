@@ -28,6 +28,7 @@ use crate::features::pr::models::{
     RunChoice, VerificationModel, VerificationRunConfig, get_verification_run_config,
 };
 use crate::features::pr::source::pr_source_for;
+use crate::features::pr::tickets::{LinkedTickets, TicketedPr, read_pr_tickets};
 use crate::features::pr::types::{PrDetail, PrRef};
 use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
@@ -55,9 +56,7 @@ use crate::features::review_workspaces::tripwires::{
 use crate::harness::{BUILTIN_HARNESS_ID, HarnessKind};
 
 use super::answer::MAX_REPO_COMMANDS;
-use super::material::{
-    LinkedTickets, PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material,
-};
+use super::material::{PrStory, TICKET_SECTIONS, VerificationInput, build_verification_material};
 use super::report::{
     ReportAudit, ReportLimits, check_section_answer, combine_section_answers, parse_report,
     report_schema, section_answer_schema, with_command_results,
@@ -96,15 +95,6 @@ static PR_LOCK: LazyLock<KeyedLock> = LazyLock::new(KeyedLock::new);
 /// The PR at one commit: what a report was made against.
 fn target_key_for(ref_key: &str, head_sha: &str) -> String {
     format!("{ref_key}@{head_sha}")
-}
-
-/// What `pr::tickets` reads tickets for: the PR's title and branch, for the
-/// keys they carry, and whether it comes from a fork, whose keys aren't taken.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TicketedPr {
-    pub title: String,
-    pub head_ref: String,
-    pub from_fork: bool,
 }
 
 /// What a verification run needs from outside: the provider, the tickets, the
@@ -170,17 +160,6 @@ impl VerificationDeps for DefaultVerificationDeps {
             .await
             .map_err(|e| e.to_string())
     }
-}
-
-/// Belongs to `pr::tickets`, which isn't ported yet; until it is, a run that
-/// reads tickets panics.
-async fn read_pr_tickets(
-    _state: &AppState,
-    _pr_ref: &PrRef,
-    _pr: &TicketedPr,
-    _named: &[String],
-) -> Result<LinkedTickets, String> {
-    unimplemented!("pr::tickets: read_pr_tickets")
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

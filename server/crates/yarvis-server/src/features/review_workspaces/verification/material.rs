@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use crate::features::agent_runs::service::spotlight;
+use crate::features::pr::tickets::LinkedTickets;
 use crate::features::pr::types::{CheckItem, ReviewThread};
 use crate::features::review_workspaces::agent_context::{clip, plural_as};
 use crate::features::review_workspaces::patch_files::{
@@ -62,30 +63,6 @@ impl<'a> From<&'a crate::features::pr::types::PrDetail> for PrStory<'a> {
             review_threads: &d.review_threads,
         }
     }
-}
-
-/// One ticket a run read, as `pr::tickets` loads it.
-// Lives here until `pr::tickets` is ported, which owns it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoadedTicket {
-    pub key: String,
-    pub title: String,
-    pub url: String,
-    pub body: String,
-    pub comments: Vec<TicketComment>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TicketComment {
-    pub author: String,
-    pub body: String,
-}
-
-/// The tickets a PR is for, and the ones named or linked but not read, with why.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LinkedTickets {
-    pub tickets: Vec<LoadedTicket>,
-    pub notes: Vec<String>,
 }
 
 /// What a section's run is built from.
@@ -375,6 +352,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::features::pr::tickets::{LoadedTicket, TicketComment};
     use crate::features::review_workspaces::patch_files::HeadHunk;
     use crate::features::review_workspaces::verification::default_sections;
 
