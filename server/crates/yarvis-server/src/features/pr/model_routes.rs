@@ -29,6 +29,7 @@ use crate::features::review_workspaces::checklist::checklist_entry;
 use crate::features::review_workspaces::verification::{
     REPORT_SECTIONS, ReportSection, section_run_default,
 };
+use crate::features::workspaces::harnesses::list_verification_harnesses;
 use crate::features::{Patch, json_body};
 use crate::harness;
 
@@ -187,8 +188,21 @@ fn section_defaults() -> Vec<SectionDefault> {
         .collect()
 }
 
-async fn verification_harnesses(_state: &AppState) -> ApiResult<Vec<VerificationHarness>> {
-    unimplemented!("workspaces::harnesses: list_verification_harnesses")
+async fn verification_harnesses(state: &AppState) -> ApiResult<Vec<VerificationHarness>> {
+    Ok(list_verification_harnesses(state)
+        .into_iter()
+        .map(|h| VerificationHarness {
+            id: h.id,
+            name: h.name,
+            kind: match h.kind {
+                harness::HarnessKind::ClaudeCode => "claude-code",
+                harness::HarnessKind::Opencode => "opencode",
+                harness::HarnessKind::Pi => "pi",
+                harness::HarnessKind::Custom => "custom",
+            }
+            .to_string(),
+        })
+        .collect())
 }
 
 /// The settings, with each section's name and default and the harnesses a

@@ -1,5 +1,5 @@
-//! The app as tests build it: settings, the secrets blob, the secrets lock
-//! and the data folder all live in a fresh temp folder, and secrets in
+//! The app as tests build it: settings, the secrets blob, the secrets lock,
+//! the data folder and the workspaces root all live in a fresh temp folder, and secrets in
 //! memory. A test that writes a secret or a setting through a state built any
 //! other way writes the user's real `~/.yarvis` and Keychain item.
 
@@ -39,7 +39,10 @@ pub fn state_with_secrets(
         settings.clone(),
     );
     let vault = Vault::new(&config.server.data_dir);
-    AppState::with_stores(config, store, settings, blob, vault)
+    let mut state = AppState::with_stores(config, store, settings, blob, vault);
+    // The default root is the user's real workspaces folder.
+    state.workspaces = crate::features::workspaces::State::with_root(dir.join("workspaces"));
+    state
 }
 
 /// Kept for the life of the test process: the state is cloned into tasks

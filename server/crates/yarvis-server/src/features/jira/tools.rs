@@ -30,12 +30,17 @@ use crate::features::issues::service::{
 };
 use crate::features::issues::tools::UuidArg;
 use crate::features::issues::types::IssueSummary;
-use crate::features::issues::workspace_calls::{
-    HARNESS_ID_DESCRIPTION, HARNESS_ID_PATTERN, NewIssueWorkspace, ToolKickOff,
-    WORKSPACE_BRIEF_FILE, create_and_provision, harness_choice_error, is_harness_id,
-    session_description,
-};
 use crate::features::parse_uuid;
+use crate::features::workspaces::brief::{WORKSPACE_BRIEF_FILE, kick_off_result};
+use crate::features::workspaces::claude_session::session_description;
+use crate::features::workspaces::harnesses::{
+    HARNESS_ID_DESCRIPTION, HARNESS_ID_PATTERN, harness_choice_error, is_valid_harness_id,
+    list_agent_harnesses,
+};
+use crate::features::workspaces::service::{
+    CreateWorkspaceInput, ProvisionOptions, WorkspaceRepoStatus, WorkspaceStatus, create_workspace,
+    get_workspace, provision_and_wait,
+};
 
 const NOT_CONFIGURED: &str = "JIRA not configured in Settings";
 const ISSUE_KEY_PATTERN: &str = r"^[A-Za-z][A-Za-z0-9_]*-\d+$";
@@ -610,12 +615,18 @@ fn start_work_on_issue(state: AppState, remote_control: bool) -> Arc<dyn Tool> {
                 .map(|id| parse_uuid(&id.0))
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| invalid("repoIds must be uuids"))?;
-            if input.harness.as_deref().is_some_and(|h| !is_harness_id(h)) {
+            if input
+                .harness
+                .as_deref()
+                .is_some_and(|h| !is_valid_harness_id(h))
+            {
                 return Err(invalid("invalid harness id"));
             }
-            if let Some(error) =
-                harness_choice_error(&state, input.harness.as_deref(), remote_control).await
-            {
+            if let Some(error) = harness_choice_error(
+                &list_agent_harnesses(&state),
+                input.harness.as_deref(),
+                remote_control,
+            ) {
                 return Ok(json!({ "error": error }));
             }
             let Some(jira) = client(&state).await? else {
@@ -639,24 +650,57 @@ fn start_work_on_issue(state: AppState, remote_control: bool) -> Arc<dyn Tool> {
                 body: &issue.detail.body,
                 source_key: &s.source_key,
             });
-            let (workspace_id, kick_off) = match create_and_provision(
+            let created = create_workspace(
                 &state,
-                NewIssueWorkspace {
+                CreateWorkspaceInput {
                     name: s.title.clone(),
                     repo_ids,
-                    brief,
+                    brief: Some(brief),
                     harness: input.harness.clone(),
+                    ..CreateWorkspaceInput::default()
                 },
-                remote_control,
             )
-            .await
-            {
-                Ok(done) => done,
-                Err(e) => return Ok(json!({ "error": e })),
+            .await;
+            let workspace_id = match created {
+                Ok(ws) => ws.id,
+                Err(e) => return Ok(json!({ "error": e.to_string() })),
             };
-            let (mut result, repo_names) = match kick_off {
-                ToolKickOff::Started { result, repo_names } => (result, repo_names),
-                ToolKickOff::Failed(error) => return Ok(error),
+            // Awaited rather than backgrounded: the model reports the outcome.
+            provision_and_wait(&state, workspace_id, ProvisionOptions { remote_control }).await;
+            let db = state
+                .db
+                .pool()
+                .map_err(|e| ToolError::Failed(e.to_string()))?;
+            let Some(detail) = get_workspace(db, workspace_id)
+                .await
+                .map_err(|e| ToolError::Failed(e.to_string()))?
+            else {
+                return Ok(json!({ "error": "workspace vanished after creation" }));
+            };
+            if detail.status != WorkspaceStatus::Active {
+                let failures: Vec<Value> = detail
+                    .repos
+                    .iter()
+                    .filter(|r| r.status == WorkspaceRepoStatus::Error)
+                    .map(|r| {
+                        json!({
+                            "repo": r.repo.name,
+                            "message": r.error.as_deref().unwrap_or("unknown error"),
+                        })
+                    })
+                    .collect();
+                return Ok(json!({
+                    "error": "workspace provisioning failed; work not started",
+                    "workspaceId": workspace_id,
+                    "status": detail.status,
+                    "failures": failures,
+                }));
+            }
+            let repo_names: Vec<String> =
+                detail.repos.iter().map(|r| r.repo.name.clone()).collect();
+            let mut result = match kick_off_result(&detail, remote_control) {
+                Value::Object(result) => result,
+                other => return Ok(other),
             };
             // Linked and transitioned only once the work is under way, so a
             // workspace that never provisioned leaves no trace on the ticket.

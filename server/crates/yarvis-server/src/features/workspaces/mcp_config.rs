@@ -9,12 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::claude_settings::{read_json_object, write_json_file};
 use crate::features::channel::protocol::{CHANNEL_RELAY_ARG, CHANNEL_SERVER_NAME};
-
-/// Our entry's name in `.mcp.json`, as the sidecar's `mcpServer` wrote it.
-pub const MCP_SERVER_NAME: &str = "yarvis";
-/// The header naming the workspace a session belongs to; the MCP endpoint
-/// reads it.
-pub const WORKSPACE_HEADER: &str = "X-Yarvis-Workspace";
+pub use crate::features::mcp_server::{MCP_SERVER_NAME, WORKSPACE_HEADER};
 
 /// The port and the scoped MCP token are read from the session's environment
 /// (set when the PTY is spawned), never written to disk: the token grants

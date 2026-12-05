@@ -9,6 +9,5 @@ pub mod status_names;
 pub mod tools;
 pub mod types;
 pub mod validation;
-pub mod workspace_calls;
 
 pub use routes::router;

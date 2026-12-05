@@ -18,11 +18,7 @@ use yarvis_git::{
     remove_worktree, set_symlink_handler, unpushed_commit_count,
 };
 
-use super::session_side::{
-    ARCHIVED_END_REASON, IntegrityFinding, check_repo_integrity, delete_workspace_review_comments,
-    describe_findings, end_workspace_agent_sessions, extra_worktrees, issue_closer_for,
-    stop_claude_session,
-};
+use super::session_side::{issue_closer_for, stop_claude_session};
 use super::{
     WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult,
     WorkspaceStatus, get_workspace,
@@ -36,8 +32,16 @@ use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::issues::service::{
     IssueLink, IssueLocalStatus, mark_links_done, sanitize_issue_text,
 };
+use crate::features::workspaces::agent_sessions::{
+    ARCHIVED_END_REASON, end_workspace_agent_sessions,
+};
+use crate::features::workspaces::integrity::{
+    IntegrityFinding, check_repo_integrity, describe_findings,
+};
 use crate::features::workspaces::prs::is_on_branch;
+use crate::features::workspaces::review_comments::delete_workspace_review_comments;
 use crate::features::workspaces::workspace_folder::remove_workspace_folder;
+use crate::features::workspaces::worktrees::extra_worktrees;
 
 #[derive(Debug, Clone, Default)]
 pub struct ArchiveWorkspaceInput {
@@ -278,14 +282,14 @@ pub async fn check_detail_integrity(
         if !worktree.exists() {
             continue;
         }
-        findings.extend(
-            check_repo_integrity(
-                state.workspaces.git(),
-                Path::new(&wr.repo.primary_clone_path),
-                &[worktree],
-            )
-            .await,
-        );
+        let checked = check_repo_integrity(
+            state.workspaces.git(),
+            Path::new(&wr.repo.primary_clone_path),
+            &worktree,
+            false,
+        )
+        .await;
+        findings.extend(checked.unwrap_or_default());
     }
     if !findings.is_empty() {
         raise_integrity_alert(state, detail, &findings).await;

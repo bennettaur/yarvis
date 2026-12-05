@@ -1002,6 +1002,25 @@ mod tests {
         );
     }
 
+    /// The start route and the kickoff queue spawn this, so its future must be
+    /// Send. Type-checked, never called.
+    #[allow(dead_code)]
+    fn starting_a_report_can_run_on_another_thread(
+        state: &AppState,
+        review: &dyn ReviewDeps,
+        deps: &dyn VerificationDeps,
+    ) {
+        fn assert_send<T: Send>(_: T) {}
+        assert_send(start_verification(
+            state,
+            Uuid::nil(),
+            Uuid::nil(),
+            review,
+            deps,
+            StartVerificationOptions::default(),
+        ));
+    }
+
     #[test]
     fn a_custom_harness_cant_run_the_checks() {
         assert!(backend_of(HarnessKind::Custom).is_err());

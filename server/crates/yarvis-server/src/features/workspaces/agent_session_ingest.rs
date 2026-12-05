@@ -19,6 +19,7 @@ use super::agent_sessions::{
     AgentSessionEnd, AgentSessionStart, harness_token_matches, record_agent_session_end,
     record_agent_session_start,
 };
+use super::service::{WorkspaceStatus, check_detail_integrity, get_workspace};
 use super::session_headers::{HARNESS_TOKEN_HEADER, SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -219,9 +220,23 @@ async fn ingest_route(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The git integrity check run when a session ends.
-// F0-STUB: workspaces::service::check_workspace_integrity. The check and the
-// alert it raises need the workspace detail and attention item helpers 1A
-// owns; until that function exists a session's end checks nothing, and the
-// check before a merge or push (`integrity::check_before_write`) still runs.
-async fn check_ended_session_workspace(_state: AppState, _workspace_id: Uuid) {}
+/// The git integrity check run when a session ends, for a workspace still in
+/// use. Logs rather than fails: the request has already been answered.
+async fn check_ended_session_workspace(state: AppState, workspace_id: Uuid) {
+    let detail = match state.db.pool() {
+        Ok(db) => get_workspace(db, workspace_id).await,
+        Err(e) => {
+            tracing::error!("[workspaces] git integrity check after a session ended failed: {e}");
+            return;
+        }
+    };
+    match detail {
+        Ok(Some(detail)) if detail.status == WorkspaceStatus::Active => {
+            check_detail_integrity(&state, &detail).await;
+        }
+        Ok(_) => {}
+        Err(e) => {
+            tracing::error!("[workspaces] git integrity check after a session ended failed: {e}")
+        }
+    }
+}
