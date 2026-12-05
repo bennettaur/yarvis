@@ -3,7 +3,9 @@ use std::sync::Arc;
 use super::cache::ShaCache;
 use super::claude_session::ReviewClaudeDeps;
 use super::drafts::DraftPoster;
+use super::evidence_routes::EvidenceSource;
 use super::kickoff::{KickoffTiming, Kickoffs};
+use super::mutation_testing::MutationState;
 use super::progress::Progress;
 use super::queue::Queues;
 use super::service::ReviewDeps;
@@ -44,6 +46,8 @@ pub struct State {
     pub claude_deps: Option<Arc<dyn ReviewClaudeDeps>>,
     /// A test's provider for posting drafts; `None` posts to GitHub or Azure.
     pub draft_poster: Option<Arc<dyn DraftPoster>>,
+    /// Mutation-testing passes in flight, and a test's fakes for them.
+    pub mutation: MutationState,
     /// A test's provider detail, tickets, settings and harness for
     /// verification runs; `None` uses the real ones.
     pub verification_deps: Option<Arc<dyn VerificationDeps>>,
@@ -52,6 +56,9 @@ pub struct State {
     pub kickoff_timing: KickoffTiming,
     /// Verification queues this server runs or ran.
     pub queues: Queues,
+    /// A test's provider for a PR's evidence and upstack layers; `None` reads
+    /// the real one.
+    pub evidence_source: Option<EvidenceSource>,
 }
 
 impl State {
@@ -101,10 +108,12 @@ impl Default for State {
             review_deps: None,
             claude_deps: None,
             draft_poster: None,
+            mutation: MutationState::default(),
             verification_deps: None,
             kickoffs: Kickoffs::default(),
             kickoff_timing: KickoffTiming::default(),
             queues: Queues::default(),
+            evidence_source: None,
         }
     }
 }

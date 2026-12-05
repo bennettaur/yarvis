@@ -66,6 +66,19 @@ pub struct BaselineResult {
     pub excerpt: String,
 }
 
+/// What a repo verification's command reads of the baseline that ran it.
+impl From<&BaselineResult> for super::repo_commands::BaselineRun {
+    fn from(baseline: &BaselineResult) -> Self {
+        Self {
+            exit_code: baseline.exit_code,
+            duration_ms: baseline.duration_ms,
+            test_count: baseline.test_count,
+            problem: baseline.problem.clone(),
+            excerpt: baseline.excerpt.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MutantResult {

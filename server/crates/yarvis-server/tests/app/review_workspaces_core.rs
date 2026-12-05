@@ -247,7 +247,7 @@ impl DraftPoster for FakePoster {
 pub(crate) struct Env {
     pub(crate) api: Api,
     root: tempfile::TempDir,
-    remote: TestRemote,
+    pub(crate) remote: TestRemote,
     pub(crate) knobs: Arc<Knobs>,
     poster: Arc<FakePoster>,
 }
