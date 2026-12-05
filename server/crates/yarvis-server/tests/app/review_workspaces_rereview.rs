@@ -7,6 +7,8 @@ mod feedback;
 #[allow(clippy::duplicate_mod)]
 #[path = "review_workspaces_core/fixture.rs"]
 mod fixture;
+#[path = "review_workspaces_rereview_pr_mark.rs"]
+mod pr_mark;
 #[path = "review_workspaces_rereview_run.rs"]
 mod run;
 #[path = "review_workspaces_rereview_since.rs"]
