@@ -63,6 +63,9 @@ pub async fn azure_client(
         return Ok(Err(AzureGate::MissingOrgUrl));
     };
     if !is_allowed_azure_org_url(&org_url) {
+        // Missing values are the usual state for a GitHub-only setup; an
+        // invalid one is a value the user did set, so it is worth a log line.
+        tracing::warn!("[azure] invalid org URL: {org_url}");
         return Ok(Err(AzureGate::InvalidOrgUrl));
     }
     let client = match state.forge.azure_transport() {
