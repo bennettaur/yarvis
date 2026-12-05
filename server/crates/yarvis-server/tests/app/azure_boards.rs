@@ -211,3 +211,80 @@ mod input_validation {
         }
     }
 }
+
+mod tools {
+    use yarvis_llm::generate::ToolError;
+    use yarvis_server::features::azure_boards::tools;
+    use yarvis_server::features::chat::tool_family::ToolDeps;
+
+    use super::*;
+    use crate::issues::{assert_family_matches, run_tool};
+
+    #[tokio::test]
+    async fn match_the_sidecars_schemas() {
+        let api = Api::new().await;
+        assert_family_matches(
+            &tools::tools(&ToolDeps::for_metadata(&api.state)),
+            "azureBoards",
+        );
+    }
+
+    #[tokio::test]
+    async fn return_an_error_not_a_failure_when_azure_devops_is_not_configured() {
+        let api = Api::new().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for (name, input) in [
+            ("azure_boards_search", json!({ "text": "login" })),
+            ("azure_boards_get_work_item", json!({ "id": 12 })),
+            (
+                "azure_boards_list_work_item_types",
+                json!({ "project": "Web" }),
+            ),
+        ] {
+            let result = run_tool(&family, name, input).await.unwrap();
+            let error = result["error"].as_str().unwrap_or_default();
+            assert!(error.contains("not configured"), "{name}: {result}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuse_ids_and_projects_that_could_reach_another_endpoint() {
+        let api = configured().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for (name, input) in [
+            ("azure_boards_get_work_item", json!({ "id": 0 })),
+            (
+                "azure_boards_get_work_item",
+                json!({ "id": 2_147_483_648_i64 }),
+            ),
+            ("azure_boards_get_work_item", json!({ "id": 1.5 })),
+            (
+                "azure_boards_list_work_item_types",
+                json!({ "project": "../x" }),
+            ),
+            (
+                "azure_boards_list_work_item_types",
+                json!({ "project": "a/b" }),
+            ),
+        ] {
+            let result = run_tool(&family, name, input.clone()).await;
+            assert!(
+                matches!(result, Err(ToolError::InvalidInput(_))),
+                "{name} {input}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn search_takes_exactly_one_of_wiql_or_text() {
+        let api = configured().await;
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+        for input in [json!({}), json!({ "wiql": "x", "text": "y" })] {
+            let result = run_tool(&family, "azure_boards_search", input.clone()).await;
+            assert!(
+                matches!(result, Err(ToolError::InvalidInput(_))),
+                "{input}: {result:?}"
+            );
+        }
+    }
+}
