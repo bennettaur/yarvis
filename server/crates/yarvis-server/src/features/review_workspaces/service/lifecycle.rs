@@ -20,7 +20,7 @@ use crate::features::review_workspaces::progress::ReviewRunPhase;
 use crate::features::workspaces::service::is_unique_violation;
 
 /// Spliced into queries with `AssertSqlSafe`: only this constant ever is.
-const PR_COLUMNS: &str = "id, workspace_id, ref_key, ref, title, author, head_ref, base_ref, \
+pub(super) const PR_COLUMNS: &str = "id, workspace_id, ref_key, ref, title, author, head_ref, base_ref, \
      color_index, position, status, error, worktree_path, worktree_status, head_sha, base_sha, \
      merge_base_sha, setup_consent, setup_status, setup_log, added_at, setup_head_sha";
 

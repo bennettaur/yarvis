@@ -20,6 +20,7 @@ mod lifecycle;
 mod patches;
 mod paths;
 mod reads;
+mod setup;
 mod symbols;
 mod sync;
 mod types;
@@ -43,6 +44,10 @@ pub use reads::{
     ChangedFile, ChangedFilesRead, FileRead, ReadyPr, ReviewFileDiff, TreeRead, cached_file_at,
     changed_files, ready_from, require_ready_pr, review_changed_files, review_diff, review_file,
     review_tree,
+};
+pub use setup::{
+    SETUP_SANDBOX_NOTES, SETUP_WITHHELD_ENV, SetupAnswer, SetupInfo, answer_review_setup,
+    review_setup_info,
 };
 pub use symbols::{SymbolRequest, SymbolSearchKind, SymbolSearchRead, review_symbol_search};
 pub use sync::{head_source_for, keep_reviewed_commit};
