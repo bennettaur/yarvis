@@ -25,10 +25,9 @@ use crate::features::workspaces::harnesses::{
     HARNESS_ID_DESCRIPTION, HARNESS_ID_PATTERN, harness_choice_error, list_agent_harnesses,
 };
 use crate::features::workspaces::service::{
-    CreateRepoInput, CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceError, WorkspaceStatus,
+    CreateRepoInput, CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceStatus,
     assert_safe_clone_url, create_repo, create_workspace, error_text, find_registered_repo,
-    get_repo, is_safe_path_segment, is_unique_violation, list_repos as all_repos, parse_git_url,
-    provision_and_wait,
+    get_repo, is_safe_path_segment, list_repos as all_repos, parse_git_url, provision_and_wait,
 };
 
 /// GitHub shorthand; anything else must be a clone URL. ASCII only, as JS's `\w` is.
@@ -203,18 +202,23 @@ async fn register(ctx: &Ctx, input: &str) -> Result<Value, ToolError> {
     };
     match create_repo(db, ctx.state.workspaces.root(), input).await {
         Ok(repo) => Ok(repo_result(&repo, false)),
-        Err(WorkspaceError::Db(e)) if is_unique_violation(&e) => {
+        Err(e) => {
+            // The unique index on owner and repo refuses a second registration
+            // under another URL (create_repo reports that as invalid input);
+            // name the repo it clashed with.
             let clash = all_repos(db)
                 .await
                 .map_err(failed)?
                 .into_iter()
                 .find(|r| r.owner == parsed.owner && r.repo == parsed.repo);
-            Ok(error(format!(
-                "a repo with the same owner and repo is already registered: {}",
-                clash.map_or_else(|| format!("{}/{}", parsed.owner, parsed.repo), |r| r.name)
-            )))
+            Ok(error(match clash {
+                Some(clash) => format!(
+                    "a repo with the same owner and repo is already registered: {}",
+                    clash.name
+                ),
+                None => sanitize_issue_text(&error_text(&e.to_string())),
+            }))
         }
-        Err(e) => Ok(error(sanitize_issue_text(&error_text(&e.to_string())))),
     }
 }
 
