@@ -18,6 +18,13 @@ pub struct OllamaMessage {
     /// `system`, `user`, `assistant` or `tool`.
     pub role: String,
     pub content: String,
+    /// The calls an `assistant` message made, so a transcript replayed from
+    /// a tool loop keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<OllamaToolCall>>,
+    /// The tool a `tool` message answers for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
 }
 
 impl OllamaMessage {
@@ -25,8 +32,22 @@ impl OllamaMessage {
         Self {
             role: role.to_string(),
             content: content.into(),
+            tool_calls: None,
+            tool_name: None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OllamaToolCall {
+    pub function: OllamaFunctionCall,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OllamaFunctionCall {
+    pub name: String,
+    /// Ollama takes only an object here.
+    pub arguments: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -103,4 +124,48 @@ pub async fn ollama_chat(
         content: parsed.message.content,
         truncated: parsed.done_reason.as_deref() == Some("length"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_plain_message_sends_only_its_role_and_content() {
+        assert_eq!(
+            serde_json::to_value(OllamaMessage::new("user", "hi")).unwrap(),
+            json!({ "role": "user", "content": "hi" })
+        );
+    }
+
+    #[test]
+    fn tool_calls_and_tool_results_keep_ollamas_shape() {
+        let call = OllamaMessage {
+            tool_calls: Some(vec![OllamaToolCall {
+                function: OllamaFunctionCall {
+                    name: "read_file".into(),
+                    arguments: json!({ "path": "a.ts" }).as_object().unwrap().clone(),
+                },
+            }]),
+            ..OllamaMessage::new("assistant", "")
+        };
+        assert_eq!(
+            serde_json::to_value(&call).unwrap(),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{ "function": { "name": "read_file", "arguments": { "path": "a.ts" } } }],
+            })
+        );
+        let result = OllamaMessage {
+            tool_name: Some("read_file".into()),
+            ..OllamaMessage::new("tool", "contents")
+        };
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({ "role": "tool", "content": "contents", "tool_name": "read_file" })
+        );
+    }
 }
