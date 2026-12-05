@@ -14,7 +14,7 @@
 use std::future::Future;
 
 use futures_util::future::join_all;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -22,7 +22,10 @@ use super::agent_sessions::{
     ResumeGrant, STOPPED_END_REASON, end_workspace_agent_sessions, find_resumable_with,
     pid_is_alive, reap_and_list_agent_sessions, record_resume_attempt,
 };
+use super::claude_settings::{WorkspaceForSettings, write_claude_settings};
 use crate::AppState;
+use crate::features::channel::send::{channel_messaging_enabled, send_over_channel};
+use crate::features::channel::state::ChannelHub;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
 
@@ -269,4 +272,231 @@ pub async fn agent_tab_pids(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec
         .filter(|s| s.session_key == key)
         .filter_map(|s| u32::try_from(s.pid).ok())
         .collect())
+}
+
+/// Types an instruction at a workspace session's prompt and submits it, so an
+/// already-running agent can be given follow-up work without a new session.
+///
+/// The core refuses to send unless the agent, rather than the bare shell the
+/// session was launched from, is reading the prompt, and it strips the control
+/// characters that would submit a partial instruction. Both matter because the
+/// instruction is composed by a model from text an outside party can
+/// influence. `agent_pids` are the pids registered for the agent tab
+/// ([`agent_tab_pids`]); the core counts one that leads the PTY's foreground
+/// process group as the agent.
+pub async fn send_session_instruction(
+    state: &AppState,
+    workspace_id: Uuid,
+    instruction: &str,
+    agent_pids: &[u32],
+) -> Result<(), String> {
+    Core::new(state)
+        .send_instruction(&workspace_id.to_string(), instruction, agent_pids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Types an allowed slash command at a workspace session's prompt. Kept apart
+/// from [`send_session_instruction`], which refuses a leading `/`, so the core
+/// can check the command against an allowlist only the user edits. `command`
+/// is the name without its `/`.
+pub async fn send_session_slash_command(
+    state: &AppState,
+    workspace_id: Uuid,
+    command: &str,
+    arguments: Option<&str>,
+    agent_pids: &[u32],
+) -> Result<(), String> {
+    Core::new(state)
+        .send_slash_command(&workspace_id.to_string(), command, arguments, agent_pids)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Why an instruction didn't reach the agent, read from the core's refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentSendFailure {
+    /// The workspace has no agent tab; a fresh spawn would take it.
+    NoSession,
+    /// The tab's shell exited; its dead session still holds the id.
+    Exited,
+    /// Something other than a recognised agent holds the prompt.
+    NotRecognised,
+    Error,
+}
+
+impl AgentSendFailure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoSession => "no_session",
+            Self::Exited => "exited",
+            Self::NotRecognised => "not_recognised",
+            Self::Error => "error",
+        }
+    }
+
+    fn of(error: &str) -> Self {
+        if error.contains(NO_AGENT_SESSION_ERROR) {
+            Self::NoSession
+        } else if error.contains(AGENT_SESSION_EXITED_ERROR) {
+            Self::Exited
+        } else if error.contains(AGENT_NOT_RECOGNISED_ERROR) {
+            Self::NotRecognised
+        } else {
+            Self::Error
+        }
+    }
+}
+
+/// How a send to a workspace's agent went. Delivered means the agent got the
+/// text, never that it acted on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentSendResult {
+    /// Typed at the agent tab's prompt.
+    Typed,
+    /// Handed to the session's channel relay; replies come back under
+    /// `message_id`.
+    Channel { message_id: String },
+    NotDelivered {
+        failure: AgentSendFailure,
+        error: String,
+    },
+}
+
+impl AgentSendResult {
+    pub fn delivered(&self) -> bool {
+        !matches!(self, Self::NotDelivered { .. })
+    }
+
+    /// The sidecar's shape: `{ delivered, via, messageId? }` or
+    /// `{ delivered: false, failure, error }`.
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::Typed => json!({ "delivered": true, "via": "pty" }),
+            Self::Channel { message_id } => {
+                json!({ "delivered": true, "via": "channel", "messageId": message_id })
+            }
+            Self::NotDelivered { failure, error } => {
+                json!({ "delivered": false, "failure": failure.as_str(), "error": error })
+            }
+        }
+    }
+}
+
+/// The workspace a send goes to: its settings view, so the registration hooks
+/// can be written, and its name for the event log.
+pub struct AgentWorkspace<'a> {
+    pub settings: &'a WorkspaceForSettings,
+    pub name: &'a str,
+}
+
+pub struct SendToAgentOptions<'a> {
+    /// From [`agent_tab_pids`], which the caller has usually read already.
+    pub agent_pids: &'a [u32],
+    /// Skips the channel, for text that has to be typed (a slash command).
+    pub typed_only: bool,
+    pub event_source: &'a str,
+    /// Added to the `workspace.instruction_sent` event's payload.
+    pub event_payload: Map<String, Value>,
+}
+
+/// Gives an instruction to a workspace's agent and records that it did, shared
+/// by every caller that forwards text into a session so they all keep the same
+/// rules. It goes over the session's channel when one is listening and the
+/// user switched channel messaging on, where it arrives as its own turn and
+/// can't land in a dialog or a half-typed prompt, and is typed at the agent
+/// tab otherwise.
+pub async fn send_to_workspace_agent(
+    state: &AppState,
+    workspace: AgentWorkspace<'_>,
+    instruction: &str,
+    opts: SendToAgentOptions<'_>,
+) -> AgentSendResult {
+    let channel = channel_messaging_enabled(state).then_some(&state.channel);
+    let workspace_id = workspace.settings.id.clone();
+    send_to_workspace_agent_with(
+        state.db.pool().ok(),
+        channel,
+        workspace,
+        instruction,
+        opts,
+        |pids| async move {
+            let id = Uuid::parse_str(&workspace_id).map_err(|e| e.to_string())?;
+            send_session_instruction(state, id, instruction, &pids).await
+        },
+    )
+    .await
+}
+
+/// [`send_to_workspace_agent`] with the channel and the typed send injected.
+/// `channel` is `None` while channel messaging is off.
+///
+/// The event logs the instruction's length, not its text: it can be composed
+/// from data an outside party influenced, and the event log is read back into
+/// later prompts.
+///
+/// On the typed path, when the core can't tell what holds the prompt and
+/// nothing has registered, the agent most likely predates the workspace's
+/// registration hooks; writing them now means a restarted session registers.
+pub async fn send_to_workspace_agent_with<F, Fut>(
+    db: Option<&PgPool>,
+    channel: Option<&ChannelHub>,
+    workspace: AgentWorkspace<'_>,
+    instruction: &str,
+    opts: SendToAgentOptions<'_>,
+    send: F,
+) -> AgentSendResult
+where
+    F: FnOnce(Vec<u32>) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    // Text the prompt would read as a command stays on the typed path, where
+    // the core refuses it, so a channel message can't carry a command the
+    // typed path would refuse.
+    let must_be_typed = opts.typed_only || opens_with_command_prefix(instruction);
+    let session_key = agent_tab_session_key(&workspace.settings.id);
+    let over_channel = channel
+        .filter(|_| !must_be_typed)
+        .and_then(|hub| send_over_channel(hub, &session_key, instruction, opts.agent_pids));
+
+    let result = match over_channel {
+        Some(message) => AgentSendResult::Channel {
+            message_id: message.id,
+        },
+        None => match send(opts.agent_pids.to_vec()).await {
+            Ok(()) => AgentSendResult::Typed,
+            Err(error) => {
+                let failure = AgentSendFailure::of(&error);
+                if failure == AgentSendFailure::NotRecognised && opts.agent_pids.is_empty() {
+                    write_claude_settings(workspace.settings);
+                }
+                return AgentSendResult::NotDelivered { failure, error };
+            }
+        },
+    };
+
+    if let Some(db) = db {
+        let mut payload = Map::new();
+        payload.insert("workspaceId".into(), json!(workspace.settings.id));
+        payload.insert("name".into(), json!(workspace.name));
+        payload.insert("chars".into(), json!(instruction.encode_utf16().count()));
+        payload.insert(
+            "via".into(),
+            json!(match result {
+                AgentSendResult::Channel { .. } => "channel",
+                _ => "pty",
+            }),
+        );
+        payload.extend(opts.event_payload);
+        emit_event(
+            db,
+            NewEvent {
+                source: Some(opts.event_source),
+                payload: Some(Value::Object(payload)),
+                ..NewEvent::new(EventType::WorkspaceInstructionSent)
+            },
+        )
+        .await;
+    }
+    result
 }
