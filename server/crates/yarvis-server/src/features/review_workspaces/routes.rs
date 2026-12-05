@@ -39,6 +39,7 @@ use super::verification::{REPORT_SECTIONS, ReportSection};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::pr::models::RunChoice;
+use crate::features::pr::tickets::MAX_NAMED_TICKETS;
 use crate::features::pr::types::PrRef;
 use crate::features::workspaces::files::has_control_characters;
 use crate::features::workspaces::harnesses::is_valid_harness_id;
@@ -86,6 +87,9 @@ pub fn router() -> Router<AppState> {
             "/{id}/prs/{pr_id}/drafts/{draft_id}",
             patch(answer_draft_route),
         )
+        .merge(super::since_reads::router())
+        .merge(super::feedback::router())
+        .merge(super::rereview::run::router())
 }
 
 // ---------------------------------------------------------------------------
@@ -534,10 +538,6 @@ async fn answer_setup_route(
     Ok(Json(json!(row)))
 }
 
-/// Most tickets a reviewer may name for one run; past it they are dropped,
-/// not refused, so the other sections still start. `MAX_NAMED_TICKETS` in
-/// `sidecar/src/pr/tickets.ts` is the same number.
-const MAX_NAMED_TICKETS: usize = 5;
 /// Longest named ticket key or link accepted.
 const MAX_TICKET_CHARS: usize = 300;
 

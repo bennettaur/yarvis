@@ -1916,7 +1916,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the tasks (create_task, delete_task) tool family"]
         async fn still_offers_the_write_tools_on_a_typed_turn() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("ok")]);
@@ -1927,7 +1926,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn schedules_the_next_run_one_attempt_on_on_the_same_model() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![
@@ -1959,7 +1957,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn records_a_task_scheduled_from_a_chat_as_reporting_to_that_chat() {
             let (api, session) = setup().await;
             collect(&api, schedules_once(), session).await;
@@ -1968,7 +1965,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn records_a_task_a_heads_down_pass_scheduled_as_reporting_to_the_heads_down_page() {
             let (api, session) = setup().await;
             let mut params =
@@ -1982,7 +1978,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the scheduled tasks (schedule_task) tool family"]
         async fn keeps_a_chain_reporting_where_its_first_task_was_scheduled() {
             let (api, session) = setup().await;
             run(scheduled_params(
