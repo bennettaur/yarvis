@@ -1543,3 +1543,390 @@ mod guide_runs {
         );
     }
 }
+
+// ---- review start tools ----
+// Ported from `sidecar/src/pr/startReviewTools.test.ts`.
+
+mod review_start_tools {
+    use futures_util::FutureExt;
+    use futures_util::future::BoxFuture;
+    use yarvis_server::features::pr::models::RunChoice;
+    use yarvis_server::features::pr::start_review_tools::{
+        PrReviewStartDeps, QueueItemView, QueueView, ReportRequest, StackError, StartError,
+        VerificationStarter, build_pr_review_start_tools, tools,
+    };
+    use yarvis_server::features::review_workspaces::verification::ReportSection;
+    use yarvis_server::secret_blob::{SecretBlob, Store};
+    use yarvis_server::secret_store::memory::MemoryBackend;
+
+    use super::*;
+
+    /// One queue the fake was asked to start.
+    type StartedQueue = (Vec<PrRef>, Vec<ReportSection>, RunChoice);
+
+    /// Records what it was asked to start and answers from its fields.
+    #[derive(Default)]
+    struct FakeStarter {
+        started: Mutex<Vec<StartedQueue>>,
+        reports: Mutex<Vec<(PrRef, ReportRequest)>>,
+        report_error: Option<StartError>,
+    }
+
+    fn view() -> QueueView {
+        QueueView {
+            queue_id: Uuid::nil(),
+            sections: vec![ReportSection::Summary],
+            finished: false,
+            prs: vec![QueueItemView {
+                pr: "o/r#1".into(),
+                state: "waiting".into(),
+                note: None,
+            }],
+        }
+    }
+
+    impl VerificationStarter for FakeStarter {
+        fn start_queue(
+            &self,
+            refs: Vec<PrRef>,
+            sections: Vec<ReportSection>,
+            run_choice: RunChoice,
+        ) -> Result<(QueueView, bool), StartError> {
+            self.started
+                .lock()
+                .unwrap()
+                .push((refs, sections, run_choice));
+            Ok((view(), false))
+        }
+
+        fn queue(&self, id: Uuid) -> Option<QueueView> {
+            (id == Uuid::nil()).then(view)
+        }
+
+        fn cancel_queue(&self, id: Uuid) -> bool {
+            id == Uuid::nil()
+        }
+
+        fn kick_off_report(
+            &self,
+            pr: PrRef,
+            request: ReportRequest,
+        ) -> BoxFuture<'_, Result<Value, StartError>> {
+            self.reports.lock().unwrap().push((pr, request));
+            let answer = match &self.report_error {
+                Some(e) => Err(e.clone()),
+                None => Ok(json!({ "status": "started" })),
+            };
+            async move { answer }.boxed()
+        }
+    }
+
+    /// Every case here is refused before the database or a provider is
+    /// reached, unless the case gives the state what it needs.
+    async fn api_with(secrets: Value) -> Api {
+        let mut api = Api::without_db().await;
+        api.state.secrets = SecretBlob::with_store(
+            Store {
+                label: "the test store",
+                backend: MemoryBackend::holding(&secrets.to_string()),
+            },
+            api.state.settings.clone(),
+        );
+        api
+    }
+
+    fn start_deps(api: &Api, starter: Arc<FakeStarter>, stack: Option<usize>) -> PrReviewStartDeps {
+        let mut deps = PrReviewStartDeps::new(api.state.clone());
+        deps.starter = starter;
+        if let Some(count) = stack {
+            deps.load_stack = Arc::new(move |pr| {
+                async move {
+                    let PrRef::Github { owner, repo, .. } = pr else {
+                        return Err(StackError("not github".into()));
+                    };
+                    Ok((1..=count as i64)
+                        .map(|number| PrRef::Github {
+                            owner: owner.clone(),
+                            repo: repo.clone(),
+                            number,
+                        })
+                        .collect())
+                }
+                .boxed()
+            });
+        }
+        deps
+    }
+
+    async fn call(deps: PrReviewStartDeps, name: &str, input: Value) -> Result<Value, String> {
+        let tool = build_pr_review_start_tools(deps)
+            .into_iter()
+            .find(|t| t.spec().name == name)
+            .unwrap();
+        tool.execute(input, context())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn run(api: &Api, name: &str, input: Value) -> Value {
+        call(start_deps(api, Arc::default(), None), name, input)
+            .await
+            .unwrap()
+    }
+
+    fn github_pr() -> Value {
+        json!({ "provider": "github", "owner": "o", "repo": "r", "number": 1 })
+    }
+
+    fn env_has(var: &str) -> bool {
+        std::env::var(var).is_ok_and(|v| !v.is_empty())
+    }
+
+    #[tokio::test]
+    async fn refuses_an_azure_pr_when_no_organization_is_configured() {
+        if env_has("AZURE_DEVOPS_ORG_URL") {
+            return;
+        }
+        let api = api_with(json!({})).await;
+        let pull_request = json!({ "provider": "azure", "project": "p", "repo": "r", "prId": 3 });
+        for name in ["start_pr_guided_review", "start_pr_verification_report"] {
+            assert_eq!(
+                run(&api, name, json!({ "pullRequest": pull_request })).await,
+                json!({ "error": "Azure DevOps isn't configured in Settings → Credentials." }),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn says_when_github_isnt_signed_in() {
+        if crate::github::env_has_github_token() {
+            return;
+        }
+        let api = api_with(json!({})).await;
+        assert_eq!(
+            run(
+                &api,
+                "start_pr_guided_review",
+                json!({ "pullRequest": github_pr() })
+            )
+            .await,
+            json!({ "status": "error", "error": "github token not configured" })
+        );
+    }
+
+    #[tokio::test]
+    async fn takes_a_list_or_a_stack_for_a_queue_not_both_or_neither() {
+        let api = api_with(json!({})).await;
+        let refused = json!({ "status": "error", "error": "Give either pullRequests or stackOf." });
+        assert_eq!(
+            run(&api, "start_pr_verification_queue", json!({})).await,
+            refused
+        );
+        assert_eq!(
+            run(
+                &api,
+                "start_pr_verification_queue",
+                json!({ "pullRequests": [github_pr()], "stackOf": github_pr() })
+            )
+            .await,
+            refused
+        );
+    }
+
+    #[tokio::test]
+    async fn says_why_a_stack_cant_be_queued() {
+        let api = api_with(json!({})).await;
+        if !crate::github::env_has_github_token() {
+            assert_eq!(
+                run(
+                    &api,
+                    "start_pr_verification_queue",
+                    json!({ "stackOf": github_pr() })
+                )
+                .await,
+                json!({ "status": "error", "error": "GitHub isn't signed in under Settings → Credentials." })
+            );
+        }
+        let stacked = |count| start_deps(&api, Arc::default(), Some(count));
+        let input = json!({ "stackOf": github_pr() });
+        assert_eq!(
+            call(stacked(0), "start_pr_verification_queue", input.clone())
+                .await
+                .unwrap(),
+            json!({ "status": "error", "error": "The stack has no open PRs." })
+        );
+        let answer = call(stacked(11), "start_pr_verification_queue", input)
+            .await
+            .unwrap();
+        assert_eq!(answer["status"], "error");
+        assert!(
+            answer["error"]
+                .as_str()
+                .unwrap()
+                .contains("The stack has 11 open PRs")
+        );
+    }
+
+    #[tokio::test]
+    async fn says_when_a_queue_it_was_asked_about_isnt_known() {
+        let api = api_with(json!({})).await;
+        assert_eq!(
+            run(
+                &api,
+                "check_pr_verification_queue",
+                json!({ "queueId": "00000000-0000-4000-8000-000000000000" })
+            )
+            .await,
+            json!({ "status": "error", "error": "No such queue; it may predate a restart." })
+        );
+    }
+
+    #[tokio::test]
+    async fn queues_a_stack_bottom_first_with_the_presets_sections() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        let answer = call(
+            start_deps(&api, starter.clone(), Some(3)),
+            "start_pr_verification_queue",
+            json!({ "stackOf": github_pr(), "preset": "quick", "model": "opus" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["status"], "queued");
+        assert_eq!(answer["queueId"], Uuid::nil().to_string());
+        assert_eq!(answer["prs"][0]["pr"], "o/r#1");
+        let started = starter.started.lock().unwrap();
+        let (refs, sections, choice) = &started[0];
+        assert_eq!(
+            refs.iter().map(|r| r.key()).collect::<Vec<_>>(),
+            ["gh:o/r/1", "gh:o/r/2", "gh:o/r/3"]
+        );
+        assert_eq!(
+            sections,
+            &[
+                ReportSection::Summary,
+                ReportSection::ChangeMap,
+                ReportSection::Risk
+            ]
+        );
+        assert_eq!(choice.model.map(|m| m.as_str()), Some("opus"));
+    }
+
+    // The flow diagram and the repo's own checks run only when named.
+    #[tokio::test]
+    async fn queues_the_standard_checks_by_default() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_queue",
+            json!({ "pullRequests": [github_pr()] }),
+        )
+        .await
+        .unwrap();
+        let sections = starter.started.lock().unwrap()[0].1.clone();
+        assert!(sections.contains(&ReportSection::Summary));
+        for left_out in [
+            ReportSection::Flow,
+            ReportSection::RepoVerify,
+            ReportSection::PlaybookVerify,
+        ] {
+            assert!(!sections.contains(&left_out), "{left_out:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancels_a_running_queue_and_says_which_one() {
+        let api = api_with(json!({})).await;
+        let input = |id: Uuid| json!({ "queueId": id.to_string() });
+        let answer = run(&api, "cancel_pr_verification_queue", input(Uuid::nil())).await;
+        assert_eq!(answer["status"], "cancelled");
+        assert_eq!(answer["queueId"], Uuid::nil().to_string());
+        assert_eq!(
+            run(&api, "cancel_pr_verification_queue", input(Uuid::new_v4())).await,
+            json!({ "status": "error", "error": "No such queue is running." })
+        );
+    }
+
+    #[tokio::test]
+    async fn starts_a_report_with_what_the_user_asked_for() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        let answer = call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_report",
+            json!({ "pullRequest": github_pr(), "sections": ["risk"], "confirmed": true, "effort": "high" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, json!({ "status": "started" }));
+        let reports = starter.reports.lock().unwrap();
+        let (pr, request) = &reports[0];
+        assert_eq!(pr.key(), "gh:o/r/1");
+        assert_eq!(request.sections, Some(vec![ReportSection::Risk]));
+        assert!(request.confirmed && !request.rerun);
+        assert_eq!(request.run_choice.effort.map(|e| e.as_str()), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn passes_on_a_review_workspace_refusal_and_redacts_anything_else() {
+        let api = api_with(json!({})).await;
+        for (error, expected) in [
+            (
+                StartError::User("The repo isn't registered.".into()),
+                "The repo isn't registered.",
+            ),
+            (
+                StartError::Failed(
+                    "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected".into(),
+                ),
+                "[redacted-token]",
+            ),
+        ] {
+            let starter = Arc::new(FakeStarter {
+                report_error: Some(error),
+                ..FakeStarter::default()
+            });
+            let answer = call(
+                start_deps(&api, starter, None),
+                "start_pr_verification_report",
+                json!({ "pullRequest": github_pr() }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(answer["status"], "error");
+            assert!(
+                answer["error"].as_str().unwrap().contains(expected),
+                "{answer}"
+            );
+            assert!(!answer.to_string().contains("ghp_abc"));
+        }
+    }
+
+    // Each segment becomes a folder name and a part of the ref's key.
+    #[tokio::test]
+    async fn refuses_a_name_that_could_leave_its_folder_before_running() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        let error = call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_report",
+            json!({ "pullRequest": { "provider": "azure", "project": "..", "repo": "r", "prId": 1 } }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("invalid name"), "{error}");
+        assert!(starter.reports.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_start_tool_schemas_match_the_sidecars() {
+        let api = api_with(json!({})).await;
+        let family = tools(&deps(&api));
+        assert_eq!(family.name, "prReview");
+        assert_eq!(family.tools.len(), 5);
+        let (ours, theirs) = schemas_of("prReview", family.tools.iter().map(|t| &t.tool));
+        assert_eq!(ours, theirs);
+    }
+}
