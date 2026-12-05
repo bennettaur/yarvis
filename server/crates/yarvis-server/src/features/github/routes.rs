@@ -17,12 +17,14 @@ use yarvis_forge::github::{ClientError, GithubClient, ReviewEvent, review_extern
 use yarvis_forge::types::pr::{DiffSide, MergeMethod, NewComment, PrRef};
 
 use super::config::{GithubPrConfig, get_github_pr_config, save_github_pr_config};
-use super::pr_hooks::{SeenCommits, SeenSource, record_seen, ref_key, retire_guide};
 use super::reviewing::{ReviewingError, get_reviewing_list};
 use super::service::{self, StarInput};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::pr::guides::retire_guide;
+use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
+use crate::features::review_workspaces::review_marks::mark_reviewed;
 use crate::features::{json_body, parse_uuid};
 
 /// The most a review, comment or reply body may hold.
@@ -435,7 +437,7 @@ async fn mark_ready(
         let pr = pr_from(path)?;
         let db = db(&state)?;
         gh.mark_ready(&pr.owner, &pr.repo, pr.number).await?;
-        let payload = json!({ "ref": ref_key(&pr.pr_ref()) });
+        let payload = json!({ "ref": pr.pr_ref().key() });
         emit(&db, EventType::PrMarkedReady, payload, None).await;
         Ok(ok())
     }
@@ -495,14 +497,14 @@ async fn submit_review(
             )
             .await?;
         let pr_ref = pr.pr_ref();
-        record_seen(
-            &state,
+        if let Some(mark) = seen_mark_input(
             &pr_ref,
             &review.seen,
             submitted.commit_id.as_deref(),
-            SeenSource::Review,
-        )
-        .await;
+            ReviewMarkSource::Review,
+        ) {
+            mark_reviewed(&state, mark).await;
+        }
         // Approving or requesting changes ends the reviewer's pass over this
         // PR, so its guide has done its job. A plain comment does not.
         if review.event != ReviewEvent::Comment {
@@ -514,7 +516,7 @@ async fn submit_review(
         emit(
             &db,
             review_event_type(review.event),
-            json!({ "ref": ref_key(&pr_ref), "hasBody": has_body }),
+            json!({ "ref": pr_ref.key(), "hasBody": has_body }),
             external_id.as_deref(),
         )
         .await;
@@ -576,7 +578,7 @@ async fn merge(
             .await?;
         let pr_ref = pr.pr_ref();
         retire_guide(&db, &pr_ref).await;
-        let payload = json!({ "ref": ref_key(&pr_ref), "method": method_name(strategy) });
+        let payload = json!({ "ref": pr_ref.key(), "method": method_name(strategy) });
         emit(&db, EventType::PrMerged, payload, None).await;
         Ok(ok())
     }
@@ -737,15 +739,15 @@ async fn post_comment(
             )
             .await?;
         let pr_ref = pr.pr_ref();
-        record_seen(
-            &state,
+        if let Some(mark) = seen_mark_input(
             &pr_ref,
             &comment.seen,
             Some(&posted.commit_id),
-            SeenSource::Comment,
-        )
-        .await;
-        let payload = json!({ "ref": ref_key(&pr_ref), "path": comment.path });
+            ReviewMarkSource::Comment,
+        ) {
+            mark_reviewed(&state, mark).await;
+        }
+        let payload = json!({ "ref": pr_ref.key(), "path": comment.path });
         emit(&db, EventType::PrCommented, payload, None).await;
         Ok(created(
             json!({ "ok": true, "placement": posted.placement }),
@@ -778,7 +780,7 @@ async fn reply_to_thread(
         }
         let db = db(&state)?;
         gh.reply_to_thread(&thread_id, text).await?;
-        let payload = json!({ "ref": ref_key(&pr.pr_ref()), "reply": true });
+        let payload = json!({ "ref": pr.pr_ref().key(), "reply": true });
         emit(&db, EventType::PrCommented, payload, None).await;
         Ok(created(json!({ "ok": true })))
     }

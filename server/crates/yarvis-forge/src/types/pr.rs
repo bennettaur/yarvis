@@ -34,6 +34,51 @@ pub enum PrRef {
     },
 }
 
+impl PrRef {
+    /// The sidecar's `refKey`: the string the frontend derives for the same
+    /// pull request, which keys stored rows.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Github {
+                owner,
+                repo,
+                number,
+            } => format!("gh:{owner}/{repo}/{number}"),
+            Self::Azure {
+                org,
+                project,
+                repo,
+                pr_id,
+            } => format!("az:{org}/{project}/{repo}/{pr_id}"),
+        }
+    }
+
+    /// Rebuilds a ref from a stored [`PrRef::key`], for rows that carry the
+    /// key rather than the parts. Splitting on `/` is safe because every
+    /// component is validated to exclude it before a key is written. `None`
+    /// on anything that doesn't parse, so a malformed row fails where it is
+    /// read rather than downstream.
+    pub fn parse_key(key: &str) -> Option<Self> {
+        let (prefix, rest) = key.split_once(':').unwrap_or((key, ""));
+        let parts: Vec<&str> = rest.split('/').collect();
+        let filled = |n: usize| parts[..n].iter().all(|p| !p.is_empty());
+        match (prefix, parts.len()) {
+            ("gh", 3) if filled(2) => Some(Self::Github {
+                owner: parts[0].into(),
+                repo: parts[1].into(),
+                number: parts[2].parse().ok()?,
+            }),
+            ("az", 4) if filled(3) => Some(Self::Azure {
+                org: parts[0].into(),
+                project: parts[1].into(),
+                repo: parts[2].into(),
+                pr_id: parts[3].parse().ok()?,
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// A review the signed-in user made on the provider's side, and the commit it
 /// was made against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,4 +503,66 @@ pub struct PrStack {
     pub stack_number: Option<i64>,
     /// True when the walk hit its depth cap, so layers below or above are missing.
     pub truncated: bool,
+}
+
+#[cfg(test)]
+mod pr_ref_key_tests {
+    use super::PrRef;
+
+    fn gh() -> PrRef {
+        PrRef::Github {
+            owner: "o".into(),
+            repo: "r".into(),
+            number: 7,
+        }
+    }
+
+    fn az() -> PrRef {
+        PrRef::Azure {
+            org: "acme".into(),
+            project: "Shop".into(),
+            repo: "web".into(),
+            pr_id: 7,
+        }
+    }
+
+    // These strings key rows the frontend writes and the server reads, so they
+    // have to match the frontend's `refKey` exactly.
+    #[test]
+    fn matches_the_frontends_identity_strings() {
+        assert_eq!(gh().key(), "gh:o/r/7");
+        assert_eq!(az().key(), "az:acme/Shop/web/7");
+    }
+
+    // A stored insight carries only the key, so posting it back to the
+    // provider depends on this being the exact inverse of `key`.
+    #[test]
+    fn round_trips_a_github_ref() {
+        assert_eq!(PrRef::parse_key(&gh().key()), Some(gh()));
+    }
+
+    #[test]
+    fn round_trips_an_azure_ref() {
+        assert_eq!(PrRef::parse_key(&az().key()), Some(az()));
+    }
+
+    #[test]
+    fn rejects_anything_that_does_not_parse() {
+        for key in [
+            "gh:o/r",
+            "gh:o/r/notanumber",
+            "az:acme/Shop/web",
+            "something-else",
+            "",
+        ] {
+            assert_eq!(PrRef::parse_key(key), None, "{key}");
+        }
+    }
+
+    // A half-built ref would fail somewhere downstream instead of here.
+    #[test]
+    fn rejects_a_key_with_an_empty_component() {
+        assert_eq!(PrRef::parse_key("gh://r/1"), None);
+        assert_eq!(PrRef::parse_key("az:acme//web/3"), None);
+    }
 }

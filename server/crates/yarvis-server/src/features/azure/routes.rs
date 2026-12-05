@@ -18,10 +18,10 @@ use super::{AzureGate, azure_client};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::events::{EventType, NewEvent, emit_event};
-use crate::features::github::pr_hooks::{
-    SeenCommits, SeenSource, record_seen, ref_key, retire_guide,
-};
 use crate::features::github::routes::{char_len_within, parse_pr_number};
+use crate::features::pr::guides::retire_guide;
+use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
+use crate::features::review_workspaces::review_marks::mark_reviewed;
 use crate::features::{json_body, parse_uuid};
 
 const MAX_BODY_CHARS: usize = 65_536;
@@ -209,13 +209,15 @@ async fn record_azure_seen(
     az: &AzureDevOpsClient,
     r: &AzureRef,
     seen: &SeenCommits,
-    source: SeenSource,
+    source: ReviewMarkSource,
 ) {
     let fallback = match seen.head_sha {
         Some(_) => None,
         None => az.head_sha(r).await.ok().flatten(),
     };
-    record_seen(state, &pr_ref(az, r), seen, fallback.as_deref(), source).await;
+    if let Some(mark) = seen_mark_input(&pr_ref(az, r), seen, fallback.as_deref(), source) {
+        mark_reviewed(state, mark).await;
+    }
 }
 
 fn ok() -> Response {
@@ -419,7 +421,7 @@ async fn mark_ready(
         let r = ref_from(path)?;
         let db = db(&state)?;
         az.mark_ready(&r).await?;
-        let payload = json!({ "ref": ref_key(&pr_ref(&az, &r)) });
+        let payload = json!({ "ref": pr_ref(&az, &r).key() });
         emit(&db, EventType::PrMarkedReady, payload).await;
         Ok(ok())
     }
@@ -463,7 +465,7 @@ async fn vote(
         az.submit_vote(&r, vote.vote, vote.body.as_deref()).await?;
         // Resetting a vote to "no vote" isn't a review of anything.
         if vote.vote != 0 {
-            record_azure_seen(&state, &az, &r, &vote.seen, SeenSource::Review).await;
+            record_azure_seen(&state, &az, &r, &vote.seen, ReviewMarkSource::Review).await;
         }
         // A vote either way ends the reviewer's pass over this PR. Azure has
         // no "comment without voting" here, so unlike GitHub there is no case
@@ -475,7 +477,7 @@ async fn vote(
         } else {
             EventType::PrChangesRequested
         };
-        emit(&db, kind, json!({ "ref": ref_key(&pr), "vote": vote.vote })).await;
+        emit(&db, kind, json!({ "ref": pr.key(), "vote": vote.vote })).await;
         Ok(created())
     }
     .await;
@@ -542,8 +544,8 @@ async fn post_comment(
             start_side: comment.start_side,
         };
         az.post_comment(&r, &input).await?;
-        record_azure_seen(&state, &az, &r, &comment.seen, SeenSource::Comment).await;
-        let payload = json!({ "ref": ref_key(&pr_ref(&az, &r)), "path": comment.path });
+        record_azure_seen(&state, &az, &r, &comment.seen, ReviewMarkSource::Comment).await;
+        let payload = json!({ "ref": pr_ref(&az, &r).key(), "path": comment.path });
         emit(&db, EventType::PrCommented, payload).await;
         Ok(created())
     }
@@ -579,7 +581,7 @@ async fn reply_to_thread(
         let db = db(&state)?;
         az.reply_to_thread(&r, thread_id, text, reply.parent_comment_id)
             .await?;
-        let payload = json!({ "ref": ref_key(&pr_ref(&az, &r)), "reply": true });
+        let payload = json!({ "ref": pr_ref(&az, &r).key(), "reply": true });
         emit(&db, EventType::PrCommented, payload).await;
         Ok(created())
     }
