@@ -312,6 +312,8 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/tasks/{task_id}", delete(unlink_task))
         .route("/{id}/issues", post(link_issue).delete(unlink_issue))
         .route("/{id}/archive", post(archive))
+        .merge(super::session_routes::router())
+        .merge(super::review_comments::router())
 }
 
 async fn list_workspaces(

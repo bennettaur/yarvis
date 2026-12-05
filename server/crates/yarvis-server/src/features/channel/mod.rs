@@ -2,15 +2,11 @@
 //! Ported from `sidecar/src/channel/`.
 
 pub mod protocol;
+pub mod relay;
+pub mod routes;
+pub mod send;
 pub mod state;
 
+pub use routes::router;
+pub use send::channel_messaging_enabled;
 pub use state::ChannelHub;
-
-use axum::Router;
-
-use crate::AppState;
-
-/// `/ingest/channel`, outside `/api`. Registers no routes until the module is ported.
-pub fn router() -> Router<AppState> {
-    Router::new()
-}

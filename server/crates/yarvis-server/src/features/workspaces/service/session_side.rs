@@ -1,133 +1,119 @@
 //! The calls this service makes into the session-side workspace modules
 //! (claude_assets, claude_settings, mcp_config, integrity, agent_sessions,
-//! claude_session, review_comments, sandbox_paths, worktrees, files). Kept in
-//! one place so the contract with them is easy to read and to swap for their
-//! real functions once they land.
+//! claude_session, review_comments, sandbox_paths, worktrees). Kept in one
+//! place so the contract with them is easy to read; each adapts the service's
+//! types to what the module takes.
 
 use std::path::{Path, PathBuf};
 
-use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_git::GitRunner;
 
 use super::WorkspaceDetail;
 use crate::AppState;
+use crate::features::workspaces::claude_settings::{
+    ExtraWorktreeForSettings, RepoForSettings, WorkspaceForSettings,
+};
+use crate::features::workspaces::{
+    claude_session, claude_settings, integrity, mcp_config, worktrees,
+};
 
-/// The skill and agent entries `claude_assets` copied into a workspace root.
-#[derive(Debug, Clone, Default)]
-pub struct CopiedAssets {
-    pub skills: Vec<String>,
-    pub agents: Vec<String>,
+pub use crate::features::workspaces::agent_sessions::{
+    ARCHIVED_END_REASON, end_workspace_agent_sessions,
+};
+pub use crate::features::workspaces::claude_assets::{sync_claude_assets, user_claude_entries};
+pub use crate::features::workspaces::integrity::{
+    IntegrityFinding, check_before_write, describe_findings,
+};
+pub use crate::features::workspaces::review_comments::delete_workspace_review_comments;
+pub use crate::features::workspaces::sandbox_paths::{is_safe_branch, resolve_admin_name};
+
+/// The workspace root's `.claude/settings.json`, with the sandbox grants for
+/// its worktrees.
+pub fn write_claude_settings(detail: &WorkspaceDetail) {
+    claude_settings::write_claude_settings(&settings_view(detail));
 }
 
-/// One trace `integrity` found of a session reaching past its sandbox.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct IntegrityFinding {
-    /// What was found, for the user.
-    pub problem: String,
-    /// The path or ref it was found at.
-    #[serde(rename = "where")]
-    pub location: String,
+fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
+    WorkspaceForSettings {
+        id: detail.id.to_string(),
+        root_path: PathBuf::from(&detail.root_path),
+        repos: detail
+            .repos
+            .iter()
+            .map(|wr| RepoForSettings {
+                status: wr.status.as_str().to_string(),
+                branch: wr.branch.clone(),
+                worktree_path: PathBuf::from(&wr.worktree_path),
+                primary_clone_path: PathBuf::from(&wr.repo.primary_clone_path),
+                extra_worktrees: wr
+                    .extra_worktrees
+                    .iter()
+                    .map(|extra| ExtraWorktreeForSettings {
+                        branch: extra.branch.clone(),
+                        worktree_path: PathBuf::from(&extra.worktree_path),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    }
 }
 
-/// `claude_assets::sync_claude_assets`: copies each repo's `.claude/skills`
-/// and `.claude/agents` into the workspace root.
-pub fn sync_claude_assets(_root: &Path, _worktrees: &[PathBuf]) -> CopiedAssets {
-    unimplemented!("claude_assets: sync_claude_assets")
+/// The workspace root's `.mcp.json`. The channel relay goes in only while
+/// channel messaging is on.
+pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool) {
+    let relay = if channel_messaging {
+        match mcp_config::current_relay_command() {
+            Ok(relay) => Some(relay),
+            Err(e) => {
+                tracing::error!("[workspaces] can't name the channel relay's binary: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    mcp_config::write_mcp_config(root, &workspace_id.to_string(), relay.as_ref());
 }
 
-/// `claude_settings::write_claude_settings`: the workspace root's
-/// `.claude/settings.json`, with the sandbox grants for its worktrees.
-pub fn write_claude_settings(_detail: &WorkspaceDetail) {
-    unimplemented!("claude_settings: write_claude_settings")
-}
-
-/// `mcp_config::write_mcp_config`: the workspace root's `.mcp.json`.
-pub fn write_mcp_config(_root: &Path, _workspace_id: Uuid, _channel_messaging: bool) {
-    unimplemented!("mcp_config: write_mcp_config")
-}
-
-/// `integrity::check_repo_integrity` for one repo's clone and worktrees.
+/// Integrity findings for one repo's clone and the given worktrees. For the
+/// checkpoints that only report: a check that can't run is logged and finds
+/// nothing, while [`check_before_write`] fails closed.
 pub async fn check_repo_integrity(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _worktrees: &[PathBuf],
+    git: &dyn GitRunner,
+    clone: &Path,
+    worktrees: &[PathBuf],
 ) -> Vec<IntegrityFinding> {
-    unimplemented!("integrity: check_repo_integrity")
-}
-
-/// `integrity::check_before_write`: the check run right before a merge or
-/// push. Fails closed: a check that can't run reports a finding.
-pub async fn check_before_write(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _worktree: &Path,
-) -> Vec<IntegrityFinding> {
-    unimplemented!("integrity: check_before_write")
-}
-
-/// `integrity::describe_findings`: the findings as text for the user.
-pub fn describe_findings(findings: &[IntegrityFinding]) -> String {
+    let mut findings = Vec::new();
+    for worktree in worktrees {
+        match integrity::check_repo_integrity(git, clone, worktree, false).await {
+            Ok(found) => findings.extend(found),
+            Err(e) => tracing::error!(
+                "[workspaces] git integrity check could not run for {}: {e}",
+                worktree.display()
+            ),
+        }
+    }
     findings
-        .iter()
-        .map(|f| format!("{}: {}", f.problem, f.location))
-        .collect::<Vec<_>>()
-        .join("; ")
 }
 
-/// `agent_sessions::end_workspace_agent_sessions`.
-pub async fn end_workspace_agent_sessions(
-    _db: &PgPool,
-    _workspace_id: Uuid,
-    _reason: &str,
-    _session_key: Option<&str>,
-) -> sqlx::Result<()> {
-    unimplemented!("agent_sessions: end_workspace_agent_sessions")
-}
-
-/// `agent_sessions::ARCHIVED_END_REASON`.
-pub const ARCHIVED_END_REASON: &str = "archived";
-
-/// `worktrees::extra_worktrees`: the worktrees git lists for the clone inside
-/// the workspace folder, other than the repo's own.
+/// The worktrees git lists for the clone inside the workspace folder, other
+/// than the repo's own.
 pub async fn extra_worktrees(
-    _git: &dyn GitRunner,
-    _clone: &Path,
-    _root: &Path,
-    _own: &Path,
+    git: &dyn GitRunner,
+    clone: &Path,
+    root: &Path,
+    own: &Path,
 ) -> Result<Vec<PathBuf>, yarvis_git::GitError> {
-    unimplemented!("worktrees: extra_worktrees")
+    worktrees::extra_worktrees(git, clone, root, own).await
 }
 
-/// `claude_session::stop_claude_session`: closes the session's registration,
-/// then kills it through the core.
-pub async fn stop_claude_session(_state: &AppState, _workspace_id: Uuid) {
-    unimplemented!("claude_session: stop_claude_session")
-}
-
-/// `review_comments::delete_workspace_review_comments`.
-pub async fn delete_workspace_review_comments(
-    _db: &PgPool,
-    _workspace_id: Uuid,
-) -> sqlx::Result<()> {
-    unimplemented!("review_comments: delete_workspace_review_comments")
-}
-
-/// `sandbox_paths::resolve_admin_name`: the folder under `<clone>/.git/worktrees`
-/// git gave a worktree.
-pub fn resolve_admin_name(_clone: &Path, _worktree: &Path) -> Option<String> {
-    unimplemented!("sandbox_paths: resolve_admin_name")
-}
-
-/// `sandbox_paths::is_safe_branch`: a branch name the sandbox grants may name.
-pub fn is_safe_branch(_branch: &str) -> bool {
-    unimplemented!("sandbox_paths: is_safe_branch")
-}
-
-/// `claude_assets::user_claude_entries`: the entries of a root's `.claude`
-/// folder that the user put there, as against what Yarvis copied.
-pub fn user_claude_entries(_root: &Path) -> Vec<String> {
-    unimplemented!("claude_assets: user_claude_entries")
+/// Closes the session's registration, then kills it through the core.
+/// Best-effort: a failure is logged, since archiving goes on either way.
+pub async fn stop_claude_session(state: &AppState, workspace_id: Uuid) {
+    if let Err(e) = claude_session::stop_claude_session(state, workspace_id).await {
+        tracing::error!("[workspaces] could not stop the agent session for {workspace_id}: {e}");
+    }
 }
 
 /// `issues::close::create_issue_closer`: closes a linked issue on its tracker
