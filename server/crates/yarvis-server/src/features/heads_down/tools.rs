@@ -32,10 +32,10 @@ use crate::features::tasks::tool_input::{failed, pool};
 
 const STOP_AT: &str = "When it stops on its own: the user's local time as 24-hour \"HH:MM\" (e.g. \"19:00\" for 7pm; a time already past today means tomorrow), or an ISO timestamp with a UTC offset for another day";
 
+/// Shares the app's routine catalogue with the page and the passes, so a
+/// routine saved here is in their cache straight away.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
-    // The routines root belongs on the app state (`heads_down::State::routines`,
-    // added with the loop); until then the chat reads the default folder.
-    tools_with(deps.state.clone(), Routines::default())
+    tools_with(deps.state.clone(), deps.state.heads_down.routines.clone())
 }
 
 /// The family reading and writing routines in `routines`, for tests.
