@@ -692,4 +692,44 @@ mod tools_with_jira {
             "PR is up"
         );
     }
+
+    #[tokio::test]
+    async fn starting_work_refuses_a_harness_the_assistant_may_not_start_before_reading_the_ticket()
+    {
+        let (mut api, _, sent) = family_with(Vec::new()).await;
+        let _root = crate::issues::offline_workspaces(&mut api);
+        // Saved, but not ticked for the assistant.
+        let path = api.state.settings.path();
+        let mut settings: Value = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_else(|| json!({}));
+        settings["agentHarnesses"] = json!([{ "id": "locked", "name": "Locked", "kind": "claude-code", "command": "claude" }]);
+        std::fs::write(path, settings.to_string()).unwrap();
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+
+        let result = run_tool(
+            &family,
+            "jira_start_work_on_issue",
+            json!({
+                "key": "PROJ-1",
+                "repoIds": [],
+                "assignSelf": true,
+                "transitionToInProgress": true,
+                "harness": "locked",
+            }),
+        )
+        .await
+        .unwrap();
+
+        let error = result["error"].as_str().unwrap_or_default();
+        assert!(error.contains("not a harness you may start"), "{result}");
+        assert!(!error.contains("list_agent_harnesses"), "{result}");
+        assert!(sent.lock().unwrap().is_empty(), "the ticket was read");
+        let (workspaces,): (i64,) = sqlx::query_as("SELECT count(*) FROM workspaces")
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+        assert_eq!(workspaces, 0);
+    }
 }
