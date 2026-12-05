@@ -11,32 +11,6 @@ use serde_json::{Value, json};
 
 use super::verification::{REPORT_SECTIONS, ReportSection};
 
-/// The plugin agent each section runs as. The verification run's own table
-/// is the one that matters; a mismatch here shows up as a fake answer the run
-/// never reads.
-fn section_agent(section: ReportSection) -> &'static str {
-    use ReportSection::*;
-    match section {
-        Summary => "yarvis-review:change-summary",
-        ChangeMap => "yarvis-review:change-mapper",
-        Claims => "yarvis-review:claims-verifier",
-        Risk => "yarvis-review:risk-reviewer",
-        Malice => "yarvis-review:intent-reviewer",
-        Tests => "yarvis-review:test-reviewer",
-        Complexity => "yarvis-review:complexity-reviewer",
-        Performance => "yarvis-review:performance-reviewer",
-        Comments => "yarvis-review:comment-reviewer",
-        Observability => "yarvis-review:observability-reviewer",
-        Quality => "yarvis-review:quality-reviewer",
-        Bugs => "yarvis-review:bug-hunter",
-        Improvements => "yarvis-review:improvement-reviewer",
-        Approach => "yarvis-review:approach-reviewer",
-        Flow => "yarvis-review:flow-diagram",
-        RepoVerify => "yarvis-review:repo-verifier",
-        PlaybookVerify => "yarvis-review:playbook-verifier",
-    }
-}
-
 /// The report's key for a section, as the sidecar spelled it.
 fn section_key(section: ReportSection) -> String {
     match serde_json::to_value(section) {
@@ -96,7 +70,7 @@ pub fn write_agent_answers(dir: &Path, report: &Value) -> io::Result<()> {
             report.get(section_key(section)).cloned()
         };
         let Some(answer) = answer else { continue };
-        let name = agent_name(section_agent(section));
+        let name = agent_name(section.agent());
         write(format!("{name}.jsonl"), &answer)?;
         write(format!("{name}.later.jsonl"), &later_group(name))?;
     }
