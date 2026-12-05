@@ -22,7 +22,9 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server vault init [--passphrase-stdin] [--config PATH]
        yarvis-server secrets migrate --from STORE --to STORE [--force-source | --force-dest]
                      [--passphrase-stdin] [--config PATH]
-         (STORE is keychain, onepassword or vault)";
+         (STORE is keychain, onepassword or vault)
+       yarvis-server browser-host
+         (the Chrome extension's native-messaging host; Chrome starts it)";
 
 #[derive(Debug)]
 enum Command {
@@ -60,6 +62,12 @@ enum Command {
 async fn main() {
     // Before anything can build an HTTP client: reqwest brings no TLS provider.
     yarvis_llm::http::ensure_crypto_provider();
+    // Chrome starts the native-messaging host with arguments of its own (the
+    // extension's origin) and reads its stdout as the message channel, so it
+    // runs before argument parsing, logging and config.
+    if std::env::args().nth(1).as_deref() == Some("browser-host") {
+        std::process::exit(yarvis_server::features::browser::host::run().await);
+    }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -248,6 +256,8 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
         let _ = supervisor.await;
     }
     pty.kill_all();
+    // Agent runs' process groups, so a run's tools don't outlive the server.
+    yarvis_agent_cli::process::kill_live_groups();
 }
 
 /// Waits for Postgres, then does the startup work that needs it and starts
