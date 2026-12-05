@@ -72,3 +72,4 @@ mod work_streams;
 mod workspaces;
 mod workspaces_poller;
 mod workspaces_sessions;
+mod workspaces_tools;
