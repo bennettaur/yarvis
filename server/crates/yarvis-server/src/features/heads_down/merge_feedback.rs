@@ -29,10 +29,8 @@ use crate::features::workspaces::claude_session::{
     AgentSendResult, AgentWorkspace, SendToAgentOptions, agent_tab_pids, send_session_instruction,
     send_to_workspace_agent_with,
 };
-use crate::features::workspaces::claude_settings::{
-    ExtraWorktreeForSettings, RepoForSettings, WorkspaceForSettings,
-};
 use crate::features::workspaces::prs::PR_ON_OWN_BRANCH_SQL;
+use crate::features::workspaces::service::session_side::settings_view;
 use crate::features::workspaces::service::{
     Repo, WorkspaceDetail, WorkspaceStatus, get_workspace, workspace_pr_ref,
 };
@@ -650,33 +648,6 @@ async fn send_once(
         tracing::error!("[heads-down] giving back a handoff claim: {e}");
     }
     Ok(delivered)
-}
-
-/// What writing the workspace's Claude settings needs from it. The same view
-/// `pr::resolve_conflicts` and `workspaces::service::session_side` build.
-fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
-    WorkspaceForSettings {
-        id: detail.id.to_string(),
-        root_path: detail.root_path.clone().into(),
-        repos: detail
-            .repos
-            .iter()
-            .map(|wr| RepoForSettings {
-                status: wr.status.as_str().to_string(),
-                branch: wr.branch.clone(),
-                worktree_path: wr.worktree_path.clone().into(),
-                primary_clone_path: wr.repo.primary_clone_path.clone().into(),
-                extra_worktrees: wr
-                    .extra_worktrees
-                    .iter()
-                    .map(|e| ExtraWorktreeForSettings {
-                        branch: e.branch.clone(),
-                        worktree_path: e.worktree_path.clone().into(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
 }
 
 /// Counts only, never comments or names, since the pass reads this and they are third-party text.
