@@ -57,8 +57,7 @@ pub const ALWAYS_ON_INSTRUCTIONS: &str = concat!(
 const TAG: &str = "recalled-content";
 
 /// How far back routine history reaches, in days, as the prompt says it.
-// TODO(ws-3c): use routines::MAX_EVERY_MINUTES once routines.rs lands.
-const ROUTINE_HISTORY_DAYS: i64 = 30;
+const ROUTINE_HISTORY_DAYS: i64 = super::routines::MAX_EVERY_MINUTES / (24 * 60);
 
 /// A due routine, as the prompt shows it.
 #[derive(Debug, Clone, Default)]

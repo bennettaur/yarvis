@@ -220,9 +220,9 @@ fn variant(kind: &str, fields: &[(&str, Value)], required: &[&str]) -> Value {
     })
 }
 
-/// `raise_attention`'s input schema, as zod-to-json-schema emitted it.
-fn raise_input_schema() -> Value {
-    let nav_target_variants = vec![
+/// The variants of zod's `navTargetSchema`, for a tool input's `oneOf`.
+pub(crate) fn nav_target_variants() -> Vec<Value> {
+    vec![
         variant(
             "workspace-claude",
             &[("workspaceId", uuid_field())],
@@ -288,7 +288,11 @@ fn raise_input_schema() -> Value {
             ],
             &["workspaceId", "prId"],
         ),
-    ];
+    ]
+}
+
+/// `raise_attention`'s input schema, as zod-to-json-schema emitted it.
+fn raise_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -307,7 +311,7 @@ fn raise_input_schema() -> Value {
             "body": { "description": "The detail", "type": "string", "maxLength": 2000 },
             "navTarget": {
                 "description": "Where clicking the item takes the user: the PR, workspace or chat to act in",
-                "oneOf": nav_target_variants
+                "oneOf": nav_target_variants()
             },
             "dedupeKey": {
                 "description": "Names what the item is about, so re-raising it updates the same item",

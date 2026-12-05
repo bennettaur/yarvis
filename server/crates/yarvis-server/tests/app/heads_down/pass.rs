@@ -1,0 +1,1504 @@
+//! Ported from `sidecar/src/headsDown/pass.test.ts`.
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
+
+use futures_util::future::BoxFuture;
+use futures_util::{FutureExt, StreamExt, stream};
+use tokio_util::sync::CancellationToken;
+use yarvis_db::Timestamp;
+use yarvis_llm::error::{ApiError, LlmError};
+use yarvis_llm::model::{LanguageModel, ModelStream};
+use yarvis_llm::testing::call_part;
+use yarvis_llm::types::{
+    AssistantPart, FinishReason, ModelEvent, ModelRequest, ModelResponse, Usage,
+};
+use yarvis_server::features::attention::service::AttentionCategory;
+use yarvis_server::features::chat::service::{Role, get_messages, list_sessions};
+use yarvis_server::features::chat::tool_family::ScheduledTaskOrigin;
+use yarvis_server::features::heads_down::config::{HeadsDownConfig, save_heads_down_config};
+use yarvis_server::features::heads_down::control::set_heads_down_stop_time;
+use yarvis_server::features::heads_down::merge_feedback::{
+    MergeFeedbackLoader, MergeFeedbackResult, MergeSubject,
+};
+use yarvis_server::features::heads_down::pass::{
+    PassOptions, PassResult, REACHED_STOP_TIME, STOPPED_BY_USER, run_pass,
+};
+use yarvis_server::features::heads_down::routines::{
+    reload_routines, routine_catalog, set_routine_enabled,
+};
+use yarvis_server::features::heads_down::service::{
+    HeadsDownPass, HeadsDownRun, list_passes, pass_call_summaries, routine_history,
+};
+use yarvis_server::features::scheduled_tasks::service::{
+    ScheduleTaskInput, list_pending_wakes, schedule_task,
+};
+use yarvis_server::features::work_streams::service::{
+    CreateStreamInput, WatchFields, create_stream, get_stream,
+};
+use yarvis_server::features::work_streams::types::WorkStreamStatus;
+
+use uuid::Uuid;
+
+use super::*;
+
+/// One model call: the parts it streams, a provider error inside the open
+/// stream (which isn't retried), or nothing until the pass stops it, or
+/// until it ends the turn after a while without finishing the pass.
+#[derive(Clone)]
+enum Turn {
+    Parts(Vec<AssistantPart>),
+    StreamError(LlmError),
+    Hang(Option<StdDuration>),
+}
+
+/// Plays its turns in order, repeating the last, and keeps every streamed
+/// request.
+struct PassModel {
+    turns: Vec<Turn>,
+    calls: Mutex<Vec<ModelRequest>>,
+}
+
+impl PassModel {
+    fn new(turns: Vec<Turn>) -> Arc<Self> {
+        Arc::new(Self {
+            turns,
+            calls: Mutex::default(),
+        })
+    }
+
+    fn calls(&self) -> Vec<ModelRequest> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    /// The `i`th call's system prompt and messages, as JSON.
+    fn prompt(&self, i: usize) -> String {
+        self.calls()
+            .get(i)
+            .map(|r| {
+                format!(
+                    "{}{}",
+                    serde_json::to_string(&r.system).unwrap(),
+                    serde_json::to_string(&*r.messages).unwrap()
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn tool_names(&self, i: usize) -> Vec<String> {
+        self.calls()
+            .get(i)
+            .map(|r| r.tools.iter().map(|t| t.name.clone()).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn finished(finish_reason: FinishReason) -> Result<ModelEvent, LlmError> {
+    Ok(ModelEvent::Finish {
+        finish_reason,
+        usage: Usage::default(),
+    })
+}
+
+impl LanguageModel for PassModel {
+    fn provider(&self) -> &str {
+        "test"
+    }
+
+    fn model_id(&self) -> &str {
+        "test"
+    }
+
+    fn generate<'a>(
+        &'a self,
+        _request: &'a ModelRequest,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelResponse, LlmError>> {
+        async {
+            Ok(ModelResponse {
+                content: vec![],
+                finish_reason: FinishReason::Stop,
+                usage: Usage::default(),
+            })
+        }
+        .boxed()
+    }
+
+    fn stream<'a>(
+        &'a self,
+        request: &'a ModelRequest,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelStream, LlmError>> {
+        let turn = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(request.clone());
+            let i = (calls.len() - 1).min(self.turns.len() - 1);
+            self.turns[i].clone()
+        };
+        async move {
+            Ok(match turn {
+                Turn::Parts(parts) => {
+                    let calls_tools = parts
+                        .iter()
+                        .any(|p| matches!(p, AssistantPart::ToolCall(_)));
+                    let mut events: Vec<Result<ModelEvent, LlmError>> = parts
+                        .into_iter()
+                        .map(|part| {
+                            Ok(match part {
+                                AssistantPart::Text { text } => ModelEvent::TextDelta(text),
+                                AssistantPart::ToolCall(call) => ModelEvent::ToolCall(call),
+                                AssistantPart::Reasoning(r) => ModelEvent::ReasoningDelta(r.text),
+                            })
+                        })
+                        .collect();
+                    events.push(finished(if calls_tools {
+                        FinishReason::ToolCalls
+                    } else {
+                        FinishReason::Stop
+                    }));
+                    stream::iter(events).boxed()
+                }
+                Turn::StreamError(error) => stream::iter(vec![Err(error)]).boxed(),
+                Turn::Hang(None) => stream::pending().boxed(),
+                Turn::Hang(Some(after)) => stream::once(async move {
+                    tokio::time::sleep(after).await;
+                    finished(FinishReason::Stop)
+                })
+                .boxed(),
+            })
+        }
+        .boxed()
+    }
+}
+
+fn parts(calls: Vec<AssistantPart>) -> Turn {
+    Turn::Parts(calls)
+}
+
+/// A turn that ends the step with no calls.
+fn stop() -> Turn {
+    Turn::Parts(vec![])
+}
+
+fn hanging() -> Turn {
+    Turn::Hang(Some(StdDuration::from_secs(5)))
+}
+
+fn invalid_request() -> Turn {
+    Turn::StreamError(LlmError::Api(ApiError {
+        message: "invalid request".into(),
+        status: Some(400),
+        ..ApiError::default()
+    }))
+}
+
+fn overloaded() -> Turn {
+    Turn::StreamError(LlmError::Api(ApiError {
+        message: "Overloaded".into(),
+        error_type: Some("overloaded_error".into()),
+        ..ApiError::default()
+    }))
+}
+
+/// Any time counts as working hours, so the sleep doesn't depend on when the test runs.
+fn base_config() -> HeadsDownConfig {
+    HeadsDownConfig {
+        min_sleep_minutes: 5,
+        max_sleep_minutes: 120,
+        idle_sleep_minutes: 60,
+        working_hours: None,
+        user_away_after_minutes: 120,
+        pass_timeout_minutes: 20,
+        provider: None,
+        model: None,
+        guidance: None,
+        max_routines_per_pass: 0,
+        ship_monitor_window_minutes: 60,
+        ship_check_every_minutes: 15,
+        ..HeadsDownConfig::default()
+    }
+}
+
+async fn configured(config: HeadsDownConfig) -> Api {
+    let api = Api::new().await;
+    save_heads_down_config(&api.state.settings, config)
+        .await
+        .unwrap();
+    api
+}
+
+async fn save(api: &Api, config: HeadsDownConfig) {
+    save_heads_down_config(&api.state.settings, config)
+        .await
+        .unwrap();
+}
+
+async fn run(api: &Api, focus: Option<&str>) -> HeadsDownRun {
+    start_run(api.db(), focus, StopAtChange::Keep)
+        .await
+        .unwrap()
+}
+
+async fn pass_with(api: &Api, run: &HeadsDownRun, options: PassOptions) -> PassResult {
+    run_pass(&api.state, api.db(), run, options).await.unwrap()
+}
+
+async fn pass(api: &Api, run: &HeadsDownRun, model: &Arc<PassModel>) -> PassResult {
+    pass_with(
+        api,
+        run,
+        PassOptions {
+            model: Some(model.clone()),
+            ..PassOptions::default()
+        },
+    )
+    .await
+}
+
+fn with_retries(model: &Arc<PassModel>, delays: &[u64]) -> PassOptions {
+    PassOptions {
+        model: Some(model.clone()),
+        retry_delays: Some(
+            delays
+                .iter()
+                .map(|ms| StdDuration::from_millis(*ms))
+                .collect(),
+        ),
+        ..PassOptions::default()
+    }
+}
+
+async fn passes(api: &Api) -> Vec<HeadsDownPass> {
+    list_passes(api.db(), 50).await.unwrap()
+}
+
+async fn latest(api: &Api) -> HeadsDownPass {
+    passes(api).await.into_iter().next().unwrap()
+}
+
+async fn stream(api: &Api, title: &str) -> Uuid {
+    create_stream(api.db(), CreateStreamInput::new(title))
+        .await
+        .unwrap()
+        .id
+}
+
+fn ask_which_channel(stream: Uuid) -> AssistantPart {
+    call_part(
+        "c1",
+        "ask_user",
+        json!({ "question": "Which channel?", "situation": "The billing PR is ready", "streamId": stream }),
+    )
+}
+
+/// The routines folder this test's state reads, made ready for files.
+fn routines_dir(api: &Api) -> std::path::PathBuf {
+    let dir = api.state.heads_down.routines.dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A merge-feedback loader that answers `unchecked`, recording what it was asked.
+fn recording_loader(
+    unchecked: Option<&str>,
+) -> (MergeFeedbackLoader, Arc<Mutex<Vec<MergeSubject>>>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let unchecked = unchecked.map(str::to_string);
+    let seen = asked.clone();
+    let loader: MergeFeedbackLoader = Arc::new(move |subject| {
+        seen.lock().unwrap().push(subject);
+        let unchecked = unchecked.clone();
+        async move {
+            MergeFeedbackResult {
+                prs: vec![],
+                unchecked,
+                checked: None,
+            }
+        }
+        .boxed()
+    });
+    (loader, asked)
+}
+
+const PASS_WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+mod a_heads_down_pass {
+    use super::*;
+
+    #[tokio::test]
+    async fn asks_without_waiting_queues_what_needs_approval_and_ends_with_notes_and_a_sleep() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, Some("ship billing")).await;
+        let stream = stream(&api, "ship billing").await;
+        add_message(db, "Prioritise the billing PR").await.unwrap();
+        let model = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "c1",
+                    "ask_user",
+                    json!({
+                        "question": "Where should I ask for review?",
+                        "situation": "The billing PR is ready",
+                        "streamId": stream,
+                        "options": ["#billing-reviews", "ask Sam"],
+                    }),
+                ),
+                call_part(
+                    "c2",
+                    "archive_workspace",
+                    json!({ "workspaceId": PASS_WORKSPACE_ID, "callReason": "the work is merged" }),
+                ),
+                call_part(
+                    "c3",
+                    "finish_pass",
+                    json!({ "notes": "Asked where to request review.", "sleepMinutes": 10, "reason": "waiting on the user" }),
+                ),
+            ]),
+            stop(),
+        ]);
+
+        let result = pass(&api, &run, &model).await;
+
+        let questions: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT kind::text, action, status::text FROM heads_down_questions q ORDER BY q.kind",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            questions,
+            [
+                ("question".into(), None, "open".into()),
+                (
+                    "approval".into(),
+                    Some("archive_workspace".into()),
+                    "open".into()
+                ),
+            ]
+        );
+        let stream = get_stream(db, stream).await.unwrap().unwrap().stream;
+        assert_eq!(stream.status, WorkStreamStatus::WaitingOnUser);
+        assert!(unseen_messages(db, 20).await.unwrap().is_empty());
+
+        let pass = latest(&api).await;
+        assert_eq!(
+            pass.notes.as_deref(),
+            Some("Asked where to request review.")
+        );
+        assert_eq!(pass.error, None);
+        // Every stream now waits on the user, so it sleeps at least the idle time.
+        assert_eq!(result.sleep_minutes, 60);
+        assert!(
+            result.sleep_reason.contains("every stream is waiting"),
+            "{}",
+            result.sleep_reason
+        );
+        // The pass's transcript is a hidden session, kept out of the chat list.
+        assert!(list_sessions(db).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn records_a_pass_that_ended_without_finish_pass_as_an_error_and_sleeps_as_if_idle() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        stream(&api, "ship billing").await;
+
+        let result = pass(&api, &run, &PassModel::new(vec![stop()])).await;
+
+        assert!(latest(&api).await.error.is_some());
+        assert_eq!(result.sleep_minutes, 60);
+    }
+
+    #[tokio::test]
+    async fn stops_a_pass_that_runs_past_its_timeout_and_records_it_as_out_of_time() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+
+        pass_with(
+            &api,
+            &run,
+            PassOptions {
+                model: Some(PassModel::new(vec![hanging()])),
+                timeout: Some(StdDuration::from_millis(50)),
+                ..PassOptions::default()
+            },
+        )
+        .await;
+
+        let error = latest(&api).await.error.unwrap();
+        assert!(error.contains("ran out of time"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn keeps_what_a_pass_did_when_the_provider_fails_it_part_way() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let stream = stream(&api, "ship billing").await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                ask_which_channel(stream),
+                call_part("c2", "get_work_stream", json!({ "streamId": "not-a-uuid" })),
+            ]),
+            invalid_request(),
+        ]);
+
+        pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        let pass = latest(&api).await;
+        let error = pass.error.clone().unwrap();
+        assert!(error.contains("invalid request"), "{error}");
+        let session = pass.chat_session_id.unwrap();
+        let transcript = get_messages(db, session).await.unwrap();
+        let kept = transcript
+            .iter()
+            .find(|m| m.role == Role::Assistant)
+            .unwrap();
+        assert!(
+            kept.content.contains("Failed here: invalid request"),
+            "{}",
+            kept.content
+        );
+        let calls: Vec<(String, String)> = kept
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    c.name.clone(),
+                    json!(c.status).as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("ask_user".into(), "ok".into()),
+                ("get_work_stream".into(), "error".into())
+            ]
+        );
+        // Not a provider hiccup, so it isn't tried again.
+        assert_eq!(model.calls().len(), 2);
+
+        let summaries = pass_call_summaries(db, &[session]).await.unwrap();
+        let summary = &summaries[&session];
+        assert_eq!(summary.call_count, 2);
+        let failed: Vec<Option<String>> = summary
+            .failed_calls
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(failed, [Some("get_work_stream".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn picks_a_pass_up_again_after_a_transient_provider_error_telling_it_which_calls_went_through()
+     {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let stream = stream(&api, "ship billing").await;
+        let model = PassModel::new(vec![
+            parts(vec![ask_which_channel(stream)]),
+            overloaded(),
+            parts(vec![call_part(
+                "c2",
+                "finish_pass",
+                json!({ "notes": "Asked.", "sleepMinutes": 10, "reason": "waiting" }),
+            )]),
+            stop(),
+        ]);
+
+        pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        let pass = latest(&api).await;
+        assert_eq!(pass.notes.as_deref(), Some("Asked."));
+        assert_eq!(pass.error, None);
+        let session = pass.chat_session_id.unwrap();
+        let transcript = get_messages(db, session).await.unwrap();
+        let users: Vec<&str> = transcript
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .map(|m| m.content.as_str())
+            .collect();
+        let retry_prompt = users[1];
+        assert!(retry_prompt.contains("Overloaded"), "{retry_prompt}");
+        assert!(retry_prompt.contains("done: ask_user"), "{retry_prompt}");
+        // The first attempt's calls are kept, then the retry's own.
+        let replies: Vec<_> = transcript
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .collect();
+        assert!(
+            replies[0].content.contains("Failed here: Overloaded"),
+            "{}",
+            replies[0].content
+        );
+        let names: Vec<&str> = replies[0]
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        assert_eq!(names, ["ask_user"]);
+        // The retry's first model call is the one that sees the list.
+        assert!(model.prompt(2).contains("done: ask_user"));
+        let summaries = pass_call_summaries(db, &[session]).await.unwrap();
+        assert_eq!(summaries[&session].call_count, 2);
+        assert!(summaries[&session].failed_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn records_the_failure_once_its_retries_run_out() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        stream(&api, "ship billing").await;
+        let model = PassModel::new(vec![overloaded()]);
+
+        let result = pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        assert_eq!(model.calls().len(), 3);
+        let passes = passes(&api).await;
+        assert_eq!(passes.len(), 1);
+        let error = passes[0].error.clone().unwrap();
+        assert!(error.contains("Overloaded"), "{error}");
+        assert_eq!(result.sleep_minutes, 60);
+    }
+
+    #[tokio::test]
+    async fn doesnt_retry_or_count_as_failed_when_the_provider_fails_after_finish_pass() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        stream(&api, "ship billing").await;
+        let model = PassModel::new(vec![
+            parts(vec![call_part(
+                "c1",
+                "finish_pass",
+                json!({ "notes": "All waiting.", "sleepMinutes": 30, "reason": "idle" }),
+            )]),
+            overloaded(),
+        ]);
+
+        pass_with(&api, &run, with_retries(&model, &[0, 0])).await;
+
+        assert_eq!(model.calls().len(), 2);
+        let pass = latest(&api).await;
+        assert_eq!(pass.notes.as_deref(), Some("All waiting."));
+        assert_eq!(pass.error, None);
+    }
+
+    #[tokio::test]
+    async fn stops_at_once_when_the_user_stops_it_while_it_waits_to_retry() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        stream(&api, "ship billing").await;
+        let model = PassModel::new(vec![overloaded()]);
+        let state = api.state.clone();
+        let stopper = tokio::spawn(async move {
+            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            state.heads_down.abort_pass();
+        });
+
+        let started = std::time::Instant::now();
+        let result = pass_with(&api, &run, with_retries(&model, &[60_000])).await;
+        stopper.abort();
+
+        assert!(started.elapsed() < StdDuration::from_secs(5));
+        assert_eq!(model.calls().len(), 1);
+        assert_eq!(result.sleep_reason, STOPPED_BY_USER);
+        let pass = latest(&api).await;
+        assert_eq!(pass.error, None);
+        let transcript = get_messages(api.db(), pass.chat_session_id.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.iter().filter(|m| m.role == Role::User).count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn tells_the_next_pass_what_a_failed_one_got_through() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let stream = stream(&api, "ship billing").await;
+        let failing = PassModel::new(vec![
+            parts(vec![ask_which_channel(stream)]),
+            invalid_request(),
+        ]);
+        pass_with(&api, &run, with_retries(&failing, &[0, 0])).await;
+
+        let next = PassModel::new(vec![stop()]);
+        pass(&api, &run, &next).await;
+
+        let prompt = next.prompt(0);
+        assert!(
+            prompt.contains("The last pass failed before it finished"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("Error: invalid request"), "{prompt}");
+        assert!(prompt.contains("done: ask_user"), "{prompt}");
+    }
+
+    #[tokio::test]
+    async fn hands_the_pass_the_users_guidance_and_shows_the_merge_it_announces() {
+        let api = configured(HeadsDownConfig {
+            guidance: Some("Merging docs PRs in acme/docs is fine any time.".into()),
+            ..base_config()
+        })
+        .await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "m1",
+                    "announce_merge",
+                    json!({ "repo": "acme/docs", "number": 4, "risk": "low", "why": "Docs only" }),
+                ),
+                call_part(
+                    "m2",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "merged" }),
+                ),
+            ]),
+            stop(),
+        ]);
+        let (loader, _) = recording_loader(None);
+
+        pass_with(
+            &api,
+            &run,
+            PassOptions {
+                model: Some(model.clone()),
+                merge_feedback: Some(loader),
+                ..PassOptions::default()
+            },
+        )
+        .await;
+
+        assert!(
+            model
+                .prompt(0)
+                .contains("Merging docs PRs in acme/docs is fine any time.")
+        );
+        let (title, payload): (String, Value) =
+            sqlx::query_as("SELECT title, payload FROM attention_items WHERE kind::text = 'info'")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        assert_eq!(title, "Heads down is merging acme/docs#4");
+        assert_eq!(payload["headsDownMerge"]["risk"], "low");
+        assert_eq!(payload["headsDownMerge"]["number"], 4);
+    }
+
+    #[tokio::test]
+    async fn checks_a_merge_it_announces_for_open_review_feedback_and_holds_it() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "m1",
+                    "announce_merge",
+                    json!({ "repo": "acme/docs", "number": 4, "risk": "low", "why": "Docs only" }),
+                ),
+                call_part(
+                    "m2",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "held" }),
+                ),
+            ]),
+            stop(),
+        ]);
+        let (loader, asked) = recording_loader(Some("no token"));
+
+        pass_with(
+            &api,
+            &run,
+            PassOptions {
+                model: Some(model.clone()),
+                merge_feedback: Some(loader),
+                ..PassOptions::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [MergeSubject::Pr {
+                repo: "acme/docs".into(),
+                number: 4,
+                github_only: false
+            }]
+        );
+        assert!(model.prompt(1).contains("Not announced"));
+        let infos: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM attention_items WHERE kind::text = 'info'")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        assert_eq!(infos, 0);
+    }
+
+    #[tokio::test]
+    async fn checks_a_merge_the_pass_tells_a_session_to_make_and_holds_it_for_the_user() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "s1",
+                    "send_workspace_instruction",
+                    json!({
+                        "workspaceId": PASS_WORKSPACE_ID,
+                        "instruction": "Merge the PR now.",
+                        "callReason": "it is approved",
+                    }),
+                ),
+                call_part(
+                    "s2",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "merging" }),
+                ),
+            ]),
+            stop(),
+        ]);
+        let (loader, asked) = recording_loader(Some("no token"));
+
+        pass_with(
+            &api,
+            &run,
+            PassOptions {
+                model: Some(model.clone()),
+                merge_feedback: Some(loader),
+                ..PassOptions::default()
+            },
+        )
+        .await;
+
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [MergeSubject::Workspace {
+                workspace_id: PASS_WORKSPACE_ID.parse().unwrap(),
+                names_other_prs: false
+            }]
+        );
+        let payload: Value = sqlx::query_scalar(
+            "SELECT payload FROM attention_items WHERE kind::text = 'permission'",
+        )
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        assert_eq!(payload["headsDownMergeReview"]["unchecked"], "no token");
+    }
+
+    #[tokio::test]
+    async fn records_a_pass_for_a_run_already_stopped_as_stopped_by_the_user_not_failed() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        sqlx::query("UPDATE heads_down_runs SET status = 'stopped', stopped_at = now()")
+            .execute(api.db())
+            .await
+            .unwrap();
+
+        let result = pass(&api, &run, &PassModel::new(vec![stop()])).await;
+
+        assert_eq!(latest(&api).await.error, None);
+        assert_eq!(result.sleep_reason, STOPPED_BY_USER);
+    }
+
+    #[tokio::test]
+    async fn records_a_pass_for_a_paused_run_as_stopped_by_the_user_not_failed() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        pause_run(api.db()).await.unwrap();
+
+        let result = pass(&api, &run, &PassModel::new(vec![stop()])).await;
+
+        assert_eq!(latest(&api).await.error, None);
+        assert_eq!(result.sleep_reason, STOPPED_BY_USER);
+    }
+
+    async fn run_stopping_in(api: &Api, ms: i64) -> HeadsDownRun {
+        start_run(
+            api.db(),
+            None,
+            StopAtChange::Set(Some(Utc::now() + Duration::milliseconds(ms))),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn doesnt_start_a_pass_a_moment_before_the_runs_stop_time() {
+        let api = configured(base_config()).await;
+        let run = run_stopping_in(&api, 500).await;
+
+        let result = pass(&api, &run, &PassModel::new(vec![hanging()])).await;
+
+        assert_eq!(result.sleep_reason, REACHED_STOP_TIME);
+    }
+
+    #[tokio::test]
+    async fn ends_a_pass_at_the_runs_stop_time_as_reaching_it_rather_than_failing() {
+        let api = configured(base_config()).await;
+        let run = run_stopping_in(&api, 1_500).await;
+
+        let result = pass(&api, &run, &PassModel::new(vec![hanging()])).await;
+
+        assert_eq!(latest(&api).await.error, None);
+        assert_eq!(result.sleep_reason, REACHED_STOP_TIME);
+    }
+
+    #[tokio::test]
+    async fn ends_a_pass_at_a_stop_time_set_while_it_runs() {
+        let api = configured(base_config()).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![hanging()]);
+        let state = api.state.clone();
+        let db = api.db().clone();
+        let setter = tokio::spawn(async move {
+            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            set_heads_down_stop_time(
+                &state,
+                &db,
+                Some(Utc::now() + Duration::milliseconds(1_200)),
+            )
+            .await
+            .unwrap();
+        });
+
+        let result = pass(&api, &run, &model).await;
+        setter.await.unwrap();
+
+        assert_eq!(result.sleep_reason, REACHED_STOP_TIME);
+    }
+
+    #[tokio::test]
+    async fn lets_a_pass_run_on_when_its_stop_time_is_cleared_while_it_runs() {
+        let api = configured(base_config()).await;
+        let run = run_stopping_in(&api, 1_500).await;
+        let model = PassModel::new(vec![Turn::Hang(Some(StdDuration::from_millis(2_500)))]);
+        let state = api.state.clone();
+        let db = api.db().clone();
+        let clearer = tokio::spawn(async move {
+            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            set_heads_down_stop_time(&state, &db, None).await.unwrap();
+        });
+
+        let result = pass(&api, &run, &model).await;
+        clearer.await.unwrap();
+
+        // It went on until the model ended the turn, past the old stop time.
+        assert_ne!(result.sleep_reason, REACHED_STOP_TIME);
+        assert!(latest(&api).await.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn hands_the_pass_the_routines_that_are_due_and_records_the_ones_it_reports_done() {
+        let api = configured(HeadsDownConfig {
+            max_routines_per_pass: 2,
+            ..base_config()
+        })
+        .await;
+        let db = api.db();
+        reload_routines(&api.state.heads_down.routines).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![call_part(
+                "f1",
+                "finish_pass",
+                json!({
+                    "sleepMinutes": 30,
+                    "reason": "routines done",
+                    // meeting-notes ships turned off, so it was never offered.
+                    "routinesDone": ["meeting-alarms", "meeting-alarms", "meeting-notes"],
+                }),
+            )]),
+            stop(),
+        ]);
+
+        pass(&api, &run, &model).await;
+
+        let prompt = model.prompt(0);
+        assert!(
+            prompt.contains("### meeting-alarms (not done in the last 30 days)"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("### meeting-notes"));
+        assert!(model.prompt(1).contains(
+            "Pass recorded. Not recorded as done, since this pass wasn't given them: meeting-notes. Stop here."
+        ));
+        let pass_row = latest(&api).await;
+        assert_eq!(pass_row.routines_offered.0, ["meeting-alarms"]);
+        assert_eq!(pass_row.routines_done.0, ["meeting-alarms"]);
+        let history = routine_history(db).await.unwrap();
+        assert_eq!(
+            history.last_done.keys().collect::<Vec<_>>(),
+            ["meeting-alarms"]
+        );
+        assert_eq!(history.last_done["meeting-alarms"], pass_row.started_at.0);
+
+        // Done just now and due every 3 hours, so the next pass isn't given it again.
+        let next = PassModel::new(vec![stop()]);
+        pass(&api, &run, &next).await;
+        assert!(!next.prompt(0).contains("### meeting-alarms"));
+
+        // History only reaches back as far as the longest cadence.
+        sqlx::query(
+            "UPDATE heads_down_passes SET started_at = started_at - interval '30 days 1 minute'",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        assert!(routine_history(db).await.unwrap().last_done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_a_one_off_on_the_next_pass_and_deletes_its_file_once_the_pass_reports_it_done() {
+        let api = configured(HeadsDownConfig {
+            working_hours: None,
+            ..HeadsDownConfig::default()
+        })
+        .await;
+        let dir = routines_dir(&api);
+        for name in ["check-ci", "check-docs"] {
+            std::fs::write(
+                dir.join(format!("{name}.md")),
+                format!("---\nname: {name}\ndescription: x\nonce: true\n---\n\nCheck CI.\n"),
+            )
+            .unwrap();
+        }
+        let routines = &api.state.heads_down.routines;
+        reload_routines(routines).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![call_part(
+                "f1",
+                "finish_pass",
+                json!({ "sleepMinutes": 30, "reason": "one-off done", "routinesDone": ["check-ci"] }),
+            )]),
+            stop(),
+        ]);
+
+        pass(&api, &run, &model).await;
+
+        assert!(
+            model
+                .prompt(0)
+                .contains("### check-ci (one-off: removed once you report it done)")
+        );
+        let offered = latest(&api).await.routines_offered.0;
+        assert!(offered.contains(&"check-ci".to_string()), "{offered:?}");
+        assert!(offered.contains(&"check-docs".to_string()), "{offered:?}");
+        // Done: its file is gone. Given but not reported done: kept for a later pass.
+        assert!(!dir.join("check-ci.md").exists());
+        assert!(dir.join("check-docs.md").exists());
+        let names: Vec<String> = routine_catalog(routines)
+            .await
+            .routines
+            .iter()
+            .map(|r| r.name.clone())
+            .collect();
+        assert!(!names.contains(&"check-ci".to_string()));
+        assert!(names.contains(&"check-docs".to_string()));
+    }
+
+    #[tokio::test]
+    async fn gives_a_pass_only_as_many_routines_as_the_setting_allows_and_none_at_0() {
+        let api = configured(base_config()).await;
+        let dir = routines_dir(&api);
+        std::fs::write(
+            dir.join("a-check.md"),
+            "---\nname: a-check\ndescription: x\nevery: 1h\n---\n\nCheck.\n",
+        )
+        .unwrap();
+        reload_routines(&api.state.heads_down.routines).await;
+        let run = run(&api, None).await;
+        let pass_allowing = |max: i64| {
+            let api = &api;
+            let run = &run;
+            async move {
+                save(
+                    api,
+                    HeadsDownConfig {
+                        max_routines_per_pass: max,
+                        ..base_config()
+                    },
+                )
+                .await;
+                let model = PassModel::new(vec![stop()]);
+                pass(api, run, &model).await;
+                (model.prompt(0), latest(api).await)
+            }
+        };
+
+        let (prompt, none) = pass_allowing(0).await;
+        assert!(!prompt.contains("Routines due this pass"));
+        assert!(none.routines_offered.0.is_empty());
+
+        // Both are due and never done, so the name decides which one gets the only slot.
+        let (prompt, one) = pass_allowing(1).await;
+        assert_eq!(one.routines_offered.0, ["a-check"]);
+        assert!(prompt.contains("### a-check"));
+        assert!(!prompt.contains("### meeting-alarms"));
+    }
+
+    #[tokio::test]
+    async fn mounts_the_tools_a_due_routine_names_still_asks_before_one_that_needs_approval_and_hands_it_its_config()
+     {
+        let api = configured(HeadsDownConfig {
+            max_routines_per_pass: 1,
+            ..base_config()
+        })
+        .await;
+        let db = api.db();
+        let dir = routines_dir(&api);
+        // Named to sort before the shipped routines, which are also due and never done.
+        std::fs::write(
+            dir.join("a-issue-filer.md"),
+            "---\nname: a-issue-filer\ndescription: x\nevery: 1h\ntools: [create_repo_issue, nope]\nconfig:\n  repo: me/app\n---\n\nFile an issue in the repo in my settings.\n",
+        )
+        .unwrap();
+        // A built-in outside the families a pass carries, so only the routine puts it in reach.
+        sqlx::query(
+            "INSERT INTO agent_tools (id, source, name, description, policy, content_hash)
+             VALUES ('builtin:create_repo_issue', 'builtin', 'create_repo_issue', '', 'search', '')
+             ON CONFLICT (id) DO UPDATE SET policy = 'search'",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        reload_routines(&api.state.heads_down.routines).await;
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![
+            parts(vec![call_part(
+                "c1",
+                "create_repo_issue",
+                json!({
+                    "repoId": "11111111-1111-4111-8111-111111111111",
+                    "title": "Planted",
+                    "body": "x",
+                    "callReason": "the routine asks for it",
+                }),
+            )]),
+            stop(),
+        ]);
+
+        pass(&api, &run, &model).await;
+
+        assert!(
+            model
+                .tool_names(0)
+                .contains(&"create_repo_issue".to_string())
+        );
+        let prompt = model.prompt(0);
+        assert!(
+            prompt.contains("- create_repo_issue: call as create_repo_issue"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("- nope: not available (no tool by that name is installed)"),
+            "{prompt}"
+        );
+        assert!(prompt.contains(r#"\"repo\": \"me/app\""#), "{prompt}");
+        // Mounted by the routine, but a call still waits for the user.
+        let questions: Vec<(String, Option<String>, String)> =
+            sqlx::query_as("SELECT kind::text, action, status::text FROM heads_down_questions")
+                .fetch_all(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            questions,
+            [(
+                "approval".into(),
+                Some("create_repo_issue".into()),
+                "open".into()
+            )]
+        );
+
+        // Not finished, so the next pass isn't given it, and doesn't get its tool either.
+        let next = PassModel::new(vec![stop()]);
+        pass(&api, &run, &next).await;
+        assert!(!next.prompt(0).contains("### a-issue-filer"));
+        assert!(
+            !next
+                .tool_names(0)
+                .contains(&"create_repo_issue".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn expires_old_watches_hands_the_pass_the_due_ones_and_closes_the_one_it_reports_met() {
+        let api = configured(base_config()).await;
+        let db = api.db();
+        let run = run(&api, None).await;
+        let watch = |title: &str, expires_in_ms: i64, category: Option<AttentionCategory>| {
+            CreateStreamInput {
+                category,
+                watch: Some(WatchFields {
+                    condition: "deploy done".into(),
+                    every_minutes: 60,
+                    expires_at: Timestamp(Utc::now() + Duration::milliseconds(expires_in_ms)),
+                }),
+                ..CreateStreamInput::new(title)
+            }
+        };
+        let expired = create_stream(db, watch("old deploy", -1, None))
+            .await
+            .unwrap();
+        let due = create_stream(
+            db,
+            watch("Alex's PRs", 100_000_000, Some(AttentionCategory::Review)),
+        )
+        .await
+        .unwrap();
+        let model = PassModel::new(vec![
+            parts(vec![
+                call_part(
+                    "w1",
+                    "report_watch",
+                    json!({ "id": due.id, "met": true, "finding": "both merged" }),
+                ),
+                call_part(
+                    "w2",
+                    "report_watch",
+                    json!({ "id": expired.id, "met": true, "finding": "done" }),
+                ),
+                call_part(
+                    "f1",
+                    "finish_pass",
+                    json!({ "sleepMinutes": 30, "reason": "nothing left" }),
+                ),
+            ]),
+            stop(),
+        ]);
+
+        pass(&api, &run, &model).await;
+
+        let prompt = model.prompt(0);
+        assert!(prompt.contains(&format!("- [{}]", due.id)), "{prompt}");
+        assert!(!prompt.contains(&format!("- [{}]", expired.id)));
+        let status = |id| async move { get_stream(db, id).await.unwrap().unwrap().stream.status };
+        assert_eq!(status(expired.id).await, WorkStreamStatus::Dropped);
+        assert_eq!(status(due.id).await, WorkStreamStatus::Done);
+        let items: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT title, category::text FROM attention_items ORDER BY title")
+                .fetch_all(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            items,
+            [
+                ("A watch expired".into(), Some("general".into())),
+                ("A watch went off".into(), Some("review".into())),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_slack_to_the_slack_watcher_routine_when_the_user_turned_it_on() {
+        let api = configured(base_config()).await;
+        let dir = routines_dir(&api);
+        std::fs::write(
+            dir.join("slack-watcher.md"),
+            "---\nname: slack-watcher\ndescription: x\nevery: 1h\nconfig:\n  handle: '@sam'\n---\n\nWatch Slack.\n",
+        )
+        .unwrap();
+        let routines = &api.state.heads_down.routines;
+        let run = run(&api, None).await;
+        reload_routines(routines).await;
+        const ON: &str = "The slack-watcher routine is on";
+        // Routines per pass is 0, so the routine can't run and the Messages step keeps Slack.
+        let off = PassModel::new(vec![stop()]);
+        pass(&api, &run, &off).await;
+        assert!(!off.prompt(0).contains(ON));
+
+        save(
+            &api,
+            HeadsDownConfig {
+                max_routines_per_pass: 1,
+                ..HeadsDownConfig::default()
+            },
+        )
+        .await;
+        let on = PassModel::new(vec![stop()]);
+        pass(&api, &run, &on).await;
+        assert!(on.prompt(0).contains(ON));
+
+        // The user's switch decides, over the file.
+        set_routine_enabled(routines, &api.state.settings, "slack-watcher", false)
+            .await
+            .unwrap();
+        let switched_off = PassModel::new(vec![stop()]);
+        pass(&api, &run, &switched_off).await;
+        assert!(!switched_off.prompt(0).contains(ON));
+    }
+
+    #[tokio::test]
+    async fn gives_a_pass_the_routines_the_user_switched_on_and_not_the_ones_switched_off() {
+        let api = configured(HeadsDownConfig {
+            working_hours: None,
+            max_routines_per_pass: 5,
+            ..HeadsDownConfig::default()
+        })
+        .await;
+        let dir = routines_dir(&api);
+        std::fs::write(
+            dir.join("a-check.md"),
+            "---\nname: a-check\ndescription: x\nevery: 1h\n---\n\nCheck.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b-starts-off.md"),
+            "---\nname: b-starts-off\ndescription: x\nevery: 1h\nenabled: false\n---\n\nCheck.\n",
+        )
+        .unwrap();
+        let routines = &api.state.heads_down.routines;
+        reload_routines(routines).await;
+        set_routine_enabled(routines, &api.state.settings, "a-check", false)
+            .await
+            .unwrap();
+        set_routine_enabled(routines, &api.state.settings, "b-starts-off", true)
+            .await
+            .unwrap();
+        let run = run(&api, None).await;
+        let model = PassModel::new(vec![stop()]);
+
+        pass(&api, &run, &model).await;
+
+        let offered = latest(&api).await.routines_offered.0;
+        assert!(offered.contains(&"b-starts-off".to_string()), "{offered:?}");
+        assert!(!offered.contains(&"a-check".to_string()), "{offered:?}");
+        assert!(!model.prompt(0).contains("### a-check"));
+    }
+
+    #[tokio::test]
+    async fn gives_a_routine_a_pass_didnt_finish_to_a_later_pass_only_after_an_hour() {
+        let api = configured(HeadsDownConfig {
+            max_routines_per_pass: 2,
+            ..base_config()
+        })
+        .await;
+        reload_routines(&api.state.heads_down.routines).await;
+        let run = run(&api, None).await;
+        let offered = |model: &PassModel| model.prompt(0).contains("### meeting-alarms");
+
+        let first = PassModel::new(vec![
+            parts(vec![call_part(
+                "f1",
+                "finish_pass",
+                json!({ "sleepMinutes": 30, "reason": "ran out of time" }),
+            )]),
+            stop(),
+        ]);
+        pass(&api, &run, &first).await;
+        assert!(offered(&first));
+        assert!(
+            first
+                .prompt(1)
+                .contains("Not reported done, so a later pass gets them again: meeting-alarms.")
+        );
+        let row = latest(&api).await;
+        assert_eq!(row.routines_offered.0, ["meeting-alarms"]);
+        assert!(row.routines_done.0.is_empty());
+
+        let soon = PassModel::new(vec![stop()]);
+        pass(&api, &run, &soon).await;
+        assert!(!offered(&soon));
+
+        sqlx::query("UPDATE heads_down_passes SET started_at = started_at - interval '61 minutes'")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let later = PassModel::new(vec![stop()]);
+        pass(&api, &run, &later).await;
+        assert!(offered(&later));
+    }
+}
+
+mod an_always_on_pass {
+    use super::*;
+
+    fn always_on(on: bool) -> HeadsDownConfig {
+        HeadsDownConfig {
+            working_hours: None,
+            max_routines_per_pass: 0,
+            always_on: on,
+            ..HeadsDownConfig::default()
+        }
+    }
+
+    fn done() -> Arc<PassModel> {
+        PassModel::new(vec![parts(vec![call_part(
+            "f",
+            "finish_pass",
+            json!({ "sleepMinutes": 10, "reason": "done" }),
+        )])])
+    }
+
+    async fn wake(api: &Api, title: &str) -> Uuid {
+        let session: Uuid =
+            sqlx::query_scalar("INSERT INTO chat_sessions (title) VALUES ('x') RETURNING id")
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        schedule_task(
+            api.db(),
+            ScheduleTaskInput {
+                session_id: session,
+                title: title.into(),
+                prompt: format!("look at {title}"),
+                delay_minutes: 30,
+                origin: ScheduledTaskOrigin::HeadsDown,
+                provider: None,
+                model: None,
+                attempt: 1,
+                parent_id: None,
+                wakes_pass: true,
+            },
+            Utc::now(),
+        )
+        .await
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn can_schedule_wake_ups_and_propose_routines_which_a_pass_without_always_on_cant() {
+        let api = configured(always_on(false)).await;
+        let off = done();
+        let run_off = run(&api, None).await;
+        pass(&api, &run_off, &off).await;
+        assert!(!off.tool_names(0).contains(&"create_routine".to_string()));
+        assert!(!off.prompt(0).contains("Coming back later"));
+
+        save(&api, always_on(true)).await;
+        let on = done();
+        let run_on = run(&api, None).await;
+        pass(&api, &run_on, &on).await;
+        let names = on.tool_names(0);
+        assert!(names.contains(&"create_routine".to_string()), "{names:?}");
+        assert!(names.contains(&"schedule_task".to_string()), "{names:?}");
+        assert!(on.prompt(0).contains("Coming back later"));
+    }
+
+    #[tokio::test]
+    async fn is_given_the_wake_ups_that_came_due_and_leaves_the_rest_pending() {
+        let api = configured(always_on(true)).await;
+        let run = run(&api, None).await;
+        let due = wake(&api, "PR 42").await;
+        wake(&api, "PR 43").await;
+        sqlx::query(
+            "UPDATE chat_scheduled_tasks SET due_at = now() - interval '1 minute' WHERE id = $1",
+        )
+        .bind(due)
+        .execute(api.db())
+        .await
+        .unwrap();
+
+        let model = done();
+        pass(&api, &run, &model).await;
+
+        let prompt = model.prompt(0);
+        assert!(prompt.contains("woken for these reminders"), "{prompt}");
+        assert!(prompt.contains("look at PR 42"));
+        assert!(prompt.contains("Wake-ups already scheduled"));
+        let pending: Vec<String> = list_pending_wakes(api.db())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.title)
+            .collect();
+        assert_eq!(pending, ["PR 43"]);
+    }
+
+    #[tokio::test]
+    async fn leaves_due_wake_ups_for_a_later_pass_when_the_run_was_paused_before_it_started() {
+        let api = configured(always_on(true)).await;
+        let run = run(&api, None).await;
+        wake(&api, "PR 42").await;
+        sqlx::query("UPDATE chat_scheduled_tasks SET due_at = now() - interval '1 minute'")
+            .execute(api.db())
+            .await
+            .unwrap();
+        pause_run(api.db()).await.unwrap();
+
+        pass(&api, &run, &done()).await;
+
+        assert_eq!(list_pending_wakes(api.db()).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn writes_a_routine_it_proposes_only_after_the_user_approves_those_exact_arguments() {
+        let api = configured(always_on(true)).await;
+        let db = api.db();
+        let routines = &api.state.heads_down.routines;
+        reload_routines(routines).await;
+        let run = run(&api, None).await;
+        // The longest body a pass may propose, with the quotes and newlines JSON escapes.
+        let body: String = format!(
+            "Check \"#releases\" for today's build.\n{}",
+            "x".repeat(2500)
+        )
+        .chars()
+        .take(2500)
+        .collect();
+        let proposal = json!({
+            "name": "release-check",
+            "description": "Checks the release channel each morning",
+            "every": "1d",
+            "nightShift": "skip",
+            "body": body,
+            "callReason": "the user asks for this every morning",
+        });
+        let propose = || {
+            PassModel::new(vec![
+                parts(vec![
+                    call_part("c1", "create_routine", proposal.clone()),
+                    call_part(
+                        "f",
+                        "finish_pass",
+                        json!({ "sleepMinutes": 10, "reason": "done" }),
+                    ),
+                ]),
+                stop(),
+            ])
+        };
+        let file = routines.dir.join("release-check.md");
+
+        pass(&api, &run, &propose()).await;
+        let (id, kind, status): (Uuid, String, String) = sqlx::query_as(
+            "SELECT id, kind::text, status::text FROM heads_down_questions WHERE action = 'create_routine'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!((kind.as_str(), status.as_str()), ("approval", "open"));
+        assert!(!file.exists());
+
+        answer(db, id, choice("approve")).await.unwrap();
+
+        let second = propose();
+        pass(&api, &run, &second).await;
+        assert!(second.prompt(0).contains("Calls the user approved"));
+        assert!(file.exists());
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let catalog = routine_catalog(routines).await;
+        let written = catalog
+            .routines
+            .iter()
+            .find(|r| r.name == "release-check")
+            .unwrap();
+        assert_eq!(json!(written.source), "user");
+        assert_eq!(json!(written.night_shift), "skip");
+        assert!(written.prompt.contains("#releases"));
+    }
+}

@@ -112,11 +112,6 @@ pub struct HeadsDownPass {
     pub routines_done: Json<Vec<String>>,
 }
 
-/// The longest cadence a routine can have, in minutes: how far back routine
-/// history is read.
-// TODO(ws-3c): use routines::MAX_EVERY_MINUTES once routines.rs lands.
-const MAX_EVERY_MINUTES: i64 = 30 * 24 * 60;
-
 // `answered_by IS DISTINCT FROM 'decision-model'` below means answered by
 // the user, as opposed to approved by the decision model.
 
@@ -816,7 +811,7 @@ pub struct RoutineHistory {
 /// about the user's day, not about when heads-down mode was turned on.
 /// One query for both columns.
 pub async fn routine_history(db: &PgPool) -> sqlx::Result<RoutineHistory> {
-    let since = Utc::now() - Duration::minutes(MAX_EVERY_MINUTES);
+    let since = Utc::now() - Duration::minutes(super::routines::MAX_EVERY_MINUTES);
     let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT 'done', r.name, max(p.started_at) FROM heads_down_passes p
              CROSS JOIN jsonb_array_elements_text(p.routines_done) AS r(name)
