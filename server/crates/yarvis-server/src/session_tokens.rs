@@ -13,20 +13,25 @@ pub struct SessionTokens {
     pub mcp: String,
     /// `/browser/*`, written to the browser discovery file.
     pub browser: String,
-    /// Signs `YARVIS_SESSION_TOKEN` and harness tokens. Never handed to a
-    /// session. While the sidecar runs it is the sidecar's bearer, so the
-    /// sidecar's own check of a session token still passes.
+    /// Signs `YARVIS_SESSION_TOKEN` and harness tokens. Held only by the
+    /// server, never handed to a session.
     pub signing_key: String,
 }
 
 impl SessionTokens {
-    pub fn new(signing_key: String) -> Self {
+    pub fn new() -> Self {
         Self {
             attention: random_token(),
             mcp: random_token(),
             browser: random_token(),
-            signing_key,
+            signing_key: random_token(),
         }
+    }
+}
+
+impl Default for SessionTokens {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

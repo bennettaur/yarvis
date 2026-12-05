@@ -4,7 +4,6 @@ pub mod agent_policy;
 pub mod approvals;
 pub mod auth;
 pub mod config;
-pub mod control;
 pub mod core_api;
 pub mod custom_providers;
 pub mod database_url;
@@ -24,10 +23,9 @@ pub mod rate_limit;
 pub mod secret_blob;
 pub mod secret_migration;
 pub mod secret_store;
+pub mod session_listener;
 pub mod session_tokens;
 pub mod settings;
-pub mod sidecar;
-pub mod sidecar_proxy;
 pub mod socket_dir;
 pub mod ssh_agent;
 pub mod store;
@@ -40,19 +38,18 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{FromRef, State};
-use axum::routing::{any, get, post};
+use axum::routing::{get, post};
 
 use crate::approvals::Approvals;
 use crate::auth::account::Account;
 use crate::auth::{Auth, Authed, DeviceContext, Read};
 use crate::config::Config;
 use crate::events::EventLog;
-use crate::pty::{PtyManager, PtyOptions};
+use crate::pty::{PtyManager, PtyOptions, SessionAccess};
 use crate::rate_limit::RateLimiter;
 use crate::secret_blob::SecretBlob;
 use crate::session_tokens::SessionTokens;
 use crate::settings::SettingsStore;
-use crate::sidecar::Sidecar;
 use crate::ssh_agent::SshAgent;
 use crate::store::Store;
 use crate::vault::Vault;
@@ -81,10 +78,9 @@ pub struct AppState {
     pub ssh_agent: SshAgent,
     pub settings: SettingsStore,
     pub secrets: SecretBlob,
-    pub sidecar: Sidecar,
     pub pty: PtyManager,
-    /// The app data the sidecar used to own, in the `public` schema. Never
-    /// ready until `main` connects and migrates it.
+    /// The app data, in the `public` schema. Never ready until `main`
+    /// connects and migrates it.
     pub db: yarvis_db::Db,
     /// The database URL and where it came from, for Settings to show. `main`
     /// fills it in; `AppState::new` only gets the store.
@@ -104,6 +100,9 @@ pub struct AppState {
     /// work. Read once from the environment.
     pub instance: instance::Instance,
     pub session_tokens: Arc<SessionTokens>,
+    /// Where the session listener serves `/ingest`, `/mcp` and `/browser`;
+    /// none until `main` binds it.
+    pub session_port: session_listener::SessionPort,
     /// Where the GitHub and Google clients send requests.
     pub endpoints: Arc<endpoints::ServiceEndpoints>,
     pub readiness: features::startup::Readiness,
@@ -134,8 +133,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(config: Config, store: Store) -> Self {
-        // No I/O: settings are read on use, and the sidecar only starts when
-        // `main` runs its supervisor.
+        // No I/O: settings and secrets are read on use.
         let settings = SettingsStore::new(SettingsStore::default_path());
         let vault = Vault::new(&config.server.data_dir);
         let secrets = SecretBlob::from_config(config.secrets.backend, settings.clone(), &vault);
@@ -152,26 +150,24 @@ impl AppState {
         vault: Vault,
     ) -> Self {
         let events = EventLog::new(store.clone());
-        // The sidecar's bearer doubles as the session-token signing key, so the
-        // sidecar's own check of a session token still passes.
-        let session_tokens = Arc::new(SessionTokens::new(session_tokens::random_token()));
+        let session_tokens = Arc::new(SessionTokens::new());
+        let session_port = session_listener::SessionPort::default();
         let endpoints = Arc::new(endpoints::ServiceEndpoints::from_env());
-        let sidecar = Sidecar::new(&config.server.data_dir, &session_tokens)
-            .expect("couldn't pick a loopback port for the sidecar");
         let pty = PtyManager::new(
             settings.clone(),
             secrets.clone(),
             events.clone(),
             config.ssh_agent.clone(),
+            SessionAccess {
+                tokens: session_tokens.clone(),
+                port: session_port.clone(),
+            },
             PtyOptions {
                 path: config.server.spawn_path().map(str::to_string),
                 ..PtyOptions::default()
             },
         );
         pty.set_server_ssh_agent(ssh_agent::configured_socket(&config));
-        // The sidecar's port and tokens are fixed for the server's life, so
-        // every session can be given them from the start.
-        pty.set_sidecar_env(Some(sidecar.session_env()));
         Self {
             account: Account::new(store.clone()),
             approvals: Approvals::new(store.clone(), events.clone()),
@@ -180,7 +176,6 @@ impl AppState {
             ssh_agent: SshAgent::default(),
             settings,
             secrets,
-            sidecar,
             pty,
             db: yarvis_db::Db::unavailable(),
             config: Arc::new(config),
@@ -197,6 +192,7 @@ impl AppState {
             claude_home: features::cc::default_claude_home(),
             instance: instance::Instance::from_env(),
             session_tokens,
+            session_port,
             endpoints: endpoints.clone(),
             readiness: Default::default(),
             log_tail: Default::default(),
@@ -225,30 +221,13 @@ impl AppState {
     }
 }
 
-/// Gives the sidecar what only a running server has: the database URL it
-/// connected with (`DATABASE_URL`) and the control socket's path
-/// (`YARVIS_CORE_SOCK`). Both are read at spawn, so this runs before the
-/// sidecar's supervisor starts. Without the socket the sidecar can't start or
-/// message agent sessions, fire alarms or save MCP and GitHub tokens, so an
-/// error here should stop the server rather than run without it.
-pub async fn hand_off_to_sidecar(
+/// Points the app's data at the database the server connected with.
+pub fn connect_database(
     state: &mut AppState,
     database: database_url::DatabaseUrl,
 ) -> Result<(), String> {
-    state.sidecar.set_env("DATABASE_URL", &database.url);
-    // The server migrates the sidecar's schema too; see `yarvis_db`.
-    state.sidecar.set_env("YARVIS_SKIP_MIGRATIONS", "1");
     state.db = yarvis_db::Db::connect_lazy(&database.url).map_err(|e| e.to_string())?;
     state.database = Some(database);
-    #[cfg(unix)]
-    {
-        let path = control::start(state.clone())
-            .await
-            .map_err(|e| format!("the control socket isn't available: {e}"))?;
-        state
-            .sidecar
-            .set_env("YARVIS_CORE_SOCK", &path.to_string_lossy());
-    }
     Ok(())
 }
 
@@ -273,7 +252,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/pty/{id}", get(pty::ws::ws))
         .route(
             "/api/voice/turn-detector/socket",
-            get(sidecar_proxy::turn_detector_socket),
+            get(features::voice::socket::turn_detector_socket),
         )
         .route(
             features::google::CALLBACK_PATH,
@@ -286,7 +265,6 @@ pub fn app(state: AppState) -> Router {
         .nest("/api/sidecar/api", features::router(&state))
         // /api/sidecar/health, /api/sidecar/api/status, /api/sidecar/api/db/health
         .merge(features::startup::router(&state))
-        .route("/api/sidecar/{*path}", any(sidecar_proxy::proxy))
         .route("/api/core/{command}", post(core_api::command))
         .merge(web::fallback(state.config.server.web_dir.as_deref()))
         .layer(axum::middleware::from_fn_with_state(

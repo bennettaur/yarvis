@@ -16,7 +16,7 @@ use yarvis_llm::error::redact_secrets;
 use crate::AppState;
 use crate::features::llm::secret_or_env;
 use crate::features::{
-    agent_runs, agent_tools, alarms, browser, heads_down, jobs, pr, review_prep, review_workspaces,
+    agent_runs, agent_tools, alarms, heads_down, jobs, pr, review_prep, review_workspaces,
     telegram, workspaces,
 };
 
@@ -91,7 +91,7 @@ const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// `/api/sidecar/health`, `/api/sidecar/api/status` and
 /// `/api/sidecar/api/db/health`, by their full paths. Behind the same guard
-/// as the proxy they replace, so each needs a device token with `read`.
+/// as every feature route, so each needs a device token with `read`.
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/api/sidecar/health", get(health_route))
@@ -99,7 +99,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .route("/api/sidecar/api/db/health", get(db_health_route))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::sidecar_proxy::native_guard,
+            crate::features::scopes::native_guard,
         ))
 }
 
@@ -160,9 +160,10 @@ async fn ping(state: &AppState) -> bool {
     matches!(tokio::time::timeout(PING_TIMEOUT, query).await, Ok(Ok(_)))
 }
 
-/// Runs on every instance, before the app's migrations.
-pub async fn before_migrations(state: &AppState) {
-    browser::discovery::write(state).await;
+/// Runs on every instance, before the app's migrations. The browser
+/// discovery file comes first, written by `main` once the session listener
+/// binds, since it names that listener's port.
+pub fn before_migrations() {
     review_workspaces::agent_context::sweep_context_dirs();
 }
 
@@ -191,6 +192,13 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     if !state.instance.background_workers {
         state.readiness.set(Phase::Ready);
         return;
+    }
+    match workspaces::service::session_side::refresh_channel_relays(&state).await {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!("[workspaces] pointed {n} workspaces' channel relay at this server")
+        }
+        Err(e) => tracing::error!("[workspaces] couldn't refresh the channel relays: {e}"),
     }
     // Before readiness, so each agent tab is taken back before the frontend
     // can start a fresh session in it.

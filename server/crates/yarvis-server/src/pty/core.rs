@@ -114,7 +114,7 @@ pub async fn run(pty: &PtyManager, command: &str, args: Value) -> Result<Option<
         // blocking pool, since a harness's secrets may wait on 1Password.
         "pty_start_claude" => {
             let p: StartClaude = parse(args)?;
-            crate::control::validate_workspace_id(&p.workspace_id)
+            crate::features::core::validate_workspace_id(&p.workspace_id)
                 .map_err(ApiError::bad_request)?;
             blocking(Box::new(move || {
                 pty.spawn_claude_session(

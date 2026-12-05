@@ -16,6 +16,7 @@ pub mod processes;
 pub mod profiles;
 pub mod providers;
 pub mod server;
+pub mod socket;
 pub mod speech;
 pub mod studio;
 pub mod turn_detector;

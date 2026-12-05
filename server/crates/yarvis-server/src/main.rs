@@ -11,7 +11,6 @@ use yarvis_server::events::EventLog;
 use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_migration::{self, Migrated, OnConflict};
 use yarvis_server::settings::SettingsStore;
-use yarvis_server::sidecar::SupervisorDeps;
 use yarvis_server::store::Store;
 use yarvis_server::vault::Vault;
 use yarvis_server::{AppState, app};
@@ -233,9 +232,22 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .unwrap_or_else(|e| fail(format!("couldn't listen on {bind}: {e}")));
-    yarvis_server::hand_off_to_sidecar(&mut state, database)
+    yarvis_server::connect_database(&mut state, database).unwrap_or_else(|e| fail(e));
+    // Before any session can spawn, since each is given its port, and before
+    // startup, since the browser discovery file names it.
+    let session_listener = yarvis_server::session_listener::bind(&state)
         .await
-        .unwrap_or_else(|e| fail(e));
+        .unwrap_or_else(|e| fail(format!("couldn't open the session listener: {e}")));
+    let session_port = state.session_port.get().unwrap_or_default();
+    // Held until the server exits, which removes the file.
+    let _discovery = yarvis_server::features::browser::discovery::write(&state, session_port);
+    let session_server = tokio::spawn(
+        axum::serve(
+            session_listener,
+            yarvis_server::session_listener::app(state.clone()),
+        )
+        .into_future(),
+    );
     let pty = state.pty.clone();
     // Listening first, so `/api/health` answers 503 while Postgres comes up
     // rather than the port refusing connections.
@@ -257,37 +269,26 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => tracing::info!("open connections didn't close in time; exiting"),
     }
-    // Dropping the supervisor kills the sidecar (`kill_on_drop`), so it never
-    // outlives the server.
     startup.abort();
-    if let Ok(Some(supervisor)) = startup.await {
-        supervisor.abort();
-        let _ = supervisor.await;
-    }
+    session_server.abort();
     pty.kill_all();
     // Agent runs' process groups, so a run's tools don't outlive the server.
     yarvis_agent_cli::process::kill_live_groups();
 }
 
-/// Waits for Postgres, then does the startup work that needs it and starts
-/// the sidecar, which uses the same database. Returns the sidecar
-/// supervisor's task, if the sidecar runs.
-async fn start_when_database_ready(
-    state: AppState,
-    booted_at: chrono::DateTime<chrono::Utc>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    yarvis_server::features::startup::before_migrations(&state).await;
+/// Waits for Postgres, then does the startup work that needs it.
+async fn start_when_database_ready(state: AppState, booted_at: chrono::DateTime<chrono::Utc>) {
+    yarvis_server::features::startup::before_migrations();
     if let Err(e) = state.store.migrate_with_retry(None).await {
         fail(format!("couldn't set up the database: {e}"));
     }
-    // Before the sidecar starts: it no longer migrates its own tables.
     // Keep serving: /health reports the error, and the app's loading screen
     // shows it.
     if let Err(e) = state.db.migrate_with_retry(None).await {
         let message = format!("couldn't set up the app's tables: {e}");
         tracing::error!("{message}");
         state.readiness.fail(&message);
-        return None;
+        return;
     }
     tracing::info!("connected to the database");
     match state.approvals.deny_orphaned().await {
@@ -811,12 +812,8 @@ fn default_config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("server.toml"))
 }
 
-/// Settings and secrets housekeeping, then the sidecar. Returns the
-/// supervisor's task, if the sidecar runs.
-async fn start_core(
-    state: &AppState,
-    booted_at: chrono::DateTime<chrono::Utc>,
-) -> Option<tokio::task::JoinHandle<()>> {
+/// Settings and secrets housekeeping, then the features' startup work.
+async fn start_core(state: &AppState, booted_at: chrono::DateTime<chrono::Utc>) {
     state.settings.ensure_dir();
     // Both migrations move values a past desktop build wrote to the Keychain,
     // so they run unless server.toml picked another store for this server.
@@ -836,8 +833,8 @@ async fn start_core(
         }
     }
     // Only the instance running the background workers, since two instances
-    // racing to write the same settings file is worse than one. Before the
-    // sidecar starts, so none of its modules reads a section mid-copy.
+    // racing to write the same settings file is worse than one. Before
+    // startup runs, so no feature reads a section mid-copy.
     if state.instance.background_workers {
         yarvis_server::features::settings::migrate_structural_config_at_startup(
             &state.db,
@@ -847,21 +844,6 @@ async fn start_core(
     }
     // After the structural config is copied, since the ported modules read it.
     yarvis_server::features::startup::run(state.clone(), booted_at).await;
-    if !state.config.sidecar.enabled {
-        tracing::info!("sidecar.enabled is false; not starting the sidecar");
-        return None;
-    }
-    let deps = SupervisorDeps {
-        config: state.config.clone(),
-        settings: state.settings.clone(),
-        secrets: state.secrets.clone(),
-        events: state.events.clone(),
-        vault_unlocked: state
-            .config
-            .secrets_in_vault()
-            .then(|| state.vault.subscribe()),
-    };
-    Some(tokio::spawn(state.sidecar.clone().supervise(deps)))
 }
 
 #[cfg(test)]

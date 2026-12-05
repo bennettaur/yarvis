@@ -16,7 +16,7 @@ use axum::body::Body;
 use axum::extract::{Request, State as AxumState};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
@@ -40,12 +40,22 @@ pub const WORKSPACE_HEADER: &str = "X-Yarvis-Workspace";
 /// Advertised to clients during the handshake.
 pub const MCP_SERVER_VERSION: &str = "0.1.0";
 
-/// `/api/sidecar/api/mcp-endpoint`. Its one route, `/connection`, hands out
-/// the session listener's port, which only exists at cutover, so until then
-/// the sidecar answers it for its own endpoint.
-// cutover: serve `GET /connection` with `connection_info(&state, session_port)`.
+/// `/api/sidecar/api/mcp-endpoint`. Its one route, `GET /connection`, hands
+/// the frontend the endpoint and token for outside clients. It is `admin`
+/// even to read, since it carries the MCP token.
 pub fn router() -> Router<AppState> {
-    Router::new()
+    Router::new().route("/connection", get(connection_route))
+}
+
+async fn connection_route(AxumState(state): AxumState<AppState>) -> Response {
+    match state.session_port.get() {
+        Some(port) => Json(connection_info(&state, port)).into_response(),
+        None => crate::error::ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the session listener isn't open yet",
+        )
+        .into_response(),
+    }
 }
 
 /// What an outside client (Claude Code in a terminal Yarvis didn't start,

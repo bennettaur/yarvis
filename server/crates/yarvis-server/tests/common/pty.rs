@@ -1,4 +1,4 @@
-//! For the PTY and control-socket tests: a server on a real socket with PTY
+//! For the PTY tests: a server on a real socket with PTY
 //! sessions running `/bin/sh` (or the shell a test names), its own settings
 //! file and secrets store, and a data dir in a temp folder.
 
@@ -9,6 +9,10 @@ use yarvis_server::config::{Config, SshAgentConfig};
 use yarvis_server::pty::{PtyManager, PtyOptions};
 use yarvis_server::secret_store::memory::MemoryBackend;
 use yarvis_server::{AppState, app};
+
+/// The session listener's port shells are given. Nothing listens there:
+/// the tests only check what a shell is handed.
+pub const SESSION_PORT: u16 = 8765;
 
 pub struct Server {
     pub state: AppState,
@@ -48,20 +52,19 @@ pub async fn serve_with(setup: Setup) -> Server {
     );
     let settings = state.settings.clone();
     let blob = state.secrets.clone();
-    // Carried over from the manager `testing::state` built, so a test of what
-    // shells get also checks that it hands them the sidecar's details.
-    let sidecar_env = state.pty.sidecar_env();
+    // As `main` does, so shells are given the session listener's port.
+    state.session_port.set(SESSION_PORT);
     state.pty = PtyManager::new(
         settings,
         blob,
         state.events.clone(),
         state.config.ssh_agent.clone(),
+        state.pty.session_access().clone(),
         PtyOptions {
             shell: options.shell.clone().or_else(|| Some("/bin/sh".into())),
             ..options
         },
     );
-    state.pty.set_sidecar_env(sidecar_env);
     state
         .pty
         .set_server_ssh_agent(yarvis_server::ssh_agent::socket_path(&state));

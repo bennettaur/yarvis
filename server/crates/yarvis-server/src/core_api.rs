@@ -1,4 +1,4 @@
-//! `POST /api/core/{command}`: the settings, secrets, sidecar and PTY commands.
+//! `POST /api/core/{command}`: the settings, secrets and PTY commands.
 //!
 //! The body is the command's arguments as a JSON object with camelCase keys,
 //! the shape the desktop app's commands took, so the UI's `core(cmd, args)`
@@ -7,7 +7,7 @@
 //! command's own error (a rejected value, a store that can't be read) comes
 //! back as `400` with the message in `error`, since the UI shows it to the
 //! user. Reads need `read`, driving a PTY needs `chat`, and anything that
-//! writes a secret or a setting, or restarts the sidecar, needs `admin`.
+//! writes a secret or a setting needs `admin`.
 //!
 //! Every settings and secrets command runs on the blocking pool: a secrets
 //! access can wait on a Keychain or 1Password prompt, and settings are a file
@@ -72,7 +72,6 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
     ("get_database_info", Scope::Admin),
-    ("restart_sidecar", Scope::Admin),
 ];
 
 /// Admin commands that also need `Fresh<Admin>`. A backend switch copies every
@@ -459,10 +458,6 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
             value(json!({ "settings": view(), "copied": copied }))
         }
 
-        "restart_sidecar" => {
-            state.sidecar.restart();
-            Ok(None)
-        }
         _ => Err(ApiError::not_found()),
     }
 }
@@ -492,6 +487,7 @@ mod tests {
         for command in [
             "get_sidecar_info",
             "get_sidecar_log_path",
+            "restart_sidecar",
             "focus_main_window",
             "release_alarm",
             "pty_spawn",
