@@ -130,5 +130,5 @@ How to use it:
 
 | Done | Rule | Owner | Test |
 |---|---|---|---|
-| [ ] | The chat-id allowlist is read from the secret store only, never from `settings.json`. With OTP off it is the bot's only access check, so an update from a chat not on it is refused. | 2G | |
-| [ ] | The OTP gate behaves as the sidecar's does when it is turned on. | 2G | |
+| [x] | The chat-id allowlist is read from the secret store only, never from `settings.json`. With OTP off it is the bot's only access check, so an update from a chat not on it is refused. | 2G | `features/telegram/config.rs` `read_config` reads `telegram_allowed_chat_ids` from the secrets blob only (`tests/app/telegram.rs` `config::*`). The bot re-reads it between polls, so removing a chat takes effect without a restart (`notes/2g.md`). `features/telegram/access.rs` tests; `tests/app/telegram.rs` `answers_nothing_to_a_chat_not_on_the_allowlist_with_otp_off`. |
+| [x] | The OTP gate behaves as the sidecar's does when it is turned on. | 2G | `features/telegram/otp_gate.rs` and `totp.rs` tests (the sidecar's, plus RFC 6238 vectors); `tests/app/telegram.rs` `handle_message_otp_gating::*`, `handle_unlock::*`. A changed OTP secret or window rebuilds the gate, which relocks every chat. |
