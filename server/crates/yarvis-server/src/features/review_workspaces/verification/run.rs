@@ -788,7 +788,7 @@ async fn start_section_run(inputs: &RunInputs<'_>, section: ReportSection) -> Re
                 serde_json::to_value(&counted.coverage).map_err(|e| e.to_string())?,
             );
             Ok(Value::Object(report))
-        }) as Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send>
+        }) as Box<dyn FnOnce(Value, &RunActivity) -> Result<Value, String> + Send + Sync>
     };
 
     // The run id isn't known until the run starts, so the command runner reads it from here.
