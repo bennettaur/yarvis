@@ -314,7 +314,14 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/archive", post(archive))
 }
 
-async fn list_workspaces(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+async fn list_workspaces(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Value>> {
+    // `badges=1` says the list's PR badges are on screen, so the poller keeps them current.
+    if query.get("badges") == Some("1") {
+        super::poller::mark_workspace_list_viewed();
+    }
     let rows = service::list_workspaces(&state, true)
         .await
         .map_err(ApiError::from)?;
@@ -429,11 +436,18 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
 async fn get_workspace(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    query: QueryPairs,
 ) -> ApiResult<Json<Value>> {
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     let detail = service::get_workspace(db(&state)?, id)
         .await?
         .ok_or_else(ApiError::not_found)?;
+    // `viewing=1` says the user has this workspace open, so the poller keeps its PR current.
+    if query.get("viewing") == Some("1") {
+        super::poller::mark_workspace_viewed(&detail.id.to_string());
+    }
+    // `pendingBrief` stays on the server: it is how provisioning remembers a
+    // kick-off it still owes a session.
     Ok(Json(without_pending_brief(&detail)))
 }
 

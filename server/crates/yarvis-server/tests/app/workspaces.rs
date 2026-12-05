@@ -1240,3 +1240,41 @@ async fn turns_a_concurrent_double_add_into_the_same_refusal() {
     assert_eq!(rejected.len(), 1);
     assert!(rejected[0].contains("already in this workspace"));
 }
+
+// describe("workspace reads and the PR poller"). The views are process-wide
+// and tests run in parallel, so each case uses its own workspace id rather
+// than resetting them. Whether a view makes a PR due is the poller's (2F) to
+// test; these check the routes record the views.
+
+use yarvis_server::features::workspaces::poller;
+
+#[tokio::test]
+async fn records_a_workspace_view_only_when_the_read_says_the_user_is_viewing_it() {
+    let (api, _root) = api().await;
+    let ws = create_workspace(&api, json!({ "name": "seen" })).await;
+    let id = ws["id"].as_str().unwrap();
+
+    api.get(&format!("/api/workspaces/{id}")).await;
+    assert!(poller::workspace_viewed_at(id).is_none());
+
+    api.get(&format!("/api/workspaces/{id}?viewing=1")).await;
+    assert!(poller::workspace_viewed_at(id).is_some());
+}
+
+#[tokio::test]
+async fn records_a_list_view_when_the_read_says_the_badges_are_on_screen() {
+    let (api, _root) = api().await;
+    api.get("/api/workspaces?badges=1").await;
+    assert!(poller::workspace_list_viewed_at().is_some());
+}
+
+#[tokio::test]
+async fn records_nothing_for_a_workspace_that_doesnt_exist() {
+    let (api, _root) = api().await;
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let (status, _) = api
+        .get(&format!("/api/workspaces/{missing}?viewing=1"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(poller::workspace_viewed_at(missing).is_none());
+}

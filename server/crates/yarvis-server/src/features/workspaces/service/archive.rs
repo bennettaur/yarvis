@@ -256,7 +256,19 @@ async fn flag_workspaces_on_clone(
 /// the workspace when anything turns up. For the checkpoints that only report
 /// (provision, a session ending, archive): a check that fails to run finds
 /// nothing here, while the check right before a push or merge fails closed.
+/// A workspace that no longer exists finds nothing.
 pub async fn check_workspace_integrity(
+    state: &AppState,
+    workspace_id: Uuid,
+) -> WorkspaceResult<Vec<IntegrityFinding>> {
+    let Some(detail) = get_workspace(state.db.pool()?, workspace_id).await? else {
+        return Ok(Vec::new());
+    };
+    Ok(check_detail_integrity(state, &detail).await)
+}
+
+/// [`check_workspace_integrity`], for a caller that already read the workspace.
+pub async fn check_detail_integrity(
     state: &AppState,
     detail: &WorkspaceDetail,
 ) -> Vec<IntegrityFinding> {
@@ -676,7 +688,7 @@ async fn remove_worktrees_and_finish(
 
     // While the worktrees still exist: removing them clears what was planted
     // in them, but not what was planted in the shared clone.
-    check_workspace_integrity(state, detail).await;
+    check_detail_integrity(state, detail).await;
 
     let mut errors = Vec::new();
     for wr in &detail.repos {

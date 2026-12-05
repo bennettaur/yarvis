@@ -17,8 +17,9 @@ use axum::http::StatusCode;
 
 pub use archive::{
     ArchiveHandle, ArchiveRepoError, ArchiveResult, ArchiveWorkspaceInput, IssueCloseError,
-    IssueCloser, IssueToClose, archive_workspace, check_workspace_integrity, issue_label,
-    raise_integrity_alert, register_symlink_alerts, start_archive_workspace,
+    IssueCloser, IssueToClose, archive_workspace, check_detail_integrity,
+    check_workspace_integrity, issue_label, raise_integrity_alert, register_symlink_alerts,
+    start_archive_workspace,
 };
 pub use extra::{ExtraWorktreeError, add_extra_worktree};
 pub use provision::{

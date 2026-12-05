@@ -21,7 +21,7 @@ use super::remote::assert_safe_branch_name;
 use super::session_side::{sync_claude_assets, write_claude_settings, write_mcp_config};
 use super::{
     WorkspaceDetail, WorkspaceError, WorkspaceRepoDetail, WorkspaceRepoStatus, WorkspaceResult,
-    WorkspaceStatus, check_workspace_integrity, get_workspace,
+    WorkspaceStatus, check_detail_integrity, get_workspace,
 };
 use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
@@ -261,7 +261,7 @@ async fn run_provision(
     let after = get_workspace(db, id).await?;
     if let Some(after) = &after {
         write_workspace_files(state, after).await;
-        check_workspace_integrity(state, after).await;
+        check_detail_integrity(state, after).await;
     }
     let all_ready = after.as_ref().is_some_and(|a| {
         a.repos.iter().all(|r| {
