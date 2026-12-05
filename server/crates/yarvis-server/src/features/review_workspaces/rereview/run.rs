@@ -598,18 +598,6 @@ pub async fn latest_rereview(
     }))
 }
 
-/// Records that the user opened a PR's Since last review tab, which lets the
-/// `pr-updates` job start another "What's changed" run for it. A PR the job
-/// doesn't watch has no row, and nothing is written. Belongs to `review_prep`
-/// (`sidecar/src/reviewPrep/seen.ts`), which is not ported yet.
-async fn note_since_review_tab_opened(db: &PgPool, ref_key: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE pr_update_watches SET tab_opened_at = now() WHERE ref_key = $1")
-        .bind(ref_key)
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -691,7 +679,9 @@ async fn latest_route(
     // Only the Since last review tab reads this, so a read means the user opened it.
     let db = state.db.pool()?;
     let pr = get_review_pr(db, id, pr_id).await.map_err(fail)?;
-    if let Err(e) = note_since_review_tab_opened(db, &pr.ref_key).await {
+    if let Err(e) =
+        crate::features::review_prep::seen::note_since_review_tab_opened(db, &pr.ref_key).await
+    {
         tracing::warn!("[rereview] could not note the tab was opened: {e}");
     }
     Ok(Json(latest))
