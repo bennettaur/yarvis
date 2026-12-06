@@ -296,6 +296,7 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+          --shm-size=1g
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
     steps:
@@ -373,6 +374,7 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+          --shm-size=1g
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
     steps:
