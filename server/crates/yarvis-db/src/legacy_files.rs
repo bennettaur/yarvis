@@ -1,5 +1,5 @@
-//! Drizzle's migrations, which databases created by the Bun server have already
-//! applied. Never edit or extend.
+//! Drizzle's migrations, which databases created by an earlier release have
+//! already applied. Never edit or extend.
 
 /// `(when, tag, sql)` in journal order. `when` is what Drizzle records as
 /// `created_at` and compares to decide what is pending.
