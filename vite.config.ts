@@ -55,7 +55,7 @@ export default defineConfig(async () => ({
     },
   },
   // `bun run tauri:preview` serves the production build on the dev server's
-  // port, since the app window (`devUrl`) and the sidecar's allowed origins point there.
+  // port, since the app window (`devUrl`) and the server's allowed origins point there.
   preview: {
     port,
     strictPort: true,

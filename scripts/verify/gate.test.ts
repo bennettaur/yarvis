@@ -237,7 +237,13 @@ describe("decideReport", () => {
   });
 
   it("refuses when the gate's own tier is high", () => {
-    const files = [{ path: "sidecar/src/agentTools/store.ts", additions: 1, deletions: 0 }];
+    const files = [
+      {
+        path: "server/crates/yarvis-server/src/features/agent_tools/store.rs",
+        additions: 1,
+        deletions: 0,
+      },
+    ];
     expect(acted(decide({ files })).status).toContain("high-risk change");
   });
 });

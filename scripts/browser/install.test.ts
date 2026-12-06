@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { hostManifest, wrapperScript } from "./install.ts";
+import { findServerBin, hostManifest, wrapperScript } from "./install.ts";
 
 describe("browser host install", () => {
   it("allows only the named extension ids to start the host", () => {
@@ -9,9 +9,18 @@ describe("browser host install", () => {
     expect(manifest.type).toBe("stdio");
   });
 
-  it("pins Bun's absolute path in the wrapper", () => {
-    expect(wrapperScript("/opt/bun", "/repo/host.ts")).toBe(
-      '#!/bin/sh\nexec "/opt/bun" "/repo/host.ts"\n',
+  it("pins the server's absolute path in the wrapper", () => {
+    expect(wrapperScript("/App/yarvis-server")).toBe(
+      '#!/bin/sh\nexec "/App/yarvis-server" browser-host\n',
     );
+  });
+
+  it("picks the first server binary that exists, and only an absolute one", () => {
+    const present = new Set(["/b/yarvis-server", "rel/yarvis-server", "/c/yarvis-server"]);
+    const exists = (p: string) => present.has(p);
+    expect(
+      findServerBin(["/a/yarvis-server", "/b/yarvis-server", "/c/yarvis-server"], exists),
+    ).toBe("/b/yarvis-server");
+    expect(findServerBin(["rel/yarvis-server"], exists)).toBeUndefined();
   });
 });

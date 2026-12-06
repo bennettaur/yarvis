@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { PLAYBOOK_KEYS } from "../../sidecar/src/workspaces/playbooks.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { PLAYBOOK_FIELDS, parseRepoRemote, type Repo, repoPrRef } from "./repos";
 
 describe("parseRepoRemote", () => {
@@ -130,9 +131,19 @@ describe("repoPrRef", () => {
 });
 
 describe("PLAYBOOK_FIELDS", () => {
-  // The sidecar drops a key it doesn't know, so a field missing on either side
+  // The server drops a key it doesn't know, so a field missing on either side
   // loses what the user typed there without an error.
-  it("shows every playbook step the sidecar stores, in the same order", () => {
-    expect(PLAYBOOK_FIELDS.map((f) => f.key)).toEqual([...PLAYBOOK_KEYS]);
+  it("shows every playbook step the server stores, in the same order", () => {
+    const source = readFileSync(
+      join(
+        import.meta.dir,
+        "../../server/crates/yarvis-server/src/features/workspaces/playbooks.rs",
+      ),
+      "utf8",
+    );
+    const list = source.match(/pub const PLAYBOOK_KEYS: \[&str; \d+\] = \[([^\]]*)\]/)?.[1] ?? "";
+    const keys = [...list.matchAll(/"(\w+)"/g)].map((m) => m[1]);
+    expect(keys.length).toBeGreaterThan(0);
+    expect(PLAYBOOK_FIELDS.map((f): string => f.key)).toEqual(keys);
   });
 });

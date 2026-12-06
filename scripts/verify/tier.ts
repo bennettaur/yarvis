@@ -54,7 +54,7 @@ const HIGH_RISK_PATHS: PathRule[] = [
   // An agent review can approve standard-risk changes, so these must be high.
   {
     pattern:
-      /^(sidecar\/src\/verify\/|sidecar\/src\/agents\/(definitions\/merge-reviewer\.md|catalog\.ts|run\.ts|frontmatter\.ts|tools\.ts)$|sidecar\/src\/chat\/(destructiveTools|builtinTools|agent)\.ts$|sidecar\/src\/(lib\/fencing|github\/client|config)\.ts$|src-tauri\/src\/(sidecar|lib)\.rs$)/,
+      /^(server\/crates\/yarvis-server\/src\/features\/(verify\/|agents\/(definitions\/merge-reviewer\.md|catalog\.rs|run\.rs|frontmatter\.rs|tools\.rs)$|chat\/(destructive_tools|builtin_tools|agent)\.rs$|fencing\.rs$)|server\/crates\/yarvis-forge\/src\/github(\.rs$|\/)|server\/crates\/yarvis-server\/src\/config\.rs$|src-tauri\/src\/lib\.rs$)/,
     reason: "the verification layer itself",
   },
   // Instructions and hooks the verifying agent itself loads.
@@ -69,32 +69,41 @@ const HIGH_RISK_PATHS: PathRule[] = [
       /^src-tauri\/(capabilities\/|tauri[^/]*\.conf\.json$|entitlements\.plist$|Info\.plist$)/,
     reason: "app permissions or signing",
   },
-  { pattern: /^sidecar\/src\/(app|server)\.ts$/, reason: "sidecar request handling" },
   {
-    pattern: /^sidecar\/src\/(agentTools|mcpServer|settings)\//,
+    pattern:
+      /^server\/crates\/yarvis-server\/src\/(lib|main|session_listener|settings)\.rs$|^server\/crates\/yarvis-server\/src\/features\/(mod|scopes|startup|settings)\.rs$/,
+    reason: "request handling, scopes or settings",
+  },
+  {
+    pattern: /^server\/crates\/yarvis-server\/src\/features\/(agent_tools|mcp_server)\//,
     reason: "agent tool approvals, the MCP server or settings",
   },
   {
     pattern: /^src-tauri\/src\/(mcp|custom_providers)\.rs$/,
     reason: "secrets, the control socket or shell access",
   },
-  // The sidecar's one place that runs commands, the hooks that answer a
-  // session's permission prompts, and the auto mode that skips asking.
+  // The one place that runs commands, the hooks that answer a session's
+  // permission prompts, and the auto mode that skips asking.
   {
-    pattern: /^sidecar\/src\/(workspaces\/(exec|claudeSettings)|chat\/toolReview)\.ts$/,
+    pattern:
+      /^(server\/crates\/yarvis-git\/src\/exec\.rs|server\/crates\/yarvis-server\/src\/features\/(workspaces\/claude_settings|chat\/tool_review)\.rs)$/,
     reason: "what runs, or runs without asking",
   },
   {
     pattern:
-      /^sidecar\/src\/(telegram\/(otpGate|totp)|github\/deviceFlow|mcp\/(oauth|connectionManager))\.ts$/,
+      /^server\/crates\/yarvis-server\/src\/features\/(telegram\/(otp_gate|totp)|mcp\/(oauth|connection_manager))\.rs$/,
     reason: "remote access, OAuth tokens or launching MCP servers",
   },
   // A definition is a system prompt and a tool list, so editing one changes
   // what an agent does and may do unasked.
-  { pattern: /^sidecar\/src\/agents\/definitions\//, reason: "an agent's prompt or tools" },
   {
-    pattern: /^scripts\/(browser\/host|compile-sidecar)\.ts$/,
-    reason: "the browser's native host or the sidecar build",
+    pattern: /^server\/crates\/yarvis-server\/src\/features\/agents\/definitions\//,
+    reason: "an agent's prompt or tools",
+  },
+  {
+    pattern:
+      /^server\/crates\/yarvis-server\/src\/features\/browser\/host\/|^scripts\/browser\/install\.ts$/,
+    reason: "the browser's native host",
   },
   {
     pattern: /^extension\/(page|background|site)\.js$|^extension\/manifest\.json$/,
@@ -108,12 +117,12 @@ const HIGH_RISK_PATHS: PathRule[] = [
   },
   // Bun resolves a bare import through the nearest `node_modules`, and the
   // nearest tsconfig's `paths`, so one planted on the path of anything the
-  // verifier imports (which reaches into `sidecar/src/verify/`) replaces it.
+  // verifier imports replaces it.
   // `video/` is a separate package the verifier never loads. Bun also loads a
   // `.env` into the process that holds the merge credential.
   {
     pattern:
-      /(^|\/)node_modules\/|^(?!video\/)(.+\/)?(tsconfig|jsconfig)[^/]*\.json$|^(?!sidecar\/|video\/)[^/]+\/(.+\/)?(package\.json|bunfig\.toml|\.npmrc)$|(^|\/)\.env/,
+      /(^|\/)node_modules\/|^(?!video\/)(.+\/)?(tsconfig|jsconfig)[^/]*\.json$|^(?!video\/)[^/]+\/(.+\/)?(package\.json|bunfig\.toml|\.npmrc)$|(^|\/)\.env/,
     reason: "what the verify workflows install and run with",
   },
 ];
@@ -127,10 +136,10 @@ const ASSESSED_PATHS: PathRule[] = [
   { pattern: /^\.github\//, reason: "CI or repo config, which runs with the repo's secrets" },
   { pattern: /^lefthook\.yml$/, reason: "git hooks" },
   {
-    pattern: /^(sidecar\/bunfig\.toml|mise\.toml|vite\.config\.ts|biome\.json)$/,
+    pattern: /^(mise\.toml|vite\.config\.ts|biome\.json)$/,
     reason: "build or test config, which runs code",
   },
-  { pattern: /^sidecar\/src\/db\//, reason: "the database schema" },
+  { pattern: /^server\/crates\/yarvis-db\/src\//, reason: "the database schema" },
 ];
 
 /**
@@ -168,13 +177,12 @@ const PRIVILEGED_WORKFLOW_TEXT = new RegExp(
 const INSTALL_HOOK_TEXT =
   /"(pre|post)?(install|prepare|publish|pack)"\s*:|"trustedDependencies"\s*:|"verify:[\w-]*"\s*:|\\u/;
 
-const MIGRATION = /^sidecar\/drizzle\/[^/]+\.sql$/;
-const MIGRATION_SNAPSHOT = /^sidecar\/drizzle\/meta\/\d+_snapshot\.json$/;
-const MIGRATION_JOURNAL = "sidecar/drizzle/meta/_journal.json";
+const MIGRATIONS_DIR = "server/crates/yarvis-db/migrations/";
+const MIGRATION = /^server\/crates\/yarvis-db\/migrations\/[^/]+\.sql$/;
 
 /**
- * The statements an additive migration may hold, in the exact shapes drizzle
- * generates: an allowlist, since every pattern of what not to allow has had a
+ * The statements an additive migration may hold, in exact shapes (quoted
+ * names, one statement): an allowlist, since every pattern of what not to allow has had a
  * way around it. Anything else, or anything odd inside these, is assessed.
  */
 const NAME = '"\\w+"';
@@ -221,25 +229,22 @@ function isAdditiveStatement(statement: string): boolean {
  * Whether a new migration only adds tables, columns, enum types or indexes.
  * An edit to an existing migration (any deleted line) or anything else, such
  * as a drop, a rename, a type change, a constraint or an `UPDATE`, needs
- * assessing. Drizzle sends each breakpoint-separated chunk as one query, so a
- * chunk with a `;` before its end, a comment or a `$` quote is refused
- * outright rather than parsed: any of them can hide a second statement.
+ * assessing. sqlx runs a migration file as one script, so a file with a `;`
+ * before its end, a comment or a `$` quote is refused outright rather than
+ * parsed: any of them can hide a second statement.
  */
 export function isAdditiveMigration(
   addedText: string | null | undefined,
   deletions: number,
 ): boolean {
   if (typeof addedText !== "string" || deletions > 0) return false;
-  const chunks = addedText.split("--> statement-breakpoint").map((chunk) => chunk.trim());
-  const statements = chunks.filter(Boolean).map((chunk) => chunk.replace(/;$/, "").trim());
+  const statement = addedText.trim().replace(/;$/, "").trim();
   return (
-    statements.length > 0 &&
-    statements.every(
-      (statement) =>
-        // A backslash too: an `E'...'` string reads it as an escape, which
-        // would shift where this check thinks a string ends.
-        !/;|--|\/\*|\$|\\/.test(statement) && isAdditiveStatement(statement.replace(/\s+/g, " ")),
-    )
+    statement.length > 0 &&
+    // A backslash too: an `E'...'` string reads it as an escape, which would
+    // shift where this check thinks a string ends.
+    !/;|--|\/\*|\$|\\/.test(statement) &&
+    isAdditiveStatement(statement.replace(/\s+/g, " "))
   );
 }
 
@@ -405,15 +410,9 @@ export function classify(files: ChangedFile[]): TierResult {
           note("high", "CI that reaches secrets, write tokens or privileged triggers", path);
         } else toAssess("CI or repo config, which runs with the repo's secrets", path);
       } else if (assessed) toAssess(assessed.reason, path);
-      else if (MIGRATION_SNAPSHOT.test(path)) note("standard", "migration metadata", path);
       else if (MIGRATION.test(path) && isAdditiveMigration(text, file.deletions)) {
         note("standard", "a migration that only adds", path);
-      } else if (path === MIGRATION_JOURNAL) {
-        // An edit to an entry that already ran can make drizzle run it again,
-        // and a parser of the diff's added lines can be shown a different
-        // file than the one drizzle reads, so a reader checks where it lands.
-        toAssess("the migration journal, which decides what runs", path);
-      } else if (path.startsWith("sidecar/drizzle/")) {
+      } else if (path.startsWith(MIGRATIONS_DIR)) {
         toAssess("a migration that changes or removes existing schema or data", path);
       } else if (!isDependencyFile(path)) continue;
       else if (

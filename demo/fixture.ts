@@ -134,7 +134,7 @@ export class Demo {
   }
 
   /**
-   * Rings an alarm, raising the full-screen takeover. The demo sidecar runs no
+   * Rings an alarm, raising the full-screen takeover. The demo server runs no
    * scheduler, so the alarm goes into the database already fired, and the
    * event the server would send follows.
    */
@@ -214,13 +214,12 @@ export class Demo {
 export const test = base.extend<{ demo: Demo }>({
   page: async ({ page }, use) => {
     const demoConfig: DemoConfig = {
-      sidecarPort: Number(process.env.DEMO_SIDECAR_PORT),
-      sidecarToken: process.env.DEMO_SIDECAR_TOKEN ?? "",
+      deviceToken: process.env.DEMO_DEVICE_TOKEN ?? "",
       googleClientId: DEMO_GOOGLE_CLIENT_ID,
-      // Settings shows a key as stored exactly when the sidecar was given it.
+      // Settings shows a key as stored exactly when the server was given it.
       presentSecrets: [
         "database_url",
-        // The sidecar is given placeholder values for these, for the fake GitHub and Google.
+        // The server is given placeholder values for these, for the fake GitHub and Google.
         "github_token",
         "google_client_secret",
         ...PASSTHROUGH_SECRETS.filter((key) => process.env[key]).map((key) => key.toLowerCase()),
@@ -267,7 +266,7 @@ export const test = base.extend<{ demo: Demo }>({
     const appUrl = process.env.DEMO_APP_URL;
     if (!appUrl) throw new Error("DEMO_APP_URL is unset; run flows with `bun run demo`");
     await page.goto(appUrl);
-    // BootGate holds the app behind a loading screen until the sidecar is
+    // BootGate holds the app behind a loading screen until the server is
     // ready; the nav rail is the first thing that appears after it.
     await expect(page.getByRole("navigation").first()).toBeVisible({ timeout: 30_000 });
 

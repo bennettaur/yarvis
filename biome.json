@@ -12,7 +12,6 @@
       "!**/node_modules",
       "!**/src-tauri/target",
       "!**/src-tauri/gen",
-      "!**/sidecar/drizzle",
       "!**/bun.lock",
       "!**/Cargo.lock",
       "!**/*.min.js",

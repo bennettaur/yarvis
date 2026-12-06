@@ -1,10 +1,10 @@
 /**
- * Stands in for yarvis-server's routes on the page's own origin, so the real
- * frontend runs in a plain browser with only a sidecar behind it.
+ * Stands in for some of yarvis-server's routes on the page's own origin, so
+ * the real frontend runs in a plain browser against the demo server.
  *
  * - `/api/core/{command}` is answered by the same handler as the Tauri mock.
- * - `/api/sidecar/*` goes to the real demo sidecar with its own token, which
- *   is what the server's proxy does.
+ * - `/api/sidecar/*` goes to the real demo server through Vite's proxy, with
+ *   the demo device's token.
  * - `/api/pty/{id}` and `/api/events` WebSockets are played in the page: the
  *   first by the scripted terminals, the second by whatever a flow emits.
  * - Sign-in and devices answer as one signed-in admin device.
@@ -17,8 +17,7 @@ type Handler = (cmd: string, args: Record<string, unknown>) => unknown;
 interface Options {
   handleCommand: Handler;
   terminals: () => FakeTerminals;
-  sidecarPort: number;
-  sidecarToken: string;
+  deviceToken: string;
 }
 
 const DEMO_DEVICE = {
@@ -79,12 +78,7 @@ function outputFrame(offset: number, bytes: number[]): ArrayBuffer {
   return frame;
 }
 
-export function installServerMock({
-  handleCommand,
-  terminals,
-  sidecarPort,
-  sidecarToken,
-}: Options) {
+export function installServerMock({ handleCommand, terminals, deviceToken }: Options) {
   const ptySockets = new Map<string, Set<FakeServerSocket>>();
   const eventSockets = new Set<FakeServerSocket>();
   let seq = 0;
@@ -98,9 +92,8 @@ export function installServerMock({
     const path = url.pathname;
     if (path.startsWith("/api/sidecar/")) {
       const headers = new Headers(init?.headers);
-      headers.set("Authorization", `Bearer ${sidecarToken}`);
-      const target = `http://127.0.0.1:${sidecarPort}${path.slice("/api/sidecar".length)}${url.search}`;
-      return realFetch(target, { ...init, headers });
+      headers.set("Authorization", `Bearer ${deviceToken}`);
+      return realFetch(url.href, { ...init, headers });
     }
     if (path.startsWith("/api/core/")) {
       const args = init?.body ? JSON.parse(String(init.body)) : {};

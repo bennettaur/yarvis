@@ -1,7 +1,6 @@
 # Logs
 logs
 # ...but the log route modules are source, not output.
-!sidecar/src/logs/
 !server/crates/yarvis-server/src/features/logs/
 *.log
 npm-debug.log*

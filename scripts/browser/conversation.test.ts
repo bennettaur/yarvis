@@ -25,7 +25,7 @@ describe("tabContext", () => {
     );
   });
 
-  it("cuts values the sidecar would refuse", () => {
+  it("cuts values the server would refuse", () => {
     const context = tabContext(
       { id: 1, url: `https://a.example/${"x".repeat(5000)}`, title: "t" },
       "y".repeat(5000),

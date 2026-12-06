@@ -22,7 +22,7 @@ export async function loadProfile() {
   return creating;
 }
 
-/** Null when the name has nothing usable left in it. The sidecar's route cleans it the same way. */
+/** Null when the name has nothing usable left in it. The server's route cleans it the same way. */
 export function cleanName(name) {
   const cleaned = String(name)
     .replace(/[\p{C}]/gu, "")
