@@ -16,8 +16,8 @@ import { generateKeyPairSync } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { sshPublicKey } from "../../sidecar/src/verify/sshsig.ts";
 import { AGENT_PRINCIPAL } from "./gate.ts";
+import { sshPublicKey } from "./shared/sshsig.ts";
 import { AGENT_REVIEW_NAMESPACE, allowedSignerLine } from "./signing.ts";
 
 if (import.meta.main) {

@@ -9,12 +9,12 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseReport, renderAgentReview } from "../../sidecar/src/verify/agentReview.ts";
-import { sshPublicKey, sshSign } from "../../sidecar/src/verify/sshsig.ts";
 import { parseSignedAgentReview, reportDigest } from "./agentReview.ts";
 import { run } from "./exec.ts";
 import { AGENT_PRINCIPAL, signatureChecks } from "./gate.ts";
 import { renderReport, withSignature } from "./report.ts";
+import { parseReport, renderAgentReview } from "./shared/agentReview.ts";
+import { sshPublicKey, sshSign } from "./shared/sshsig.ts";
 import {
   AGENT_REVIEW_NAMESPACE,
   allowedSignerLine,

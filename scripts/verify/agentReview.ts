@@ -4,7 +4,7 @@
  * is signed by a key allowed for agent reviews and names the exact signed
  * report it read, so a review can't be carried over to a later report.
  *
- * The sidecar writes this format in `sidecar/src/verify/agentReview.ts`, and
+ * The sidecar writes this format in `scripts/verify/shared/agentReview.ts`, and
  * `agentReview.test.ts` checks the two agree.
  */
 
