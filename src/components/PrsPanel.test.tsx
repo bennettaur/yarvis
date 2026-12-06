@@ -49,7 +49,7 @@ let holdResponses: Promise<void> | null = null;
 /** What GitHub's viewer probe answers with; null is a working token. */
 let githubViewerReply: { status: number; body: Record<string, string> } | null = null;
 
-/** The body Azure's viewer probe answers with (always a 401). */
+/** The body Azure's viewer probe answers with, at the status the sidecar gives it. */
 let azureViewerBody: Record<string, string> = { error: "no pat" };
 
 // GitHub is the configured provider throughout; Azure is not, which is what
@@ -142,7 +142,9 @@ stubSidecarApi({
         status: "active",
         createdAt: "2026-06-01T09:00:00.000Z",
       });
-    if (path.startsWith("/api/azure")) return json(azureViewerBody, 401);
+    if (path.startsWith("/api/azure")) {
+      return json(azureViewerBody, azureViewerBody.reason === "unauthorized" ? 502 : 400);
+    }
     return json([]);
   },
   streamSSE: async function* () {},
@@ -296,7 +298,7 @@ describe("PrsPanel place", () => {
 
   it("says why GitHub is missing when GitHub rejects the saved token", async () => {
     githubViewerReply = {
-      status: 401,
+      status: 502,
       body: { error: "GitHub rejected the token. It has expired.", reason: "unauthorized" },
     };
 

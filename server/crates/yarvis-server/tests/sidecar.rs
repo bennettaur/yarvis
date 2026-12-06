@@ -220,6 +220,41 @@ async fn a_write_needs_the_chat_scope_and_carries_its_body() {
     assert_eq!(seen["body"], r#"{"text":"hi"}"#);
 }
 
+/// A sidecar route that answers 401 because GitHub refused its token must not
+/// reach the client as a 401, which every client reads as "sign in again".
+#[tokio::test]
+async fn a_sidecar_401_reaches_the_client_as_a_502_with_its_body() {
+    let router = Router::new().route(
+        "/api/{*rest}",
+        any(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(
+                    json!({"error": "GitHub rejected the token.", "reason": "unauthorized"}),
+                ),
+            )
+        }),
+    );
+    let port = serve(router).await;
+    let h = test_server(Config::default(), MemoryBackend::empty(), port).await;
+    let (_, reader) = token(&h.state, &[Scope::Read]).await;
+
+    let (status, body) = send(
+        &h.state,
+        request(
+            "GET",
+            "/api/sidecar/api/github/viewer",
+            &reader,
+            json!(null),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["reason"], "unauthorized");
+    assert_eq!(body["error"], "GitHub rejected the token.");
+}
+
 /// Saving a file into a worktree plants code that runs as the server's user,
 /// so a chat device can't, even with the path encoded, and the request never
 /// reaches the sidecar. A terminal device can, and a chat device can still

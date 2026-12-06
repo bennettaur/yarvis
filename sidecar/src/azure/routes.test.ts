@@ -198,7 +198,7 @@ describe("azure comment thread routes", () => {
   it("reports Azure refusing a resolve as a token problem", async () => {
     azureAnswers(403);
     const res = await post("/threads/3/resolve");
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(502);
     expect(((await res.json()) as { reason: string }).reason).toBe("unauthorized");
   });
 });

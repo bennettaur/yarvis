@@ -148,7 +148,9 @@ export function createAzureRoutes(config: Config): Hono {
    * Logs an upstream Azure failure in full and returns a sanitized response. A
    * 401/403 means Azure rejected the PAT itself (expired or missing the Code
    * (Read) scope), which the PRs page reports distinctly from an unconfigured
-   * token. The route path is used as the log context so every call site is covered
+   * token by its reason. The status is 502 either way, never a 401: every Yarvis
+   * client reads a 401 as its own device token being rejected and signs out.
+   * The route path is used as the log context so every call site is covered
    * without threading a label through each handler.
    */
   const upstreamError = (c: Context, e: unknown): Response => {
@@ -161,7 +163,7 @@ export function createAzureRoutes(config: Config): Hono {
         error: unauthorized ? "azure devops rejected the token" : "azure devops request failed",
         reason: unauthorized ? "unauthorized" : "upstream_error",
       },
-      unauthorized ? 401 : 502,
+      502,
     );
   };
 

@@ -251,10 +251,22 @@ async fn forward(state: AppState, request: Request) -> Result<Response, ApiError
     })?;
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
+    demote_downstream_unauthorized(&mut parts.status, &path);
     let body = body
         .into_data_stream()
         .take_until(until_revoked(revoked, device.device_id));
     Ok(Response::from_parts(parts, Body::from_stream(body)))
+}
+
+/// Turns a 401 from behind the device check into a 502, keeping the body and
+/// its explanation. The device was already accepted by then, so the 401 is
+/// about something downstream (GitHub rejecting its token, say). Clients sign
+/// out on any 401, so passing it through locked the user out of everything.
+fn demote_downstream_unauthorized(status: &mut StatusCode, path: &str) {
+    if *status == StatusCode::UNAUTHORIZED {
+        tracing::warn!("sidecar route {path} answered 401; sent to the client as 502");
+        *status = StatusCode::BAD_GATEWAY;
+    }
 }
 
 /// Guards the routes ported from the sidecar (`crate::features`) with the
@@ -287,7 +299,8 @@ pub async fn native_guard(
     };
     let device_id = device.device_id.clone();
     parts.extensions.insert(device);
-    let response = next.run(Request::from_parts(parts, body)).await;
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    demote_downstream_unauthorized(response.status_mut(), &path);
     // A body of known size was produced in full before `next.run` returned,
     // so there is nothing left to cut off, and keeping it whole keeps its
     // `Content-Length`.
