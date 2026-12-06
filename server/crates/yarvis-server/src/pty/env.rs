@@ -4,11 +4,10 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-
-use std::sync::Arc;
 
 use crate::config::SshAgentConfig;
 use crate::session_listener::SessionPort;

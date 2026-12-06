@@ -7,6 +7,9 @@
 //! `GET`/`HEAD` need `read` and other methods `chat`, except for the routes
 //! in [`SCOPE_RULES`]: those that change what the server or its agents may do
 //! need `admin`, and those that answer an approval need `approve`.
+//!
+//! The routes keep the `/api/sidecar/api` prefix so existing clients, the
+//! native apps included, keep working.
 
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
@@ -22,7 +25,7 @@ use crate::error::ApiError;
 
 /// Which methods a [`SCOPE_RULES`] entry covers.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Methods {
+enum Methods {
     /// Anything but `GET` and `HEAD`.
     Writes,
     All,
@@ -48,7 +51,7 @@ pub enum Methods {
 ///
 /// `approve`: answers to tool approvals, permission prompts and agent
 /// questions, and the grant that lets a PR's setup script run.
-pub const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
+const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/mcp-endpoint/connection", Methods::All, Scope::Admin),
     ("/api/mcp/tools/search", Methods::Writes, Scope::Chat),
     ("/api/jobs/agent-jobs/*/run", Methods::Writes, Scope::Chat),
@@ -150,8 +153,10 @@ fn api_path(uri: &Uri) -> Option<String> {
     decoded_path(rest)
 }
 
-/// Guards the feature routes (`crate::features`) with the path rules and
-/// scopes, and ends a response still streaming when its device is revoked.
+/// The device-token and scope check in front of every feature route
+/// (`crate::features`): it refuses a path clients may not reach, asks the
+/// device for the scope the route needs, and ends a response still streaming
+/// when its device is revoked.
 /// Handlers read the device from the request's `DeviceContext` extension. No
 /// feature route serves a WebSocket; one that does needs the first-message
 /// authentication [`crate::auth::authenticate_ws`] does.
