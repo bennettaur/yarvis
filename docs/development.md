@@ -7,12 +7,15 @@ an agent (or a person) should follow when changing the code, read
 
 ## Architecture
 
-Four pieces, each with a clear owner:
+Three pieces, each with a clear owner:
 
 - **yarvis-server** (`server/`). A Rust (axum) server that owns secrets,
-  settings, every terminal session and the sidecar: it supervises the sidecar,
-  passes it secrets as environment variables and proxies `/api/sidecar/*` to
-  it. It also serves the built web UI. See [client-server.md](client-server.md).
+  settings, every terminal session and the app's features: it reads and
+  writes Postgres (and owns its schema), makes every LLM call, and runs
+  memory, the background jobs and the Telegram bot (`src/features/`, served
+  at `/api/sidecar/api/<path>`). It also serves the built web UI. See
+  [client-server.md](client-server.md). The features were ported from a Bun
+  sidecar, since removed ([rust-port.md](rust-port.md)).
 - **Tauri app** (`src-tauri/`). A thin desktop client: the window, tray,
   notifications, global hotkeys, clipboard history and alarm takeovers. It
   starts a local yarvis-server (the default) or connects to one on another
@@ -21,16 +24,10 @@ Four pieces, each with a clear owner:
 - **React frontend** (`src/`). Vite, TypeScript and Tailwind. yarvis-server
   serves it and is the only thing it talks to, on the page's own origin with a
   device token. Core commands (settings, secrets, terminal control) go through
-  `core()` to `/api/core`, sidecar calls through `/api/sidecar`, and events and
-  terminals over WebSockets. Inside the Tauri window, the clipboard history,
-  window focus and alarm takeover go to the Tauri bridge instead. See
+  `core()` to `/api/core`, feature calls through `/api/sidecar/api`, and
+  events and terminals over WebSockets. Inside the Tauri window, the clipboard
+  history, window focus and alarm takeover go to the Tauri bridge instead. See
   [client-server.md](client-server.md).
-- **Bun sidecar** (`sidecar/`). A Hono HTTP service that reads and writes
-  Postgres (through Drizzle), makes every LLM call, and runs memory, the
-  background jobs and the Telegram bot. It no longer owns the schema:
-  yarvis-server migrates it, and is porting the sidecar's modules to Rust one
-  at a time (see [rust-port.md](rust-port.md)). In development it runs
-  `sidecar/src/main.ts` directly with Bun.
 
 Data lives in PostgreSQL with pgvector. Non-secret settings live in
 `~/.yarvis/settings.json`. See [Configuration](configuration.md).
@@ -41,24 +38,22 @@ Run these from the repo root.
 
 ```bash
 bun run tauri dev                 # the full app: builds server/, starts Vite, then the Tauri app starts the server
-bun run tauri:build               # a release bundle with the server and compiled sidecar (see Nightly builds)
+bun run tauri:build               # a release bundle with the server (see Nightly builds)
 bun run dev:instance <name>       # a second copy beside your main one
-bun run sidecar:dev               # the sidecar on its own (YARVIS_LOG_DEV_TOKEN=1 prints its API token)
 bun run e2e                       # the server and built UI in Chromium (see docs/client-server.md)
 bun run demo                      # record screenshots and video of the UI (see demo/README.md)
 
 bun run test                      # frontend tests (src/) and dev-script tests (scripts/)
-bun run sidecar:test              # sidecar tests; needs a test database
 bun run voice:test-turns          # continuous voice's Python turn logic; needs uv
 bun run typecheck                 # frontend tsc --noEmit
-bun run sidecar:typecheck         # sidecar tsc --noEmit
 bun run build                     # typecheck + vite build
 
 bun run check                     # biome lint + format check
 bun run check:write               # the same, fixing what it can
 
-bun run --cwd sidecar db:generate # generate a Drizzle migration (see "Changing the schema")
-bun run --cwd sidecar db:migrate  # Drizzle migrations, for the sidecar's test database
+cargo fmt --manifest-path server/Cargo.toml --all
+cargo clippy --manifest-path server/Cargo.toml --all-targets --no-deps -- -D warnings
+cargo test --manifest-path server/Cargo.toml --all-targets   # needs TEST_DATABASE_URL (see Test database)
 
 cargo fmt --manifest-path src-tauri/Cargo.toml
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --no-deps -- -D warnings
@@ -69,76 +64,68 @@ cargo test --manifest-path src-tauri/Cargo.toml --all-targets
 ### Changing the schema
 
 yarvis-server owns the `public` schema. It migrates it with sqlx
-(`server/crates/yarvis-db`) before it starts the sidecar, and starts the
-sidecar with `YARVIS_SKIP_MIGRATIONS=1`, so the sidecar doesn't run Drizzle
-then. To change the schema:
+(`server/crates/yarvis-db`) when it starts. To change the schema:
 
 1. Add a new file in `server/crates/yarvis-db/migrations/`, named
-   `<version>_<what_it_does>.sql`. `sqlx::migrate!` embeds every file in the
-   folder. Never edit a migration that has run: that breaks its checksum.
+   `<version>_<what_it_does>.sql`, with a version above every existing one.
+   `sqlx::migrate!` embeds every file in the folder. Never edit a migration
+   that has run: that breaks its checksum.
 2. Leave `server/crates/yarvis-db/legacy_drizzle/` alone. It is frozen. It
    only catches up a database Drizzle built before handing it to sqlx (see
    `yarvis-db/src/legacy.rs`).
-3. Add a Drizzle migration (`db:generate`) only if the sidecar's own tests need
-   the change.
-
-`bun run sidecar:dev` on its own still runs Drizzle on start. Against a
-database the server created fresh, it fails: Drizzle has no record of the
-tables, so it tries to create them again. Start the sidecar through the server, or set
-`YARVIS_SKIP_MIGRATIONS=1`.
 
 ## Test database
 
-Sidecar tests run against a real Postgres. Create a separate test database once:
+The server's tests run against a real Postgres. Create a separate test
+database once:
 
 ```bash
 createdb yarvis_test
 psql -d yarvis_test -c 'CREATE EXTENSION IF NOT EXISTS vector;'
 ```
 
-Tests use `TEST_DATABASE_URL`, which defaults to
-`postgres://localhost:5432/yarvis_test`. The sidecar's Drizzle migrations read
-`DATABASE_URL`, so set both when you run the suite:
+Then run the suite with `TEST_DATABASE_URL` pointing at it:
 
 ```bash
-DATABASE_URL=postgres://localhost:5432/yarvis_test \
 TEST_DATABASE_URL=postgres://localhost:5432/yarvis_test \
-  bun run sidecar:test
+  cargo test --manifest-path server/Cargo.toml --all-targets
 ```
 
-Tests truncate tables between cases. Never point them at your real `yarvis`
-database.
-
-The server's tests (`cargo test --manifest-path server/Cargo.toml`) also need
-`TEST_DATABASE_URL`, and fail at once without it. Each test makes a schema of
-its own (`yarvis_test_<time>_<random>`) in that database, and a run drops the
-ones older than an hour that earlier runs left. The role needs `CREATEDB`: the
-`yarvis-db` migration tests create databases of their own. The end-to-end test
-(`bun run e2e`) needs it too, and the `psql` CLI.
+The tests fail at once without `TEST_DATABASE_URL`. Never point it at your
+real `yarvis` database. Each test makes a schema of its own in that database
+(`yarvis_test_<time>_<random>` for the server's tables,
+`yarvis_dbtest_<time>_<random>` for the app's), and a run drops the ones
+older than an hour that earlier runs left. The role needs `CREATEDB`: the
+`yarvis-db` migration tests create databases of their own. The end-to-end
+test (`bun run e2e`) needs it too, and the `psql` CLI.
 
 Settings kept in `settings.json` (custom providers, voice config and so on)
-aren't in Postgres, so truncating doesn't reset them. The sidecar preload in
-`sidecar/src/test/setup.ts` points `YARVIS_SETTINGS_PATH` at a temp file and
-`YARVIS_AGENTS_DIR` and `YARVIS_ROUTINES_DIR` at empty temp folders for the
-whole suite when it runs from `sidecar/`, so your own `~/.yarvis/agents`
-definitions and `~/.yarvis/routines` never change what the tests load. A
-test that writes settings should still set its own path per test.
+aren't in Postgres, so a fresh schema doesn't reset them.
+`yarvis_server::testing::state` gives each test its own `settings.json` in a
+temp folder, so a test never writes your real one.
 
-The lockdown on headless agent runs (`sidecar/src/agentRuns/`) is checked
-against the real Claude Code by `bun run sidecar/src/agentRuns/canary.ts`, which
-needs a signed-in `claude` and network access, so no suite runs it. Run it after
-upgrading Claude Code or changing how those runs are started. It covers Claude
-Code only. An OpenCode run's lockdown (`agentRuns/opencode.ts`) is checked by
+The lockdown on headless agent runs (`server/crates/yarvis-agent-cli`) is
+checked against the real Claude Code by its `tests/canary.rs`. It needs a
+signed-in `claude` and network access, so it is ignored by default and no
+suite runs it:
+
+```bash
+cargo test --manifest-path server/Cargo.toml -p yarvis-agent-cli --test canary -- --ignored --nocapture
+```
+
+Run it after upgrading Claude Code or changing how those runs are started. It
+covers Claude Code only. An OpenCode run's lockdown (`opencode.rs` in the same
+crate) is checked by
 the tests against a fake `opencode` and, for the sandbox profile, the real
 `sandbox-exec`; check it against a real OpenCode by hand after upgrading
 OpenCode, with a checkout whose `opencode.json` and `.opencode/plugins` try
-to run code. A Pi run (`agentRuns/pi.ts`) is the same: a fake `pi` in the
+to run code. A Pi run (`pi.rs`) is the same: a fake `pi` in the
 tests, the real `sandbox-exec` running Node under its profile, and a real Pi
 by hand after upgrading it.
 
 Frontend tests use `bun test` with happy-dom. The preload in
 `src/test/setup.ts` registers the DOM, pins the timezone and stubs the Tauri
-APIs. Component tests stub the sidecar client (`src/lib/api`) through
+APIs. Component tests stub the feature API client (`src/lib/api`) through
 `stubSidecarApi` in `src/test/sidecarApi.ts` (cleared with `resetSidecarApi`
 in `afterAll`), never their own `mock.module` of it, and render with `renderToHtml` from `src/test/render.tsx`.
 
@@ -151,15 +138,16 @@ in `afterAll`), never their own `mock.module` of it, and render with `renderToHt
 - `cargo fmt`, re-staging what it fixes,
 - `cargo clippy -D warnings`, which blocks the commit if it fails.
 
-CI (`.github/workflows/ci.yml`) runs the frontend and sidecar tests (against a
-`pgvector/pgvector:pg16` container), both typechecks, Biome, `bun audit --prod`,
+CI (`.github/workflows/ci.yml`) runs the frontend tests, the server's tests
+(against a `pgvector/pgvector:pg16` container whose role can create
+databases), the frontend and `video/` typechecks, Biome, `bun audit --prod`,
 `cargo fmt --check`, `cargo clippy`, `cargo test` and `cargo audit`.
 
-On a pull request, the frontend and sidecar jobs run only the test files that
+On a pull request, the frontend job runs only the test files that
 import a changed file, directly or not (`scripts/affected-tests.ts`, built on
 `bun test --changed`). A change Bun can't trace through imports runs the whole
-suite instead: the lockfile, `package.json`, the test preloads and config, the
-sidecar's migrations, or `ci.yml` itself. A few tests that read repo files
+suite instead: the lockfile, `package.json`, the test preloads and config,
+or `ci.yml` itself. A few tests that read repo files
 from disk or scan the source tree run every time (`alwaysRun` in the script).
 Pushes to main always run every test.
 To run the same selection locally, against where your branch left
@@ -167,7 +155,6 @@ To run the same selection locally, against where your branch left
 
 ```bash
 bun run test:affected
-bun run sidecar:test:affected     # needs the test database, as above
 ```
 
 Cargo has nothing like `--changed`, so the Rust jobs are gated by folder
@@ -228,15 +215,16 @@ Low- and standard-risk PRs can merge on a report alone; high-risk ones need
   sides of any rename), which the assessment can't lower. It is high for the
   verifier itself and its workflows, agent instructions and hooks
   (`CLAUDE.md`, `AGENTS.md`, `.claude/`), secrets and shell access, app
-  permissions, sidecar request handling, agent tool approvals, the MCP
+  permissions, feature request handling, agent tool approvals, the MCP
   server, settings, or what the Chrome extension may do. A dependency change
   that only adds, removes or bumps registry packages, a migration that only
   adds tables, columns, types or plain indexes, and more than 300 changed
-  lines of code, are standard. "Only adds" is an allowlist of the statement
-  shapes drizzle generates; anything else in a migration is assessed. Install
+  lines of code, are standard. "Only adds" is an allowlist of exact statement
+  shapes in `server/crates/yarvis-db/migrations/` (`scripts/verify/tier.ts`);
+  anything else in a migration is assessed. Install
   hooks, `verify:` scripts, lockfile sources outside the registry, the root
   `bunfig.toml`, `tsconfig.json` and `.npmrc`, any `node_modules/` or nested
-  package or tsconfig outside `sidecar/` and `video/`, `.github/actions/`,
+  package or tsconfig outside `video/`, `.github/actions/`,
   and any `.github/` change whose added lines name a secret, a write
   permission or a trigger that runs with them are high. The skill's supply-chain check raises a dependency
   change to high when it finds a real risk.
@@ -256,7 +244,7 @@ each independent change with its kind (passive, reorganization, addition,
 removal, interface or logic), its reach (leaf, local, shared or core, helped
 by the importer counts `collect` takes from the import graph), and whether
 tests prove it. Unlike the review workspace's report, it takes no `internal`
-flag, since this band can auto-merge. `sidecar/src/verify/impact.ts` turns
+flag, since this band can auto-merge. `scripts/verify/shared/impact.ts` turns
 that into a band from 1 to 5 with a fixed table, then raises it when the PR
 bundles many changes. Additions don't count toward that, since only other
 new code reaches them. The report checks the classification against the facts and never scores below
@@ -414,7 +402,7 @@ YARVIS_DATABASE_URL="postgres://localhost:5432/yarvis_dev" \
   bun run dev:instance migration-test
 ```
 
-`YARVIS_DATABASE_URL` is the database for that instance's server and sidecar.
+`YARVIS_DATABASE_URL` is the database for that instance's server.
 Every secret still comes from the shared item. A connection string on the
 command line ends up in your shell history and in `ps` output. Export it or use
 `.pgpass` if it has a password.
@@ -455,17 +443,16 @@ app.
 
 Build a release locally with `bun run tauri:build`, not `bun run tauri build`.
 It layers `src-tauri/tauri.release.conf.json` over the main config, which
-compiles the sidecar into a single binary (`bun run sidecar:compile`), builds
-`server/` in release mode (`bun run server:compile`), bundles both with
-`externalBin`, and ships `sidecar/drizzle` and the built UI (`dist/`) as
-resources. Production no longer reads `sidecar/drizzle`, since the server
-migrates the schema, so that resource is unused. Those entries stay out of `tauri.conf.json` because `tauri-build`
+builds `server/` in release mode (`bun run server:compile`), bundles it as
+`binaries/yarvis-server` with `externalBin`, and ships the built UI (`dist/`)
+as a resource. Those entries stay out of `tauri.conf.json` because `tauri-build`
 checks that an `externalBin` exists on every cargo build, including `cargo
 clippy` in the pre-commit hook. In local mode the app writes the bundle's paths
 into the server's `server.toml` (`src-tauri/src/local_server.rs`) and starts the
 server with the `PATH` of your login shell (`src-tauri/src/login_path.rs`),
 since an app opened from Finder gets one without Homebrew or mise on it. The
-server passes that `PATH` on to the sidecar.
+server passes that `PATH` on to the Claude Code runs it starts and to every
+terminal.
 
 `tauri.conf.json`'s `frontendDist` is `src-tauri/connect/`, the app's own
 connect page. A release build's UI is built to `dist/` and served by the
@@ -500,7 +487,7 @@ changes.
 
 ```
 src/            React frontend (Vite + TS + Tailwind)
-  lib/          sidecar API client, Keychain wrappers, Omni Chat context registry,
+  lib/          feature API client (api.ts), Keychain wrappers, Omni Chat context registry,
                 notifications, cross-tab nav (nav.ts), unsaved editor buffers
                 (fileDrafts.ts) and cursor/scroll positions (editorPlaces.ts),
                 and the voice loop (useVoice.ts and friends)
@@ -533,7 +520,7 @@ src/            React frontend (Vite + TS + Tailwind)
                 go-to-definition hook. Monaco rather than CodeMirror for its
                 diff editor and language workers; loaded lazily, never edits
     review/navigation/ go-to-definition and references for review tabs: a
-                PR's TypeScript imports fed to Monaco's worker, the sidecar's
+                PR's TypeScript imports fed to Monaco's worker, the server's
                 text search for every other language
     workspaces/ workspace detail views, Omni widgets, self-review comments, editor
     shell/      nav rail, top bar, boot screen, tab shortcuts, cheat sheet
@@ -543,14 +530,91 @@ src/            React frontend (Vite + TS + Tailwind)
     clipboard/  clipboard palette
     onboarding/ first-run setup guide and the app tour
     find/       find-on-page bar (Cmd+F)
-  omni/         json-render registry (typed against sidecar/src/omni/catalog.ts),
-                layout primitives
+  omni/         json-render registry, the component catalog (catalog.ts; its
+                test keeps the server's Omni system prompt in step), layout
+                primitives
 server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
   crates/yarvis-server/
-    src/features/  sidecar modules ported to Rust, served under /api/sidecar/api
+    src/pty/       terminal and agent sessions, and the guards on what is typed
+    src/session_listener.rs  the loopback listener for /ingest, /mcp and /browser
+    src/features/  the app's features, served under /api/sidecar/api:
+      core/          the methods features act on sessions through (spawning,
+                     sending, saving OAuth credentials and a signed-in GitHub
+                     token, a harness's environment for a verification run)
+      scopes.rs      which device scope each feature route needs
+      startup.rs     startup work, /api/sidecar/health and /api/sidecar/api/status
+      chat/          streaming multi-provider chat and tools (agent.rs: the shared turn)
+      llm/           provider context for model resolution, and the llm routes
+      voice/         speech to text, text to speech, the speech server and
+                     continuous mode's turn detector (turn_detector.rs)
+      clipboard/     saved clipboard entries and the credential screen (screening.rs)
+      telegram/      Telegram bot
+      tasks/         daily and weekly tasks, dedupe, "did I already finish this?"
+      events/        the local activity log
+      memory/        pgvector memory, notes, ingestion, recaps
+      web/           reading public web pages, with hidden text and injections screened
+      projects/      projects: status, focus, tracked tickets with priorities
+      todos/         the assistant's own todo list
+      artifacts/     markdown documents and diagrams the assistant writes and reads back
+      work_streams/  threads of work heads-down mode pushes forward, their links, and watches
+      heads_down/    the heads-down loop: passes, its tool policy, questions, messages and routines
+      agents/        specialists and bounded delegated runs; decision
+                     specialists (decide.rs) and their playground route
+      agent_runs/    headless Claude Code, OpenCode and Pi runs streamed to the
+                     UI, and the models.dev catalog OpenCode runs read
+      claude_tasks/  tasks the assistant hands to a headless Claude Code run in
+                     an empty folder, with no workspace
+      help/          the user docs, embedded, and the tools the Yarvis guide reads them with
+      jobs/          scheduler and jobs: consolidation, nightly rollup, transcript
+                     digest, GitHub review sync, and your own scheduled jobs
+      scheduled_tasks/ prompts the assistant schedules for itself in a chat,
+                     their tools, and the job that runs them
+      digest/        dangling work, next-work ranking, weekly summary, dismissals,
+                     stalled-work reminders
+      github/        GitHub PR dashboard and review, sign-in (device flow)
+      azure/         Azure DevOps PR dashboard and review
+      pr/            provider-neutral PR review: guides, insights, code tools, CI evidence,
+                     workspace-on-a-PR, stacks
+      issues/        provider-neutral issue routes and start-work
+      jira/          JIRA routes and tools
+      azure_boards/  Azure Boards work item routes and tools
+      google/        Google Calendar OAuth, reads, and create
+      alarms/        alarms: the list, when each is due, the scheduler
+      omni.rs        Omni UI generation (system prompt in omni_prompt.md) and
+                     saved layouts
+      workspaces/    repo registry, worktree provisioning, base-branch sync,
+                     teardown, self-review comments, gh-stack bridge, file editor
+      review_workspaces/ PRs checked out for review: blobless clones, a detached
+                     worktree per PR, local diffs and file reads, setup consent,
+                     definition/reference search by git grep, and the
+                     verification checklist: one run per section, the report
+                     put together from each section's newest result
+                     (`verification.rs`, `checklist.rs`)
+      review_prep/   review prep: its queue and verification slots, the upkeep
+                     job that archives what it opened, and the alerts for PRs
+                     updated since your review (`updates.rs`)
+      mcp/           MCP client: connected servers, OAuth, tool registry, approvals
+      mcp_server/    the MCP endpoint Yarvis serves
+      attention/     attention stream: hook ingest, SSE, clearing, held
+                     permission prompts
+      questions/     questions agents ask over MCP, and their answers
+      activity/      live agent activity for the Agent Field page: the hub, the
+                     Claude Code hook ingest and the SSE stream
+      channel/       the channel to a workspace's agent session, and its relay
+                     (`yarvis-server channel-relay`)
+      browser/       the browser tools, the side panel's chat, and the
+                     native-messaging host (`yarvis-server browser-host`)
+      logs/          the redacted in-memory log tail Settings → Diagnostics reads
+    assets/voice/  the turn detector's Python script, embedded in the binary
   crates/yarvis-db/
     migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database
+  crates/yarvis-llm/   model providers, the model catalog (catalog.rs), the
+                       decision model, and guarded outbound fetches
+  crates/yarvis-forge/ GitHub, Azure DevOps, Azure Boards and JIRA clients
+  crates/yarvis-git/   hardened git and gh runners, and the symlink scan
+  crates/yarvis-agent-cli/ headless Claude Code, OpenCode and Pi launches, their
+                       lockdown, and the Claude Code plugins shipped to them
 src-tauri/      thin desktop client (Tauri v2)
   connect/              the app's own page: progress and the local/remote choice
   src/server_link.rs    connects the window to a server, grants its origin the bridge
@@ -560,76 +624,6 @@ src-tauri/      thin desktop client (Tauri v2)
   src/instance.rs       which instance this process is, and what it owns
   src/alarms.rs         rings a due alarm: full-screen takeover, notification, sound
   src/clipboard.rs      clipboard read/write and in-memory clip history
-sidecar/        Bun + TS service (Hono)
-  src/core/        client for the Rust core's control socket (sessions, saving
-                   OAuth credentials and a signed-in GitHub token, ringing alarms,
-                   reading a harness's environment for a verification run)
-  src/db/          Drizzle schema, client, migrations (the sidecar's tests use
-                   them; yarvis-server migrates the real database)
-  src/chat/        streaming multi-provider chat and tools (agent.ts: the shared turn)
-  src/llm/         provider resolution, the model catalog (catalog.ts) and
-                   the decision model (decision.ts)
-  src/voice/       speech to text, text to speech, and continuous mode's
-                   turn detector (turnDetector.ts, turn_server.py)
-  src/clipboard/   saved clipboard entries and the credential screen (screening.ts)
-  src/telegram/    Telegram bot
-  src/tasks/       daily and weekly tasks, dedupe, "did I already finish this?"
-  src/events/      the local activity log
-  src/memory/      pgvector memory, notes, ingestion, recaps
-  src/web/         reading public web pages, with hidden text and injections screened
-  src/projects/    projects: status, focus, tracked tickets with priorities
-  src/todos/       the assistant's own todo list
-  src/artifacts/   markdown documents and diagrams the assistant writes and reads back
-  src/workStreams/ threads of work heads-down mode pushes forward, their links, and watches
-  src/headsDown/   the heads-down loop: passes, its tool policy, questions, messages and routines
-  src/agents/      specialists and bounded delegated runs; decision
-                   specialists (decide.ts) and their playground route
-  src/agentRuns/   headless Claude Code, OpenCode and Pi runs streamed to the UI,
-                   the Claude Code plugins shipped to them, and the models.dev
-                   catalog OpenCode runs read
-  src/claudeTasks/ tasks the assistant hands to a headless Claude Code run in
-                   an empty folder, with no workspace
-  src/help/        the user docs, embedded, and the tools the Yarvis guide reads them with
-  src/jobs/        scheduler and jobs: consolidation, nightly rollup, transcript
-                   digest, GitHub review sync, and your own scheduled jobs
-  src/scheduledTasks/
-                   prompts the assistant schedules for itself in a chat, their
-                   tools, and the job that runs them
-  src/digest/      dangling work, next-work ranking, weekly summary, dismissals,
-                   stalled-work reminders (`stalled.ts`)
-  src/github/      GitHub PR dashboard and review, sign-in (device flow), error
-                   explanations and rate-limit backoff
-  src/azure/       Azure DevOps PR dashboard and review
-  src/pr/          provider-neutral PR review: guides, insights, code tools, CI evidence,
-                   workspace-on-a-PR, stacks
-  src/issues/      provider-neutral issue routes and start-work
-  src/jira/        JIRA client, routes, tools, ADF↔Markdown
-  src/azureBoards/ Azure Boards work item client, routes, HTML to Markdown
-  src/google/      Google Calendar OAuth, reads, and create
-  src/alarms/      alarms: the list, when each is due, and the agent's alarm tools
-  src/omni/        Omni UI generation (component catalog, system prompt) and
-                   saved layouts
-  src/workspaces/  repo registry, worktree provisioning, base-branch sync,
-                   teardown, self-review comments, gh-stack bridge, file editor
-  src/reviewWorkspaces/ PRs checked out for review: blobless clones, a detached
-                   worktree per PR, local diffs and file reads, setup consent,
-                   definition/reference search by git grep, and the
-                   verification checklist: one run per section, the report
-                   put together from each section's newest result
-                   (`verification.ts`, `checklist.ts`)
-  src/reviewPrep/  review prep: its queue and verification slots, the upkeep
-                   job that archives what it opened, and the alerts for PRs
-                   updated since your review (`updates.ts`)
-  src/mcp/         MCP client: connected servers, OAuth, tool registry, approvals
-  src/mcpServer/   the MCP endpoint Yarvis serves
-  src/attention/   attention stream: hook ingest, SSE, clearing, held
-                   permission prompts
-  src/questions/   questions agents ask over MCP, and their answers
-  src/activity/    live agent activity for the Agent Field page: the hub, the
-                   Claude Code hook ingest and the SSE stream
-  claude-plugins/  source of the Claude Code plugins headless runs load
-  drizzle/         generated SQL migrations (for the sidecar's tests; the
-                   schema's migrations live in server/crates/yarvis-db)
 scripts/        dev tooling (dev-instance.ts)
 demo/           Playwright demo recordings: mocked Rust core, seeded demo DB (see demo/README.md)
 video/          the showcase video: a standalone Remotion package (see video/README.md)

@@ -250,13 +250,13 @@ again, such as a retry after a failure or when a repo is added.
 
 ### What provisioning does
 
-Creating a workspace starts provisioning in the sidecar. For each repo it
+Creating a workspace starts provisioning in the server. For each repo it
 clones the repo (once, then reuses the clone), creates a git worktree, and runs
 the setup script. The workspace shows the log while this runs.
 
 Provisioning runs in the background. You can leave the screen and come back:
 reopening the workspace rejoins the run and its log. If the workspace was
-started from **Start work**, a task, or the assistant, the sidecar still
+started from **Start work**, a task, or the assistant, the server still
 launches the agent on that work once provisioning finishes, even if you've left
 the screen.
 
@@ -811,8 +811,8 @@ How it works:
   session restarts, but nothing more is sent to it, and relays started after
   that stay idle.
 - A workspace provisioned while the switch is on has a `yarvis-channel` server
-  in its `.mcp.json`. That server is the Yarvis sidecar running as a small
-  relay. It collects messages for its own terminal and gives the session a
+  in its `.mcp.json`. That server is the Yarvis server binary running as a
+  small relay (`yarvis-server channel-relay`). It collects messages for its own terminal and gives the session a
   `reply` tool. Claude Code asks you to
   approve this server once, the same way it asks for the `yarvis` server. That
   approval is separate from the channel dialog, which comes back every startup.

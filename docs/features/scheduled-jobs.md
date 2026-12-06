@@ -70,7 +70,7 @@ Other limits on a Claude Code job:
   Agent**, for example `claude`), but not that command's flags, which are meant
   for interactive sessions.
 - It doesn't inherit the app's environment. The provider keys and the
-  sidecar's own token stay out of its reach.
+  server's own tokens stay out of its reach.
 
 ### Limits and retention
 

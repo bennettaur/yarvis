@@ -37,8 +37,7 @@ A remote server authenticates one of two ways.
 1. Name the headers on the server, for example `X-API-Key`, and save.
 2. Fill in each header's value.
 
-Values are stored in the Keychain. They take effect after the sidecar
-restarts, which Yarvis does for you.
+Values are stored in the Keychain. They take effect on the next connection.
 
 **Sign in with OAuth.**
 
@@ -66,10 +65,11 @@ About the **Scopes** field:
 - Changing the scopes re-registers the client, so you authorize again.
 
 The redirect Yarvis registers is
-`http://127.0.0.1:<sidecar-port>/oauth/mcp/callback`. The port is picked fresh
-at each app launch, so the registration is redone after a restart. There is
-nothing to configure, but the first Connect after a relaunch may ask you to
-sign in again.
+`http://127.0.0.1:<server-port>/api/oauth/mcp/callback`, on the server's own
+port. A server reached from other machines registers its public origin
+instead, so a browser anywhere can finish the flow. There is nothing to
+configure. If the server's port or public origin changes, the registration is
+redone and the next Connect may ask you to sign in again.
 
 On a server you reach from other machines (its `server.toml` lists an
 `https` origin that isn't `localhost`, such as a `tailscale serve` name), the
@@ -167,7 +167,7 @@ Two cases where MCP tools behave differently:
 
 ### When a connection fails
 
-The server's card shows the reason. The sidecar log (**Settings →
+The server's card shows the reason. The server log (**Settings →
 Diagnostics**) has the full version: status, URL and response body.
 
 If a server's replies don't match the MCP schema and the error alone doesn't
@@ -329,7 +329,7 @@ have, and it can't remove one.
 
 When Yarvis provisions a workspace, it writes a `.mcp.json` at the workspace
 root. That file points at `${YARVIS_SIDECAR_PORT}` with an
-`Authorization: Bearer ${YARVIS_MCP_TOKEN}` header. The Rust core puts both
+`Authorization: Bearer ${YARVIS_MCP_TOKEN}` header. The server puts both
 variables into the session's shell, so the file on disk holds no secret. It
 also sends an `X-Yarvis-Workspace` header with the workspace id, which isn't a
 secret and is written as-is, and an `X-Yarvis-Session-Key` header filled in
@@ -367,21 +367,19 @@ The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
 review comment, question, `add_worktree` and `link_pull_request` tools, and it
 changes every time
-Yarvis relaunches.
+the server restarts.
 
-The port and token are made once per app launch. Restarting the sidecar (which
-saving a secret does) keeps them. Relaunching Yarvis picks new ones, so copy
-the command again after a relaunch.
-
-Against a standalone sidecar (`bun run sidecar:dev`), the token is generated
-and never printed. Set `YARVIS_MCP_TOKEN` yourself to point a client at one.
+The port and token are made once each time the server starts. Saving a secret
+keeps them. Restarting the server picks new ones, so copy the command again
+after a restart.
 
 ### Security
 
-- The endpoint is `POST http://127.0.0.1:<sidecar port>/mcp`.
+- The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
+  loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree` and `link_pull_request` tools and nothing else. The rest of the sidecar API keeps
-  its own bearer token.
+  `add_worktree` and `link_pull_request` tools and nothing else. The rest of
+  the server's API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and
   `wait_for_answer` only returns a question to the session that asked it. A
