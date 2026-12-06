@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/projects/{service,routes}.test.ts` (the project
-//! routes; the todo and job routes in that file belong to their own modules).
+//! Tests for the project service and routes. The todo and job routes belong to
+//! their own modules.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -655,7 +655,7 @@ async fn routes_reject_bad_item_bodies() {
 #[tokio::test]
 async fn routes_answer_404_for_an_item_on_a_project_that_doesnt_exist() {
     let api = Api::new().await;
-    // The sidecar let this reach the foreign key and answered 500.
+    // A missing project must answer 404, not fail on the foreign key.
     let (status, _) = api
         .call(
             "POST",

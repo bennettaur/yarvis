@@ -3,7 +3,7 @@
 //! a registered repo's id rather than a free owner/repo, so the agent can only
 //! touch repos the user put in Yarvis, the same boundary `list_repo_issues`
 //! draws. `file_yarvis_issue` is the one exception: it can only open an issue,
-//! and only on Yarvis's own repo. Ported from `sidecar/src/issues/tools.ts`.
+//! and only on Yarvis's own repo.
 
 use std::sync::Arc;
 

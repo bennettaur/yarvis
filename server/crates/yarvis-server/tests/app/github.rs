@@ -1,6 +1,4 @@
-//! Tests for GitHub routes and sign-in. Ported from
-//! `sidecar/src/github/routes.test.ts`, `service.test.ts` and the sign-in
-//! route tests in `deviceFlow.test.ts`. GitHub is a local server that records
+//! Tests for GitHub routes and sign-in. GitHub is a local server that records
 //! each request and answers what the test set.
 
 use std::sync::{Arc, Mutex};
@@ -412,7 +410,7 @@ async fn answers_a_refused_comment_with_githubs_reason() {
 async fn rejects_a_thread_id_carrying_path_characters_with_400() {
     let (api, fake) = setup(Some("ghp_test")).await;
     // The server refuses an encoded separator anywhere under the API with a
-    // 404 before any route runs; the sidecar's route answered 400.
+    // 404 before any route runs.
     let (status, _) = api
         .call("POST", &format!("{PR}/threads/T1%2F..%2Fx/resolve"), None)
         .await;

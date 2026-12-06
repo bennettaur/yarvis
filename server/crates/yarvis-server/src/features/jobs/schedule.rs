@@ -5,7 +5,6 @@
 //! summarizes a finished day and would write a half-day summary at any other
 //! hour, and a cron expression carries the timing a user picked for a job
 //! they wrote (`cron.rs`).
-//! Ported from `sidecar/src/jobs/schedule.ts`.
 
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ pub enum JobSchedule {
     Cron(String),
 }
 
-/// The sidecar's shape, which the Jobs UI reads: `{ kind: "interval",
+/// The shape the Jobs UI reads: `{ kind: "interval",
 /// everyMs }`, `{ kind: "daily", hour }` or `{ kind: "cron", expression }`.
 impl Serialize for JobSchedule {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -100,8 +99,6 @@ mod tests {
     fn ran(raw: &str) -> Option<DateTime<Utc>> {
         Some(at(raw).with_timezone(&Utc))
     }
-
-    // schedule.test.ts
 
     #[test]
     fn treats_a_job_that_has_never_run_as_due() {

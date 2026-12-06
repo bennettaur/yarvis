@@ -2,7 +2,6 @@
 //! with its links, list a project's work item types, create one, edit its
 //! fields or state, assign it, and comment. They use the Azure DevOps PAT and
 //! org URL the PR dashboard already has, so they reach only that org.
-//! Ported from `sidecar/src/azureBoards/tools.ts`.
 
 use std::sync::Arc;
 

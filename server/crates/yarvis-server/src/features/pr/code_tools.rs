@@ -1,7 +1,7 @@
 //! The tools an agent uses to explore the code a pull request touches: read a
 //! file, look around a directory, search the repo, and write down how the
 //! pieces connect. Backed by `PrCodeSource`, so the same tools work against
-//! GitHub or Azure DevOps. Ported from `sidecar/src/pr/codeTools.ts`.
+//! GitHub or Azure DevOps.
 
 use std::sync::{Arc, LazyLock};
 

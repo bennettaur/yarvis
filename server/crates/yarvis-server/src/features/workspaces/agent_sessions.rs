@@ -2,7 +2,7 @@
 //! SessionStart/SessionEnd hooks `claude_settings` installs. It answers which
 //! sessions are attached to a workspace right now, and which process is the
 //! agent in a given PTY, which is what lets a send prove Claude is the one
-//! reading the prompt. Ported from `sidecar/src/workspaces/agentSessions.ts`.
+//! reading the prompt.
 
 use std::collections::{HashMap, HashSet};
 

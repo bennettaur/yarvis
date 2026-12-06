@@ -484,9 +484,9 @@
       <tr><td>Fact collection: coverage, baseline, mutation, reach</td><td><code>scripts/verify/collect.ts</code>, <code>baseline.ts</code>, <code>mutation.ts</code>, <code>reach.ts</code>, <code>diffCoverage.ts</code></td></tr>
       <tr><td>Path-based risk floor</td><td><code>scripts/verify/tier.ts</code></td></tr>
       <tr><td>Report rendering, verdict floors, signing</td><td><code>scripts/verify/report.ts</code>, <code>signing.ts</code></td></tr>
-      <tr><td>Impact band table</td><td><code>sidecar/src/verify/impact.ts</code></td></tr>
+      <tr><td>Impact band table</td><td><code>server/crates/yarvis-server/src/features/verify/impact.rs</code></td></tr>
       <tr><td>The CI gate</td><td><code>scripts/verify/gate.ts</code>, <code>.github/workflows/verify.yml</code></td></tr>
-      <tr><td>Merge reviewer</td><td><code>scripts/verify/agentReview.ts</code>, <code>sidecar/src/verify/agentReview.ts</code>, <code>sidecar/src/verify/tools.ts</code>, <code>sidecar/src/agents/definitions/merge-reviewer.md</code></td></tr>
+      <tr><td>Merge reviewer</td><td><code>scripts/verify/agentReview.ts</code>, <code>server/crates/yarvis-server/src/features/verify/agent_review.rs</code>, <code>server/crates/yarvis-server/src/features/verify/tools.rs</code>, <code>server/crates/yarvis-server/src/features/agents/definitions/merge-reviewer.md</code></td></tr>
       <tr><td>Auto-revert and calibration</td><td><code>.github/workflows/verify-revert.yml</code>, <code>scripts/verify/revert.ts</code>, <code>calibrate.ts</code></td></tr>
       <tr><td>How the pieces fit, threat model</td><td><code>docs/verification.md</code></td></tr>
       <tr><td>Settings and exact rules</td><td><code>docs/development.md</code>, "Verifying a PR for merge"</td></tr>

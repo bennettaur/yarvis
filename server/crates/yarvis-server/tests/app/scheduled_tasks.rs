@@ -1,7 +1,6 @@
 //! Tests for scheduled tasks.
-//! Ported from `sidecar/src/scheduledTasks/scheduledTasks.test.ts`. Its
-//! "names only tools that exist in the scheduled-task allowlist" case is
-//! `chat::tool_confirmation`'s pin against the sidecar's lists.
+//! The "names only tools that exist in the scheduled-task allowlist" case is
+//! `chat::tool_confirmation`'s pin of the lists.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

@@ -1,7 +1,7 @@
 //! Timestamps as the clients have always read them.
 //!
-//! The sidecar sent JavaScript `Date`s, which serialize with exactly three
-//! fractional digits and a `Z` (`2026-09-01T09:00:00.000Z`). Postgres keeps
+//! Clients expect exactly three fractional digits and a `Z`, the way JavaScript
+//! `Date`s serialize (`2026-09-01T09:00:00.000Z`). Postgres keeps
 //! microseconds, and chrono's own serializer would print them, so every
 //! timestamp a route returns goes through [`Timestamp`] to keep that shape.
 

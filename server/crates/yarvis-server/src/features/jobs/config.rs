@@ -1,6 +1,5 @@
 //! Consent settings for the background jobs, in the `jobConfig` section of
 //! `~/.yarvis/settings.json`. Defaults apply when nothing is stored.
-//! Ported from `sidecar/src/jobs/config.ts`.
 
 use serde::{Deserialize, Serialize};
 

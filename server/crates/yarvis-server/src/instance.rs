@@ -5,7 +5,7 @@
 //! job scheduler, the resume sweep), which on a shared database would do the
 //! same work twice.
 
-/// Read once at startup, from the same variables the sidecar was given.
+/// Read once at startup, from the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Instance {
     /// `YARVIS_INSTANCE`, or `main` for the primary instance. Sweeps that

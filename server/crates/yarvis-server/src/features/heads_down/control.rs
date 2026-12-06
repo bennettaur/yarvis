@@ -1,7 +1,6 @@
 //! Starting, stopping, pausing and resuming heads-down mode, and setting when
 //! it stops, shared by the page, the chat tools and the loop's scheduled stop
 //! so each does the same steps. Clearing out its old work lives here too.
-//! Ported from `sidecar/src/headsDown/control.ts`.
 
 use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use serde::Serialize;

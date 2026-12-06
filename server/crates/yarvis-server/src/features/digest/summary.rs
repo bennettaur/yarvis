@@ -1,6 +1,5 @@
 //! The material behind "what did I get done this week": data, not prose. The
 //! model writes the paragraph.
-//! Ported from `sidecar/src/digest/summary.ts`.
 
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
 use serde::Serialize;

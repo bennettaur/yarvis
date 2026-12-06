@@ -1,6 +1,5 @@
 //! What the server does once it is listening: the work that runs before and
-//! after the app's migrations, in the order the sidecar ran it, and how far
-//! it has got.
+//! after the app's migrations, and how far it has got.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -82,8 +81,8 @@ impl Phase {
     }
 }
 
-/// The name the sidecar reported. Clients show it and nothing checks it, but
-/// it stays the same so no client changes.
+/// The service name `/api/sidecar/health` reports. Clients show it and nothing
+/// checks it.
 const SERVICE_NAME: &str = "yarvis-sidecar";
 
 /// How long `/api/db/health` waits for Postgres before calling it unreachable.
@@ -126,7 +125,7 @@ async fn status_route(State(state): State<AppState>) -> Json<Value> {
 }
 
 /// `/api/status`'s body. Which built-in providers have a key comes from the
-/// secrets store, else `env`, as the sidecar's environment had them.
+/// secrets store, else `env`.
 pub async fn status(state: &AppState, env: impl Fn(&str) -> Option<String>) -> Value {
     let root = state.secrets.read_root_async().await.unwrap_or_else(|e| {
         tracing::warn!("[status] couldn't read the secrets store: {e}");
@@ -167,7 +166,7 @@ pub fn before_migrations() {
     review_workspaces::agent_context::sweep_context_dirs();
 }
 
-/// Runs once the app's migrations are done, in the order the sidecar ran it.
+/// Runs once the app's migrations are done.
 /// `booted_at` is taken before the listener binds, so a sweep can tell a run
 /// a crashed process left from one this process started.
 pub async fn run(state: AppState, booted_at: DateTime<Utc>) {

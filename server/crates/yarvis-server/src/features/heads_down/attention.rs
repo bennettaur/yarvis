@@ -5,7 +5,6 @@
 //!
 //! The bell hears these writes through the `attention_items` trigger, so
 //! nothing here publishes them itself.
-//! Ported from `sidecar/src/headsDown/attention.ts`.
 
 use std::collections::HashSet;
 

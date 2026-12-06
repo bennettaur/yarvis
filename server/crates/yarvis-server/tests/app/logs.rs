@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/logs/routes.test.ts`.
-
 use axum::http::StatusCode;
 use yarvis_server::features::logs::{LogLevel, LogTail};
 

@@ -1,4 +1,4 @@
-//! The Omni view (`sidecar/src/omni/`): UI generation, and the named layouts
+//! The Omni view: UI generation, and the named layouts
 //! the user saves to `omni_layouts`.
 //!
 //! The server owns the system prompt, so every client gets the same one and

@@ -1,6 +1,6 @@
 //! Starts a headless CLI process and hands its stdout over line by line, for a
 //! caller that reacts to a run while it works rather than reading its answer
-//! at the end. Ported from `agentRuns/process.ts`.
+//! at the end.
 //!
 //! Each run is its own process group. Claude Code starts tools (a test suite, a
 //! build) as children of its own, which would outlive a kill aimed only at it

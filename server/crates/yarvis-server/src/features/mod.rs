@@ -1,5 +1,4 @@
-//! The app's features, ported from the Bun sidecar. Each keeps the sidecar's
-//! path, so clients call `/api/sidecar/api/<path>` as they always have.
+//! The app's features. Clients call each one at `/api/sidecar/api/<path>`.
 //! `docs/rust-port.md` has the conventions.
 //!
 //! [`scopes::native_guard`] authenticates every request with the scope its
@@ -139,8 +138,8 @@ pub fn router(state: &AppState) -> Router<AppState> {
 /// loopback, never on the main one.
 pub fn session_router(state: &AppState) -> Router<AppState> {
     // Every handler also checks the attention token itself. The layer keeps a
-    // route that forgets to from being open, as the sidecar's prefix-wide
-    // middleware did; it covers the fallback too, so unknown paths answer 401.
+    // route that forgets to from being open; it covers the fallback too, so
+    // unknown paths answer 401.
     let ingest = Router::new()
         .merge(attention::ingest::router())
         .nest("/activity", activity::ingest_router())
@@ -213,17 +212,15 @@ pub(crate) async fn read_body(
     }
 }
 
-/// Parses a JSON body the way the sidecar's routes did: a body that isn't
-/// JSON, or doesn't match `T`, is a 400 naming what was wrong. The sidecar
-/// sent zod's error object; the web UI reads a string `error` just as well.
+/// Parses a JSON body: a body that isn't JSON, or doesn't match `T`, is a 400
+/// naming what was wrong. The error is a string, which the web UI reads.
 /// `T` may borrow from the body.
 pub fn json_body<'a, T: serde::Deserialize<'a>>(body: &'a Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-/// Whether `id` is shaped like a UUID. Matched by shape rather than parsed,
-/// as the sidecar did: Postgres accepts ids whose version bits a strict
-/// parser would refuse.
+/// Whether `id` is shaped like a UUID. Matched by shape rather than parsed:
+/// Postgres accepts ids whose version bits a strict parser would refuse.
 pub fn is_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36

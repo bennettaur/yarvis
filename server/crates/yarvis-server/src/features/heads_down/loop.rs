@@ -6,7 +6,6 @@
 //! A database lease keeps two instances sharing one database from running
 //! passes at once. The loop is started only on the instance that runs
 //! background workers, like the poller.
-//! Ported from `sidecar/src/headsDown/loop.ts`.
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;

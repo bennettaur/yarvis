@@ -1,6 +1,5 @@
 //! Finding the work that fell off the user's radar, reminding them about it,
 //! and gathering what they got done.
-//! Ported from `sidecar/src/digest/`.
 
 pub mod dismissals;
 pub mod service;

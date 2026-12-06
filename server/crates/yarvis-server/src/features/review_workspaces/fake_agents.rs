@@ -1,7 +1,6 @@
 //! Stands in for the verification agents in tests: each process of a
 //! section's run is told which agent it runs as (`--agent`), so a fake
 //! `claude` answers with that agent's part of a whole report. Test-only.
-//! Ported from `sidecar/src/reviewWorkspaces/fakeAgents.ts`.
 
 use std::fs;
 use std::io;
@@ -11,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::verification::{REPORT_SECTIONS, ReportSection};
 
-/// The report's key for a section, as the sidecar spelled it.
+/// The report's key for a section.
 fn section_key(section: ReportSection) -> String {
     match serde_json::to_value(section) {
         Ok(Value::String(key)) => key,

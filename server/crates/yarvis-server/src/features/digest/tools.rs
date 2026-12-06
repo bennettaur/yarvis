@@ -1,7 +1,6 @@
 //! Tools for the "what should I do next" and "what did I get done" side of
 //! the assistant. Each returns evidence with stable keys, so the model can
 //! rank, explain and, when the user pushes back, dismiss by key.
-//! Ported from `sidecar/src/digest/tools.ts`.
 
 use chrono::{Duration, Utc};
 use futures_util::FutureExt;

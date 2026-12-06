@@ -1,6 +1,5 @@
-//! Ported from `sidecar/src/workspaces/claudeSettings.test.ts`. The
-//! `fixtures/` files are what the sidecar generated for the same inputs, so
-//! a rewrite of an existing workspace's settings changes nothing.
+//! The `fixtures/` files are what the Bun server generated for the same inputs,
+//! so a rewrite of an existing workspace's settings changes nothing.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -761,7 +760,7 @@ async fn does_nothing_outside_a_yarvis_terminal() {
 
 #[test]
 fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
-    // Not in the sidecar's suite: the file round trip.
+    // The file round trip.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join(".claude")).unwrap();

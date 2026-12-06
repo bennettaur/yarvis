@@ -210,7 +210,12 @@ in again.
 
 **Events.** Open the socket, send `{"type":"auth","token":"…","since":seq}`
 as the first message, and keep the last `seq` seen for the next connect. A
-`{"type":"lagged"}` message means reload and reconnect without `since`. Close
+`{"type":"lagged"}` message means reload and reconnect without `since`. After
+a drop, reconnect with `since`: missed events are replayed, but a server
+restart also loses state no event records (running turns, jobs, sessions), so
+reload what's on screen too. `EventStream` yields `.reconnected` for that and
+`AppModel` resyncs on it; Android's `ServerEventsSocket` emits
+`EventsSignal.Reconnected` the same way. Close
 codes `4401` (sign in again), `4403` (missing scope) and `4400` (bad request)
 arrive as `closeCode`; don't retry after them.
 

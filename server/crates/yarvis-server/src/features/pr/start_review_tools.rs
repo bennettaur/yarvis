@@ -2,8 +2,6 @@
 //! so the user can ask for one from chat, voice or Telegram. Both run in the
 //! background and report through the attention bell. Nothing is posted to the
 //! PR: the guide and the report stay on this machine.
-//!
-//! Ported from `sidecar/src/pr/startReviewTools.ts`.
 
 use std::sync::Arc;
 
@@ -83,7 +81,7 @@ pub trait VerificationStarter: Send + Sync {
     ) -> Result<(QueueView, bool), StartError>;
     fn queue(&self, id: Uuid) -> Option<QueueView>;
     fn cancel_queue(&self, id: Uuid) -> bool;
-    /// The kick-off's answer, as the sidecar's `KickoffResult` serialized it.
+    /// The kick-off's answer, in the JSON shape the tool result carries.
     fn kick_off_report(
         &self,
         pr: PrRef,
@@ -219,7 +217,7 @@ impl PrReviewStartDeps {
     }
 }
 
-/// The tools, with the flags the sidecar's confirmation lists gave them.
+/// The tools, with their confirmation flags.
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     let tools = build_pr_review_start_tools(PrReviewStartDeps::new(deps.state.clone()));
     let confirm = |name: &str| match name {
@@ -262,9 +260,8 @@ pub fn build_pr_review_start_tools(deps: PrReviewStartDeps) -> Vec<Arc<dyn Tool>
 }
 
 // ---- schemas ----
-// Written out rather than derived: they carry the sidecar's zod shapes
-// exactly (a discriminated union, and `and` as `allOf`), which the fixture
-// pins.
+// Written out rather than derived: they carry the zod-style shapes exactly
+// (a discriminated union, and `and` as `allOf`), which the fixture pins.
 
 fn segment_schema(description: &str) -> Value {
     json!({ "type": "string", "minLength": 1, "maxLength": 200, "description": description })
@@ -323,7 +320,7 @@ fn pull_request_schema() -> Value {
 }
 
 fn described(mut schema: Value, description: &str) -> Value {
-    // The sidecar's schema puts the description first, where zod wrote it.
+    // The description goes first in the schema, which the fixture pins.
     let mut out = serde_json::Map::new();
     out.insert("description".into(), json!(description));
     out.append(schema.as_object_mut().expect("an object schema"));

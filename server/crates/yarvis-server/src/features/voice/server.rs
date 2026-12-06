@@ -1022,8 +1022,7 @@ async fn set_record_for(
 
 #[cfg(test)]
 mod tests {
-    //! Ported from `sidecar/src/voice/server.test.ts`. The route cases are in
-    //! `tests/app/voice.rs`.
+    //! The route cases are in `tests/app/voice.rs`.
 
     use std::sync::atomic::{AtomicBool, Ordering};
 

@@ -6,7 +6,6 @@
 //! the same rule auto mode follows: `consult_decision_specialist` answers
 //! `None` for anything short of a clear pick, and the caller carries on as if
 //! it had never asked.
-//! Ported from `sidecar/src/agents/decide.ts` and `decisionLimits.ts`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::LazyLock;

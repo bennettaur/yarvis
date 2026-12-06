@@ -1,5 +1,5 @@
-//! `tools.test.ts`: the chat's heads-down tools. The stop-time parsing cases
-//! are `control.rs`'s, tested with it.
+//! The chat's heads-down tools. The stop-time parsing cases are unit tests in
+//! `features/heads_down/control.rs`.
 
 use std::collections::HashSet;
 

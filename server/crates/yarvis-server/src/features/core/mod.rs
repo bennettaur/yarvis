@@ -1,6 +1,7 @@
-//! What the sidecar reached through the control socket, as direct calls.
+//! The fixed list of narrow calls the feature code may make into PTY
+//! sessions and the secret store.
 //!
-//! Each method keeps the socket method's narrowing in its signature: a spawn
+//! Each method's narrowing is in its signature: a spawn
 //! has no resume field, a resume needs a `ResumeGrant` only the startup sweep
 //! can build, and the token savers write one key each.
 
@@ -15,8 +16,8 @@ use crate::harness::HarnessKind;
 use crate::pty::{PtyManager, review_session_id};
 use crate::secret_blob::SecretBlob;
 
-/// `claude.spawnReview` and `claude.killReview` gave up after this long, and
-/// removals still wait on them.
+/// How long `spawn_review_session` and `kill_review_session` wait, since
+/// removals wait on them.
 pub const REVIEW_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
@@ -37,9 +38,9 @@ pub struct Core {
 
 impl Core {
     pub fn new(state: &AppState) -> Self {
-        // The PTY manager's blob, as the control socket used: the secrets the
-        // harness reads and the ones these methods write are then always the
-        // same store, even when a test swaps the manager out.
+        // The PTY manager's own blob, so the secrets the harness reads and the
+        // ones these methods write are always the same store, even when a test
+        // swaps the manager out.
         Self {
             pty: state.pty.clone(),
             secrets: state.pty.secrets().clone(),

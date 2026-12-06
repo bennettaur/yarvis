@@ -1,6 +1,5 @@
 //! Watches: work streams that wait for something to happen ("tell me when
-//! Alex merges his PRs") rather than work to push. Ported from
-//! `sidecar/src/workStreams/watches.ts`.
+//! Alex merges his PRs") rather than work to push.
 //!
 //! A heads-down pass is given the ones due a check, looks with its read tools,
 //! and reports back with `report_watch`. A watch that is met tells the user

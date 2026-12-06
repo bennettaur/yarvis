@@ -1,6 +1,5 @@
-//! Ported from `sidecar/src/settings/store.test.ts` and
-//! `sidecar/src/settings/migrateStructuralConfig.test.ts`, plus tests for
-//! what the Rust section API does differently.
+//! Tests for the settings store and the structural config migration, plus the
+//! section API.
 
 use serde_json::{Value, json};
 use yarvis_server::settings::{SectionError, SectionUpdate, SettingsStore};
@@ -223,8 +222,8 @@ mod store {
         assert!(!store.settings_are_readable());
     }
 
-    // What follows has no sidecar counterpart: the sidecar casts a section to
-    // its type, so a mismatch can't happen there.
+    // Section values are typed on read, so these cover a stored value that
+    // doesn't match the requested type.
 
     #[derive(Debug, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -329,7 +328,7 @@ mod store {
             );
         }
         assert!(!store.path().exists());
-        // Reading one is fine: the sidecar reads `agentCommand` this way.
+        // Reading one is fine.
         store.set_max_pty_sessions(Some(4)).unwrap();
         assert_eq!(
             store.read_section::<usize>("maxPtySessions").unwrap(),
@@ -798,8 +797,8 @@ mod migrate_structural_config {
         }
     }
 
-    /// The sidecar read a malformed file as empty and overwrote it. Startup
-    /// leaves it alone instead and tries again next time.
+    /// Startup leaves a malformed file alone, so it isn't overwritten, and tries
+    /// again next time.
     #[tokio::test]
     async fn skips_a_settings_file_it_cannot_parse() {
         let (db, _dir, store) = setup().await;

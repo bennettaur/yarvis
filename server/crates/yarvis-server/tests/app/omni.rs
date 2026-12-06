@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/omni/service.test.ts` and `routes.test.ts`.
-
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

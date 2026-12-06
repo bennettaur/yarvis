@@ -3,16 +3,15 @@
 //! objects for the symbol as a whole word, then per-language patterns that
 //! pick out the lines declaring it. No language server, no checkout reads, no
 //! network: the blobs are already local once the PR's checkout is done.
-//! Ported from `sidecar/src/reviewWorkspaces/definitions.ts`.
 //!
 //! Answers are guesses ranked by proximity (the file itself, its directory,
 //! what it imports, everything else), which is what a reviewer clicking
 //! through wants first; they are not resolved the way a compiler would.
 //!
-//! The patterns are linear-time `regex` patterns. The sidecar's used three
-//! lookarounds, which are checked in code here instead: the word boundary
-//! after the symbol, the words that can't start a type (`NOT_A_TYPE`), and
-//! `import type` in front of a TypeScript `type`.
+//! The patterns are linear-time `regex` patterns, so what a lookaround would
+//! check is checked in code instead: the word boundary after the symbol, the
+//! words that can't start a type (`NOT_A_TYPE`), and `import type` in front of
+//! a TypeScript `type`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -163,7 +162,7 @@ pub fn search_pathspecs(family: Option<LanguageFamily>) -> Vec<String> {
     specs
 }
 
-/// One declaration pattern, with the checks the sidecar wrote as lookarounds.
+/// One declaration pattern, with the checks a lookaround would have made.
 #[derive(Debug, Clone)]
 pub struct DefinitionPattern {
     re: Regex,
@@ -225,7 +224,7 @@ fn starts_with_word(text: &str, words: &[&str]) -> bool {
 }
 
 /// A JavaScript regex source as `regex` reads it: `\w`, `\d` and `\b` are
-/// ASCII-only there, as they were in the sidecar.
+/// ASCII-only there.
 fn ascii(source: &str) -> String {
     source
         .replace(r"\w", "[0-9A-Za-z_]")
@@ -261,7 +260,7 @@ struct Sources {
 
 /// The patterns for one family. `s` is the symbol where something must
 /// follow it; `e` is the symbol at the end of a pattern, with the boundary
-/// the sidecar's `(?![\w$])` gave it. `=(?!=)` is written `=(?:[^=]|$)`, the
+/// `(?![\w$])` would give it. `=(?!=)` is written `=(?:[^=]|$)`, the
 /// same test at the end of a pattern.
 fn family_sources(family: Option<LanguageFamily>, s: &str, e: &str) -> Sources {
     let ty = type_source();

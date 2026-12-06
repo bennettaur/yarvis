@@ -1,5 +1,4 @@
-//! Routes for work streams, mounted under `/api/work-streams`. Ported from
-//! `sidecar/src/workStreams/routes.ts`.
+//! Routes for work streams, mounted under `/api/work-streams`.
 //!
 //! The UI reads them to show what heads-down mode is pushing forward, and the
 //! user can reprioritize, pause or close a stream, or add one from Omni Chat

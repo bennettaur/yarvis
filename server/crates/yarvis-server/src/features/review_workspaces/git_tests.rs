@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/reviewWorkspaces/git.test.ts`: the credential
-//! helper and a review clone against a real `file://` remote.
+//! The credential helper and a review clone against a real `file://` remote.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -175,8 +174,7 @@ fn ref_head(n: &str) -> HeadSource {
     HeadSource::Ref(format!("refs/pull/{n}/head"))
 }
 
-/// The steps share one clone and worktree, in order, as the sidecar's
-/// describe block did.
+/// The steps share one clone and worktree, in order.
 #[tokio::test]
 async fn review_clone_integration() {
     let remote = TestRemote::new();

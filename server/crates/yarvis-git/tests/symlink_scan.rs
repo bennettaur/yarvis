@@ -1,6 +1,3 @@
-//! Ported from `sidecar/src/workspaces/symlinkScan.test.ts`. The integrity
-//! check's test moves with `integrity.ts` to the workspace sessions port.
-
 mod common;
 
 use std::os::unix::fs::symlink;

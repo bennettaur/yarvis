@@ -1,5 +1,4 @@
 //! GitHub PR dashboard routes, at `/api/github`.
-//! Ported from `sidecar/src/github/routes.ts`.
 
 use std::sync::LazyLock;
 
@@ -85,8 +84,8 @@ pub fn router() -> Router<AppState> {
         .route("/stars/{owner}/{repo}/{number}", delete(remove_star))
 }
 
-/// Why a GitHub route answered without a result. Each variant keeps the
-/// sidecar's response shape: `{ error, reason }` for GitHub's own refusals.
+/// Why a GitHub route answered without a result. Each variant has a fixed
+/// response shape: `{ error, reason }` for GitHub's own refusals.
 enum Failure {
     Api(ApiError),
     MissingToken,
@@ -142,7 +141,7 @@ pub fn github_error_response(e: &ClientError) -> Response {
 
 type RouteResult = Result<Response, Failure>;
 
-/// Logs a failed GitHub call with the route it came from, as the sidecar did.
+/// Logs a failed GitHub call with the route it came from.
 fn logged(method: &Method, uri: &Uri, result: RouteResult) -> Response {
     match result {
         Ok(response) => response,

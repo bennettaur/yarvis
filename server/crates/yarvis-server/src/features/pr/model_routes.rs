@@ -1,8 +1,6 @@
 //! PR review model settings, mounted under `/api/pr-models`. Kept apart from
 //! `/api/pr` because that router refuses every request without a database,
 //! and these settings live in settings.json.
-//!
-//! Ported from `sidecar/src/pr/modelRoutes.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;

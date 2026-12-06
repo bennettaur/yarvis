@@ -1,4 +1,4 @@
-//! Where a repo's tickets are filed. Ported from `sidecar/src/workspaces/tracker.ts`.
+//! Where a repo's tickets are filed.
 //!
 //! `repos.pull_issues` only says whether the Issues tab shows the repo's GitHub
 //! issues; this says which tracker the agent should file and move the repo's

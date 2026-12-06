@@ -1,6 +1,6 @@
 //! Sending one HTTP request and reading the whole answer. The client goes
 //! through [`Transport`] so tests can stand in for GitHub without a server,
-//! the way the sidecar injected `fetch`.
+//! the way a JavaScript client would inject `fetch`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

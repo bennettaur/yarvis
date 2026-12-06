@@ -341,7 +341,7 @@ mod github_client_rate_limiting {
     #[tokio::test]
     async fn limits_each_token_on_its_own() {
         let (limited, _) = scripted(vec![step(429)]);
-        // One config, so the two clients share rate-limit state as the sidecar's module did.
+        // One config, so the two clients share rate-limit state.
         let shared = Arc::new(Mutex::new(Vec::<String>::new()));
         let limited = Arc::new(limited);
         let seen = shared.clone();

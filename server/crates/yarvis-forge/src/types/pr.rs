@@ -35,8 +35,8 @@ pub enum PrRef {
 }
 
 impl PrRef {
-    /// The sidecar's `refKey`: the string the frontend derives for the same
-    /// pull request, which keys stored rows.
+    /// The string the frontend derives for the same pull request, which keys
+    /// stored rows.
     pub fn key(&self) -> String {
         match self {
             Self::Github {

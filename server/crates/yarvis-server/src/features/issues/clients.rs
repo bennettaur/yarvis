@@ -152,8 +152,8 @@ fn boards_transport(state: &AppState) -> Option<Arc<dyn Transport>> {
     state.forge.azure_transport()
 }
 
-/// A route's early answer: an `ApiError`, or a body of the sidecar's own shape
-/// (the `reason` field the issue views read).
+/// A route's early answer: an `ApiError`, or a body carrying the `reason`
+/// field the issue views read.
 /// Boxed so every `Result<_, Failure>` stays small.
 pub struct Failure(Box<Response>);
 

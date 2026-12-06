@@ -2,7 +2,6 @@
 //! control functions can reach the loop and the pass in flight without
 //! holding either. Every handle is a no-op on an instance that isn't running
 //! the loop, which picks a change up when its sleep ends.
-//! Ported from `sidecar/src/headsDown/wake.ts`.
 
 use std::sync::{Arc, Mutex};
 

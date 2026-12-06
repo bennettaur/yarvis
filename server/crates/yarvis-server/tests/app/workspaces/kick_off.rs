@@ -1,6 +1,5 @@
-//! The `describe("resumable start-work kick-off")` and
-//! `describe("pending kick-off prompt retention")` cases of
-//! `sidecar/src/workspaces/routes.test.ts`.
+//! The resumable start-work kick-off and pending kick-off prompt retention
+//! cases.
 
 use std::sync::Mutex;
 use std::time::Duration;

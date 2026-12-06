@@ -1,5 +1,5 @@
 //! Runs a part of a fan-out run on Pi (`@earendil-works/pi-coding-agent`)
-//! instead of Claude Code. Ported from `agentRuns/pi.ts`. What Yarvis relies
+//! instead of Claude Code. What Yarvis relies
 //! on is Pi's own CLI, which is the contract a customized build has to keep:
 //!
 //! - `--mode json`: one JSONL event per line, ending with `agent_settled`.

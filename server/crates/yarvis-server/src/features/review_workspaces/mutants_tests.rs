@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/mutants.test.ts`.
-
 use std::fs;
 use std::os::unix::fs::symlink;
 

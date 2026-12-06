@@ -1,7 +1,6 @@
 //! Checks a workspace repo for the changes a hijacked session could make to
 //! the clone's git data to get code run outside its sandbox, or to change what
-//! other workspaces on the clone merge and push. Ported from
-//! `sidecar/src/workspaces/integrity.ts`.
+//! other workspaces on the clone merge and push.
 //!
 //! The sandbox lets a session write the worktree's index and its own refs
 //! (`sandbox_paths`), which is enough to stage a fake submodule whose git

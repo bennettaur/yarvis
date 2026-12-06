@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/clipboard/{service,routes}.test.ts`. The
-//! screening tests are unit tests in `features/clipboard/screening.rs`.
+//! The screening tests are unit tests in `features/clipboard/screening.rs`.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -407,14 +406,12 @@ async fn serves_the_scan_route_with_no_database_ready() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["flagged"][0]["id"], "1");
-    // The sidecar answered `database not configured`; here the database is
-    // configured but not reachable yet, which every ported route reports so.
+    // The database is configured but not reachable yet, which every route
+    // reports so.
     let (status, body) = entries(&api, "").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "database_unavailable");
 }
-
-// Added to the sidecar's routes.test.ts first, then ported.
 
 #[tokio::test]
 async fn rejects_entries_that_break_the_length_limits() {
@@ -550,7 +547,7 @@ async fn answers_404_when_updating_or_marking_an_unknown_entry() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // The sidecar answered 500 to an id that isn't a uuid; nothing can match.
+    // An id that isn't a uuid matches nothing.
     let (status, _) = api
         .call("POST", "/api/clipboard/entries/nope/used", None)
         .await;

@@ -1,5 +1,5 @@
 //! When the decision model may approve an MCP call a heads-down pass would
-//! otherwise queue for the user. Ported from `sidecar/src/headsDown/autoApprove.ts`.
+//! otherwise queue for the user.
 //!
 //! Two things have to agree:
 //!

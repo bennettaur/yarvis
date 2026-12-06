@@ -7,7 +7,6 @@
 //!
 //! MCP tools are unavailable here. They need the user's approval per call,
 //! and a delegated run has no channel to ask on.
-//! Ported from `sidecar/src/agents/run.ts`.
 
 use std::collections::HashSet;
 use std::sync::Arc;

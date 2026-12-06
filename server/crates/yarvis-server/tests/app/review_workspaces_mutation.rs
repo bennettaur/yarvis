@@ -1,8 +1,6 @@
 //! Tests for mutation testing: the passes' routes, the copy sweep and the
-//! settings routes. Ported from `sidecar/src/reviewWorkspaces/mutationRoutes.test.ts`,
-//! the sweep tests in `mutantCopy.test.ts` and the route tests in
-//! `mutationConfig.test.ts`. The provider and Claude Code are faked, and so is
-//! the sandboxed test runner; git and the copies are real.
+//! settings routes. The provider and Claude Code are faked, and so is the
+//! sandboxed test runner; git and the copies are real.
 
 // The core tests keep their fixture private, so this file loads its own copy.
 #[allow(clippy::duplicate_mod)]
@@ -980,9 +978,8 @@ mod a_pass {
         assert!(env.copies_in(&p.ws).is_empty());
     }
 
-    /// The sidecar's run threw before it was recorded; here a program that
-    /// can't start is a recorded agent run that failed, and the pass fails
-    /// with its reason.
+    /// A program that can't start is a recorded agent run that failed, and the
+    /// pass fails with its reason.
     #[tokio::test]
     async fn fails_leaving_no_copy_when_the_planning_run_cant_start() {
         let mut env = Env::new().await;

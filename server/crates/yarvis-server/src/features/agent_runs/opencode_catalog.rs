@@ -1,5 +1,4 @@
 //! The model catalog OpenCode runs read from a file (`OPENCODE_MODELS_PATH`).
-//! Ported from `sidecar/src/agentRuns/opencodeCatalog.ts`.
 //!
 //! An OpenCode process with empty folders of its own knows only the catalog
 //! built into its binary until it downloads the live one, and it downloads it

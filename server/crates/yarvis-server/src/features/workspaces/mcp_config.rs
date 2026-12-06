@@ -1,7 +1,6 @@
 //! Generates the `.mcp.json` that points a Yarvis-launched Claude Code session
 //! at the server's own MCP endpoint, so the session can read and write Yarvis
 //! memory and work through the workspace's review comments.
-//! Ported from `sidecar/src/workspaces/mcpConfig.ts`.
 
 use std::path::{Path, PathBuf};
 
@@ -107,7 +106,7 @@ pub fn write_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRela
 }
 
 /// Whether `config` holds a channel relay entry that doesn't start `relay`:
-/// one a release with the Bun sidecar wrote, or this server from another path.
+/// one the Bun server wrote, or this server from another path.
 fn has_stale_relay(config: &Map<String, Value>, relay: &RelayCommand) -> bool {
     let Some(entry) = config
         .get("mcpServers")

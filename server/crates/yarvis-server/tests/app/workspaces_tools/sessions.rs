@@ -1000,9 +1000,8 @@ mod add_repo {
         }
     }
 
-    /// The sidecar let a run start between the add and the tool's own
-    /// provision, leaving the new repo pending. Here the add refuses while a
-    /// run is in flight, so the new repo never lands in a run that predates it.
+    /// The add refuses while a run is in flight, so the new repo never lands in
+    /// a run that predates it and is left pending.
     #[tokio::test]
     async fn refuses_to_add_while_another_run_is_provisioning() {
         let mut ctx = Ctx::new().await;

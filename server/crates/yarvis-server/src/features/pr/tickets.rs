@@ -1,7 +1,7 @@
 //! The tickets a pull request is for: the issues it says it closes, the work
 //! items linked to it, Jira keys in its title or branch, and any the reviewer
 //! names. The change map and claims checks read them alongside the
-//! description. Ported from `sidecar/src/pr/tickets.ts`.
+//! description.
 //!
 //! Every request goes to a tracker Yarvis is configured for, through the client
 //! built from its settings: a link only says which ticket, never where to ask.

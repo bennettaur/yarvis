@@ -3,7 +3,7 @@
 //!
 //! The secret is a base32 string, which is what authenticator apps expect.
 //! Only decoding and verification live here; the app generates the secret at
-//! enrollment. Ported from `sidecar/src/telegram/totp.ts`.
+//! enrollment.
 
 use hmac::{Hmac, Mac};
 use sha1::Sha1;

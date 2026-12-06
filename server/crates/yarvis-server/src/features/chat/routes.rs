@@ -1,6 +1,6 @@
 //! The chat routes under `/api/chat`: the provider list, the turn budget,
 //! sessions, a turn streamed over SSE, and the answers to its approval
-//! requests. Ported from `sidecar/src/chat/routes.ts`.
+//! requests.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -162,8 +162,7 @@ async fn create_session_route(
     body: Bytes,
 ) -> ApiResult<(StatusCode, Json<ChatSession>)> {
     let db = state.db.pool()?;
-    // A missing or unreadable body is a session with no title, as the
-    // sidecar read it.
+    // A missing or unreadable body is a session with no title.
     let body: CreateSessionBody = serde_json::from_slice::<Value>(&body).map_or_else(
         |_| Ok(CreateSessionBody::default()),
         |v| serde_json::from_value(v).map_err(|e| ApiError::bad_request(e.to_string())),

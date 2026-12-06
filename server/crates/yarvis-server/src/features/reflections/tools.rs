@@ -1,7 +1,6 @@
 //! The tools the weekly reflection routines call. The gathering reads GitHub
 //! and stored reports and never writes; the report tool stores one artifact
 //! and raises one attention item, and edits no repo or instruction file.
-//! Ported from `sidecar/src/reflections/tools.ts`.
 
 use futures_util::FutureExt;
 use schemars::JsonSchema;

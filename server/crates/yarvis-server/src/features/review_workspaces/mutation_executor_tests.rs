@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/mutationExecutor.test.ts`.
-
 use std::fs;
 use std::sync::Mutex;
 

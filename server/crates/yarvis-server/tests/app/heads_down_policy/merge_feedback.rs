@@ -1,6 +1,6 @@
-//! `mergeFeedback.test.ts`: reading a merge's open feedback, handing it to
-//! the PR's workspace, and holding the merge for the user. The
-//! `announce_merge` cases belong with 3B's pass tools.
+//! Reading a merge's open feedback, handing it to the PR's workspace, and
+//! holding the merge for the user. The `announce_merge` cases belong with 3B's
+//! pass tools.
 
 use futures_util::FutureExt;
 use yarvis_server::features::heads_down::merge_feedback::{

@@ -4,7 +4,6 @@
 //! each mutant, applied, tested and reverted in turn. Each result is handed to
 //! `on_update` as soon as it exists, so a run that is cancelled or cut off
 //! keeps what it found.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationExecutor.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

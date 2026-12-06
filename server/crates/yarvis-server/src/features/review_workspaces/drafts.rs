@@ -1,7 +1,6 @@
 //! Review comments Yarvis proposes, as rows in `review_drafts` keyed by PR.
 //! A source adds drafts only through [`sync_review_drafts`], and only
 //! [`post_accepted_drafts`], from the reviewer's click, sends anything.
-//! Ported from `sidecar/src/reviewWorkspaces/drafts.ts`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

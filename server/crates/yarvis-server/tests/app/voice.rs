@@ -1,7 +1,6 @@
-//! Ported from `sidecar/src/voice/*.test.ts`: `routes`, `config`,
-//! `providers`, `roundTrip`, `speech`, `profiles`, `studio` and the route
-//! cases of `server`. The speech server and turn detector's own tests are
-//! unit tests beside them.
+//! Tests for voice: routes, config, providers, round trip, speech, profiles and
+//! studio. The speech server and turn detector's own tests are unit tests
+//! beside them.
 //!
 //! Every provider is a local fake. Nothing here reaches a real one.
 
@@ -457,9 +456,6 @@ mod routes {
         assert_eq!(config["sttProvider"], "huggingface");
     }
 
-    /// Covers the sidecar tests "rejects a malformed language", "rejects a
-    /// reference clip that is not an audio data URI", "refuses extras that
-    /// would rewrite the model or the text".
     #[tokio::test]
     async fn rejects_bad_config_fields() {
         let env = env().await;
@@ -585,8 +581,6 @@ mod routes {
             .status
     }
 
-    /// Covers the sidecar tests "rejects an empty body", "rejects text past the
-    /// per-call limit".
     #[tokio::test]
     async fn speak_rejects_an_empty_body_and_text_past_the_limit() {
         assert_eq!(speak(json!({})).await, StatusCode::BAD_REQUEST);
@@ -609,8 +603,6 @@ mod routes {
         }
     }
 
-    /// Covers the sidecar tests "accepts a well-formed reference clip",
-    /// "accepts scalar extras".
     #[tokio::test]
     async fn speak_accepts_a_well_formed_reference_clip_and_scalar_extras() {
         for extra in [
@@ -622,8 +614,6 @@ mod routes {
         }
     }
 
-    /// Covers the sidecar tests "refuses extras that would rewrite the model or
-    /// the text", "refuses a nested extras value".
     #[tokio::test]
     async fn speak_refuses_extras_that_rewrite_the_request_or_nest() {
         for extras in [
@@ -1250,9 +1240,6 @@ mod providers {
         assert!(!providers[0].stt_models.is_empty());
     }
 
-    /// Covers the sidecar tests "marks Hugging Face available once a token is
-    /// configured", "suggests no Hugging Face speech models, because none are
-    /// served".
     #[tokio::test]
     async fn hugging_face_is_available_with_a_token_and_suggests_no_tts_models() {
         let env = env_with(r#"{"huggingface_api_key":"hf_x"}"#).await;
@@ -1261,9 +1248,6 @@ mod providers {
         assert!(providers[0].tts_models.is_empty());
     }
 
-    /// Covers the sidecar tests "offers Gemini for both halves once its key is
-    /// configured", "suggests Gemini's chat models for speech in and its TTS
-    /// models for speech out".
     #[tokio::test]
     async fn offers_gemini_for_both_halves_once_its_key_is_configured() {
         let unkeyed = list(&env().await).await;
@@ -1314,9 +1298,6 @@ mod providers {
         }
     }
 
-    /// Covers the sidecar tests "refuses Hugging Face without a token",
-    /// "resolves Hugging Face once a token is configured", "refuses Gemini
-    /// without a key and resolves it with one".
     #[tokio::test]
     async fn resolves_the_built_ins_only_with_their_keys() {
         let env = env().await;
@@ -1338,8 +1319,8 @@ mod providers {
         }
     }
 
-    /// The sidecar read `HUGGINGFACE_API_KEY` from its environment too. A
-    /// saved key still comes first, and an empty variable counts as unset.
+    /// `HUGGINGFACE_API_KEY` from the environment is used too. A saved key still
+    /// comes first, and an empty variable counts as unset.
     #[tokio::test]
     async fn uses_the_hugging_face_key_from_the_environment_when_none_is_saved() {
         let env = env().await;
@@ -1389,8 +1370,6 @@ mod providers {
         }
     }
 
-    /// Covers the sidecar tests "rejects an unknown provider id", "throws when
-    /// the custom provider id is unknown".
     #[tokio::test]
     async fn rejects_unknown_providers() {
         let env = env().await;
@@ -1582,10 +1561,6 @@ mod speech {
     use super::*;
     use yarvis_server::features::voice::speech::{assert_model_id, pcm_sample_rate, wav_header};
 
-    /// Covers the sidecar tests "accepts Hub-style namespaced ids", "accepts a
-    /// bare name and an Ollama-style tag", "rejects a model id that would
-    /// escape the request path", "rejects ids outside the namespace/name
-    /// shape", "reports a bad id as the user's to fix, not the backend's".
     #[test]
     fn model_ids() {
         assert!(assert_model_id("openai/whisper-large-v3").is_ok());
@@ -1681,8 +1656,6 @@ mod speech {
         assert!(!error.to_string().contains("hf_abc"));
     }
 
-    /// Covers the sidecar tests "refuses a non-loopback private address",
-    /// "refuses loopback unless the caller opted in".
     #[tokio::test]
     async fn refuses_a_private_address_and_loopback_unless_opted_in() {
         let lan = OpenAiCompatibleSpeech::new("http://10.0.0.5/v1", Default::default(), true);
@@ -1701,8 +1674,6 @@ mod speech {
         assert!(seen(&log).is_empty());
     }
 
-    /// Covers the sidecar tests "re-checks the target of a redirect instead of
-    /// following it blindly", "does not let fetch follow redirects on its own".
     #[tokio::test]
     async fn refuses_a_redirect_to_another_host_before_following_it() {
         let (base, log) = serve(|_, _| redirect("http://169.254.169.254/latest/meta-data/")).await;
@@ -1714,8 +1685,6 @@ mod speech {
         assert_eq!(seen(&log).len(), 1);
     }
 
-    /// Covers the sidecar tests "follows a redirect that stays within the
-    /// allowed space".
     #[tokio::test]
     async fn follows_a_redirect_that_stays_on_the_same_origin() {
         let (base, log) = serve(|_, count| match count {
@@ -1775,8 +1744,6 @@ mod speech {
         );
     }
 
-    /// Covers the sidecar tests "sends a default voice when none is chosen",
-    /// "omits ref_audio entirely when there is no clip".
     #[tokio::test]
     async fn sends_a_default_voice_and_no_reference_audio_when_none_is_chosen() {
         let (base, log) = serve(|_, _| respond(200, "audio/wav", vec![1u8])).await;
@@ -1789,9 +1756,6 @@ mod speech {
         assert!(body.get("ref_audio").is_none());
     }
 
-    /// Covers the sidecar tests "passes a reference clip through as ref_audio",
-    /// "merges extra fields and lets them override the defaults", "refuses to
-    /// let extras rewrite the model or the text".
     #[tokio::test]
     async fn passes_reference_audio_and_merges_extras_but_never_over_the_model_or_text() {
         let (base, log) = serve(|_, _| respond(200, "audio/wav", vec![1u8])).await;
@@ -1841,9 +1805,8 @@ mod speech {
         assert_eq!(seen[1].json()["ref_audio"], "data:audio/wav;base64,AAAA");
     }
 
-    /// Sidecar: "passes an abort signal so a hung provider cannot stall the
-    /// turn", which checks that a signal is passed. Here the deadline itself
-    /// is what's checked.
+    /// A hung provider can't stall the turn: the deadline itself is what's
+    /// checked.
     #[tokio::test]
     async fn passes_an_abort_signal_so_a_hung_provider_cannot_stall_the_turn() {
         let mut client = openai(&silent_server().await);
@@ -1995,8 +1958,6 @@ mod speech {
         assert_eq!(audio.content_type, "audio/mpeg");
     }
 
-    /// Covers the sidecar tests "surfaces a cold-model 503 so the user knows to
-    /// retry", "applies the same check to Hugging Face".
     #[tokio::test]
     async fn hugging_face_surfaces_a_cold_model_503_and_refuses_an_empty_answer() {
         let (base, _) = serve(|request, _| {
@@ -2048,9 +2009,6 @@ mod speech {
         assert!(seen(&log).is_empty());
     }
 
-    /// Covers the sidecar tests "writes a RIFF header describing 16-bit mono at
-    /// the given rate", "reads the rate parameter", "falls back to Gemini's own
-    /// rate when the type carries none".
     #[test]
     fn pcm_helpers() {
         assert_eq!(pcm_sample_rate("audio/L16;codec=pcm;rate=16000"), 16_000);
@@ -2080,8 +2038,6 @@ mod speech {
 
     const PCM: [u8; 4] = [0, 0, 1, 0];
 
-    /// Covers the sidecar tests "sends the clip as an inline part and returns
-    /// the text", "drops codec parameters, which Gemini matches on exactly".
     #[tokio::test]
     async fn gemini_sends_the_clip_as_an_inline_part_and_returns_the_text() {
         let (base, log) = serve(|_, _| gemini_text("  hello there  ")).await;
@@ -2216,9 +2172,6 @@ mod speech {
 mod profiles {
     use super::*;
 
-    /// Covers the sidecar tests "reads the rate from a canonical header",
-    /// "refuses bytes that are not a WAV file", "refuses a RIFF file of another
-    /// kind, and a header cut short".
     #[test]
     fn reads_the_rate_from_a_canonical_header_and_refuses_anything_else() {
         assert_eq!(wav_sample_rate(&wav(16_000)), Ok(16_000));
@@ -2230,9 +2183,6 @@ mod profiles {
         assert_eq!(wav_sample_rate(&wav(16_000)[..30]), Err(not_wav));
     }
 
-    /// Covers the sidecar tests "maps a voice id to a file in the voices
-    /// folder", "refuses anything but a bare id, so a request can't name
-    /// another path".
     #[tokio::test]
     async fn clip_paths_take_only_a_bare_id() {
         let env = env().await;
@@ -2407,8 +2357,6 @@ mod profiles {
         assert_eq!(clip(other).await.status, StatusCode::NOT_FOUND);
     }
 
-    /// Covers the sidecar tests "refuses a clip that isn't sent as WAV",
-    /// "refuses a clip larger than the cap".
     #[tokio::test]
     async fn refuses_a_clip_that_is_not_sent_as_wav_or_is_over_the_cap() {
         let env = env().await;
@@ -2688,8 +2636,6 @@ mod studio {
         assert!(saved_path.exists());
     }
 
-    /// Covers the sidecar tests "lists the last batch and serves each take's
-    /// audio", "lists no takes before anything is generated".
     #[tokio::test]
     async fn lists_the_last_batch_and_serves_each_takes_audio() {
         let env = env().await;

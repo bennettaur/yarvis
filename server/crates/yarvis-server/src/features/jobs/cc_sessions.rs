@@ -10,7 +10,6 @@
 //!
 //! Runs before the day rollup so its summaries are part of the day's
 //! material. Off until the user opts in: see the consent gate in the job.
-//! Ported from `sidecar/src/jobs/ccSessions.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};

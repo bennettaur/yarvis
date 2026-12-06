@@ -15,8 +15,9 @@ const DESIRED_FD_LIMIT: libc::rlim_t = 4096;
 /// launchd starts (a LaunchAgent, an app opened from Finder) inherits a soft
 /// limit of 256 regardless of the shell's, which several dozen live sessions
 /// plus the server's own sockets can exhaust. An `EMFILE` then surfaces on
-/// whatever opens a descriptor next (the control socket, a client connection,
-/// the database) rather than as the session-cap error. Best effort: a failure here leaves the inherited limit in place.
+/// whatever opens a descriptor next (a client connection, the database)
+/// rather than as the session-cap error. Best effort: a failure here leaves the
+/// inherited limit in place.
 #[cfg(unix)]
 pub fn raise_fd_limit() -> Result<(), String> {
     let mut limit = libc::rlimit {

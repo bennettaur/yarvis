@@ -34,11 +34,11 @@ use crate::store::{Store, StoreError, now_ms};
 pub enum Scope {
     /// See data and events.
     Read,
-    /// Send chat messages and act through the sidecar.
+    /// Send chat messages and call the feature routes that change things.
     Chat,
     /// Open and type into PTY sessions: a shell as the server's user, which
-    /// reaches the secrets store and the control socket. Kept apart from
-    /// `chat` so a chat bot's token doesn't come with a shell.
+    /// reaches the secrets store. Kept apart from `chat` so a chat bot's token
+    /// doesn't come with a shell.
     Terminal,
     /// Answer approvals, including git signatures.
     Approve,

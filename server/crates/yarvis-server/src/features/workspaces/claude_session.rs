@@ -1,5 +1,4 @@
 //! Starting, stopping and talking to a workspace's Claude Code session.
-//! Ported from `sidecar/src/workspaces/claudeSession.ts`.
 //!
 //! The session runs in a PTY keyed `ws-claude:<workspaceId>`, independent of
 //! any client, so it can be started headlessly (from Telegram, say) and the
@@ -368,7 +367,7 @@ impl AgentSendResult {
         !matches!(self, Self::NotDelivered { .. })
     }
 
-    /// The sidecar's shape: `{ delivered, via, messageId? }` or
+    /// The JSON shape callers read: `{ delivered, via, messageId? }` or
     /// `{ delivered: false, failure, error }`.
     pub fn to_json(&self) -> Value {
         match self {

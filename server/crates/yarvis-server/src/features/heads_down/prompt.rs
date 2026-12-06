@@ -1,7 +1,6 @@
 //! What a heads-down pass is told. The instructions are its job, the same
 //! every pass; the prompt is where it stands now, rebuilt each pass because a
 //! pass starts with no memory of the last one.
-//! Ported from `sidecar/src/headsDown/prompt.ts`.
 
 use std::collections::HashMap;
 
@@ -165,7 +164,7 @@ fn iso(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// The first `max` UTF-16 units of `text`, as the sidecar's `slice` cut it.
+/// The first `max` UTF-16 units of `text`.
 fn head_utf16(text: &str, max: usize) -> &str {
     let mut units = 0;
     for (i, c) in text.char_indices() {

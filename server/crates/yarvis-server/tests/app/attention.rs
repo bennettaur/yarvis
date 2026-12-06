@@ -1,6 +1,6 @@
-//! Ported from `sidecar/src/attention/service.test.ts` and the read and
-//! mutate half of `routes.test.ts` (the ingest and permission routes stay in
-//! the sidecar), plus tests of the Postgres bridge that feeds the stream.
+//! Tests for attention's service and its read and mutate routes (the ingest
+//! and permission routes are in `attention_ingest.rs`), plus tests of the
+//! Postgres bridge that feeds the stream.
 
 use std::time::Duration;
 
@@ -56,8 +56,8 @@ async fn seed_workspace(api: &Api, name: &str) {
     .unwrap();
 }
 
-/// An item as the sidecar's other modules write it: straight to the table,
-/// with nothing in this process told about it.
+/// An item written straight to the table, with nothing in this process told
+/// about it.
 async fn insert_item(api: &Api, session_key: &str, kind: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO attention_items (source, session_key, kind, category, title)
@@ -664,8 +664,8 @@ async fn a_clear_streams_every_row_it_changed() {
     assert_eq!(seen, want);
 }
 
-/// The sidecar published only the `completed` row. The trigger also sends
-/// the rows that completion resolved, so the UI drops them without a reload.
+/// The trigger sends the `completed` row and the rows that completion
+/// resolved, so the UI drops them without a reload.
 #[tokio::test]
 async fn a_completed_session_streams_the_items_it_resolved() {
     let api = Api::new().await;

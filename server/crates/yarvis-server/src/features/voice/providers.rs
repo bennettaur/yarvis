@@ -1,5 +1,4 @@
-//! Which backends can carry the speech halves of the voice loop
-//! (`sidecar/src/voice/providers.ts`).
+//! Which backends can carry the speech halves of the voice loop.
 //!
 //! The chat half reuses the LLM providers untouched; only speech needs a
 //! registry of its own, and it mirrors the LLM one: built-ins keep a bare id,
@@ -96,7 +95,7 @@ fn built_in(
 }
 
 /// Where a built-in provider's key comes from when the secrets store has
-/// none: the server's environment, as the sidecar's did. Tests pass their own.
+/// none: the server's environment. Tests pass their own.
 pub type EnvLookup = fn(&str) -> Option<String>;
 
 pub fn process_env(var: &str) -> Option<String> {

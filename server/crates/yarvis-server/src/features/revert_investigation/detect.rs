@@ -1,5 +1,4 @@
 //! Reading the text GitHub writes when a PR or commit is reverted.
-//! Ported from `sidecar/src/revertInvestigation/detect.ts`.
 
 use std::sync::LazyLock;
 

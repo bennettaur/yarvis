@@ -1,6 +1,5 @@
 //! The contract of `add_extra_worktree` (in `service.rs`), kept apart from the
 //! service so the MCP tool that calls it doesn't need the whole service.
-//! Ported from `sidecar/src/workspaces/extraWorktree.ts`.
 
 use serde::{Deserialize, Serialize};
 

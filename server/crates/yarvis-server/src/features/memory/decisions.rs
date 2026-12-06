@@ -12,7 +12,7 @@
 //! once and the assistant reuses. Two rules keep it from being forged: an
 //! answer is recorded only against a question [`PendingQuestions`] handed out
 //! in an earlier turn, and no precedent stands in for a tool that needs the
-//! user's go-ahead (`chat/destructiveTools.ts`).
+//! user's go-ahead (`chat/destructive_tools.rs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

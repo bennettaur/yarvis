@@ -426,8 +426,7 @@ impl Session {
     }
 
     /// Holds the input gate from a blocking thread. See `input_gate`. Gives
-    /// up after [`INPUT_WAIT`], since the sidecar's control requests wait on
-    /// this.
+    /// up after [`INPUT_WAIT`], since `Core`'s send calls wait on this.
     pub(crate) fn hold_input(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, String> {
         let deadline = Instant::now() + INPUT_WAIT;
         loop {

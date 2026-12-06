@@ -7,7 +7,6 @@
 //! The in-flight state here is per server. A chat turn runs in one instance,
 //! and `start_verification` joins a section's run that another instance
 //! already has going.
-//! Ported from `sidecar/src/reviewWorkspaces/kickoff.ts`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

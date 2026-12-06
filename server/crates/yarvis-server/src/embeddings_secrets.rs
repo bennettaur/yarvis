@@ -1,11 +1,10 @@
 //! Secret-only storage for the active embeddings provider.
 //!
 //! The structural config (base URL, model, dimensions, header names) lives in
-//! the sidecar's Postgres database. Only credential material — the API key and
+//! the app's Postgres database. Only credential material — the API key and
 //! any custom header values — lives here, nested under one key in the shared
 //! secrets blob owned by [`crate::secret_blob`]: `{ "apiKey"?: string,
-//! "headers": { "<name>": string } }`. That blob is injected into the sidecar
-//! at spawn time as `YARVIS_EMBEDDINGS_SECRETS`.
+//! "headers": { "<name>": string } }`.
 //!
 //! Unlike `custom_providers`, there is only one embeddings provider, so the
 //! blob is a single secret bundle rather than a map keyed by provider id.
@@ -80,8 +79,8 @@ impl LegacyItem for LegacyKeychainItem {
 
 /// Migrates the pre-consolidation standalone Keychain item
 /// (`embeddings_provider_secrets`) into the shared item in `keychain`, once,
-/// and deletes the old one. Call at startup before the sidecar spawns so a
-/// migrated key is injected on the very first launch after upgrading. `blob`
+/// and deletes the old one. Call at startup before anything reads the secrets,
+/// so a migrated key is found on the very first launch after upgrading. `blob`
 /// supplies the write lock.
 ///
 /// Order matters: the shared item is written — with the migrated value and
@@ -235,8 +234,8 @@ pub fn delete_embeddings_secret(blob: &SecretBlob, slot: String) -> Result<(), S
 }
 
 /// The embeddings provider's API key and header values from an already-read
-/// secrets blob. Each field is read on its own, as the sidecar's
-/// `parseSecretEntry` did, so one malformed header doesn't drop the key.
+/// secrets blob. Each field is read on its own, so one malformed header doesn't
+/// drop the key.
 pub(crate) fn embeddings_credentials(root: &Value) -> CustomProviderSecrets {
     let entry = root.get(EMBEDDINGS_KEY);
     let api_key = entry
@@ -254,17 +253,6 @@ pub(crate) fn embeddings_credentials(root: &Value) -> CustomProviderSecrets {
         })
         .unwrap_or_default();
     CustomProviderSecrets { api_key, headers }
-}
-
-/// Returns the raw JSON blob to inject as `YARVIS_EMBEDDINGS_SECRETS`, or `None`
-/// when nothing is stored. Takes the already-read secrets blob so the sidecar
-/// spawn reads the Keychain only once.
-pub fn build_sidecar_env(root: &Value) -> Option<String> {
-    let blob = blob_from_root(root);
-    if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return None;
-    }
-    serde_json::to_string(&blob).ok()
 }
 
 #[cfg(test)]

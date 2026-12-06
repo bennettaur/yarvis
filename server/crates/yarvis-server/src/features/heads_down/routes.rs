@@ -1,7 +1,6 @@
 //! Routes for the Heads down page, mounted under /api/heads-down: turn the
 //! loop on and off, read what each pass did, leave it messages, and answer its
 //! questions.
-//! Ported from `sidecar/src/headsDown/routes.ts`.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -161,7 +160,7 @@ struct StartBody {
 }
 
 async fn start_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Json<Value>> {
-    // No body at all starts with no focus, as the sidecar's `.catch(() => ({}))` did.
+    // No body at all starts with no focus.
     let body: StartBody = if body.is_empty() {
         StartBody {
             focus: None,
@@ -804,7 +803,7 @@ fn frame(event: &HeadsDownStreamEvent) -> Result<Event, Infallible> {
 
 /// Live updates for the page. Forward only: a page that reconnects re-reads
 /// the routes above. A page that falls more than the hub's buffer behind
-/// loses the oldest events, as the sidecar's capped queue did.
+/// loses the oldest events.
 async fn stream_route(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {

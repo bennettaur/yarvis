@@ -1,4 +1,4 @@
-//! The assistant's attention tools. Ported from `sidecar/src/chat/attentionTools.ts`.
+//! The assistant's attention tools.
 //!
 //! `request_attention` calls the user back to this conversation: the turn's
 //! caller reads the captured reason from [`ToolDeps::attention`] after the
@@ -40,8 +40,7 @@ fn raised_title(kind: RaisableKind) -> &'static str {
 pub fn tools(deps: &ToolDeps) -> ToolFamily {
     ToolFamily {
         tools: vec![
-            // A scheduled task reports back this way, as the sidecar's
-            // SCHEDULED_TASK_TOOLS allows.
+            // A scheduled task reports back this way.
             FamilyTool {
                 scheduled_task_ok: true,
                 ..FamilyTool::plain(request_attention(deps.attention.clone()))

@@ -37,9 +37,8 @@ use yarvis_server::features::workspaces::State as WorkspacesState;
 use crate::common::features::Api;
 use fixture::TestRemote;
 
-/// The 2D routes on their own, at the path the sidecar served them
-/// (`/api/review-workspaces`), until they are merged into
-/// `review_workspaces::routes::router`.
+/// The 2D routes on their own, at `/api/review-workspaces`, until they are
+/// merged into `review_workspaces::routes::router`.
 fn routes(state: AppState) -> Router {
     Router::new()
         .nest(

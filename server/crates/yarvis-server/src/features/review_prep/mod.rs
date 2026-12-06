@@ -1,5 +1,4 @@
 //! Review prep: PRs waiting on the user, prepared ahead of time.
-//! Ported from `sidecar/src/reviewPrep/`.
 
 pub mod archive;
 pub mod candidates;

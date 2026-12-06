@@ -21,8 +21,6 @@
 //!
 //! Verification itself runs through a per-process queue (below). A prep left
 //! mid-way by a restart is picked up again by the `review-prep` job.
-//!
-//! Ported from `sidecar/src/reviewPrep/service.ts`.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};

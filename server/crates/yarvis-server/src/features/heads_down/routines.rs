@@ -1,6 +1,5 @@
 //! Routines: recurring or one-off jobs a heads-down pass takes on beside the
-//! work streams, such as setting alarms for the day's meetings. Ported from
-//! `sidecar/src/headsDown/routines.ts`.
+//! work streams, such as setting alarms for the day's meetings.
 //!
 //! A routine is a markdown file, like a specialist: frontmatter for how often
 //! it runs, the body for what the pass is told to do. The shipped ones are

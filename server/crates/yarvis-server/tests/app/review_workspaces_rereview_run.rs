@@ -1,6 +1,5 @@
-//! The "What's changed" re-review routes, ported from the "re-review summary"
-//! tests in `sidecar/src/reviewWorkspaces/routes.test.ts`. `claude` is a shell
-//! script that answers once the test writes `release`.
+//! The "What's changed" re-review routes. `claude` is a shell script that
+//! answers once the test writes `release`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

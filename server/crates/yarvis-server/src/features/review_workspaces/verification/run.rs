@@ -1,7 +1,5 @@
 //! Starting a review PR's report sections: one fan-out run per section, each
 //! with a context folder of its own that goes when the run ends.
-//!
-//! Ported from the run half of `sidecar/src/reviewWorkspaces/verification.ts`.
 
 use std::collections::HashMap;
 use std::path::Path;

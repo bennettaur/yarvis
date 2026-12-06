@@ -5,7 +5,6 @@
 //! recorded outcome, and the cursor it left behind. A job is a schedule plus
 //! a function. Started from `startup::run` only on the instance that owns
 //! background work.
-//! Ported from `sidecar/src/jobs/scheduler.ts`.
 
 use std::borrow::Cow;
 use std::collections::HashMap;

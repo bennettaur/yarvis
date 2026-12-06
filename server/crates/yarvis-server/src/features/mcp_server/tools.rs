@@ -27,8 +27,8 @@ const MAX_QUERY_CHARS: u32 = 500;
 
 const MAX_NAME_LENGTH: u32 = 200;
 
-/// The shape zod's `.datetime({ local: true, offset: true })` emitted, which
-/// the sidecar's MCP schemas carry.
+/// An ISO 8601 date-time, with a `Z`, an offset, or no zone (local), as the MCP
+/// schemas carry it.
 const ISO_INSTANT_PATTERN: &str = r"^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d))|(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)$";
 const ISO_DURATION_PATTERN: &str = r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$";
 
@@ -153,8 +153,7 @@ impl ToolDef {
     }
 }
 
-/// zod's strip mode, which the sidecar's MCP server used, emitted no
-/// `additionalProperties`.
+/// The MCP schemas carry no `additionalProperties`.
 fn without_additional_properties(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -373,8 +372,8 @@ pub fn offered(workspace: bool, proven_terminal: bool) -> impl Iterator<Item = &
     })
 }
 
-/// Each tool's description and input schema, in the shape of the sidecar's
-/// schema fixture.
+/// Each tool's description and input schema, in the shape of the schema
+/// fixture.
 pub fn schemas() -> Value {
     TOOLS
         .iter()

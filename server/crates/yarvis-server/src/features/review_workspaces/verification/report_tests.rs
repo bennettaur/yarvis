@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/reviewWorkspaces/verification.test.ts`: the report
-//! schema, removing duplicates, and putting a section's answers together.
+//! The report schema, removing duplicates, and putting a section's answers
+//! together.
 
 use serde_json::{Value, json};
 

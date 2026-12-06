@@ -44,7 +44,7 @@ pub fn approves_call(verdict: &ToolReviewVerdict) -> bool {
 
 // Sized for a small local model's context window. The transcript keeps the
 // newest whole messages, since those are what the call answers. Lengths count
-// UTF-16 units, as the sidecar's did.
+// UTF-16 units.
 pub const MAX_REQUEST_CHARS: usize = 4_000;
 const MAX_TRANSCRIPT_CHARS: usize = 8_000;
 const MAX_PART_CHARS: usize = 1_500;

@@ -1,6 +1,5 @@
 //! Review marks: the head commit the user was looking at when they last
 //! reviewed a pull request, so a later look can ask what changed since.
-//! Ported from `sidecar/src/pr/reviewMarks.ts`.
 
 use std::collections::HashMap;
 use std::future::Future;

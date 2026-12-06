@@ -4,8 +4,6 @@
 //! note about why code is the way it is, and its value outlasts the pull
 //! request that prompted it: it is the sort of thing the assistant should
 //! still be able to find weeks later when the same code comes up again.
-//!
-//! Ported from `sidecar/src/pr/insights.ts`.
 
 use serde::Serialize;
 use sqlx::PgPool;

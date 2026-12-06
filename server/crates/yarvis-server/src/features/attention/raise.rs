@@ -1,6 +1,5 @@
 //! How background work (heads-down passes, routines, specialists) and the
 //! assistant leave the user an action or a note in the attention stream.
-//! Ported from `sidecar/src/attention/raise.ts`.
 //!
 //! Nothing is published here: the `attention_items` trigger reaches every
 //! open stream through [`super::hub`].

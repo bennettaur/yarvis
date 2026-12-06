@@ -1,5 +1,3 @@
-//! `prompt.test.ts` and the pure half of `service.test.ts`.
-
 use std::sync::Mutex;
 
 use super::*;

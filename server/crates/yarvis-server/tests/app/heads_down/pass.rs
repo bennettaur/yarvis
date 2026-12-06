@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/headsDown/pass.test.ts`.
-
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;

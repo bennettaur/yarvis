@@ -1,4 +1,4 @@
-//! `service.test.ts`'s "what a pass may do" and "reverts and deploys": [`decide_call`].
+//! What a pass may do, and reverts and deploys: [`decide_call`].
 
 use chrono::{Duration as Span, Utc};
 use yarvis_server::features::heads_down::policy::{

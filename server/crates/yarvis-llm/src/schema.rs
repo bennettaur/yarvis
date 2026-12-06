@@ -1,5 +1,5 @@
-//! Tool input schemas from Rust types, shaped like the ones the sidecar's
-//! zod schemas produced, so a ported tool offers the model the same schema.
+//! Tool input schemas from Rust types, shaped like the ones zod produces, so
+//! a tool offers the model the schema it expects.
 //!
 //! Generated with schemars (draft 7), then post-processed:
 //! - subschemas are inlined, and the root's `title` is dropped;
@@ -260,7 +260,7 @@ const KNOWN_KEYWORDS: &[&str] = &[
 const KNOWN_FORMATS: &[&str] = &["uuid", "date-time", "email", "uri"];
 
 /// Checks a tool's arguments against its input schema, as the AI SDK checked
-/// them against the zod schema the sidecar wrote.
+/// them against the zod schema.
 ///
 /// Understands the keywords zod-to-json-schema emitted for our tools:
 /// `type` (one or a list), `enum`, `const`, `properties`, `required`,
@@ -621,7 +621,7 @@ mod tests {
 
     use super::*;
 
-    // `search_tools` in the sidecar's `meta.json` fixture. A doc comment here
+    // `search_tools` in the `tool_schemas/meta.json` fixture. A doc comment here
     // would become the schema's root description.
     #[derive(Deserialize, JsonSchema)]
     #[allow(dead_code)]
@@ -941,8 +941,8 @@ mod tests {
         assert!(InputValidator::new(&json!({ "pattern": "(?=x)" })).is_err());
     }
 
-    /// Every schema the sidecar offered compiles, so nothing it relied on is
-    /// skipped.
+    /// Every schema in the `tool_schemas` fixtures compiles, so nothing it
+    /// relies on is skipped.
     #[test]
     fn understands_every_sidecar_tool_schema() {
         let dir = concat!(

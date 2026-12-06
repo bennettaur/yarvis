@@ -28,8 +28,6 @@
 //! Everything runs on the local runner except blob downloads, which go
 //! through the network runner in batches the way the rest of the review
 //! clone's reads do.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/sinceReview.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

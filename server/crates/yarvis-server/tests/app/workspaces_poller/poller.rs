@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/poller.test.ts`.
-//!
 //! GitHub is a local server whose answers each test sets, recording every
 //! request; Azure DevOps is a fake transport answering per URL. Views are a
 //! local `Views` per test rather than the process's, so tests running in
@@ -47,7 +45,7 @@ struct Seen {
 }
 
 impl Seen {
-    /// The request as the sidecar's fakes saw it: path and query in one string.
+    /// The request as the fakes saw it: path and query in one string.
     fn url(&self) -> String {
         if self.query.is_empty() {
             self.path.clone()
@@ -503,7 +501,7 @@ fn always_branch(_: &PollCandidate) -> Option<RefreshMode> {
     Some(RefreshMode::Branch)
 }
 
-/// `pollOnce` with the sidecar's default filter: every repo is searched.
+/// `poll_once` with a filter that searches every repo.
 async fn poll(db: &PgPool, clients: &PollerClients) {
     poll_once(db, clients, &always_branch, None).await.unwrap();
 }
@@ -893,8 +891,7 @@ async fn records_a_per_repo_error_and_keeps_polling_the_rest_of_the_cycle() {
 
     poll(db, &github(gh)).await;
 
-    // The sidecar checks `rowA?.lastError`, but repo a has no cache row, so
-    // that passes on `undefined`. A failed search records its error on the
+    // Repo a has no cache row, so a failed search records its error on the
     // workspace repo, which is what this checks.
     let (_, error_a) = searched_at(db, a).await;
     assert!(error_a.is_some());
@@ -1215,7 +1212,7 @@ fn due_now() -> i64 {
         .timestamp_millis()
 }
 
-/// A stable id for one of the sidecar's named workspaces ("w", "other", ...).
+/// A stable id for a named workspace ("w", "other", ...).
 fn ws(name: &str) -> Uuid {
     let mut bytes = [0u8; 16];
     bytes[..name.len()].copy_from_slice(name.as_bytes());
@@ -2198,8 +2195,8 @@ async fn unlinks_a_pr_and_refuses_one_the_repo_doesnt_have() {
     unlink_workspace_pr(db, workspace_id, wr, 7).await.unwrap();
 
     assert_eq!(linked_numbers(db, wr).await, vec![8]);
-    // The sidecar's one refusal type; here a PR the repo doesn't have is its
-    // own variant, which the route answers with a 404.
+    // A PR the repo doesn't have is its own variant, which the route answers
+    // with a 404.
     let refused = unlink_workspace_pr(db, workspace_id, wr, 99)
         .await
         .unwrap_err();

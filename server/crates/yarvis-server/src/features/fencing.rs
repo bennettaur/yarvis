@@ -1,4 +1,4 @@
-//! Fencing untrusted text before it enters a prompt (`sidecar/src/lib/fencing.ts`).
+//! Fencing untrusted text before it enters a prompt.
 //!
 //! Recalled memories, notes and ingested documents can carry text addressed at
 //! whoever reads them next. Each prompt wraps such content in tags carrying a

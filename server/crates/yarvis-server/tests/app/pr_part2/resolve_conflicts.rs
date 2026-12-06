@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/pr/resolveConflicts.test.ts`. `prWebUrl`'s tests
-//! are unit tests beside it.
+//! Tests for resolving a PR's conflicts. `prWebUrl`'s tests are unit tests
+//! beside it.
 
 use std::path::Path;
 

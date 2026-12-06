@@ -8,7 +8,6 @@
 //!
 //! Every time here is the database's clock, not the process's, so two
 //! machines whose clocks disagree still agree on when a lease ends.
-//! Ported from `sidecar/src/jobs/store.ts`.
 
 use std::time::Duration;
 

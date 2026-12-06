@@ -39,7 +39,7 @@ impl Default for State {
     }
 }
 
-/// `YARVIS_WORKSPACES_ROOT`, else `~/dev/yarvis-workspaces`, as the sidecar read it.
+/// `YARVIS_WORKSPACES_ROOT`, else `~/dev/yarvis-workspaces`.
 fn default_root() -> PathBuf {
     if let Some(root) = std::env::var_os("YARVIS_WORKSPACES_ROOT") {
         return PathBuf::from(root);

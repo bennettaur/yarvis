@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/mcp/routes.ts` and `callbackRoutes.ts`: MCP
-//! server and tool registry routes, and the OAuth callback.
+//! MCP server and tool registry routes, and the OAuth callback.
 
 use std::sync::atomic::Ordering;
 

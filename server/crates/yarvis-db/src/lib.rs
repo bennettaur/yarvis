@@ -1,6 +1,6 @@
-//! The app's data: chat, memory, workspaces, PR caches and the rest that the
-//! Bun sidecar used to own. It lives in the `public` schema of the shared
-//! Postgres, beside the server's own `yarvis_server` schema.
+//! The app's data: chat, memory, workspaces, PR caches and the rest. It lives
+//! in the `public` schema of the shared Postgres, beside the server's own
+//! `yarvis_server` schema.
 //!
 //! The schema is managed by sqlx migrations in `migrations/`. `0001_baseline`
 //! is the schema Drizzle's 71 migrations had built, dumped once. A database
@@ -21,9 +21,9 @@ use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use sqlx::{Connection, Executor};
 
-/// The sidecar opened 10 by default; every route and background job shares
-/// these, and most queries are short. 16 of them, plus the one yarvis-server's
-/// `db_notify` holds for as long as it LISTENs.
+/// Every route and background job shares these, and most queries are short.
+/// 16 of them, plus the one yarvis-server's `db_notify` holds for as long as
+/// it LISTENs.
 const MAX_CONNECTIONS: u32 = 17;
 
 /// A connection idle longer than this is pinged before it is handed out, in

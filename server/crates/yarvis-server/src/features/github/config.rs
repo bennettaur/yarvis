@@ -1,5 +1,5 @@
 //! The PR dashboard's settings, in the `githubPrConfig` section of
-//! `settings.json`. Ported from `sidecar/src/github/config.ts`.
+//! `settings.json`.
 
 pub use yarvis_forge::github::config::{
     DEFAULT_REVIEW_QUERY, DEFAULT_REVIEWING_LOOKBACK_DAYS, GithubPrConfig, SETTINGS_KEY,
@@ -8,7 +8,7 @@ pub use yarvis_forge::github::config::{
 use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 /// The saved config, or the defaults when nothing is saved. A section that
-/// doesn't fit is read as the defaults, as the sidecar's cast did, and logged.
+/// doesn't fit is read as the defaults, and logged.
 pub async fn get_github_pr_config(
     settings: &SettingsStore,
 ) -> Result<GithubPrConfig, SectionError> {
@@ -28,7 +28,7 @@ pub async fn get_github_pr_config(
 }
 
 /// Replaces the saved config and returns it. Read as any JSON, so a saved
-/// section this build can't parse is still replaced, as the sidecar did.
+/// section this build can't parse is still replaced.
 pub async fn save_github_pr_config(
     settings: &SettingsStore,
     input: GithubPrConfig,

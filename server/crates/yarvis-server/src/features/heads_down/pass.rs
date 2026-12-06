@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/headsDown/pass.ts`.
-
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -917,7 +915,7 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// The first `max` UTF-16 units of `text`, as the sidecar's `slice` cut it.
+/// The first `max` UTF-16 units of `text`.
 fn utf16_prefix(text: &str, max: usize) -> &str {
     let mut units = 0;
     for (i, c) in text.char_indices() {

@@ -1,7 +1,7 @@
 //! send_workspace_instruction, send_workspace_slash_command and
-//! read_workspace_replies. The two cases of the sidecar's file that test
-//! `sendToWorkspaceAgent` and `opensWithCommandPrefix` directly live with that
-//! module's tests, in `workspaces_sessions`.
+//! read_workspace_replies. The cases that test `send_to_workspace_agent` and
+//! `opens_with_command_prefix` directly live with that module's tests, in
+//! `workspaces_sessions`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

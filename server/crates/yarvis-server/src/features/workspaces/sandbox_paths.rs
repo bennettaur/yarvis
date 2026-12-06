@@ -1,5 +1,4 @@
 //! What a workspace's Claude Code sandbox may write in each repo's clone.
-//! Ported from `sidecar/src/workspaces/sandboxPaths.ts`.
 //!
 //! A worktree's git data lives in its repo's primary clone under `.repos/`,
 //! outside the workspace folder the sandbox is limited to, so without these

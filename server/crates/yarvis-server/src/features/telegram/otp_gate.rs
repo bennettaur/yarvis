@@ -5,7 +5,6 @@
 //! State is in memory, so a restart relocks every chat. Brute force is
 //! bounded by a lockout after a handful of failures, since someone who has
 //! taken over the Telegram account could spam codes.
-//! Ported from `sidecar/src/telegram/otpGate.ts`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/reviewWorkspaces/mutantCopy.test.ts`. The sweep's
-//! tests need the database and are in `tests/app/review_workspaces_mutation.rs`.
+//! The sweep's tests need the database and are in
+//! `tests/app/review_workspaces_mutation.rs`.
 
 use std::fs;
 use std::os::unix::fs::symlink;

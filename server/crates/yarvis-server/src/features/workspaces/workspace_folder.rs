@@ -1,6 +1,5 @@
 //! Deleting a workspace's own folder once its worktrees are gone, so an
 //! archive leaves nothing behind in the workspaces root.
-//! Ported from `sidecar/src/workspaces/workspaceFolder.ts`.
 
 use std::path::Path;
 

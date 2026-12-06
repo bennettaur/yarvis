@@ -1,5 +1,5 @@
-//! Tests for the in-app guide. Ported from `sidecar/src/help/tools.test.ts`;
-//! the docs tests are unit tests in `features/help/docs.rs`.
+//! Tests for the in-app guide; the docs tests are unit tests in
+//! `features/help/docs.rs`.
 
 use std::sync::Arc;
 

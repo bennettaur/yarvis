@@ -1,7 +1,6 @@
 //! Which Yarvis chat session each Telegram chat is talking to, and the
 //! provider and model it replies with. The row survives restarts, so a
 //! conversation picks up where it left off.
-//! Ported from `sidecar/src/telegram/service.ts`.
 
 use sqlx::PgPool;
 use uuid::Uuid;

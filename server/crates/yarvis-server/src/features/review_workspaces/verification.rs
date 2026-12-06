@@ -10,8 +10,6 @@
 //! and bounded, and the bounds hold on the server: what the model writes past a
 //! limit is cut off rather than shown, and a finding two checks both reported is
 //! shown once.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/verification.ts`.
 
 pub mod answer;
 pub mod material;

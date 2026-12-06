@@ -1,6 +1,5 @@
 //! The remote-control bot: long-polls Telegram, applies the access rules and
 //! the OTP gate, and answers commands or runs a chat turn.
-//! Ported from `sidecar/src/telegram/bot.ts`.
 
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;

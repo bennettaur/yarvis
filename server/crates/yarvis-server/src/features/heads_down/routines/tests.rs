@@ -1,5 +1,3 @@
-//! `routines.test.ts`.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

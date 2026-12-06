@@ -1,5 +1,4 @@
 //! Which category an item takes from the work stream it is about.
-//! Ported from `sidecar/src/attention/category.ts`.
 
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -15,7 +14,7 @@ pub async fn stream_category(
     let Some(stream_id) = stream_id else {
         return Ok(None);
     };
-    // The open statuses, as the sidecar's `OPEN_STREAM_STATUSES` lists them.
+    // A stream's open statuses.
     sqlx::query_scalar(
         "SELECT category FROM work_streams
          WHERE id = $1 AND status IN ('active', 'waiting-on-user', 'waiting-on-others')",

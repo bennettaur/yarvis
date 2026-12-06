@@ -1,8 +1,6 @@
 //! What a verification run is given besides the patches: `pr.md` (the PR's
 //! story, CI checks, review threads and tickets), `index.md`, the reading
 //! groups, and the task line each process starts from.
-//!
-//! Ported from the material half of `sidecar/src/reviewWorkspaces/verification.ts`.
 
 use std::collections::BTreeSet;
 

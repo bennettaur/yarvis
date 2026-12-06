@@ -4,8 +4,6 @@
 //! have to match OpenSSH's PROTOCOL.sshsig exactly. The key is PKCS8, as a
 //! PEM or as one line of base64 DER, the form a single-line Settings field can
 //! hold; `scripts/verify/agentKey.ts` makes one.
-//!
-//! Ported from `sidecar/src/verify/sshsig.ts`.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;

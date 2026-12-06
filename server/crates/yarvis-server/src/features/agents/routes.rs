@@ -2,7 +2,7 @@
 //!
 //! Read-only, because the files are the source of truth: the panel lists
 //! what is loaded, names the folder, shows any file that failed to parse,
-//! and offers a reload. Ported from `sidecar/src/agents/routes.ts`.
+//! and offers a reload.
 
 use axum::extract::State;
 use axum::routing::{get, post};

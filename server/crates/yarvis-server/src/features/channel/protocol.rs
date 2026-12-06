@@ -1,5 +1,4 @@
 //! What the relay and the server's `/ingest/channel` routes agree on.
-//! Ported from `sidecar/src/channel/protocol.ts`.
 
 /// The subcommand that makes `yarvis-server` run the relay instead of the server.
 pub const CHANNEL_RELAY_ARG: &str = "channel-relay";

@@ -9,7 +9,6 @@
 //! must be the one recorded (same device and inode, one link), checked on the
 //! open descriptor the content is then written through, and nothing is ever
 //! created or unlinked by path. Anything unexpected fails closed.
-//! Ported from `sidecar/src/reviewWorkspaces/mutants.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, FileTimes, OpenOptions};
@@ -106,7 +105,7 @@ pub struct MutationPlan {
 static ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,40}$").expect("valid pattern"));
 
-/// Lengths as JavaScript counts them, which is what the sidecar's limits meant.
+/// Lengths as JavaScript counts them (UTF-16 code units).
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }

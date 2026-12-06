@@ -1,7 +1,6 @@
 //! What the review workspace's agent runs share: the answer helpers that hold
 //! a model's output to its limits on the server, the numbered and fenced diff
-//! a run reads, and the sweep for context folders a run left behind. Ported
-//! from `sidecar/src/reviewWorkspaces/agentContext.ts`.
+//! a run reads, and the sweep for context folders a run left behind.
 
 use std::path::Path;
 use std::sync::LazyLock;

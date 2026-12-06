@@ -1,7 +1,7 @@
-//! Ported from `sidecar/src/workspaces/routes.test.ts`: the repo and workspace
-//! routes, and the service functions they drive. The cases that need the
-//! session-side modules (files, worktrees, claude assets and settings), the PR
-//! poller or stacks are ported with those modules.
+//! Tests for the repo and workspace routes, and the service functions they
+//! drive. The cases that need the session-side modules (files, worktrees,
+//! claude assets and settings), the PR poller or stacks live with those
+//! modules.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ mod kick_off;
 mod provision_archive;
 mod views;
 
-/// The sidecar's `fakeGit`: answers ls-remote so the default branch is found,
+/// A fake git: answers ls-remote so the default branch is found,
 /// says no branch exists yet, and makes or removes the worktree folder the way
 /// real git would.
 fn fake_git() -> FakeGitRunner {

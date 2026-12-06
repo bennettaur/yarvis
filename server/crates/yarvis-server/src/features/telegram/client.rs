@@ -3,7 +3,7 @@
 //!
 //! The bot token is part of every request's URL, so no error here carries the
 //! URL or the response body: only the method name and the API's own
-//! description. Ported from `sidecar/src/telegram/client.ts`.
+//! description.
 
 use std::time::Duration;
 

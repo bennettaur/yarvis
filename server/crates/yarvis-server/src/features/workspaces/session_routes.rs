@@ -1,7 +1,6 @@
 //! The right column's routes under `/api/workspaces`: a workspace's
 //! worktrees, their files and changes, one file's diff, reading and saving a
-//! file, and closing the agent tab. Ported from those routes in
-//! `sidecar/src/workspaces/routes.ts` and the service functions they called.
+//! file, and closing the agent tab.
 //!
 //! A worktree is used only after [`resolve_worktree`] matched it against git,
 //! and a file path only through `files::resolve_in_worktree`.
@@ -90,7 +89,7 @@ async fn target(
     .await?)
 }
 
-/// A git failure, with the status the sidecar gave its message.
+/// A git failure, with a status chosen from its message.
 fn git_error(e: GitError) -> ApiError {
     ResolveWorktreeError::Git(e).into()
 }

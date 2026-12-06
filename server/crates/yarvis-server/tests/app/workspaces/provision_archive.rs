@@ -1,5 +1,4 @@
-//! The provision and archive cases of `sidecar/src/workspaces/routes.test.ts`
-//! ("provision + archive (injected git runner)").
+//! The provision and archive cases, with an injected git runner.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,8 +12,7 @@ use yarvis_server::features::workspaces::service::{
 
 use super::*;
 
-/// The workspaces' git runner, which a test swaps mid-way, as the sidecar's
-/// cases passed a different runner to each call.
+/// The workspaces' git runner, which a test swaps mid-way.
 #[derive(Clone)]
 struct Git(Arc<Mutex<Arc<dyn GitRunner>>>);
 

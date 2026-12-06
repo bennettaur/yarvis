@@ -1,7 +1,6 @@
 //! Tests for the heads-down loop.
-//! Ported from `sidecar/src/headsDown/{service,loop,routes,pass,prompt}.test.ts`.
-//! The policy cases in `service.test.ts` ("what a pass may do", merge calls,
-//! reverts and deploys) are `heads_down_policy`'s.
+//! The policy cases ("what a pass may do", merge calls, reverts and deploys)
+//! are `heads_down_policy`'s.
 
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};

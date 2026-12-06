@@ -1,4 +1,4 @@
-//! Tests for Azure Boards. Ported from `sidecar/src/azureBoards/routes.test.ts`.
+//! Tests for Azure Boards.
 //!
 //! The upstream cases run against `fake_azure`, a stand-in transport.
 
@@ -105,7 +105,7 @@ mod input_validation {
     }
 
     /// `native_guard` refuses dot segments and encoded slashes for every
-    /// ported route, so these never reach the handler.
+    /// route, so these never reach the handler.
     #[tokio::test]
     async fn never_routes_an_id_that_climbs_out_of_the_path() {
         let api = configured().await;
@@ -399,8 +399,7 @@ pub mod fake_azure {
         sent
     }
 
-    /// Answers Azure calls from a route table, as the sidecar's `stubAzure`
-    /// did, and returns what was sent.
+    /// Answers Azure calls from a route table, and returns what was sent.
     pub fn install_routes(
         api: &mut Api,
         routes: Vec<(&str, Result<Value, u16>)>,

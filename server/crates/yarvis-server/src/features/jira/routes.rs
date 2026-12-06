@@ -3,7 +3,6 @@
 //! live queries and mutations live here rather than under the shared
 //! `/issues/{provider}` routes, which JIRA still uses for stars, saved filters
 //! and workspace links.
-//! Ported from `sidecar/src/jira/routes.ts`.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -52,7 +51,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The database and a JIRA client, or the answer naming what's missing. The
-/// database is checked first, as the sidecar's guard did for every route.
+/// database is checked first, for every route.
 async fn jira(state: &AppState) -> Result<(PgPool, JiraClient), Failure> {
     let db = state.db.pool()?.clone();
     let client = TrackerCredentials::read(state)

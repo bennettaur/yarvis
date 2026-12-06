@@ -1,7 +1,7 @@
 //! Event-log tools. The consolidation jobs turn events into memories, but a
 //! summary is lossy and the most recent window may not be summarized yet, so
 //! the agent can read the raw trail to fill the gap or to look up the detail
-//! behind a summary it recalled. Ported from `sidecar/src/events/tools.ts`.
+//! behind a summary it recalled.
 
 use std::sync::Arc;
 

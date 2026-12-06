@@ -1,6 +1,5 @@
 //! The channel relay: a stdio MCP server Claude Code starts inside a Yarvis
 //! workspace session (see `channel_relay_entry` in `workspaces/mcp_config.rs`).
-//! Ported from `sidecar/src/channel/relay.ts`.
 //!
 //! It long-polls the server for messages addressed to its terminal and pushes
 //! each one into the session as a `notifications/claude/channel` event, which

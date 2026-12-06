@@ -1,5 +1,4 @@
 //! The decision model against fake System One, Ollama and chat servers.
-//! Ports `decision.test.ts` and `ollamaChat.test.ts`.
 
 mod common;
 

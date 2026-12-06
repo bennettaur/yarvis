@@ -1,5 +1,4 @@
 //! The brief a revert investigation's session starts on.
-//! Ported from `sidecar/src/revertInvestigation/prompt.ts`.
 
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 

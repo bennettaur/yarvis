@@ -1,6 +1,5 @@
 //! GitHub sign-in, at `/api/github-auth`. Kept apart from the `/api/github`
 //! routes because those need the database and signing in must not.
-//! Ported from `sidecar/src/github/authRoutes.ts`.
 
 use std::sync::Arc;
 

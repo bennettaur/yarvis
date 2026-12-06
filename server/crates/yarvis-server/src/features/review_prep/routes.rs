@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewPrep/routes.ts`.
-
 use axum::extract::State as AxumState;
 use axum::routing::get;
 use axum::{Json, Router};

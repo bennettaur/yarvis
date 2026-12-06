@@ -1,5 +1,4 @@
-//! The Claude Code plugins Yarvis ships to its headless runs. Ported from
-//! `agentRuns/plugins.ts`.
+//! The Claude Code plugins Yarvis ships to its headless runs.
 //!
 //! Each plugin's source is a folder under this crate's `claude-plugins/`, laid out
 //! the way Claude Code expects, so it can be reviewed in git and loaded by

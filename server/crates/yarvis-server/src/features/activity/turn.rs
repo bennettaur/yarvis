@@ -1,7 +1,6 @@
 //! Reports a chat turn's steps to the Agent Field page as they happen.
-//! Ported from `sidecar/src/activity/agentTurn.ts`. The sidecar wrapped the
-//! turn's event stream; here the turn's driver calls one method per event, so
-//! this module needn't know the chat module's event type.
+//! The turn's driver calls one method per event, so this module needn't know
+//! the chat module's event type.
 
 use std::collections::HashMap;
 

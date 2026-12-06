@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/definitions.test.ts`.
-
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -540,8 +538,7 @@ fn reads_imports_out_of_hostile_files_in_well_under_a_second() {
     ];
     for content in &inputs {
         for path in ["a.ts", "a.go", "a.py"] {
-            // Debug builds run regexes several times slower than the sidecar's
-            // JIT, so the bound is looser than its 250ms.
+            // Debug builds run regexes slowly, so the bound is loose.
             let ms = elapsed_ms(|| {
                 import_hints(path, content);
             });

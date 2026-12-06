@@ -93,7 +93,7 @@ pub struct AppState {
     /// The Google client and the OAuth flows in progress.
     pub google: features::google::Google,
     /// Where Claude Code keeps its sessions, plans and history: `CLAUDE_HOME`,
-    /// else `~/.claude`, as the sidecar read it. A field rather than a lookup
+    /// else `~/.claude`. A field rather than a lookup
     /// per request so a test can point it at a temp directory.
     pub claude_home: std::path::PathBuf,
     /// Which instance this is and whether it runs the machine's background

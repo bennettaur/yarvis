@@ -1,7 +1,6 @@
 //! The chat's handle on heads-down mode: start it once the user agrees, pause,
 //! resume or stop it, set when it stops, see whether it is running, and read,
-//! write and turn routines on or off. The loop itself runs elsewhere. Ported
-//! from `sidecar/src/headsDown/tools.ts`.
+//! write and turn routines on or off. The loop itself runs elsewhere.
 
 use std::sync::Arc;
 
@@ -332,8 +331,8 @@ impl From<NightShiftInput> for NightShiftMode {
     }
 }
 
-/// The sidecar's schema for a zod record of text or text lists, which names
-/// no value type. Each value is checked when the tool runs.
+/// A schema for a record of text or text lists, which names no value type. Each
+/// value is checked when the tool runs.
 fn config_schema(_: &mut SchemaGenerator) -> Schema {
     json_schema!({
         "description": "Flat map of settings the body refers to",

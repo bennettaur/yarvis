@@ -1,5 +1,4 @@
-//! The model catalog, complexity and decision-model routes. Ported from
-//! `sidecar/src/llm/routes.ts`, `complexityRoutes.ts` and `decisionRoutes.ts`.
+//! The model catalog, complexity and decision-model routes.
 //! All three read and write `settings.json`, so none needs a database.
 
 use std::collections::BTreeMap;

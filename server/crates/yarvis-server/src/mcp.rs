@@ -1,22 +1,20 @@
 //! Secret-only storage for user-configured MCP servers.
 //!
 //! The structural data (name, transport, url/command, args, header names) lives
-//! in the sidecar's Postgres database. Only credential material lives here, in
+//! in Postgres (`features/mcp/`). Only credential material lives here, in
 //! the secrets store: HTTP auth header values (for `http` transports),
 //! sensitive environment variables (for `stdio` transports), and the OAuth
 //! client registration and tokens for servers that authorize rather than carry a
 //! hand-entered token. We nest under one key in the shared secrets blob owned by
 //! [`crate::secret_blob`], holding a JSON map: `{ "<server-id>": { "headers": {
-//! "<name>": string }, "env": { "<NAME>": string }, "oauth": { … } } }`. That
-//! subtree is injected into the sidecar at spawn time as the
-//! `YARVIS_MCP_SECRETS` env var.
+//! "<name>": string }, "env": { "<NAME>": string }, "oauth": { … } } }`.
 //!
 //! The header and env values are written by the client through the functions
 //! below.
 //! The `oauth` subtree is the exception: tokens refresh on the authorization
-//! server's schedule while the server runs, so the sidecar writes it through
-//! [`store_oauth`], reached over the control channel. That method can only
-//! address this one subtree.
+//! server's schedule while the server runs, so the feature code writes it
+//! through [`store_oauth`], reached only through `Core::save_mcp_oauth`. That
+//! method can only address this one subtree.
 
 use std::collections::BTreeMap;
 
@@ -58,8 +56,7 @@ fn server_entry<'a>(blob: &'a mut Value, id: &str) -> &'a mut Map<String, Value>
         .expect("server entries are objects")
 }
 
-/// Header names a server config must not override on outbound requests. Kept in
-/// lockstep with the sidecar's RESERVED_HEADER_NAMES set.
+/// Header names a server config must not override on outbound requests.
 const RESERVED_HEADER_NAMES: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -220,8 +217,9 @@ fn entry_is_empty(entry: &Map<String, Value>) -> bool {
     empty_field("headers") && empty_field("env") && empty_field("oauth")
 }
 
-/// Server ids are the sidecar's UUID primary keys. Reject anything else so a
-/// caller can't reach a sibling key in the secrets blob through this one method.
+/// Server ids are the UUID primary keys of `mcp_servers` rows. Reject anything
+/// else so a caller can't reach a sibling key in the secrets blob through this
+/// one method.
 fn validate_server_id(id: &str) -> Result<(), String> {
     let ok = !id.is_empty()
         && id.len() <= 64
@@ -234,8 +232,8 @@ fn validate_server_id(id: &str) -> Result<(), String> {
 }
 
 /// Stores (or, given `None`, forgets) a server's OAuth client registration and
-/// tokens. Called by the sidecar over the control channel, which is why the id
-/// is validated here rather than trusted from the caller.
+/// tokens. Called by `Core::save_mcp_oauth` on the MCP client's behalf, which
+/// is why the id is validated here rather than trusted from the caller.
 pub fn store_oauth(blob: &SecretBlob, server_id: &str, oauth: Option<Value>) -> Result<(), String> {
     validate_server_id(server_id)?;
     if oauth.as_ref().is_some_and(|value| !value.is_object()) {
@@ -288,17 +286,6 @@ pub fn delete_mcp_all_secrets(blob: &SecretBlob, server_id: String) -> Result<()
     })
 }
 
-/// Returns the raw JSON blob to inject as `YARVIS_MCP_SECRETS`, or `None` when
-/// nothing is stored. Takes the already-read secrets blob so the sidecar spawn
-/// reads the secrets store only once.
-pub fn build_sidecar_env(root: &Value) -> Option<String> {
-    let blob = servers_from_root(root);
-    if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return None;
-    }
-    serde_json::to_string(&blob).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,8 +300,8 @@ mod tests {
 
     #[test]
     fn a_server_id_cannot_smuggle_a_path_or_separator() {
-        // The sidecar reaches `store_oauth` over the control channel, so this is
-        // what keeps it inside its own entry of the secrets blob.
+        // `store_oauth` takes its id from the feature code, so this is what
+        // keeps it inside its own entry of the secrets blob.
         for bad in ["", "../database_url", "a b", "id\"", "a.b", "a/b"] {
             assert!(validate_server_id(bad).is_err(), "accepted {bad:?}");
         }
@@ -371,7 +358,7 @@ mod tests {
     }
 
     /// Removing an MCP server drops its whole entry, OAuth included, so none
-    /// of its credentials reach the next sidecar.
+    /// of its credentials are left in the secret store.
     #[test]
     fn deleting_all_of_a_servers_secrets_leaves_the_others() {
         let dir = tempfile::tempdir().unwrap();
@@ -388,10 +375,6 @@ mod tests {
         assert_eq!(
             root["mcpServers"],
             json!({ "kept": { "env": { "TOKEN": "k" } } })
-        );
-        assert_eq!(
-            build_sidecar_env(&root).as_deref(),
-            Some(r#"{"kept":{"env":{"TOKEN":"k"}}}"#)
         );
         let writes = fake.writes().len();
         delete_mcp_all_secrets(&blob, "never-there".into()).unwrap();
@@ -422,15 +405,5 @@ mod tests {
         );
         store_oauth(&blob, "id-1", None).unwrap();
         assert_eq!(blob.read_root().unwrap()["mcpServers"], json!({}));
-    }
-
-    #[test]
-    fn the_sidecar_env_is_the_subtree_or_nothing() {
-        assert_eq!(build_sidecar_env(&json!({})), None);
-        assert_eq!(build_sidecar_env(&json!({ "mcpServers": {} })), None);
-        assert_eq!(
-            build_sidecar_env(&json!({ "mcpServers": { "a": {} } })).as_deref(),
-            Some(r#"{"a":{}}"#)
-        );
     }
 }

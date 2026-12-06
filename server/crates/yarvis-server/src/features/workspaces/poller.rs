@@ -13,8 +13,6 @@
 //! are batched GraphQL queries. The workspace routes record which reads the UI
 //! made. Views are tracked in memory per process, so a named instance's UI
 //! doesn't trigger polling in the main instance.
-//!
-//! Ported from `sidecar/src/workspaces/poller.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};

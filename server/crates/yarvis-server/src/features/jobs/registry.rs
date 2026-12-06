@@ -1,6 +1,5 @@
 //! Every job the scheduler knows: the ones that ship as code, then the
 //! user's own, which are rows.
-//! Ported from `sidecar/src/jobs/registry.ts`.
 
 use super::agent_jobs;
 use super::scheduler::JobDefinition;

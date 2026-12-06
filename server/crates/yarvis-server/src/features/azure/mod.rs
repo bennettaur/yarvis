@@ -1,5 +1,4 @@
 //! Azure DevOps pull-request routes.
-//! Ported from `sidecar/src/azure/`.
 
 pub mod routes;
 pub mod service;
@@ -31,7 +30,7 @@ impl AzureGate {
 }
 
 /// The saved PAT and org URL, each falling back to the server's environment
-/// (`AZURE_DEVOPS_TOKEN`, `AZURE_DEVOPS_ORG_URL`) as the sidecar's did. The
+/// (`AZURE_DEVOPS_TOKEN`, `AZURE_DEVOPS_ORG_URL`). The
 /// outer error is the secrets store's message, for the log.
 pub async fn azure_credentials(
     state: &AppState,

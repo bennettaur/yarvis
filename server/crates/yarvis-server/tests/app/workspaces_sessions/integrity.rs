@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/workspaces/integrity.test.ts`, plus the
-//! integrity case of `symlinkScan.test.ts`.
+//! Tests for workspace integrity, including the symlink scan.
 
 use std::fs;
 use std::os::unix::fs::symlink;

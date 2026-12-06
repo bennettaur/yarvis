@@ -129,8 +129,7 @@ pub async fn pr_source_for(
     }
 }
 
-/// Caches a fetch for the life of a source, failure included, as the
-/// sidecar's memoized promise did.
+/// Caches a fetch for the life of a source, failure included.
 struct Memo<T>(OnceCell<Result<T, String>>);
 
 impl<T: Clone> Memo<T> {

@@ -22,8 +22,7 @@ const MAX_FETCH_BYTES: usize = 5 * 1024 * 1024;
 /// request open.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Target size for a single embedded chunk, in UTF-16 units as the sidecar
-/// counted them.
+/// Target size for a single embedded chunk, in UTF-16 units.
 pub const CHUNK_CHARS: usize = 1000;
 
 const USER_AGENT: &str = "yarvis/0.1 (+local assistant)";
@@ -34,8 +33,7 @@ static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").unwrap());
 static TITLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<title[^>]*>(.*?)</title>").unwrap());
 
-/// The entities decoded, in the order the sidecar replaced them: `&amp;lt;`
-/// becomes `<`, as it did there.
+/// The entities decoded, in this order, so `&amp;lt;` becomes `<`.
 static ENTITIES: LazyLock<[(Regex, &str); 6]> = LazyLock::new(|| {
     [
         ("&nbsp;", " "),
@@ -71,8 +69,8 @@ pub fn html_to_text(html: &str) -> String {
     collapse_whitespace(&text)
 }
 
-/// The sidecar's `/(?<=[.!?])\s+|\n{2,}/` split: after sentence punctuation
-/// at a run of whitespace, and anywhere at a run of blank lines. Rust's regex
+/// The split `/(?<=[.!?])\s+|\n{2,}/`: after sentence punctuation at a run of
+/// whitespace, and anywhere at a run of blank lines. Rust's regex
 /// has no lookbehind, so it is a scan.
 fn split_units(text: &str) -> Vec<&str> {
     let mut units = Vec::new();

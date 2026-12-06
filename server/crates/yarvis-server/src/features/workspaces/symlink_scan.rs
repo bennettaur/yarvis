@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/workspaces/symlinkScan.ts`. The scan itself is
-//! `yarvis_git::symlink_scan`; this registers what tells the user about a refusal.
+//! The scan itself is `yarvis_git::symlink_scan`; this registers what tells the
+//! user about a refusal.
 
 use crate::AppState;
 

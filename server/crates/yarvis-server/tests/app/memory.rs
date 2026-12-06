@@ -1,8 +1,6 @@
-//! Ported from `sidecar/src/memory/`: `store.test.ts`, `embedder.test.ts`,
-//! `embeddingsConfig.test.ts`, `routes.test.ts`, `ranking.test.ts`,
-//! `validity.test.ts`, `decisions.test.ts`, `debug.test.ts` and
-//! `knowledge.test.ts`, plus tests of what only the Rust side has (the
-//! pinned URL fetch, the recap against a model).
+//! Tests for memory: the store, embedder, embeddings config, routes, ranking,
+//! validity, decisions, debug and knowledge, plus the pinned URL fetch and the
+//! recap against a model.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -1859,8 +1857,7 @@ mod embedder {
 
     #[test]
     fn hashes_words_into_the_same_buckets_as_the_sidecar() {
-        // Taken from the sidecar's HashEmbedder, so vectors either side wrote
-        // stay comparable.
+        // Vectors stored by the Bun server's HashEmbedder must stay comparable.
         let v = hash_embed("The quick brown fox, the LAZY dog 42");
         let nonzero: Vec<(usize, f32)> = v
             .iter()

@@ -1,5 +1,5 @@
 //! Closes a linked issue on its tracker, for archiving a workspace and the
-//! chat's close tool. Ported from `sidecar/src/issues/close.ts`.
+//! chat's close tool.
 
 use std::time::Duration;
 

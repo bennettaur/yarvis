@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/rereview.test.ts`.
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};

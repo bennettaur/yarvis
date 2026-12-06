@@ -1,5 +1,5 @@
 //! A lock per key: work under one key runs one at a time, in the order it
-//! asked, while different keys run freely. Ported from `lib/keyedLock.ts`.
+//! asked, while different keys run freely.
 
 use std::collections::HashMap;
 use std::future::Future;

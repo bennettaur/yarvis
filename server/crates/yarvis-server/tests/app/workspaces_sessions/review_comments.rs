@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/reviewComments.test.ts`.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 

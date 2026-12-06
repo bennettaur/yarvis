@@ -1,4 +1,4 @@
-//! Speech-to-text and text-to-speech over HTTP (`sidecar/src/voice/speech.ts`).
+//! Speech-to-text and text-to-speech over HTTP.
 //!
 //! Three wire protocols cover every backend the voice loop targets: Hugging
 //! Face Inference (hosted Whisper models), the OpenAI audio API
@@ -38,7 +38,7 @@ pub const MAX_SPEECH_CHARS: usize = 2000;
 /// Longest transcript accepted from a provider. Every other side of this
 /// exchange is bounded, so without this a misbehaving backend could return
 /// megabytes of text that go straight into a prompt and get saved as a chat
-/// message. Counted in UTF-16 units, as the sidecar's `length` was.
+/// message. Counted in UTF-16 units.
 pub const MAX_TRANSCRIPT_CHARS: usize = 8000;
 
 /// Body fields this client owns; a caller's extras may not overwrite them.

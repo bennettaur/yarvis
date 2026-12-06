@@ -39,7 +39,7 @@ pub fn prepare(server: &ServerConfig, socket: &Path) -> Result<(), String> {
 }
 
 /// `HOME`, when it is absolute. A relative one would resolve differently in
-/// the sidecar and in shells, which start in other folders.
+/// the server and in shells, which start in other folders.
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)

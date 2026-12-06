@@ -1,6 +1,5 @@
-//! The model catalog, complexity and decision-model routes. Ported from
-//! `sidecar/src/llm/routes.test.ts`, `complexityRoutes.test.ts` and
-//! `decisionRoutes.test.ts`. None needs a database, so the app has none.
+//! The model catalog, complexity and decision-model routes. None needs a
+//! database, so the app has none.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};

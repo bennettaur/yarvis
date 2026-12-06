@@ -6,8 +6,8 @@ pub fn names_exactly(name: &str, wanted: &str) -> bool {
     name.trim().eq_ignore_ascii_case(wanted)
 }
 
-/// "In Progress", "In-Progress", "InProgress" and the like, as the sidecar's
-/// `/^in[\s-]?progress$/i` matched on the trimmed name.
+/// "In Progress", "In-Progress", "InProgress" and the like: matched on the trimmed
+/// name, ignoring case.
 pub fn is_in_progress_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("in") else {

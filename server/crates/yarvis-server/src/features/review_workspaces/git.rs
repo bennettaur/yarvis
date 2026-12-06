@@ -1,7 +1,7 @@
 //! Git operations for review workspaces: one blobless clone per repo, a
 //! detached worktree per pull request, and the read-only queries the review UI
 //! runs against them (changed files, the tree, file contents by side, per-file
-//! diffs). Ported from `sidecar/src/reviewWorkspaces/git.ts`.
+//! diffs).
 //!
 //! Everything reads commits, never the working tree. The worktree is there for
 //! tools that need files on disk (a setup script, code navigation), but what
@@ -769,8 +769,8 @@ pub async fn changed_files_between(
     Ok(files)
 }
 
-/// Orders paths the way the sidecar's `localeCompare` did for the ASCII paths
-/// repos hold: case-insensitively first, so `README.md` sits among the `r`s.
+/// Orders paths the way `localeCompare` does for the ASCII paths repos hold:
+/// case-insensitively first, so `README.md` sits among the `r`s.
 pub fn compare_paths(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())

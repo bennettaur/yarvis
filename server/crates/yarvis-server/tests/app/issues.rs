@@ -1,4 +1,4 @@
-//! Tests for the issue routes. Ported from `sidecar/src/issues/routes.test.ts`.
+//! Tests for the issue routes.
 //!
 //! The guard and validation cases are refused before any GitHub call. The
 //! cases that need a fake GitHub (editing, commenting, repo metadata, a
@@ -234,8 +234,8 @@ mod input_validation {
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
-    /// The sidecar answered 400 for an encoded separator; `native_guard`
-    /// answers 404 for it on every ported route, before the handler.
+    /// `native_guard` answers 404 for an encoded separator on every route,
+    /// before the handler.
     #[tokio::test]
     async fn never_routes_an_encoded_separator_or_dot_segment() {
         let api = configured().await;
@@ -838,7 +838,7 @@ mod live_lists {
     }
 }
 
-/// Checks each tool of `family` against the sidecar's snapshot in
+/// Checks each tool of `family` against the snapshot in
 /// `tests/fixtures/tool_schemas/{fixture}.json`, one tool at a time so a
 /// failure names the tool.
 pub fn assert_family_matches(
@@ -900,7 +900,7 @@ pub async fn run_tool(
         .await
 }
 
-/// The agent tools. Ported from `sidecar/src/issues/tools.test.ts`.
+/// The agent tools.
 mod tools {
     use yarvis_llm::generate::ToolError;
     use yarvis_server::features::chat::tool_family::ToolDeps;
@@ -1132,8 +1132,7 @@ mod tools {
     }
 }
 
-/// Closing a linked issue on its tracker. Ported from
-/// `sidecar/src/issues/close.test.ts`.
+/// Closing a linked issue on its tracker.
 mod closing {
     use std::time::Duration;
 

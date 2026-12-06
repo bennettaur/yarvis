@@ -1,4 +1,4 @@
-//! Fake GitHubs for the client's tests, in the shape of the sidecar's fake `fetch`.
+//! Fake GitHubs for the client's tests, in the shape of a fake `fetch`.
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,7 +39,7 @@ pub(crate) fn with_headers(mut response: HttpResponse, headers: &[(&str, &str)])
     response
 }
 
-/// The request's URL without the API base, as the sidecar's fakes matched it.
+/// The request's URL without the API base, as the fakes match it.
 pub(crate) fn path_of(request: &HttpRequest) -> String {
     request
         .url
@@ -128,7 +128,7 @@ pub(crate) fn fallible_client(
     )
 }
 
-/// The sidecar's `fakeFetch`: the first route whose path is a prefix of the
+/// A fake `fetch`: the first route whose path is a prefix of the
 /// request's answers with its JSON, anything else 404s.
 pub(crate) fn fake_fetch(routes: Vec<(&'static str, Value)>) -> GithubClient {
     client(move |request| {

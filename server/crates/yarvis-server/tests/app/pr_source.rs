@@ -1,6 +1,5 @@
-//! Tests for `PrCodeSource`. Ported from `sidecar/src/pr/source.test.ts`.
-//! GitHub is the loopback fake from the GitHub route tests and Azure the fake
-//! transport from the Azure ones, standing in for the sidecar's stub clients.
+//! Tests for `PrCodeSource`. GitHub is the loopback fake from the GitHub route
+//! tests and Azure the fake transport from the Azure ones.
 
 use serde_json::json;
 use yarvis_forge::github::create_github_client;
@@ -209,7 +208,7 @@ async fn refuses_an_org_url_that_isnt_azure_devops() {
     assert_eq!(err, "invalid azure org url");
 }
 
-// --- PR code tools (`sidecar/src/pr/codeTools.test.ts`) ---
+// --- PR code tools ---
 
 mod code_tools {
     use std::sync::{Arc, Mutex};

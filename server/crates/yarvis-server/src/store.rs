@@ -1,8 +1,8 @@
 //! The server's own tables: the account, devices, events and approvals. They
-//! live in the `yarvis_server` schema of the Postgres database the sidecar
-//! uses, so there is one datastore to run and back up. Drizzle owns `public`
-//! and never sees this schema. With Postgres down, nothing here works, and so
-//! nobody can sign in or unlock the vault until it is back.
+//! live in the `yarvis_server` schema of the Postgres database the app's other
+//! data lives in, so there is one datastore to run and back up. The `yarvis-db`
+//! crate owns `public` and never sees this schema. With Postgres down, nothing
+//! here works, and so nobody can sign in or unlock the vault until it is back.
 //!
 //! Every pooled connection has `search_path` set to the schema, so queries
 //! name tables bare. [`SCHEMA`] is the default; `[database] schema` in
@@ -186,7 +186,8 @@ impl Store {
                 .collect(),
         );
         migrator.create_schema(self.schema.to_string());
-        // Schema-qualified, so the table never lands in `public` beside Drizzle's.
+        // Schema-qualified, so the table never lands in `public` beside the
+        // app schema's own.
         migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema));
         migrator.run(&self.pool).await?;
         self.ready.store(true, Ordering::Release);
@@ -216,8 +217,8 @@ impl Store {
 }
 
 /// The schema name goes into SQL unescaped, so only plain names are allowed.
-/// `public` is Drizzle's, which a `drizzle-kit push` may rewrite, and `pg_`
-/// names belong to Postgres.
+/// `public` is the app schema (`yarvis-db`), and `pg_` names belong to
+/// Postgres.
 fn check_schema_name(schema: &str) -> Result<(), StoreError> {
     let plain = !schema.is_empty()
         && schema != "public"

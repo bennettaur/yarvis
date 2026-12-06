@@ -1,5 +1,4 @@
 //! Self-review comments on a workspace's own diffs.
-//! Ported from `sidecar/src/workspaces/reviewComments.ts`.
 //!
 //! These are local notes a reviewer leaves on their own changed lines before
 //! the work is published, so the feedback never lands on a PR for other people

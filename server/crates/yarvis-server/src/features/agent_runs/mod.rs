@@ -1,5 +1,4 @@
 //! Headless Claude Code, OpenCode and Pi runs that viewers follow live.
-//! Ported from `sidecar/src/agentRuns/`.
 //!
 //! Reading and stopping runs. Starting one is each feature's own route, since
 //! what to run and against what is the feature's business; these routes are

@@ -1,8 +1,7 @@
 //! Live agent activity for the Agent Field page: what Claude Code sessions and
 //! Yarvis's own agents are doing, as it happens. Process-local and never
 //! stored, like the attention hub: an event nobody is watching is dropped,
-//! since the page only draws the present. Ported from
-//! `sidecar/src/activity/hub.ts`.
+//! since the page only draws the present.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

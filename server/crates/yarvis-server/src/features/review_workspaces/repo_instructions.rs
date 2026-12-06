@@ -8,7 +8,6 @@
 //! layer of its stack, whose branch its author wrote. They are never loaded as
 //! Claude Code project settings, which would also load the checkout's hooks
 //! and permissions.
-//! Ported from `sidecar/src/reviewWorkspaces/repoInstructions.ts`.
 
 use std::cmp::Ordering;
 use std::fs;

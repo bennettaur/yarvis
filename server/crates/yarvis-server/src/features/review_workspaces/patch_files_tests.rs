@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/patchFiles.test.ts`.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

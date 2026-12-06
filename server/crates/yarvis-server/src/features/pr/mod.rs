@@ -1,5 +1,4 @@
 //! Pull-request review: the PR page's routes, evidence, guided reviews and agent tools.
-//! Ported from `sidecar/src/pr/`.
 
 pub mod ask;
 pub mod code_tools;

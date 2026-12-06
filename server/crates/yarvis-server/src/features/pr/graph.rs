@@ -13,8 +13,6 @@
 //! deciding whether a stored copy is still true. A guide keeps the finished
 //! graph beside its steps, stamped with the same commit, to draw the change's
 //! flow diagram.
-//!
-//! Ported from `sidecar/src/pr/graph.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;

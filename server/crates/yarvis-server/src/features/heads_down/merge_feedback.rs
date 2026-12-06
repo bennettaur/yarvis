@@ -1,5 +1,4 @@
-//! Open review feedback on a PR heads-down mode is about to merge. Ported
-//! from `sidecar/src/headsDown/mergeFeedback.ts`.
+//! Open review feedback on a PR heads-down mode is about to merge.
 //!
 //! A merge with feedback still open doesn't run on its own. Yarvis tells the
 //! session of the workspace that owns the PR to address it, once per run. If

@@ -1,6 +1,6 @@
 //! Tests for the startup sequence and readiness: `/api/sidecar/health`,
-//! `/api/sidecar/api/status` and `/api/sidecar/api/db/health`, which must
-//! answer as the sidecar's did so no client changes.
+//! `/api/sidecar/api/status` and `/api/sidecar/api/db/health`, which clients
+//! depend on.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -139,8 +139,8 @@ async fn serves_the_status_at_the_sidecars_path() {
     assert!(body["providers"]["anthropic"].is_boolean());
 }
 
-/// Through the whole app, so the `/api/sidecar/api` nest or the proxy can't
-/// shadow these routes.
+/// Through the whole app, so the `/api/sidecar/api` nest can't shadow these
+/// routes.
 #[tokio::test]
 async fn the_app_serves_health_and_status_itself() {
     let api = Api::new().await;

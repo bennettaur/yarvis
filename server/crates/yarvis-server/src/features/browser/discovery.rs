@@ -4,8 +4,6 @@
 //! its pid), readable by the user alone, and the host connects to every live
 //! one. Nothing about the browser is singular to the machine, so every
 //! instance writes one, not just the one that owns background work.
-//!
-//! Ported from `sidecar/src/browser/discovery.ts`.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

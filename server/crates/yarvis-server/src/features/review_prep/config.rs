@@ -1,5 +1,4 @@
 //! Review prep's settings, at the `reviewPrep` key in `~/.yarvis/settings.json`.
-//! Ported from `sidecar/src/reviewPrep/config.ts`.
 
 use serde::Serialize;
 use serde_json::Value;

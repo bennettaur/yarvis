@@ -11,8 +11,6 @@
 //! So the CLI decides membership and order when it is available, the API
 //! supplies each layer's status, and a repo without `gh stack` still gets the
 //! derived stack rather than nothing.
-//!
-//! Ported from `sidecar/src/workspaces/stack.ts`.
 
 use std::collections::HashMap;
 use std::future::Future;

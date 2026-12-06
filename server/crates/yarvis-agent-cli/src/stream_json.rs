@@ -1,6 +1,5 @@
 //! Reads `claude -p --output-format stream-json --verbose`, one JSON object
-//! per line, into the events a run streams to the UI. Ported from
-//! `agentRuns/streamJson.ts`.
+//! per line, into the events a run streams to the UI.
 //!
 //! The format is Claude Code's, not ours, and it grows fields with every
 //! release, so this reads only what it needs and skips what it doesn't know:

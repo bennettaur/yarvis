@@ -8,7 +8,6 @@
 //! (`test_sandbox`, through the mutation executor with no mutants), and only
 //! as one of the test runners `test_command_problem` allows. A command outside
 //! those limits is recorded as not run, with the reason.
-//! Ported from `sidecar/src/reviewWorkspaces/repoCommands.ts`.
 
 use std::collections::HashSet;
 use std::sync::Arc;

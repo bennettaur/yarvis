@@ -1,7 +1,6 @@
 //! An in-memory tail of everything the server logged, so the app can show the
 //! user what happened without running the process from a terminal: a
-//! packaged build's stdout goes nowhere they can reach. Ported from
-//! `lib/log.ts`.
+//! packaged build's stdout goes nowhere they can reach.
 //!
 //! Capture is a `tracing` layer, not a logging API of its own: every log line
 //! is already written where something went wrong, and a parallel API would

@@ -1,5 +1,4 @@
 //! When a message may go over the channel instead of being typed.
-//! Ported from `sidecar/src/channel/send.ts`.
 
 use super::protocol::CHANNEL_SERVER_NAME;
 use super::state::{ChannelHub, ChannelMessage};

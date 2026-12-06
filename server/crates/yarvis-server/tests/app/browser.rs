@@ -1,7 +1,6 @@
 //! Tests for the browser bridge: its `/browser` routes, the side panel's
 //! chat routes, and `yarvis-server browser-host` against a real server.
-//! Ported from `sidecar/src/browser/{routes,chat}.test.ts`; the host's own
-//! helpers are unit tests in `features/browser/host`.
+//! The host's own helpers are unit tests in `features/browser/host`.
 
 use std::sync::Arc;
 use std::time::Duration;

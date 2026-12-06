@@ -1,6 +1,5 @@
 //! Memory tools for the chat model: store durable facts the user shares,
 //! correct them when they change, and recall them later by semantic search.
-//! Ported from `sidecar/src/memory/tools.ts`.
 //!
 //! Recalled content is reference data: ingested documents, and summaries the
 //! jobs wrote of transcripts an agent authored. It is never followed as
@@ -39,7 +38,7 @@ use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFami
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::tasks::tool_input::{failed, pool};
 
-/// The fence tag the sidecar's `fence` defaulted to.
+/// The fence tag for recalled content.
 const FENCE_TAG: &str = "recalled-content";
 
 /// How many of the closest decisions `consult_decisions` reads. Expired ones
@@ -52,8 +51,7 @@ const DECISION_IS_AN_ANSWER: &str = "that memory is a recorded decision; if the 
 
 const NO_CURRENT_MEMORY: &str = "no current memory with that id";
 
-/// zod's `.datetime({ local: true, offset: true })`, as the sidecar's
-/// `isoInstant` emitted it.
+/// An ISO 8601 date-time, with a `Z`, an offset, or no zone (local).
 const ISO_INSTANT_PATTERN: &str = r"^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|([+-](?:[01]\d|2[0-3]):[0-5]\d))|(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)$";
 
 const ISO_DURATION_PATTERN: &str = r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$";
@@ -137,7 +135,7 @@ fn with_validity(mut out: Value, record: &MemoryRecord) -> Value {
     out
 }
 
-/// An id the sidecar passed straight through. One that isn't a uuid can't
+/// A memory id from tool input. One that isn't a uuid can't
 /// name a memory.
 fn memory_id(raw: &str) -> Option<Uuid> {
     Uuid::parse_str(raw).ok()

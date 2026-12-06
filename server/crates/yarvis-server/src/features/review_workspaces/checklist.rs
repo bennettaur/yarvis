@@ -2,8 +2,6 @@
 //! reviewer runs when they choose, grouped by theme, with each one's latest run
 //! and newest result. The report shown under it is put together from those
 //! results, so a section re-run alone replaces only its own part.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/checklist.ts`.
 
 use std::collections::{HashMap, HashSet};
 

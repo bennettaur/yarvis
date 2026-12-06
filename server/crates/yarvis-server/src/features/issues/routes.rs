@@ -4,7 +4,6 @@
 //! `/jira` and `/azure-boards`, since they're keyed by issue key or work item
 //! id rather than owner/repo/number. The GitHub-shaped live routes are
 //! GitHub-only.
-//! Ported from `sidecar/src/issues/routes.ts`.
 
 use axum::Router;
 use axum::body::Bytes;
@@ -110,8 +109,8 @@ fn issue_params(owner: &str, repo: &str, number: &str) -> Result<i64, Failure> {
     parse_issue_number(number).ok_or_else(|| Failure::bad_request("bad number"))
 }
 
-/// The database, after the provider checks, in the order the sidecar's
-/// middleware ran them: database, provider, then GitHub-only.
+/// The database, after the provider checks. The checks run in this order:
+/// database, provider, then GitHub-only.
 fn open(state: &AppState, raw: &str, github_route: bool) -> Result<PgPool, Failure> {
     let db = state.db.pool()?.clone();
     if github_route {

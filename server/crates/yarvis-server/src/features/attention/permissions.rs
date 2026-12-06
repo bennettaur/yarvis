@@ -3,7 +3,6 @@
 //! `/ingest/permission` and holds the connection open; the route parks it
 //! here and waits. When the user decides in the app, the waiting route
 //! answers the hook with that decision and Claude Code acts on it.
-//! Ported from `sidecar/src/attention/permissions.ts`.
 //!
 //! This lives in memory on purpose. A request is only answerable while its
 //! hook is still connected to this server, so a row in Postgres would outlive

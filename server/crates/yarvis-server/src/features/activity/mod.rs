@@ -1,5 +1,5 @@
 //! What agent sessions and chat turns are doing right now, for the Agent
-//! Field page. Ported from `sidecar/src/activity/`.
+//! Field page.
 
 pub mod classify;
 pub mod state;
@@ -70,8 +70,7 @@ async fn stream_route(
                 Ok(Ok(event)) => {
                     Event::default().data(json!({ "type": "event", "event": event }).to_string())
                 }
-                // A stalled reader skips the oldest events, as the sidecar's
-                // capped queue did.
+                // A stalled reader skips the oldest events.
                 Ok(Err(RecvError::Lagged(_))) => continue,
                 Ok(Err(RecvError::Closed)) => return None,
                 Err(_) => ping(),

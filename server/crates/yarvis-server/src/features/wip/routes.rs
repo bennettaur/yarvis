@@ -1,4 +1,4 @@
-//! `/api/sidecar/api/wip`. Ported from `sidecar/src/wip/routes.ts`.
+//! `/api/sidecar/api/wip`.
 
 use axum::body::Bytes;
 use axum::extract::State;

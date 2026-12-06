@@ -1,5 +1,5 @@
-//! Stack cases of `sidecar/src/workspaces/routes.test.ts` ("workspace stack"
-//! and "stack in another worktree"), as service calls with fake runners.
+//! Stack cases ("workspace stack" and "stack in another worktree"), as service
+//! calls with fake runners.
 
 use std::fs;
 use std::path::{Path, PathBuf};

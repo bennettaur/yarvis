@@ -154,8 +154,7 @@ pub async fn list_projects(home: &Path) -> io::Result<Vec<ProjectInfo>> {
             let files = names_ending(&full, ".jsonl");
             // The newest session (the first, among equal times) decides the
             // project's time and its path. A file that can't be stat-ed is
-            // skipped: a deliberate difference from the sidecar, whose whole
-            // listing failed with a 500.
+            // skipped.
             let mut newest: Option<(&str, SystemTime)> = None;
             for file in &files {
                 let Ok(mtime) = fs::metadata(full.join(file)).and_then(|m| m.modified()) else {
@@ -192,8 +191,8 @@ pub async fn list_sessions(home: &Path, project_dir: &str) -> io::Result<Vec<Ses
     blocking(move || {
         let mut sessions = Vec::new();
         for file in names_ending(&full, ".jsonl") {
-            // An unreadable session file is skipped, not an error: kept for
-            // parity with the sidecar, so one bad file doesn't hide the rest.
+            // An unreadable session file is skipped, not an error, so one
+            // bad file doesn't hide the rest.
             let Ok(reader) = open_lines(&full.join(&file)) else {
                 continue;
             };
@@ -313,7 +312,7 @@ pub async fn read_session_activity(
 }
 
 /// Reads the last [`ACTIVITY_TAIL_BYTES`] of `bytes`, the length at listing
-/// time, not the current one (kept for parity with the sidecar): a line
+/// time, not the current one: a line
 /// appended since shows up on the next listing.
 fn read_tail_activity(file: &Path, bytes: u64, prompt_limit: usize) -> io::Result<RecentActivity> {
     let mut handle = File::open(file)?;
@@ -363,9 +362,7 @@ pub async fn list_plans(home: &Path) -> io::Result<Vec<PlanInfo>> {
         let mut plans: Vec<PlanInfo> = names_ending(&dir, ".md")
             .into_iter()
             .filter_map(|name| {
-                // A plan that can't be read is left out of the list: a
-                // deliberate difference from the sidecar, whose whole
-                // listing failed with a 500.
+                // A plan that can't be read is left out of the list.
                 let path = dir.join(&name);
                 let meta = fs::metadata(&path).ok()?;
                 let title = plan_title_of(&path).ok()?;

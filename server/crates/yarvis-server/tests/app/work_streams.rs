@@ -1,5 +1,4 @@
-//! Tests for work streams. Ported from `sidecar/src/workStreams/*.test.ts`,
-//! one submodule per file.
+//! Tests for work streams, one submodule per area.
 
 mod quick_task;
 mod routes;

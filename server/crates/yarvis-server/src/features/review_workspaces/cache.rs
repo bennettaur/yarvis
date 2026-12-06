@@ -6,7 +6,6 @@
 //! concurrent requests for the same thing (the file list opening while the
 //! sync that computes it is still running) share one git process. A failed
 //! load is dropped rather than kept, so a failure is retried next time.
-//! Ported from `sidecar/src/reviewWorkspaces/cache.ts`.
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};

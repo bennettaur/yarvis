@@ -14,8 +14,8 @@
 //! URLs) are deliberately left alone: a false positive blocks a legitimate
 //! entry, which is the failure mode that makes the feature useless.
 //!
-//! The sidecar's patterns were JavaScript regexes. Three things differ in the
-//! port, and none loosens a rule:
+//! The patterns follow JavaScript regex semantics. Three things differ from a
+//! plain translation, and none loosens a rule:
 //! - The `regex` crate has no lookahead, so the two "a variable reference is
 //!   a template, not the secret" lookaheads are written as the equivalent
 //!   alternation over the value's first characters.
@@ -122,15 +122,14 @@ const RULES: &[(&str, &str, &str)] = &[
     // `claude mcp add` command carrying it).
     //
     // The value is 8+ characters and must not start `$`, nor `<`/`{` followed
-    // by `$` (the sidecar's `(?![$<{"']?\$)`; a quote can't start the value).
+    // by `$` (a quote can't start the value).
     (
         "auth-header",
         "contains an authorization header value",
         r#"\b(?i-u:authorization|x-api-key|proxy-authorization)[WS]*[:=][WS]*(?:(?i-u:bearer|basic|token)[WS]+)?(?:[^WS"'$<{][^WS"']{7,}|[<{][^WS"'$][^WS"']{6,})"#,
     ),
     // The value is 6+ characters, optionally quoted, and must not start with
-    // `$`, `<` or `{`, nor with a quote followed by `$` (the sidecar's
-    // `(?![$<{]|["']?\$)`).
+    // `$`, `<` or `{`, nor with a quote followed by `$`.
     (
         "credential-assignment",
         "assigns a password or key inline",
@@ -177,7 +176,7 @@ const ENTROPY_MIN_BITS: f64 = 4.0;
 /// store) out of the net, since neither has uppercase and digits alongside
 /// lowercase.
 fn looks_high_entropy(token: &str) -> bool {
-    // Byte length is the sidecar's string length here, since the loop below
+    // Byte length is the string length here, since the loop below
     // refuses every non-ASCII character.
     if token.len() < ENTROPY_MIN_LENGTH {
         return false;
@@ -208,9 +207,9 @@ fn is_token_separator(c: char) -> bool {
 }
 
 /// JavaScript counts a character outside the BMP as two, so `{6,}` in the
-/// sidecar's patterns wants three emoji where the `regex` crate would want
+/// patterns wants three emoji where the `regex` crate would want
 /// six. Writing each as two replacement characters (which every class here
-/// treats like the original) keeps the counts the sidecar's.
+/// treats like the original) keeps JavaScript's counts.
 fn utf16_lengths(text: &str) -> Cow<'_, str> {
     // Every character outside the BMP starts with a byte of 0xF0 or more.
     if !text.bytes().any(|b| b >= 0xF0) {
@@ -366,8 +365,8 @@ mod tests {
         assert_eq!(kind(text), Some("github-token"));
     }
 
-    // Not in the sidecar's tests: the lookaheads the regex crate can't express
-    // and the character-class edges the port spelled out by hand.
+    // The lookaheads the regex crate can't express and the character-class
+    // edges spelled out by hand.
 
     #[test]
     fn variable_references_stay_saveable_in_every_shape_the_lookahead_allowed() {

@@ -8,7 +8,6 @@
 //! Claude Code runs headless (`claude -p`) rather than in a PTY: a scheduled
 //! run has nobody watching it, and its whole product is the text it answers
 //! with, which a PTY session has no way to hand back.
-//! Ported from `sidecar/src/jobs/runners.ts`.
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-//! The JIRA client and its document format (ADF). Ported from `sidecar/src/jira/`.
+//! The JIRA client and its document format (ADF).
 //!
 //! An issue is addressed by its key ("PROJ-45"). Auth is HTTP Basic with the
 //! account email and an API token.

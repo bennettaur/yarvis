@@ -1,7 +1,6 @@
-//! Tests for Azure DevOps routes. Ported from `sidecar/src/azure/routes.test.ts`
-//! and `service.test.ts`. Azure is a fake transport that records each request
-//! and answers with a fixed status, since the client refuses any org URL but
-//! Azure DevOps's own.
+//! Tests for Azure DevOps routes. Azure is a fake transport that records each
+//! request and answers with a fixed status, since the client refuses any org
+//! URL but Azure DevOps's own.
 
 use std::sync::{Arc, Mutex};
 

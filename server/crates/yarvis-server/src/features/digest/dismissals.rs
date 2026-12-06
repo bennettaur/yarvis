@@ -1,6 +1,5 @@
 //! Suggestions the user has turned down, so "not that one" sticks. A table
 //! rather than a memory because the suggester filters on an exact key.
-//! Ported from `sidecar/src/digest/dismissals.ts`.
 
 use std::collections::HashSet;
 

@@ -1,5 +1,5 @@
 //! Maps Claude Code hooks and tool names onto the event kinds the Agent Field
-//! page draws. Ported from `sidecar/src/activity/classify.ts`.
+//! page draws.
 
 use std::sync::LazyLock;
 
@@ -80,7 +80,7 @@ pub struct ClaudeHook {
 }
 
 impl ClaudeHook {
-    /// Parses a hook body, holding it to the sidecar schema's length caps.
+    /// Parses a hook body, holding it to length caps.
     pub fn parse(body: &[u8]) -> Result<Self, String> {
         let hook: Self = serde_json::from_slice(body).map_err(|e| e.to_string())?;
         let over =

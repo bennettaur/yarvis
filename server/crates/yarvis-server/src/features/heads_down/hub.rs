@@ -1,8 +1,7 @@
 //! Live updates from heads-down mode for the Heads down page: what a pass is
 //! doing as it does it, and when something changes that the page shows.
-//! Per process, like the sidecar's; the database holds the record, and a page
-//! that missed an update re-reads it.
-//! Ported from `sidecar/src/headsDown/hub.ts`.
+//! Per process; the database holds the record, and a page that missed an
+//! update re-reads it.
 
 use std::sync::Arc;
 

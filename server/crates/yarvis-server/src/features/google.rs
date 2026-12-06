@@ -706,8 +706,7 @@ async fn valid_access_token(
         {
             return Ok(refreshed.access_token);
         }
-        // The row is gone. The sidecar saves a token by deleting the row and
-        // inserting a new one, so a reconnect may have replaced it.
+        // The row is gone: a reconnect may have replaced it.
         stored = get_stored_token(db)
             .await
             .map_err(|e| e.to_string())?
@@ -829,7 +828,7 @@ async fn list_events_route(
     Ok(Json(events))
 }
 
-/// zod's limits from the sidecar's schema, in code points. Attendees are
+/// Field limits, in code points. Attendees are
 /// capped because this is the one route that sends mail on the user's behalf:
 /// Google notifies everyone invited.
 const MAX_TITLE_LEN: usize = 300;

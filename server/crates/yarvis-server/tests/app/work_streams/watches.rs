@@ -1,4 +1,4 @@
-//! `watches.test.ts`. The `report_watch` cases drive the pass tool, which is
+//! Tests for watches. The `report_watch` cases drive the pass tool, which is
 //! heads-down's (`tests/app/heads_down.rs`); here they check
 //! `record_watch_check`, which that tool calls, with the same assertions.
 

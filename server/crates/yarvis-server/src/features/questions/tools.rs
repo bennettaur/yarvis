@@ -2,7 +2,6 @@
 //! coding session reaches over MCP, asking through the same bell and answer
 //! dialog. A chat's questions are keyed to the chat, so they share one
 //! attention item and only that chat can wait on them.
-//! Ported from `sidecar/src/questions/tools.ts`.
 
 use std::sync::Arc;
 

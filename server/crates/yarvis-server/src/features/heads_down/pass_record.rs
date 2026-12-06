@@ -2,7 +2,6 @@
 //! saves nothing of its own, so the pass folds the turn's events into this
 //! record and saves it itself. The record is also what tells a retry, or the
 //! next pass, which calls already went through.
-//! Ported from `sidecar/src/headsDown/passRecord.ts`.
 
 use serde_json::Value;
 
@@ -63,7 +62,7 @@ const QUOTED_CHARS: usize = 200;
 /// Flattens text to one line, cut at `max` characters.
 pub fn clip(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Counted in UTF-16 units, as the sidecar's string length was.
+    // Counted in UTF-16 units.
     if flat.encode_utf16().count() <= max {
         return flat;
     }

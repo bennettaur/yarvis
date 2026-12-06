@@ -12,7 +12,7 @@ mod destructive_tools {
     use self::sidecar_lists::*;
     use crate::common::features::Api;
 
-    /// The sidecar's three lists, which the families' `Confirm` flags must
+    /// The confirmation lists, which the families' `Confirm` flags must
     /// reproduce. Kept here, not in the families, so a change to them is a change
     /// to this file.
     mod sidecar_lists {
@@ -133,9 +133,10 @@ mod destructive_tools {
             .collect()
     }
 
-    /// Every tool ported so far carries the flags the sidecar's lists gave
-    /// it. A family not yet ported is empty, so its names are absent from
-    /// both sides; `match_the_sidecars_lists_in_full` closes the gap.
+    /// Every tool present carries the flags the lists give it, and only the
+    /// `CONDITIONAL` tools confirm conditionally.
+    /// `confirm_flags_match_the_lists_in_full` also catches a listed tool that
+    /// is missing.
     #[tokio::test]
     async fn the_ported_tools_confirm_as_the_sidecars_lists_say() {
         let families = families().await;
@@ -160,10 +161,8 @@ mod destructive_tools {
         }
     }
 
-    /// Holds once every family is ported.
     #[tokio::test]
-    #[ignore = "runs at cutover, once every tool family is ported"]
-    async fn match_the_sidecars_lists_in_full() {
+    async fn confirm_flags_match_the_lists_in_full() {
         let families = families().await;
         assert_eq!(always_confirm(&families), set(ALWAYS_CONFIRM));
         assert_eq!(destructive(&families), set(DESTRUCTIVE));
@@ -175,9 +174,6 @@ mod destructive_tools {
     }
 }
 
-/// Ported from `sidecar/src/chat/service.test.ts`. Its `migration 0057` tests
-/// check a Drizzle backfill that the Rust baseline schema already includes,
-/// so they have nothing to run against here.
 mod service {
     use uuid::Uuid;
     use yarvis_server::features::chat::service::*;
@@ -460,7 +456,6 @@ mod service {
     }
 }
 
-/// Ported from `sidecar/src/chat/config.test.ts`.
 mod config {
     use serde_json::{Value, json};
     use yarvis_llm::catalog::{ProviderModelEntry, ProviderModelRow};
@@ -621,8 +616,7 @@ mod config {
     }
 }
 
-/// Ported from the `compactSession` part of
-/// `sidecar/src/chat/compaction.test.ts`. The pure parts are unit tests in
+/// `compact_session` against a database. The pure parts are unit tests in
 /// `features/chat/compaction.rs`.
 mod compaction {
     use std::sync::Arc;
@@ -847,9 +841,9 @@ mod compaction {
     }
 }
 
-/// The `createToolCallReviewer` part of `sidecar/src/chat/toolReview.test.ts`,
-/// against a fake decision server on loopback. The prompt and transcript
-/// tests are unit tests in `features/chat/tool_review.rs`.
+/// The tool-call reviewer against a fake decision server on loopback. The
+/// prompt and transcript tests are unit tests in
+/// `features/chat/tool_review.rs`.
 mod tool_review {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -1166,8 +1160,6 @@ mod tool_review {
     }
 }
 
-/// Ported from `sidecar/src/chat/agent.test.ts`. The ignored tests drive
-/// built-ins whose families other workstreams port, and each names them.
 mod agent {
     use std::sync::Arc;
 
@@ -1659,7 +1651,7 @@ mod agent {
 
     /// The turn changed things outside this app; losing that record makes a
     /// retry do all of it again. The script runs two calling steps against a
-    /// two-step budget, where the sidecar's mock repeated its last step.
+    /// two-step budget.
     #[tokio::test]
     async fn records_what_an_out_of_steps_turn_already_ran() {
         let (api, session) = setup().await;
@@ -2275,7 +2267,6 @@ mod agent {
     }
 }
 
-/// Ported from `sidecar/src/chat/routes.test.ts`.
 mod routes {
     use axum::http::StatusCode;
     use serde_json::{Value, json};

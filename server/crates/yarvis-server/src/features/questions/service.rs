@@ -3,7 +3,6 @@
 //! the panel can open an answer dialog without leaving the current page.
 //! Answering stores the reply, resolves the attention item once the session
 //! has nothing else waiting, and wakes the tool call blocked on it.
-//! Ported from `sidecar/src/questions/service.ts`.
 
 use std::time::Duration;
 

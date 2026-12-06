@@ -1,5 +1,4 @@
-//! What a heads-down pass may do with nobody watching. Ported from
-//! `sidecar/src/headsDown/policy.ts`.
+//! What a heads-down pass may do with nobody watching.
 //!
 //! Every built-in that would need the user's go-ahead on some turn goes
 //! through [`decide_call`], and so does every MCP tool. A call the user hasn't

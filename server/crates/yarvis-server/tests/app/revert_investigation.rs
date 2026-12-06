@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/revertInvestigation/service.test.ts`, plus the
-//! routes. The detect and prompt tests are unit tests beside their modules.
+//! Tests for the revert investigation service and routes. The detect and prompt
+//! tests are unit tests beside their modules.
 
 use std::sync::{Arc, Mutex};
 

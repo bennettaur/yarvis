@@ -9,7 +9,6 @@
 //! Events are marked processed only once a summary is stored, so a run that
 //! fails (or finds no model configured) leaves the window to the next one
 //! rather than losing it.
-//! Ported from `sidecar/src/jobs/consolidate.ts`.
 
 use std::sync::Arc;
 

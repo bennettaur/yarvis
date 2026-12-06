@@ -1,6 +1,5 @@
 //! The hooks' endpoints, mounted at `/ingest` on the loopback session
-//! listener, outside the device-token wall. Ported from the ingest half of
-//! `sidecar/src/attention/routes.ts`.
+//! listener, outside the device-token wall.
 //!
 //! Only the scoped attention token gets in, and all it can do is create
 //! attention items and put permission prompts in front of the user. A Claude
@@ -114,7 +113,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Proof the request carries the scoped attention token and the database is
-/// up, as the sidecar's attention-ingest middleware checked.
+/// up.
 pub struct AttentionToken;
 
 impl FromRequestParts<AppState> for AttentionToken {

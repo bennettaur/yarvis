@@ -2,7 +2,6 @@
 //! (assign it to the viewer, move it to a started state) and the state choices
 //! start-work and closing need. The workspace and issue link are the source of
 //! truth, so each write here degrades to a warning, as in `jira::service`.
-//! Ported from `sidecar/src/azureBoards/service.ts`.
 
 use std::fmt::Display;
 

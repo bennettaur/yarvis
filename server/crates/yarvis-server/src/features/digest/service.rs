@@ -3,7 +3,6 @@
 //! workspace and task services, the agent's own todos and the event log, then
 //! ranks. Every item carries a `key`, the same one a dismissal is recorded
 //! against, so "not that one" sticks.
-//! Ported from `sidecar/src/digest/service.ts`.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};

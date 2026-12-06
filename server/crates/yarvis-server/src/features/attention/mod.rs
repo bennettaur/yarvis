@@ -52,7 +52,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}", patch(patch_route))
 }
 
-/// `?status=` filters; an unknown status lists everything, as the sidecar did.
+/// `?status=` filters; an unknown status lists everything.
 async fn list_route(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -250,8 +250,7 @@ async fn patch_route(
     body: Bytes,
 ) -> ApiResult<Json<AttentionItem>> {
     let body: PatchBody = json_body(&body)?;
-    // A malformed id names no item. The sidecar let it reach Postgres and
-    // answered 500.
+    // A malformed id names no item, so it never reaches Postgres.
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     update_attention_status(state.db.pool()?, id, body.status.into())
         .await?

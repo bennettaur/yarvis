@@ -23,8 +23,6 @@
 //! itself didn't read, which the overall count hides when another check read
 //! them. A check's agents are handed every patch between them to read whole
 //! (bulk aside), so any file it skipped is a gap, whatever kind of file it is.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/coverage.ts`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};

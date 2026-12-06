@@ -116,8 +116,8 @@ pub fn split_sections(doc: &'static str, markdown: &str) -> Vec<DocSection> {
             continue;
         };
         flush(&chain, &mut lines);
-        // A `###` straight under a `#` leaves an empty level, as the
-        // sidecar's sparse array did; it joins as an empty segment.
+        // A `###` straight under a `#` leaves an empty level; it joins as an
+        // empty segment.
         chain.resize(level - 1, String::new());
         chain.push(title);
     }

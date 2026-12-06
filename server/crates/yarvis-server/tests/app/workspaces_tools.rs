@@ -1,6 +1,5 @@
-//! The chat agent's workspace tools. Ported from
-//! `sidecar/src/workspaces/tools.test.ts`, whose cases are split across the
-//! submodules by the tools they cover.
+//! The chat agent's workspace tools, split across the submodules by the tools
+//! they cover.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -34,7 +33,7 @@ pub struct Started {
     pub harness: Option<String>,
 }
 
-/// The sidecar's `okRunner`, plus what real git would do to the filesystem:
+/// A git runner that also does what real git would to the filesystem:
 /// finds `main` as the default branch, says no branch exists yet, and makes or
 /// removes the worktree folder.
 pub fn ok_git(args: &[String]) -> GitRunResult {
@@ -200,7 +199,7 @@ impl Ctx {
         (id, branch)
     }
 
-    /// One `widget` workspace from GitHub, the sidecar's default.
+    /// One `widget` workspace from GitHub.
     pub async fn widget_workspace(&self, name: &str) -> (Uuid, String) {
         self.active_workspace(name, &["https://github.com/acme/widget.git"])
             .await

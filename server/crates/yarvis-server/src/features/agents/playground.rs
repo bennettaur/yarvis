@@ -2,7 +2,7 @@
 //! the saved decision model one question, to see how it answers before a
 //! feature relies on it. It runs whether or not that feature is switched on,
 //! but only on the saved decision model, so what it shows is what the
-//! feature would get. Ported from `sidecar/src/agents/decisionPlaygroundRoutes.ts`.
+//! feature would get.
 
 use std::time::Instant;
 

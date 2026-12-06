@@ -1,6 +1,5 @@
 //! The right column's routes: worktrees, files, changes, file read and save,
-//! and closing the agent tab. Ported from those cases of
-//! `sidecar/src/workspaces/routes.test.ts`.
+//! and closing the agent tab.
 
 use std::fs;
 use std::sync::Arc;

@@ -1,6 +1,6 @@
-//! The in-process `Core` facade, held to what the control socket it
-//! replaced guaranteed: the two secret writes reach one key each, the harness gate runs on every spawn, and the session methods
-//! act on a real `/bin/sh`. The PTY tests open PTYs, which Claude Code's
+//! The in-process `Core` facade: the two secret writes reach one key each, the
+//! harness gate runs on every spawn, and the session methods act on a real
+//! `/bin/sh`. The PTY tests open PTYs, which Claude Code's
 //! sandbox refuses. `resume_agent_session` is covered where its
 //! `ResumeGrant` is built, in `workspaces`.
 

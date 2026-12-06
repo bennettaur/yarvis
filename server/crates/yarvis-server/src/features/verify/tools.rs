@@ -8,8 +8,6 @@
 //! any other repo or PR are refused, so text in one PR can't steer the
 //! reviewer into reading another repo and quoting it in a public comment. It
 //! also posts at most once.
-//!
-//! Ported from `sidecar/src/verify/tools.ts`.
 
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -205,8 +203,8 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
     merge_review_tools(Arc::new(StateSource(deps.state.clone())))
 }
 
-// Field docs become the schema's descriptions; the structs carry none, since a
-// root description isn't in the sidecar's schemas.
+// Field docs become the schema's descriptions; the structs carry none, so the
+// schemas have no root description.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct PrTarget {
     /// Repository owner, e.g. bennettaur
@@ -265,7 +263,7 @@ fn invalid(field: &str) -> ToolError {
     ToolError::InvalidInput(format!("{field} is not valid"))
 }
 
-/// What zod checked before the sidecar's tools ran; serde only checks types.
+/// Checks the shape of the owner, repo and number; serde only checks types.
 fn check_target(owner: &str, repo: &str, number: i64) -> Result<PrTarget, ToolError> {
     if !OWNER.is_match(owner) {
         return Err(invalid("owner"));
