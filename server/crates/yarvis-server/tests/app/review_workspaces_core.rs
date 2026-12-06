@@ -2400,6 +2400,59 @@ async fn asks_again_about_an_accepted_draft_whose_finding_changed() {
 }
 
 #[tokio::test]
+async fn asks_again_about_an_accepted_draft_whose_line_moved_and_wont_post_it() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    sync_review_drafts(
+        &env.api.state,
+        &key,
+        SOURCE,
+        HEAD_A,
+        vec![draft("x", 3, "same")],
+    )
+    .await
+    .unwrap();
+    let id = by_key(&drafts(&env, &ws, &pr).await, "x")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, _) = env
+        .call(
+            "PATCH",
+            &format!("/{ws}/prs/{pr}/drafts/{id}"),
+            Some(json!({ "action": "accept" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // The same text on another line: the reviewer accepted it pointing elsewhere.
+    sync_review_drafts(
+        &env.api.state,
+        &key,
+        SOURCE,
+        HEAD_A,
+        vec![draft("x", 9, "same")],
+    )
+    .await
+    .unwrap();
+    let list = drafts(&env, &ws, &pr).await;
+    let x = by_key(&list, "x");
+    assert_eq!(
+        (&x["status"], &x["outcome"], &x["line"]),
+        (&json!("open"), &Value::Null, &json!(9))
+    );
+
+    let (status, _) = env
+        .call(
+            "POST",
+            &format!("/{ws}/prs/{pr}/drafts/post"),
+            Some(json!({ "headSha": HEAD_A })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(env.poster.posts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn reopens_only_an_accepted_draft() {
     let env = Env::new().await;
     let (ws, pr, key) = insert_pr(&env, HEAD_A).await;

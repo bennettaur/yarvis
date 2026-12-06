@@ -128,6 +128,15 @@ mod instruction {
         assert_eq!(result["delivered"], true);
         // Delivery is all this establishes; the session answers in its own time.
         assert_eq!(result["completionConfirmed"], false);
+        let message = result["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("Typed into the agent session"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("done") && !message.contains("complete"),
+            "{message}"
+        );
         assert_eq!(
             *sent.lock().unwrap(),
             [InstructionSend {
@@ -189,6 +198,15 @@ mod instruction {
         assert_eq!(result["delivered"], true, "{result}");
         assert_eq!(result["via"], "channel");
         assert_eq!(result["completionConfirmed"], false);
+        let message = result["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("Sent to the agent session"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("done") && !message.contains("complete"),
+            "{message}"
+        );
         let delivered = poll.wait().await;
         assert_eq!(delivered.len(), 1);
         assert_eq!(json!(delivered[0].id), result["messageId"]);
