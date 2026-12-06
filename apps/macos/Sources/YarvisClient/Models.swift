@@ -57,7 +57,7 @@ public struct APIErrorBody: Decodable, Sendable {
     public var error: String
     public var detail: String?
 
-    // The sidecar sometimes sends a zod error object as `error`.
+    // The server sometimes sends a validation error object as `error`.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         if let s = try? c.decode(String.self, forKey: .error) {
@@ -71,7 +71,7 @@ public struct APIErrorBody: Decodable, Sendable {
 
     enum CodingKeys: String, CodingKey { case error, detail }
 
-    /// A zod `flatten()` object (`formErrors`, `fieldErrors`) as one line, the
+    /// A validation error object (`formErrors`, `fieldErrors`) as one line, the
     /// way the web client shows it. Nil when it holds no message.
     static func zodLine(_ value: JSONValue) -> String? {
         var parts: [String] = []
@@ -110,9 +110,9 @@ public struct Approval: Codable, Sendable, Identifiable, Equatable {
     public var expiresAt: Int64
 }
 
-// MARK: - Chat (sidecar `chat/routes.ts`)
+// MARK: - Chat (server `chat/routes.rs`)
 
-/// A chat thread. The sidecar calls these sessions.
+/// A chat thread. The server calls these sessions.
 public struct ChatSession: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String
     public var title: String?
@@ -168,7 +168,7 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
 public struct ModelInfo: Codable, Sendable, Equatable, Hashable {
     public var id: String
     public var capabilities: [String]
-    /// The context size at which the sidecar compacts this model's chats.
+    /// The context size at which the server compacts this model's chats.
     public var compactAtTokens: Double?
 }
 
@@ -242,7 +242,7 @@ public enum ChatStreamEvent: Sendable, Equatable {
     }
 }
 
-// MARK: - Attention (sidecar `attention/`, `questions/`)
+// MARK: - Attention (server `attention/`, `questions/`)
 
 public struct AttentionItem: Codable, Sendable, Identifiable, Equatable {
     public var id: String

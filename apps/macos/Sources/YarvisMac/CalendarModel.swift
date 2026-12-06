@@ -83,7 +83,7 @@ final class CalendarModel {
     }
 
     /// Opens Google's consent page in the browser. Its redirect lands on the
-    /// sidecar, so the user comes back and refreshes.
+    /// server, so the user comes back and refreshes.
     func connect() async {
         do {
             openExternal(try await client.calendarAuthURL())

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Splits a `text/event-stream` body into the `data` of each event. The
-/// sidecar sends one `data:` line per event and no `event:` or `id:` lines,
+/// server sends one `data:` line per event and no `event:` or `id:` lines,
 /// but multi-line data is joined with newlines as the spec says.
 public struct SSEParser: Sendable {
     private var data: [String] = []

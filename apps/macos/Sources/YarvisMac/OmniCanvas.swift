@@ -74,7 +74,7 @@ struct OmniNode: View {
         case "Divider":
             Divider()
         default:
-            // A type outside the sidecar's catalog draws nothing, as on the web.
+            // A type outside the server's catalog draws nothing, as on the web.
             if omniWidgetTypes.contains(element.type) {
                 OmniWidgetFrame(title: omniWidgetTitle(element), badge: omniWidgetBadge(element),
                                 height: element.fixedHeight) {

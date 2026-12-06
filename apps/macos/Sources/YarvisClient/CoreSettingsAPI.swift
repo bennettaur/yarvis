@@ -111,12 +111,6 @@ public struct McpSecretStatus: Codable, Sendable, Equatable {
     public var env: [String: Bool]?
 }
 
-/// `GET /health` on the sidecar.
-public struct SidecarHealth: Codable, Sendable, Equatable {
-    public var uptimeMs: Double
-    public var ready: Bool?
-}
-
 private func optionalString(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
 
 extension YarvisClient {
@@ -233,11 +227,5 @@ extension YarvisClient {
 
     public func deleteAllMcpSecrets(serverId: String) async throws {
         _ = try await core("delete_mcp_all_secrets", ["serverId": .string(serverId)])
-    }
-
-    // MARK: Health
-
-    public func sidecarHealth() async throws -> SidecarHealth {
-        try await get(SidecarHealth.self, Self.sidecar("/health"))
     }
 }

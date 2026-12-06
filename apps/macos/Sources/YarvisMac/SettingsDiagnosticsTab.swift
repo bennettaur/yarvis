@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Diagnostics: the sidecar's log tail. It's the sidecar's
+/// Settings → Diagnostics: the server's log tail. It's an
 /// in-memory buffer, which resets on a restart; the file named at the bottom
 /// is the copy that survives a crash.
 struct SettingsDiagnosticsTab: View {

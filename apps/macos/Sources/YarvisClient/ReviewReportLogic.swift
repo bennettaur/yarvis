@@ -75,7 +75,7 @@ public let approachLabels: [String: String] = [
 
 public let impactLabels: [Int: String] = [1: "minimal", 2: "low", 3: "moderate", 4: "high", 5: "very high"]
 
-/// The risk level an impact band implies, mirroring the sidecar's; the level
+/// The risk level an impact band implies, mirroring the server's; the level
 /// shows beside the band only when the agent judged it differently.
 public func riskLevel(forBand band: Int) -> String {
     band >= 4 ? "high" : band == 3 ? "medium" : "low"

@@ -390,7 +390,7 @@ private var utc: Calendar {
         StubProtocol.recorded(id).map { ($0.0.httpMethod, $0.0.url?.path, bodyJSON($0.1)) }
     }
 
-    @Test func runControlsGoThroughTheSidecar() async throws {
+    @Test func runControlsGoThroughTheServer() async throws {
         let (c, id) = client()
         try await c.startHeadsDown(focus: "ship", stopAt: nil)
         try await c.startHeadsDown(focus: "", stopAt: "2026-11-24T19:00:00.000Z")

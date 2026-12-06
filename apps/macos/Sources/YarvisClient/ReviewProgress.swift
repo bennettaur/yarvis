@@ -106,11 +106,11 @@ public func reduceMutationProgress(_ state: MutationProgress, _ event: MutationP
 /// one this tab started, and the stream it has open. Shared by the mutation
 /// and re-review tabs.
 public struct AgentRunFollow: Sendable, Equatable {
-    /// The run to follow: the one this tab started, else one this sidecar is running.
+    /// The run to follow: the one this tab started, else one this server is running.
     public var followId: String?
     /// Following a run whose stream is open.
     public var running: Bool
-    /// The stored run is going on another app instance's sidecar, so there is nothing to follow.
+    /// The stored run is going on another app instance's server, so there is nothing to follow.
     public var runningElsewhere: Bool
     /// The stored run says it runs here, but its stream stopped.
     public var lostTrack: Bool

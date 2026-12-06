@@ -1,6 +1,6 @@
 import Foundation
 
-// The sidecar routes behind the Credentials, LLM Providers, Tools & MCP and
+// The feature routes behind the Credentials, LLM Providers, Tools & MCP and
 // Repositories tabs, typed after the web's `lib/modelCatalog.ts`,
 // `lib/customProviders.ts`, `lib/decisionModel.ts`, `lib/githubAuth.ts`,
 // `lib/mcp.ts` and `lib/repos.ts`.
@@ -278,7 +278,7 @@ public struct McpServerInput: Sendable, Equatable {
 
 // MARK: Repos
 
-/// Where a repo's tickets are filed; mirrors the sidecar's `RepoTracker`.
+/// Where a repo's tickets are filed; mirrors the server's `RepoTracker`.
 public struct RepoTracker: Codable, Sendable, Equatable, Hashable {
     /// `github`, `azure-boards` or `jira`.
     public var provider: String

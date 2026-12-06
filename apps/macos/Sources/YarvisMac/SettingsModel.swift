@@ -79,7 +79,7 @@ final class SettingsModel {
     private(set) var vaultError: String?
 
     /// True while the server's vault is locked (or has never been set up),
-    /// which keeps the sidecar, and so chat and workspaces, down.
+    /// which keeps the server's features, chat and workspaces among them, from loading.
     var vaultNeedsUnlock: Bool { SettingsRules.vaultBlocksApp(vaultState) }
 
     // MARK: Devices

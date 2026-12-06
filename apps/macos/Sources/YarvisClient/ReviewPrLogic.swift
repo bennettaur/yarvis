@@ -13,7 +13,7 @@ public struct KnownRepo: Sendable, Equatable {
     }
 }
 
-// The sidecar's route validation uses the same character classes, so a
+// The server's route validation uses the same character classes, so a
 // locator can't produce a ref the API would reject.
 private let ownerPattern = "[A-Za-z0-9][A-Za-z0-9-]{0,38}"
 private let repoPattern = "[A-Za-z0-9._-]{1,100}"
@@ -35,7 +35,7 @@ public func parsePrLink(_ href: String) -> PrRef? {
     // `percentEncodedPath` split before decoding, so an encoded `/` stays in its segment.
     var parts: [String] = []
     for segment in url.percentEncodedPath.split(separator: "/") {
-        // A name of `.` or `..` would walk the sidecar route it lands in.
+        // A name of `.` or `..` would walk the server route it lands in.
         guard let decoded = String(segment).removingPercentEncoding, !isDotSegment(decoded) else { return nil }
         parts.append(decoded)
     }
@@ -167,7 +167,7 @@ public enum PrConflictState: Sendable, Equatable {
     case conflicts, computing, none
 }
 
-/// The sidecar decides what counts as conflicts, per provider; `mergeable`
+/// The server decides what counts as conflicts, per provider; `mergeable`
 /// alone would read an Azure policy rejection as conflicts.
 public func prConflictState(_ detail: PrDetail?) -> PrConflictState {
     guard let detail else { return .none }

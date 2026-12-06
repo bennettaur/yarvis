@@ -328,7 +328,7 @@ struct ReviewCommentCard: View {
 
 // MARK: - PR checks
 
-/// The primary worktree's PR, as the sidecar's poller last saw it.
+/// The primary worktree's PR, as the server's poller last saw it.
 private struct PrChecksView: View {
     let repo: WorkspaceRepoDetail
 

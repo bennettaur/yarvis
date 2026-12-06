@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Claude Code sessions and plans (sidecar `cc/routes.ts`)
+// MARK: - Claude Code sessions and plans (server `cc/mod.rs`)
 
 /// A folder under `~/.claude/projects` on the server's machine.
 public struct CcProject: Codable, Sendable, Identifiable, Equatable, Hashable {

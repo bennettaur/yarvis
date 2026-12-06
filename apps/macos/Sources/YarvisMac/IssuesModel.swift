@@ -46,7 +46,7 @@ final class IssuesModel {
 }
 
 /// Starting work on a GitHub issue: create the workspace, link the issue,
-/// then open the workspace. The sidecar starts Claude on the issue once
+/// then open the workspace. The server starts Claude on the issue once
 /// it's provisioned, so nothing here waits on that.
 @MainActor @Observable
 final class GithubStartWork {

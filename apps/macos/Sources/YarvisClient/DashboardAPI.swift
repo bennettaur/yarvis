@@ -1,8 +1,8 @@
 import Foundation
 
-// MARK: - Dashboard (sidecar `/health`, `/api/status`, `/api/db/health`)
+// MARK: - Dashboard (server `/health`, `/api/status`, `/api/db/health`)
 
-public struct SidecarStatus: Codable, Sendable, Equatable {
+public struct ServerStatus: Codable, Sendable, Equatable {
     public struct Providers: Codable, Sendable, Equatable {
         public var anthropic: Bool
         public var gemini: Bool
@@ -28,17 +28,17 @@ public struct DbHealth: Codable, Sendable, Equatable {
 
 /// One read of the Dashboard's System card.
 public struct SystemStatus: Sendable, Equatable {
-    /// Whether the sidecar answered `/health`.
+    /// Whether the server answered `/health`.
     public enum Health: String, Sendable, Equatable {
         case checking, ok, down
     }
 
     public var health: Health = .checking
     /// Nil until read, or when the status or database read failed.
-    public var status: SidecarStatus?
+    public var status: ServerStatus?
     public var db: DbHealth?
 
-    public init(health: Health = .checking, status: SidecarStatus? = nil, db: DbHealth? = nil) {
+    public init(health: Health = .checking, status: ServerStatus? = nil, db: DbHealth? = nil) {
         self.health = health
         self.status = status
         self.db = db
@@ -59,7 +59,7 @@ public func providerKeyLabel(_ present: Bool?) -> String {
 }
 
 extension YarvisClient {
-    /// Reads the sidecar's health, then its status and database health. A
+    /// Reads the server's health, then its status and database health. A
     /// failed status or database read blanks both, as the web Dashboard does.
     public func systemStatus() async -> SystemStatus {
         var out = SystemStatus()
@@ -70,7 +70,7 @@ extension YarvisClient {
             out.health = .down
         }
         do {
-            out.status = try await get(SidecarStatus.self, Self.sidecar("/api/status"))
+            out.status = try await get(ServerStatus.self, Self.sidecar("/api/status"))
             out.db = try await get(DbHealth.self, Self.sidecar("/api/db/health"))
         } catch {
             out.status = nil

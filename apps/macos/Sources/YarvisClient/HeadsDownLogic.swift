@@ -13,7 +13,7 @@ public struct LivePass: Sendable, Equatable {
     public var text = ""
     /// The error the turn just ended on.
     public var error: String?
-    /// The sidecar said it will try the pass again after `error`.
+    /// The server said it will try the pass again after `error`.
     public var retrying = false
 
     public init(passId: String) {
@@ -32,7 +32,7 @@ public struct LivePass: Sendable, Equatable {
             thought = isThinking ? thought + s : s
             isThinking = true
         case .error(let message, _):
-            // Whether it tries again is the sidecar's call; it says so with pass-retrying.
+            // Whether it tries again is the server's call; it says so with pass-retrying.
             isThinking = false
             error = message
             retrying = false
@@ -138,7 +138,7 @@ public enum NextPass: Sendable, Equatable {
         } else if let next = state.nextPassAt.flatMap(parseISODate) {
             self = .sleepingUntil(next)
         } else if state.lastPass != nil, run.stopAt != nil {
-            // The sidecar leaves out a next pass that would come after the stop time.
+            // The server leaves out a next pass that would come after the stop time.
             self = .noneBeforeStop
         } else {
             self = .starting

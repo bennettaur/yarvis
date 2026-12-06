@@ -33,7 +33,7 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
 }
 
 @Suite struct VoiceAPITests {
-    @Test func readsAndPatchesTheVoiceConfigThroughTheSidecar() async throws {
+    @Test func readsAndPatchesTheVoiceConfigThroughTheServer() async throws {
         let (c, id) = client([
             "GET /api/sidecar/api/voice/config": (200, configJSON),
             "PATCH /api/sidecar/api/voice/config": (200, configJSON.replacingOccurrences(of: #""activeVoiceId":"""#,
@@ -82,7 +82,7 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object(["text": .string(voiceTestPhrase)]))
     }
 
-    @Test func surfacesTheSidecarsReasonWhenSpeakingFails() async throws {
+    @Test func surfacesTheServersReasonWhenSpeakingFails() async throws {
         let (c, _) = client(["POST /api/sidecar/api/voice/voices/v/speak": (502, #"{"error":"provider down"}"#)])
         await #expect(throws: YarvisError.http(status: 502, error: "provider down", detail: nil)) {
             try await c.speak(voiceId: "v", text: "hi")
@@ -281,13 +281,13 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(clampUTF16("e\u{301}x", to: 1) == "")
     }
 
-    @Test func refusesAClipFileTooBigOrTooLongForTheSidecar() {
+    @Test func refusesAClipFileTooBigOrTooLongForTheServer() {
         #expect(clipUploadRefusal(bytes: maxClipUploadBytes, seconds: nil) == nil)
         #expect(clipUploadRefusal(bytes: maxClipUploadBytes + 1, seconds: nil) == "That file is too large for a short clip.")
         #expect(clipUploadRefusal(bytes: nil, seconds: 98) == nil)
         #expect(clipUploadRefusal(bytes: nil, seconds: 99) != nil)
         #expect(clipUploadRefusal(bytes: nil, seconds: nil) == nil)
-        // The longest accepted clip, once converted, is still within the sidecar's limit.
+        // The longest accepted clip, once converted, is still within the server's limit.
         let samples = Int(maxClipUploadSeconds * speechSampleRate)
         #expect(44 + samples * 2 <= maxStoredClipBytes)
     }

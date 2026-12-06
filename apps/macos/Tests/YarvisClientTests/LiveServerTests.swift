@@ -6,8 +6,8 @@ import Testing
 /// Runs against a real `yarvis-server` when `YARVIS_E2E_URL` and
 /// `YARVIS_E2E_TOKEN` are set (a token from `yarvis-server device add` with
 /// at least `read,terminal`). `YARVIS_E2E_READ_TOKEN`, a `read`-only token, adds the
-/// scope check. The sidecar can be off: these cover only the server's own
-/// routes. See `apps/macos/README.md`.
+/// scope check. These cover only the core routes, not the feature routes under
+/// `/api/sidecar`. See `apps/macos/README.md`.
 enum Live {
     static let env = ProcessInfo.processInfo.environment
     static let url = env["YARVIS_E2E_URL"].flatMap { try? parseServerURL($0) }

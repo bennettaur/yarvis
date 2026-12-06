@@ -48,7 +48,7 @@ public enum PrSettingsRules {
             }
         }
 
-        /// The sidecar's limits (`mutationTestingConfigSchema`). The budgets
+        /// The server's limits. The budgets
         /// have no upper limit because nothing stops a pass that goes over them.
         public var limits: (min: Double, max: Double?) {
             switch self {

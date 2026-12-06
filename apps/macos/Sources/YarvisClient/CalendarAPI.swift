@@ -11,7 +11,7 @@ extension YarvisClient {
         return try await get(Answer.self, Self.sidecar("/api/calendar/auth-url")).url
     }
 
-    /// Upcoming events, at the sidecar's default count, for the agenda.
+    /// Upcoming events, at the server's default count, for the agenda.
     public func upcomingCalendarEvents() async throws -> [CalendarEvent] {
         try await get([CalendarEvent].self, Self.sidecar("/api/calendar/events"))
     }

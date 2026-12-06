@@ -68,7 +68,7 @@ private let ghSummaryJSON = #"""
         #expect(signOuts.count == 1)
     }
 
-    @Test func azureKeepsTheSidecarsReason() async throws {
+    @Test func azureKeepsTheServersReason() async throws {
         let (c, _) = client(400, #"{"error":"azure devops not configured","reason":"missing_org_url"}"#)
         #expect(try await c.azureProbe() == .unavailable(reason: "missing_org_url"))
         let (unexplained, _) = client(403, "{}")

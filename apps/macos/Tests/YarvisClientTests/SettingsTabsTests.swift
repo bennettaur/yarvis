@@ -275,7 +275,7 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         defaults: ["b": [], "a": []],
         models: [ProviderModel(id: "1", providerId: "gone", modelId: "m", capabilities: ["chat"], enabled: true, sortOrder: 0)])
 
-    @Test func listsProvidersFromTheSidecarThenTheCatalogue() {
+    @Test func listsProvidersFromTheServerThenTheCatalogue() {
         let providers = [ProviderInfo(id: "a", label: "A", models: [], available: true)]
         #expect(ProvidersRules.providerIds(providers: providers, catalog: catalog) == ["a", "b", "gone"])
     }
@@ -302,7 +302,7 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(ProvidersRules.threshold(" 20000 ", saved: nil) == .some(20000))
     }
 
-    @Test func thresholdRefusesWhatTheSidecarRefuses() {
+    @Test func thresholdRefusesWhatTheServerRefuses() {
         #expect(ProvidersRules.threshold("20000.5", saved: nil) == nil)
         #expect(ProvidersRules.threshold("9999", saved: nil) == nil)
         #expect(ProvidersRules.threshold("2000001", saved: nil) == nil)
@@ -542,7 +542,7 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(try sent(id2).body == .object(["sections": .object(["risk": .object(["effort": .string("high")])])]))
     }
 
-    @Test func mutationNumbersFollowTheSidecarsLimits() {
+    @Test func mutationNumbersFollowTheServersLimits() {
         let saved = MutationTestingConfig.defaults
         #expect(PrSettingsRules.commit("12", .maxMutants, saved: saved) == nil)
         #expect(PrSettingsRules.commit("20", .maxMutants, saved: saved) == .success(20))

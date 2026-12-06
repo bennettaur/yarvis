@@ -187,7 +187,7 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
     /// 0 turns routines off.
     public var maxRoutinesPerPass: Int
 
-    /// The defaults are the sidecar's (`DEFAULT_HEADS_DOWN_CONFIG`).
+    /// The defaults are the server's.
     public init(minSleepMinutes: Int = 5, maxSleepMinutes: Int = 120, idleSleepMinutes: Int = 60,
                 workingHours: WorkingHours? = .standard, userAwayAfterMinutes: Int = 120,
                 passTimeoutMinutes: Int = 20, provider: String? = nil, model: String? = nil,

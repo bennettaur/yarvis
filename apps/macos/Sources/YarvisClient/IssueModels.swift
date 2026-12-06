@@ -1,6 +1,6 @@
 import Foundation
 
-// The Issues page's JSON shapes, from the sidecar's `issues/types.ts`,
+// The Issues page's JSON shapes, from the server's `issues/types.rs`,
 // `jira/types.ts` and `azureBoards/types.ts` and the web client's
 // `src/lib/issues`, `src/lib/jira` and `src/lib/azureBoards`. Provider
 // values (state names, categories, issue types) stay free-form strings,

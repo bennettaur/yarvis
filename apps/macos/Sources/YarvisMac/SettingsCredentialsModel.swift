@@ -57,7 +57,7 @@ final class CredentialsTabModel {
         _ = await (coreTask, secretsTask, dbTask, githubTask)
     }
 
-    /// Leaving the tab mid-sign-in stops the sidecar polling GitHub for nothing.
+    /// Leaving the tab mid-sign-in stops the server polling GitHub for nothing.
     func stop() {
         stopped = true
         cancelGithubSignIn()
@@ -206,8 +206,8 @@ final class CredentialsTabModel {
         Task { [client] in try? await client.cancelGithubSignIn(id: id) }
     }
 
-    /// One status request at a time, so a slow sidecar can't run the
-    /// outcome, and its restart, twice. GitHub's own 5s poll is the sidecar's.
+    /// One status request at a time, so a slow server can't run the
+    /// outcome twice. GitHub's own 5s poll is the server's.
     private func pollGithub(_ id: String) {
         githubPoll?.cancel()
         githubPoll = Task {
@@ -257,7 +257,7 @@ final class CredentialsTabModel {
         let value = (drafts[meta.command] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             adoptIntegrations(try await client.setIntegrationSetting(meta.command, value.isEmpty ? nil : value))
-            // These ride into the sidecar's environment at spawn.
+            // The pages that depend on these read them again.
             settings.secretsChanged()
         } catch {
             integrationError = error.localizedDescription

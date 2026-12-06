@@ -71,7 +71,7 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         #expect(StubProtocol.recorded(id2)[0].0.url?.path == "/api/sidecar/api/cc/plans/plan.md")
     }
 
-    @Test func anInvalidSessionCarriesTheSidecarsReason() async {
+    @Test func anInvalidSessionCarriesTheServersReason() async {
         let (c, _) = client(#"{"error":"invalid session"}"#, status: 400)
         await #expect(throws: YarvisError.http(status: 400, error: "invalid session", detail: nil)) {
             try await c.ccTranscript(projectDir: "x", sessionId: "y")
