@@ -259,8 +259,8 @@ export function resourceCacheSize(): number {
 
 /**
  * Discards the whole cache and every subscription. For a change that invalidates
- * everything at once rather than one key — the sidecar restarting under new
- * credentials — and so tests don't leak entries, or a root a failing case left
+ * everything at once rather than one key — a credential change that every
+ * cached answer depends on — and so tests don't leak entries, or a root a failing case left
  * mounted, into each other. Subscribers are dropped rather than notified: a
  * caller doing this is not asking every mounted surface to refetch at once, and
  * whatever is on screen is replaced on its next mount.

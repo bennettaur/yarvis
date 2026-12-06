@@ -247,7 +247,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   Rust. Run `bun run check:write` before committing frontend changes.
 - Frontend tests use `bun test` with a happy-dom environment; the preload in
   `src/test/setup.ts` registers the DOM, pins the timezone, and stubs Tauri
-  runtime APIs. Component tests stub the sidecar API client
+  runtime APIs. Component tests stub the feature API client
   (`src/lib/api`) through `src/test/sidecarApi.ts`'s `stubSidecarApi`, and
   clear it with `resetSidecarApi` in `afterAll`, never with their own
   `mock.module` of it: that replaces the module for the whole run, so a
@@ -287,37 +287,40 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   test that waits only for the file to exist can read it empty.
 - Secrets (provider API keys, tokens) are entered in the app's
   Settings screen and stored in a single item — never in env files or
-  committed anywhere. Which store holds that item, the macOS Keychain or a
-  1Password Secure Note reached through the `op` CLI, is `secret_store.rs`'s
-  only job; `keychain.rs` owns what the item contains and nothing downstream
-  knows the difference. The invariant that buys is stated in `keychain.rs`'s
+  committed anywhere. Which store holds that item (the macOS Keychain, a
+  1Password Secure Note reached through the `op` CLI, or the server's own
+  vault) is `server/crates/yarvis-server/src/secret_store/`'s only job;
+  `secret_blob.rs` owns what the item contains and nothing downstream knows
+  the difference. The invariant that buys is stated in `secret_blob.rs`'s
   module doc and is the thing to preserve: because every write is a
   read-modify-write of that one shared blob, a read that *fails* must never
-  look like an empty store, so `read_root` is fallible and no caller writes on
-  an error. For the same reason two writes must never overlap, or the second
-  drops the first's change: every write holds `keychain::lock_for_write` from
-  the read to the write, usually through `update_root` (or
-  `update_subtree`/`update_root_in`) — a mutex within the process plus
-  `~/.yarvis/secrets.lock`, since instances share the item. `write_root_to`
-  takes that lock's guard, so a write without it doesn't compile. Historical
-  migrations off the Keychain (`settings.rs`'s legacy non-secret values, `embeddings_secrets.rs`'s standalone item) are pinned to
-  the Keychain rather than routed through the choice: they are about what a
-  past build wrote there. Non-secret configuration the user is expected
-  to change from the UI goes in `src-tauri/src/settings.rs`'s
-  `~/.yarvis/settings.json` instead, whether the Rust core enforces it
-  directly (the PTY session cap, the workspace agent) or a feature just reads
-  it when it runs (Azure DevOps/JIRA/Telegram
-  configuration) — a value only belongs in the Keychain if it's actually a
-  credential *or* an authorization boundary: the Telegram chat-id allowlist
-  isn't a credential, but with OTP off by default it's the bot's only
-  access-control check, so it stays Keychain-only rather than becoming a
+  look like an empty store, so `SecretBlob::read_root` is fallible and no
+  caller writes on an error. For the same reason two writes must never
+  overlap, or the second drops the first's change: every write holds
+  `SecretBlob::lock_for_write` from the read to the write, usually through
+  `SecretBlob::update_root` (or `update_subtree`, or `update_root_locked` /
+  `update_subtree_locked` for a caller that already holds the guard) — a mutex
+  within the process plus `secrets.lock` beside `settings.json`, since
+  instances share the item. `write_root_to` takes that lock's guard, so a
+  write without it doesn't compile. Historical migrations off the Keychain
+  (`settings.rs`'s legacy non-secret values, `embeddings_secrets.rs`'s
+  standalone item) are pinned to the Keychain rather than routed through the
+  choice: they are about what a past build wrote there. Non-secret
+  configuration the user is expected to change from the UI goes in
+  `settings.rs`'s `~/.yarvis/settings.json` instead, whether the server
+  enforces it directly (the PTY session cap, the workspace agent) or a feature
+  just reads it when it runs (Azure DevOps/JIRA/Telegram configuration) — a
+  value only belongs in the secrets blob if it's actually a credential *or* an
+  authorization boundary: the Telegram chat-id allowlist isn't a credential,
+  but with OTP off by default it's the bot's only access-control check, so it
+  stays in the blob (`telegram_allowed_chat_ids`) rather than becoming a
   plain, freely-editable setting. `YARVIS_WORKSPACES_ROOT` and similar stay
   env vars, since they're set once per machine rather than edited from the
   UI. Small, rarely-changing structural config — custom LLM providers, the
   model catalogue, MCP servers, voice/embeddings/work-in-progress/GitHub-PR/job
   settings — lives in that same `~/.yarvis/settings.json` too, one top-level
   key per module. The module reads and writes its key through yarvis-server's
-  `SettingsStore` section API (`src/settings.rs`, `docs/rust-port.md`), and
+  `SettingsStore` section API (`settings.rs`, `docs/rust-port.md`), and
   the frontend reaches it through the module's `/api/sidecar/api/...` routes.
   Everything else the features own — actual data (chat history,
   memories, workspaces, PR/issue caches) — lives in Postgres.
@@ -1239,5 +1242,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   for the rest of it, as on a spoken turn. A surface with no approval channel
   gets those calls refused (`wrap_tool_with_conditional_approval`), and an unattended
   run needs an explicit grant in `agents/run.rs` to have the tool at all.
+  Ticket text, calendar invites and MCP results are fenced too, but they don't
+  make the destructive tools ask: that would prompt after almost every MCP
+  call, so fencing and the system prompt guard them instead.
 - Follow the repo's existing comment style: comments explain *why*, not
   *what* — no restating what a well-named function already says.

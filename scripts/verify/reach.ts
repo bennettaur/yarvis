@@ -29,10 +29,9 @@ export interface FileReach {
 /**
  * Source roots and how many directory levels below each make a feature area.
  * The frontend nests one level deeper (`src/components/review`) than the
- * sidecar (`sidecar/src/chat`).
+ * scripts (`scripts/verify`).
  */
 const AREA_DEPTH: [root: string, depth: number][] = [
-  ["sidecar/src/", 1],
   ["src/", 2],
   ["scripts/", 1],
   ["demo/", 1],

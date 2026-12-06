@@ -100,8 +100,10 @@ route under it goes through `features::scopes::native_guard`
 (`server/crates/yarvis-server/src/features/scopes.rs`), which checks the path,
 asks the device for the scope `SCOPE_RULES` names, puts the device in the
 request so a feature can record who asked, and ends a stream when its device
-is revoked. `/api/sidecar/health`, `/api/sidecar/api/status` and
-`/api/sidecar/api/db/health` are served by `features/startup.rs`.
+is revoked. `/api/sidecar/health`, `/api/sidecar/api/status`,
+`/api/sidecar/api/db/health` and `POST /api/sidecar/api/startup/retry` are
+served by `features/startup.rs`. The retry runs the app's migrations again
+after they failed (the boot screen's Retry), and answers `409` otherwise.
 
 The routes that agent sessions, their hooks, the channel relay and the browser
 host call take scoped tokens rather than a device token, so none of them is
@@ -386,8 +388,9 @@ an older install's URL there (3), and uses the default (4) otherwise.
 
 **Two servers on one database** (a `dev:instance` beside the main app, or the
 tests) need different `[database] schema` values, or they share one account
-and devices, and each start denies the other's pending approvals. The Tauri app
-writes `yarvis_server_<instance>` for a named instance.
+and devices. A start denies only the pending approvals its own instance left
+behind, plus any with no owner (rows from before approvals recorded one); another
+instance's stay pending. The Tauri app writes `yarvis_server_<instance>` for a named instance.
 
 **When Postgres isn't up**, as for a moment when launchd starts the server at
 boot, the server listens anyway and retries the connection with backoff (1s,
@@ -614,6 +617,8 @@ Events and approvals:
   `hashAlgorithm`), and times are milliseconds since the epoch.
   `maxAllowForSecs` is set when approving may also cover later requests, and
   is the longest it may.
+  Each row records the instance that asked, and a start denies only its own
+  and unowned ones, so two instances on one database don't deny each other's.
 - `POST /api/approvals/{id}` `{ approve: bool, allowForSecs? }` (`approve`).
   The first answer wins. Later answers get `409`, and so does an answer after
   the approval timed out. No answer in time, a restart, or a requester that

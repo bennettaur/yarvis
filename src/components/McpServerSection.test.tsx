@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { createElement } from "react";
 import type { McpServer, ServerStatus } from "../lib/mcp";
+import { resetCore, stubCore } from "../test/coreApi";
 import { mountForInteraction, renderToHtml } from "../test/render";
 import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import McpServerSection from "./McpServerSection";
@@ -33,6 +34,9 @@ let servers: McpServer[] = [];
 let status: ServerStatus = { connected: false, toolCount: 0, oauth: null };
 let authorizeCalls: string[] = [];
 let opened: string[] = [];
+let refreshCalls: string[] = [];
+let refreshStatus = 200;
+let coreCalls: string[] = [];
 
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -51,6 +55,12 @@ stubSidecarApi({
       authorizeCalls.push(path);
       return json({ authorizationUrl: "https://as.example.com/authorize?client_id=cl" });
     }
+    if (path.endsWith("/refresh") && init?.method === "POST") {
+      refreshCalls.push(path);
+      return refreshStatus === 200
+        ? json({})
+        : new Response("upstream down", { status: refreshStatus });
+    }
     return realSidecarApi.sidecarFetch(path, init);
   },
 });
@@ -67,6 +77,7 @@ let unmount: (() => void) | null = null;
 // Clear the overrides, so nothing after this file runs against them.
 afterAll(() => {
   resetSidecarApi();
+  resetCore();
 });
 
 afterEach(() => {
@@ -76,6 +87,9 @@ afterEach(() => {
   status = { connected: false, toolCount: 0, oauth: null };
   authorizeCalls = [];
   opened = [];
+  refreshCalls = [];
+  refreshStatus = 200;
+  coreCalls = [];
 });
 
 describe("McpServerSection OAuth", () => {
@@ -129,5 +143,65 @@ describe("McpServerSection OAuth", () => {
 
     expect(authorizeCalls).toEqual(["/api/mcp/servers/srv-1/authorize"]);
     expect(opened).toEqual(["https://as.example.com/authorize?client_id=cl"]);
+  });
+});
+
+describe("McpServerSection secrets", () => {
+  async function mountWithHeaderSecret(present: boolean) {
+    servers = [server({ oauth: false, headerNames: ["Authorization"] })];
+    stubCore({
+      core: async (command: string) => {
+        coreCalls.push(command);
+        if (command === "list_mcp_secret_status") {
+          return [{ serverId: "srv-1", headers: { Authorization: present }, env: {} }];
+        }
+        return undefined;
+      },
+    });
+    const mounted = await mountForInteraction(createElement(McpServerSection));
+    unmount = mounted.unmount;
+    return mounted.host;
+  }
+
+  const buttonNamed = (host: HTMLElement, name: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent === name);
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  function typeInto(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("refreshes that server's connection after saving a secret", async () => {
+    const host = await mountWithHeaderSecret(false);
+    const input = host.querySelector<HTMLInputElement>('input[type="password"]');
+    expect(input).not.toBeNull();
+    if (input) typeInto(input, "Bearer abc");
+    await settle();
+    buttonNamed(host, "Save")?.click();
+    await settle();
+
+    expect(coreCalls).toContain("set_mcp_secret");
+    expect(refreshCalls).toEqual(["/api/mcp/servers/srv-1/refresh"]);
+  });
+
+  it("refreshes that server's connection after clearing a secret", async () => {
+    const host = await mountWithHeaderSecret(true);
+    buttonNamed(host, "Clear")?.click();
+    await settle();
+
+    expect(coreCalls).toContain("delete_mcp_secret");
+    expect(refreshCalls).toEqual(["/api/mcp/servers/srv-1/refresh"]);
+  });
+
+  it("shows a failed refresh in the error notice", async () => {
+    refreshStatus = 502;
+    const host = await mountWithHeaderSecret(true);
+    buttonNamed(host, "Clear")?.click();
+    await settle();
+
+    expect(host.querySelector("p.text-red-400")?.textContent).toContain("refresh mcp server");
   });
 });

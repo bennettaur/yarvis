@@ -2,9 +2,9 @@ import { invalidatePrefix } from "./resourceCache";
 import { onAuthChange, openServerSocket, refusedByServer } from "./server";
 
 /**
- * The server's event stream (`/api/events`): alarms firing, approvals, devices,
- * the sidecar restarting. One WebSocket is shared by every subscriber. It
- * reconnects on its own and asks for what it missed with `since`.
+ * The server's event stream (`/api/events`): alarms firing, approvals and
+ * devices changing. One WebSocket is shared by every subscriber. It reconnects
+ * on its own and asks for what it missed with `since`.
  */
 
 export interface ServerEvent<T = unknown> {
