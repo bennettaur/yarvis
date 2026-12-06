@@ -629,6 +629,30 @@ mod confirmed_builtins {
     }
 
     #[tokio::test]
+    async fn asks_before_a_destructive_tool_once_the_turn_has_read_a_session_reply_or_an_untrusted_artifact()
+     {
+        type Flag = fn(&UntrustedReads) -> &AtomicBool;
+        let flags: [(&str, Flag); 2] = [
+            ("a session reply", |r| &r.has_read_session_reply),
+            ("an untrusted artifact", |r| &r.has_read_untrusted_artifact),
+        ];
+        for (label, flag) in flags {
+            let approvals = ToolApprovals::default();
+            let (hooks, asked) = answering(&approvals, true);
+            let reads = Arc::new(UntrustedReads::default());
+            let mut options = ToolsetOptions::new("s", with(Confirm::Destructive));
+            options.approval = Some(hooks);
+            options.reads = reads.clone();
+            let built = build(&registry(), options, &approvals);
+            run(&built.toolset.tools, "delete_task", reason(), "call-before").await;
+            assert!(asked_of(&asked).is_empty(), "{label}");
+            flag(&reads).store(true, Ordering::Relaxed);
+            run(&built.toolset.tools, "delete_task", reason(), "call-after").await;
+            assert_eq!(asked_of(&asked), ["delete_task"], "{label}");
+        }
+    }
+
+    #[tokio::test]
     async fn keeps_a_conditionally_confirmed_tool_where_nobody_can_ask_refusing_when_it_would() {
         let approvals = ToolApprovals::default();
         let options = ToolsetOptions::new(

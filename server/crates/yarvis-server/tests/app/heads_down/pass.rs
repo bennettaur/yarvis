@@ -1106,6 +1106,10 @@ mod a_heads_down_pass {
             "{prompt}"
         );
         assert!(prompt.contains(r#"\"repo\": \"me/app\""#), "{prompt}");
+        assert!(
+            prompt.contains(r#"{\n  \"repo\": \"me/app\"\n}\n</recalled-content-"#),
+            "{prompt}"
+        );
         // Mounted by the routine, but a call still waits for the user.
         let questions: Vec<(String, Option<String>, String)> =
             sqlx::query_as("SELECT kind::text, action, status::text FROM heads_down_questions")
@@ -1407,6 +1411,12 @@ mod an_always_on_pass {
         let prompt = model.prompt(0);
         assert!(prompt.contains("woken for these reminders"), "{prompt}");
         assert!(prompt.contains("look at PR 42"));
+        // The prompt is JSON, so the fence's newlines read as `\n`.
+        assert!(
+            prompt.contains(r"<recalled-content-")
+                && prompt.contains(r"\nPR 42\n\nlook at PR 42\n</recalled-content-"),
+            "{prompt}"
+        );
         assert!(prompt.contains("Wake-ups already scheduled"));
         let pending: Vec<String> = list_pending_wakes(api.db())
             .await
