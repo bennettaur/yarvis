@@ -33,8 +33,9 @@ export function hostManifest(hostPath: string, extensionIds: string[]) {
 }
 
 export function wrapperScript(serverBin: string): string {
-  // Quoted so a path with spaces survives; it is ours, not user input at run time.
-  return `#!/bin/sh\nexec "${serverBin}" browser-host\n`;
+  // Single-quoted so spaces, `$` and backticks in the path stay literal to sh.
+  const quoted = `'${serverBin.replace(/'/g, "'\\''")}'`;
+  return `#!/bin/sh\nexec ${quoted} browser-host\n`;
 }
 
 /** The first of `candidates` that exists, so the wrapper never names a missing file. */

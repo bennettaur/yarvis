@@ -11,8 +11,19 @@ describe("browser host install", () => {
 
   it("pins the server's absolute path in the wrapper", () => {
     expect(wrapperScript("/App/yarvis-server")).toBe(
-      '#!/bin/sh\nexec "/App/yarvis-server" browser-host\n',
+      "#!/bin/sh\nexec '/App/yarvis-server' browser-host\n",
     );
+  });
+
+  it("keeps quotes, $, backticks and spaces in the server path literal to sh", () => {
+    const path = "/My Apps/it's $HOME `id`/yarvis-server";
+    const script = wrapperScript(path);
+    expect(script).toBe(
+      "#!/bin/sh\nexec '/My Apps/it'\\''s $HOME `id`/yarvis-server' browser-host\n",
+    );
+    // sh must read the path back as one literal word.
+    const run = Bun.spawnSync(["sh", "-c", script.replace("exec ", "printf '%s|' ")]);
+    expect(run.stdout.toString()).toBe(`${path}|browser-host|`);
   });
 
   it("picks the first server binary that exists, and only an absolute one", () => {
