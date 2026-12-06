@@ -32,7 +32,8 @@ public actor EventStream {
     private var socket: (any WebSocketConnection)?
     /// The highest `seq` seen, sent as `since` on the next connect.
     public private(set) var lastSeq: Int64?
-    /// Set when a connection drops, so the next connect yields `reconnected`.
+    /// Set when an opened connection drops, so the next connect yields
+    /// `reconnected`. A connect that never opened missed nothing.
     private var dropped = false
 
     /// `since` replays events after that `seq` on the first connect; nil
@@ -87,8 +88,10 @@ public actor EventStream {
             var hello: [String: JSONValue] = [:]
             if let lastSeq { hello["since"] = .number(Double(lastSeq)) }
             var reconnectNow = false
+            var opened = false
             do {
                 try await socket.send(.text(authHello(token: token, hello)))
+                opened = true
                 if dropped {
                     dropped = false
                     continuation.yield(.reconnected)
@@ -130,8 +133,9 @@ public actor EventStream {
                 // A dropped connection: back off and reconnect.
             }
             if Task.isCancelled { return }
+            // `lagged` already asked for a reload, so its reconnect doesn't ask again.
             if reconnectNow { continue }
-            dropped = true
+            if opened { dropped = true }
             let wait = backoff.take()
             continuation.yield(.disconnected(retryIn: wait))
             do { try await sleep(wait) } catch { return }

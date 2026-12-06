@@ -2,7 +2,7 @@ package dev.yarvis.android.api
 
 import kotlinx.coroutines.flow.Flow
 
-/** The sidecar's workspace routes behind `/api/sidecar`, and the core commands that start an agent. */
+/** The server's workspace routes behind `/api/sidecar`, and the core commands that start an agent. */
 interface WorkspacesApi {
     /** `badges` tells the server the user is looking, so it polls PR badges sooner. */
     suspend fun workspaces(badges: Boolean): List<WorkspaceSummary>

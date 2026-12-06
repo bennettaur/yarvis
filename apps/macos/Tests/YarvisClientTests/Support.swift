@@ -92,9 +92,12 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
     private var script: [Step]
     private var _sent: [WebSocketMessage] = []
     private var _closed = false
+    private let unreachable: Bool
 
-    init(_ script: [Step]) {
+    /// `unreachable` fails the auth send, as a connect to a server that isn't up does.
+    init(_ script: [Step], unreachable: Bool = false) {
         self.script = script
+        self.unreachable = unreachable
     }
 
     var sent: [WebSocketMessage] { lock.withLock { _sent } }
@@ -107,6 +110,7 @@ final class FakeSocket: WebSocketConnection, @unchecked Sendable {
     }
 
     func send(_ message: WebSocketMessage) async throws {
+        if unreachable { throw URLError(.cannotConnectToHost) }
         lock.withLock { _sent.append(message) }
     }
 

@@ -62,12 +62,14 @@ class ServerEventsSocket(
         while (true) {
             var closed: Frame.Closed? = null
             var lagged = false
+            var opened = false
             connectOnce(lastSeq).collect { frame ->
                 if (frame is Frame.Closed) {
                     closed = frame
                     return@collect
                 }
                 if (frame is Frame.Opened) {
+                    opened = true
                     if (dropped) {
                         dropped = false
                         emit(EventsSignal.Reconnected)
@@ -105,7 +107,8 @@ class ServerEventsSocket(
                 }
             }
             // `lagged` already asked for a reload, so its reconnect doesn't ask again.
-            dropped = !lagged
+            // A connect that never opened missed nothing, so it leaves `dropped` as it was.
+            if (opened) dropped = !lagged
             attempt++
             delay(backoffMs(attempt))
         }
