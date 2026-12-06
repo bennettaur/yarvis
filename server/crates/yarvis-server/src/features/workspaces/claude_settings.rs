@@ -422,11 +422,30 @@ pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
     }
 }
 
-/// Pretty JSON with a trailing newline.
+/// Pretty JSON with a trailing newline. A session can write the workspace
+/// root, so it could plant a symlink here to have the server overwrite a file
+/// of the user's: the write refuses anything but a regular file, through one
+/// descriptor so the leaf can't be swapped between the check and the write.
 pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
     text.push('\n');
-    std::fs::write(file, text)
+    // O_NONBLOCK so a FIFO planted here fails rather than hanging the open.
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)?;
+    if !out.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{} isn't a regular file",
+            file.display()
+        )));
+    }
+    out.set_len(0)?;
+    out.write_all(text.as_bytes())
 }
 
 /// (Re)writes `.claude/settings.json` at the workspace root so a Claude Code

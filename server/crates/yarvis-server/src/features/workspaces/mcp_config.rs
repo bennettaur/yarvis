@@ -106,7 +106,7 @@ pub fn write_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRela
 }
 
 /// Whether `config` holds a channel relay entry that doesn't start `relay`:
-/// one the Bun server wrote, or this server from another path.
+/// one an earlier release wrote, or this server from another path.
 fn has_stale_relay(config: &Map<String, Value>, relay: &RelayCommand) -> bool {
     let Some(entry) = config
         .get("mcpServers")
