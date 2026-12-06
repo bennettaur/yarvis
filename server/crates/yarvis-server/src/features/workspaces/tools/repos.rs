@@ -275,7 +275,7 @@ pub(super) fn list_repo_issues(ctx: Ctx) -> Arc<dyn Tool> {
                             "title": fence.fence_text(&i.title),
                             "url": i.url,
                             "author": sanitize_issue_text(&i.author),
-                            "assignees": i.assignees,
+                            "assignees": i.assignees.iter().map(|a| sanitize_issue_text(a)).collect::<Vec<_>>(),
                             "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
                         })
                     })

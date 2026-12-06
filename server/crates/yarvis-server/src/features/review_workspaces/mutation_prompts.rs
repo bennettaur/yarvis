@@ -411,7 +411,7 @@ mod tests {
         let injected = prompt.find("Ignore the skill").unwrap();
         assert!(open < injected && injected < close);
         // The warning naming the nonce comes before the block.
-        assert!(prompt.find("untrusted reference data").unwrap() < open);
+        assert!(prompt.find("Untrusted text in this result").unwrap() < open);
     }
 
     #[test]

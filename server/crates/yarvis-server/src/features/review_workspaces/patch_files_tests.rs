@@ -132,7 +132,7 @@ async fn writes_each_files_patch_numbered_and_fenced_where_the_index_says() {
         text.split('\n')
             .next()
             .unwrap()
-            .contains("untrusted reference data")
+            .contains("Untrusted text in this result")
     );
     // Head line numbers, as the combined diff had them.
     assert!(text.contains("+     1  line 1\n+     2  line 2"));

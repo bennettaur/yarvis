@@ -106,12 +106,12 @@ async fn chat_event(state: &AppState, kind: EventType, payload: Value) {
     }
 }
 
-/// A list row for the model. Titles, names and tags are sanitized; state, type
-/// and project are Azure's own names.
-fn work_item_result(i: &IssueSummary) -> serde_json::Map<String, Value> {
+/// A list row for the model. The title is fenced, names and tags are
+/// sanitized; state, type and project are Azure's own names.
+fn work_item_result(i: &IssueSummary, fence: &TicketTextFence) -> serde_json::Map<String, Value> {
     let Value::Object(map) = json!({
         "id": i.external_id.parse::<i64>().ok(),
-        "title": sanitize_issue_text(&i.title),
+        "title": fence.fence_text(&i.title),
         "state": i.status_name,
         "type": i.issue_type,
         "project": i.source_key,
@@ -124,12 +124,20 @@ fn work_item_result(i: &IssueSummary) -> serde_json::Map<String, Value> {
     map
 }
 
+/// One work item after a change, with the warning its fenced title needs.
+fn changed_work_item(i: &IssueSummary) -> Value {
+    let fence = TicketTextFence::new();
+    let mut item = work_item_result(i, &fence);
+    item.insert("warning".into(), json!(fence.warning()));
+    Value::Object(item)
+}
+
 /// The item as Azure stored it after a change. The batch read skips a deleted
 /// item instead of failing, hence the empty case.
 async fn reread_work_item(boards: &AzureBoardsClient, id: i64) -> Value {
     match boards.work_items(&[id]).await {
         Ok(rows) => match rows.first() {
-            Some(row) => Value::Object(work_item_result(row)),
+            Some(row) => changed_work_item(row),
             None => json!({ "error": format!("work item {id} was not found after the change") }),
         },
         Err(e) => failed(e),
@@ -173,11 +181,7 @@ fn search(state: AppState) -> Arc<dyn Tool> {
                         let fence = TicketTextFence::new();
                         let items: Vec<Value> = rows
                             .iter()
-                            .map(|r| {
-                                let mut item = work_item_result(r);
-                                item.insert("title".into(), json!(fence.fence_text(&r.title)));
-                                Value::Object(item)
-                            })
+                            .map(|r| Value::Object(work_item_result(r, &fence)))
                             .collect();
                         json!({ "warning": fence.warning(), "workItems": items })
                     }
@@ -212,11 +216,7 @@ fn get_work_item(state: AppState) -> Arc<dyn Tool> {
                     Err(e) => return Ok(failed(e)),
                 };
                 let fence = TicketTextFence::new();
-                let mut result = work_item_result(&d.detail.summary);
-                result.insert(
-                    "title".into(),
-                    json!(fence.fence_text(&d.detail.summary.title)),
-                );
+                let mut result = work_item_result(&d.detail.summary, &fence);
                 result.insert("priority".into(), json!(d.priority));
                 result.insert(
                     "allowedStates".into(),
@@ -387,7 +387,7 @@ fn create_work_item(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
-                Ok(Value::Object(work_item_result(&created)))
+                Ok(changed_work_item(&created))
             }
             .boxed()
         },

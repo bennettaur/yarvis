@@ -23,6 +23,7 @@ use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::events::{EventType, NewEvent, record_event};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
+use crate::features::issues::service::sanitize_issue_text;
 
 const CALENDAR_TEXT_TAG: &str = "calendar-text";
 
@@ -99,9 +100,10 @@ async fn list_events(state: &AppState, input: ListInput) -> Result<Value, String
             },
         )
         .await?;
-    // Whoever sends an invite writes its title, location and attachment names.
+    // Whoever sends an invite writes all of its text, links included. Sanitized
+    // as ticket text is, since an invite can carry the same hidden characters.
     let nonce = new_nonce();
-    let fenced = |text: &str| fence(text, &nonce, CALENDAR_TEXT_TAG);
+    let fenced = |text: &str| fence(&sanitize_issue_text(text), &nonce, CALENDAR_TEXT_TAG);
     let events: Vec<Value> = events
         .into_iter()
         .map(|e| {
@@ -109,7 +111,7 @@ async fn list_events(state: &AppState, input: ListInput) -> Result<Value, String
                 .attachments
                 .iter()
                 .map(
-                    |a| json!({ "title": fenced(&a.title), "url": a.url, "mimeType": a.mime_type }),
+                    |a| json!({ "title": fenced(&a.title), "url": fenced(&a.url), "mimeType": a.mime_type }),
                 )
                 .collect();
             json!({
@@ -119,7 +121,7 @@ async fn list_events(state: &AppState, input: ListInput) -> Result<Value, String
                 "end": e.end,
                 "allDay": e.all_day,
                 "location": e.location.as_deref().map(fenced),
-                "meetLink": e.meet_link,
+                "meetLink": e.meet_link.as_deref().map(fenced),
                 "response": e.response,
                 "optional": e.optional,
                 "attachments": attachments,

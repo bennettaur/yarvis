@@ -366,7 +366,12 @@ mod tests {
     fn fenced_patch_puts_the_warning_before_a_nonce_tagged_block() {
         let text = fenced_patch("@@ -0,0 +1 @@\n+a\n", "diff", Some("file: a"));
         let mut lines = text.lines();
-        assert!(lines.next().unwrap().contains("untrusted reference data"));
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .contains("Untrusted text in this result")
+        );
         assert!(lines.next().unwrap().starts_with("<diff-"));
         assert_eq!(lines.next(), Some("file: a"));
         assert!(text.ends_with(">\n"));

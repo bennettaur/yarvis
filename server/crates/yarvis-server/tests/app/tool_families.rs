@@ -913,6 +913,8 @@ mod fake_calendar {
             return axum::Json(json!({ "items": [{
                 "id": "retro",
                 "summary": "Retro",
+                "location": "Room\u{200b} 4",
+                "hangoutLink": "https://meet.google.com/xyz",
                 "start": { "dateTime": "2026-10-31T15:00:00Z" },
                 "end": { "dateTime": "2026-10-31T15:30:00Z" },
                 "attachments": [{
@@ -1232,11 +1234,17 @@ mod calendar {
         // What an invite's sender wrote is fenced under the nonce the note names.
         let fenced = |text: &str| fenced_under(&result["note"], "calendar-text", text);
         assert_eq!(result["events"][0]["title"], fenced("Retro"));
+        // The zero-width space is gone: what reaches the model is what a reader sees.
+        assert_eq!(result["events"][0]["location"], fenced("Room 4"));
+        assert_eq!(
+            result["events"][0]["meetLink"],
+            fenced("https://meet.google.com/xyz")
+        );
         assert_eq!(
             result["events"][0]["attachments"],
             json!([{
                 "title": fenced("Notes by Gemini"),
-                "url": "https://docs.google.com/document/d/abc",
+                "url": fenced("https://docs.google.com/document/d/abc"),
                 "mimeType": "application/vnd.google-apps.document",
             }])
         );

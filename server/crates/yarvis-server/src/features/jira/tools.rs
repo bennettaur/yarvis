@@ -128,9 +128,11 @@ async fn chat_event(state: &AppState, kind: EventType, payload: Value) {
 
 /// An issue's state after a change, without its description.
 fn issue_result(i: &IssueSummary) -> Value {
+    let fence = TicketTextFence::new();
     json!({
         "key": i.external_id,
-        "summary": sanitize_issue_text(&i.title),
+        "summary": fence.fence_text(&i.title),
+        "warning": fence.warning(),
         "status": i.status_name,
         "assignee": i.assignees.first().map(|a| sanitize_issue_text(a)),
         "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
@@ -162,21 +164,21 @@ fn search_issues(state: AppState) -> Arc<dyn Tool> {
                     Ok(issues) => {
                         let fence = TicketTextFence::new();
                         let issues: Vec<Value> = issues
-                        .iter()
-                        .map(|i| {
-                            json!({
-                                "key": i.external_id,
-                                "summary": fence.fence_text(&i.title),
-                                "status": i.status_name,
-                                "type": i.issue_type,
-                                "project": i.source_key,
-                                "assignee": i.assignees.first().map(|a| sanitize_issue_text(a)),
-                                "reporter": sanitize_issue_text(&i.author),
-                                "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
-                                "url": i.url,
+                            .iter()
+                            .map(|i| {
+                                json!({
+                                    "key": i.external_id,
+                                    "summary": fence.fence_text(&i.title),
+                                    "status": i.status_name,
+                                    "type": i.issue_type,
+                                    "project": i.source_key,
+                                    "assignee": i.assignees.first().map(|a| sanitize_issue_text(a)),
+                                    "reporter": sanitize_issue_text(&i.author),
+                                    "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
+                                    "url": i.url,
+                                })
                             })
-                        })
-                        .collect();
+                            .collect();
                         json!({ "warning": fence.warning(), "issues": issues })
                     }
                     Err(e) => failed(e),
@@ -739,11 +741,13 @@ fn start_work_on_issue(state: AppState, remote_control: bool) -> Arc<dyn Tool> {
                 json!({ "key": input.key, "workspaceId": workspace_id, "repos": repo_names }),
             )
             .await;
+            let fence = TicketTextFence::new();
             result.insert(
                 "issue".into(),
                 json!({
                     "key": input.key,
-                    "summary": sanitize_issue_text(&s.title),
+                    "summary": fence.fence_text(&s.title),
+                    "warning": fence.warning(),
                     "url": s.url,
                 }),
             );
