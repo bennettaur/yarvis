@@ -241,16 +241,6 @@ pub(crate) fn provider_secrets(
         .unwrap_or_default()
 }
 
-/// Returns the custom providers' subtree of an already-read secrets blob as
-/// JSON, or `None` when nothing is stored.
-pub fn build_sidecar_env(root: &Value) -> Option<String> {
-    let blob = providers_from_root(root);
-    if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return None;
-    }
-    serde_json::to_string(&blob).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,16 +325,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(status).unwrap(),
             json!({ "providerId": "p", "apiKeyPresent": true, "headers": {} })
-        );
-    }
-
-    #[test]
-    fn the_sidecar_env_is_the_subtree_or_nothing() {
-        assert_eq!(build_sidecar_env(&json!({})), None);
-        assert_eq!(build_sidecar_env(&json!({ "customProviders": {} })), None);
-        assert_eq!(
-            build_sidecar_env(&json!({ "customProviders": { "p": {} } })).as_deref(),
-            Some(r#"{"p":{}}"#)
         );
     }
 }

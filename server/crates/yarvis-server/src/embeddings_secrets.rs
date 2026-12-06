@@ -255,16 +255,6 @@ pub(crate) fn embeddings_credentials(root: &Value) -> CustomProviderSecrets {
     CustomProviderSecrets { api_key, headers }
 }
 
-/// Returns the embeddings subtree of an already-read secrets blob as JSON, or
-/// `None` when nothing is stored.
-pub fn build_sidecar_env(root: &Value) -> Option<String> {
-    let blob = blob_from_root(root);
-    if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return None;
-    }
-    serde_json::to_string(&blob).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

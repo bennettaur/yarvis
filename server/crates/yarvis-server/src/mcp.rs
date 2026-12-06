@@ -286,16 +286,6 @@ pub fn delete_mcp_all_secrets(blob: &SecretBlob, server_id: String) -> Result<()
     })
 }
 
-/// Returns the MCP subtree of an already-read secrets blob as JSON, or `None`
-/// when nothing is stored.
-pub fn build_sidecar_env(root: &Value) -> Option<String> {
-    let blob = servers_from_root(root);
-    if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-        return None;
-    }
-    serde_json::to_string(&blob).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,10 +376,6 @@ mod tests {
             root["mcpServers"],
             json!({ "kept": { "env": { "TOKEN": "k" } } })
         );
-        assert_eq!(
-            build_sidecar_env(&root).as_deref(),
-            Some(r#"{"kept":{"env":{"TOKEN":"k"}}}"#)
-        );
         let writes = fake.writes().len();
         delete_mcp_all_secrets(&blob, "never-there".into()).unwrap();
         assert_eq!(fake.writes().len(), writes, "a no-op delete writes nothing");
@@ -419,15 +405,5 @@ mod tests {
         );
         store_oauth(&blob, "id-1", None).unwrap();
         assert_eq!(blob.read_root().unwrap()["mcpServers"], json!({}));
-    }
-
-    #[test]
-    fn the_sidecar_env_is_the_subtree_or_nothing() {
-        assert_eq!(build_sidecar_env(&json!({})), None);
-        assert_eq!(build_sidecar_env(&json!({ "mcpServers": {} })), None);
-        assert_eq!(
-            build_sidecar_env(&json!({ "mcpServers": { "a": {} } })).as_deref(),
-            Some(r#"{"a":{}}"#)
-        );
     }
 }
