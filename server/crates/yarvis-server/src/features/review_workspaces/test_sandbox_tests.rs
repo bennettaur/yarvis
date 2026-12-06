@@ -13,8 +13,10 @@ struct Fixture {
     /// Where review checkouts live; the copy is one of them.
     workspaces_root: PathBuf,
     cwd: PathBuf,
+    #[cfg(target_os = "macos")]
     other_checkout: PathBuf,
     temp_dir: PathBuf,
+    #[cfg(target_os = "macos")]
     outside: PathBuf,
     home: PathBuf,
 }
@@ -74,8 +76,10 @@ impl Fixture {
             root,
             workspaces_root,
             cwd,
+            #[cfg(target_os = "macos")]
             other_checkout,
             temp_dir,
+            #[cfg(target_os = "macos")]
             outside,
             home,
         }
@@ -90,7 +94,11 @@ impl Fixture {
             path: None,
         }
     }
+}
 
+/// Running a command needs `sandbox-exec`, so only the macOS tests use these.
+#[cfg(target_os = "macos")]
+impl Fixture {
     fn command(&self, argv: &[&str]) -> SandboxedCommand {
         SandboxedCommand {
             argv: argv.iter().map(|s| s.to_string()).collect(),

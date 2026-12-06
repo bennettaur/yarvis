@@ -346,15 +346,15 @@ fn no_decision(status: StatusCode) -> Response {
     status.into_response()
 }
 
-async fn read_hook_body(body: Body) -> Result<Bytes, Response> {
+async fn read_hook_body(body: Body) -> Result<Bytes, Box<Response>> {
     crate::features::read_body(body, MAX_PERMISSION_BODY_BYTES, "too large")
         .await
         .map_err(|e| {
-            if e.status == StatusCode::PAYLOAD_TOO_LARGE {
+            Box::new(if e.status == StatusCode::PAYLOAD_TOO_LARGE {
                 no_decision(StatusCode::PAYLOAD_TOO_LARGE)
             } else {
                 e.into_response()
-            }
+            })
         })
 }
 
@@ -377,7 +377,7 @@ async fn permission_route(
     };
     let body = match read_hook_body(body).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let hook = match PermissionHook::parse(&body) {
         Ok(hook) => hook,
@@ -562,7 +562,7 @@ async fn settled_route(
     };
     let body = match read_hook_body(body).await {
         Ok(body) => body,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let hook: SettledHook = match serde_json::from_slice(&body) {
         Ok(hook) => hook,
