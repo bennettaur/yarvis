@@ -1157,6 +1157,79 @@ mod ingest {
     }
 
     #[tokio::test]
+    async fn refuses_settling_with_a_session_token_that_doesnt_prove_its_session() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        let tokens = &api.state.session_tokens;
+        let bad: [(&str, Option<String>); 6] = [
+            (
+                "minted for another terminal",
+                Some(token_for(
+                    &format!("ws:{WORKSPACE_ID}/t9/p1"),
+                    &tokens.signing_key,
+                )),
+            ),
+            (
+                "signed with the ingest token",
+                Some(token_for(&session_key(), &tokens.attention)),
+            ),
+            ("the ingest token itself", Some(tokens.attention.clone())),
+            ("the signing key itself", Some(tokens.signing_key.clone())),
+            ("not a token at all", Some("not-hex".into())),
+            ("missing", None),
+        ];
+        for (label, token) in bad {
+            let mut headers: Headers = permission_auth(&api)
+                .into_iter()
+                .filter(|(name, _)| name != "x-yarvis-session-token")
+                .collect();
+            if let Some(token) = token {
+                headers.push(("x-yarvis-session-token".into(), token));
+            }
+            assert_eq!(
+                settle(&api, json!({ "hook_event_name": "Stop" }), &headers).await,
+                StatusCode::FORBIDDEN,
+                "{label}"
+            );
+            assert_eq!(waiting_requests(&api).await.len(), 1, "{label}");
+        }
+    }
+
+    /// The sidecar guarded the whole `/ingest` prefix with the attention
+    /// token; here each handler checks it, so every route is checked here.
+    #[tokio::test]
+    async fn refuses_every_token_but_the_attention_token_on_every_ingest_route() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let tokens = &api.state.session_tokens;
+        let wrong = [
+            ("a device token", api.token.clone()),
+            ("the signing key", tokens.signing_key.clone()),
+            ("the MCP token", tokens.mcp.clone()),
+            ("the browser token", tokens.browser.clone()),
+        ];
+        let routes = [
+            "/ingest/attention",
+            "/ingest/permission",
+            "/ingest/permission/settled",
+            "/ingest/agent-session",
+            "/ingest/activity",
+            "/ingest/channel/reply",
+        ];
+        for (label, bearer) in wrong {
+            let mut headers = permission_auth(&api);
+            headers[0].1 = format!("Bearer {bearer}");
+            for path in routes {
+                let (status, _) = post(&api, path, &headers, &hook_input()).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{label} on {path}");
+            }
+        }
+        assert!(waiting_requests(&api).await.is_empty());
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn leaves_a_sessions_prompts_to_its_terminal_once_it_holds_too_many() {
         let api = Api::new().await;
         seed_workspace(&api, "WS").await;

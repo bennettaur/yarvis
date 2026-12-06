@@ -914,4 +914,48 @@ mod tests {
             assert!(!headers.contains_key(gone), "{gone}");
         }
     }
+
+    /// A ported router answers before the proxy does, so a rule holds only if
+    /// the router sits behind `native_guard`. This sends every rule's path to
+    /// the mounted app, ported or still proxied, from a device holding every
+    /// scope but the one the rule asks for.
+    #[tokio::test]
+    async fn every_scope_rule_holds_on_the_mounted_app() {
+        use tower::ServiceExt;
+
+        let store = crate::store::testing::store().await;
+        let state = crate::testing::state(crate::config::Config::default(), store.clone());
+        for (pattern, methods, scope) in SCOPE_RULES {
+            let others: Vec<Scope> = Scope::ALL.into_iter().filter(|s| s != scope).collect();
+            let (_, token) = crate::auth::create_device(&store, "scoped", "token", &others, None)
+                .await
+                .unwrap();
+            let path = pattern.replace('*', "x");
+            let methods: &[Method] = match methods {
+                Methods::All => &[Method::GET, Method::POST],
+                Methods::Writes => &[Method::POST, Method::PUT, Method::PATCH, Method::DELETE],
+            };
+            for method in methods {
+                let request = Request::builder()
+                    .method(method.clone())
+                    .uri(format!("/api/sidecar{path}"))
+                    .header(HOST, "localhost")
+                    .header("content-type", "application/json")
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::from("{}"))
+                    .unwrap();
+                let status = crate::app(state.clone())
+                    .oneshot(request)
+                    .await
+                    .unwrap()
+                    .status();
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{method} {path} without {}",
+                    scope.as_str()
+                );
+            }
+        }
+    }
 }
