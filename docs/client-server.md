@@ -237,8 +237,11 @@ authenticator app (TOTP), or one of its backup codes.
   or `terminal`. Tokens made with the CLI on the server machine can, since
   whoever runs that can already read the database and open a shell.
 - `401` means no token, or a token that's unknown, revoked or expired, and
-  clients sign out on it. `403` means the device lacks the route's scope,
-  isn't fresh, or sent a wrong code, passphrase or vault secret.
+  clients sign out on it. It is never about anything downstream: a
+  feature route that answers `401` (GitHub refusing its token, say)
+  reaches the client as a `502` with the body unchanged. `403` means the
+  device lacks the route's scope, isn't fresh, or sent a wrong code,
+  passphrase or vault secret.
 - Revoking a device takes effect on its next request and closes its open
   WebSockets and feature streams.
 - Every event has a `deviceId`, `null` for the server's own work. Feature

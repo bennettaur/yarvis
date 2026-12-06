@@ -46,12 +46,15 @@ private let ghSummaryJSON = #"""
         #expect(try await c.githubProbe() == .noToken)
     }
 
-    /// GitHub's 401 comes back through the proxy, and must not sign this device out.
+    /// The server sends GitHub rejecting its token as a 502 with the reason.
+    /// An older server sent it as a 401, which must not sign this device out.
     @Test func gitHubRefusingTheTokenKeepsItsReasonAndTheDevice() async throws {
-        let signOuts = SignOuts()
-        let (c, _) = client(401, #"{"error":"Sign in again.","reason":"unauthorized"}"#, signOuts: signOuts)
-        #expect(try await c.githubProbe() == .refused("Sign in again."))
-        #expect(signOuts.count == 0)
+        for status in [502, 401] {
+            let signOuts = SignOuts()
+            let (c, _) = client(status, #"{"error":"Sign in again.","reason":"unauthorized"}"#, signOuts: signOuts)
+            #expect(try await c.githubProbe() == .refused("Sign in again."))
+            #expect(signOuts.count == 0)
+        }
     }
 
     @Test func aRateLimitOrOutageSaysNothingAboutTheToken() async {
@@ -73,6 +76,8 @@ private let ghSummaryJSON = #"""
         #expect(try await c.azureProbe() == .unavailable(reason: "missing_org_url"))
         let (unexplained, _) = client(403, "{}")
         #expect(try await unexplained.azureProbe() == .unavailable(reason: "unknown"))
+        let (rejected, _) = client(502, #"{"error":"azure devops rejected the token","reason":"unauthorized"}"#)
+        #expect(try await rejected.azureProbe() == .unavailable(reason: "unauthorized"))
         let (down, _) = client(502, #"{"error":"x","reason":"upstream_error"}"#)
         await #expect(throws: YarvisError.self) { try await down.azureProbe() }
     }

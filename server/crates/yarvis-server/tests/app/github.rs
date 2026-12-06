@@ -693,10 +693,11 @@ async fn viewer_answering(
 }
 
 #[tokio::test]
-async fn _401s_with_a_sign_in_hint_when_github_rejects_the_token() {
+async fn _502s_with_a_sign_in_hint_when_github_rejects_the_token() {
     let (status, body) =
         viewer_answering(|_| json_reply(401, &json!({ "message": "Bad credentials" }))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // Not a 401, which clients read as their own device being signed out.
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["reason"], "unauthorized");
     assert!(
         body["error"]
@@ -704,6 +705,18 @@ async fn _401s_with_a_sign_in_hint_when_github_rejects_the_token() {
             .unwrap()
             .contains("Sign in to GitHub again")
     );
+}
+
+/// A 401 only ever means the device token: an unknown one still gets it,
+/// even on a route whose GitHub call would also be refused.
+#[tokio::test]
+async fn an_unknown_device_token_still_gets_a_401() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.answer(|_| json_reply(401, &json!({ "message": "Bad credentials" })));
+    let (status, _) = api
+        .call_as(Some("not-a-token"), "GET", "/api/github/viewer", None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

@@ -296,8 +296,24 @@ async fn reports_azure_refusing_a_resolve_as_a_token_problem() {
     let (status, body) = api
         .call("POST", &format!("{PR}/threads/3/resolve"), None)
         .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["reason"], "unauthorized");
+}
+
+#[tokio::test]
+async fn reports_azure_rejecting_the_token_as_a_502_with_reason_unauthorized() {
+    let (api, fake, _dir) = configured().await;
+    fake.answer(401);
+    let (status, body) = api.get("/api/azure/viewer").await;
+    // Not a 401, which clients read as their own device being signed out.
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["reason"], "unauthorized");
+    assert_eq!(body["error"], "azure devops rejected the token");
+
+    let (status, _) = api
+        .call_as(Some("not-a-token"), "GET", "/api/azure/viewer", None)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

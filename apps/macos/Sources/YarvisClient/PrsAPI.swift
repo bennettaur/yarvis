@@ -51,6 +51,12 @@ extension YarvisClient {
         return (http.statusCode, refusal)
     }
 
+    /// Whether a failed probe is an answer about the provider's credentials:
+    /// any 4xx, or a 5xx whose reason says the provider rejected its token.
+    private static func isRefusal(_ status: Int, _ refusal: ProviderRefusal?) -> Bool {
+        (400..<500).contains(status) || (status >= 500 && refusal?.reason == "unauthorized")
+    }
+
     /// Whether the saved GitHub token works. A rate limit, an upstream error
     /// or a server that isn't answering throws, since none says anything
     /// about the token.
@@ -58,7 +64,7 @@ extension YarvisClient {
         let path = Self.sidecar("/api/github/viewer")
         let (status, refusal) = try await probe(path)
         if (200..<300).contains(status) { return .working }
-        guard (400..<500).contains(status), let reason = refusal?.reason, let error = refusal?.error,
+        guard Self.isRefusal(status, refusal), let reason = refusal?.reason, let error = refusal?.error,
               reason != "rate_limited", reason != "upstream_error"
         else {
             throw YarvisError.http(status: status, error: refusal?.error ?? HTTPURLResponse.localizedString(forStatusCode: status),
@@ -67,11 +73,12 @@ extension YarvisClient {
         return reason == "missing_token" ? .noToken : .refused(error)
     }
 
-    /// Whether the saved Azure DevOps token and organization work. A 5xx throws.
+    /// Whether the saved Azure DevOps token and organization work. A 5xx
+    /// other than a rejected token throws.
     public func azureProbe() async throws -> AzureProbe {
         let (status, refusal) = try await probe(Self.sidecar("/api/azure/viewer"))
         if (200..<300).contains(status) { return .working }
-        guard (400..<500).contains(status) else {
+        guard Self.isRefusal(status, refusal) else {
             throw YarvisError.http(status: status, error: refusal?.error ?? HTTPURLResponse.localizedString(forStatusCode: status),
                                    detail: nil)
         }

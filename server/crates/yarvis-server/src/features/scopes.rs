@@ -11,7 +11,7 @@
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{Method, Uri};
+use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use tokio::sync::broadcast;
@@ -180,7 +180,8 @@ pub async fn native_guard(
     };
     let device_id = device.device_id.clone();
     parts.extensions.insert(device);
-    let response = next.run(Request::from_parts(parts, body)).await;
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    demote_downstream_unauthorized(response.status_mut(), &path);
     // A body of known size was produced in full before `next.run` returned,
     // so there is nothing left to cut off, and keeping it whole keeps its
     // `Content-Length`.
@@ -195,6 +196,17 @@ pub async fn native_guard(
         .into_data_stream()
         .take_until(until_revoked(revoked, device_id));
     Response::from_parts(parts, Body::from_stream(body))
+}
+
+/// Turns a 401 from behind the device check into a 502, keeping the body and
+/// its explanation. The device was already accepted by then, so the 401 is
+/// about something downstream (GitHub rejecting its token, say). Clients sign
+/// out on any 401, so passing it through would lock the user out of everything.
+fn demote_downstream_unauthorized(status: &mut StatusCode, path: &str) {
+    if *status == StatusCode::UNAUTHORIZED {
+        tracing::warn!("feature route {path:?} answered 401; reporting 502");
+        *status = StatusCode::BAD_GATEWAY;
+    }
 }
 
 async fn authorize(
@@ -278,6 +290,18 @@ fn percent_decode(segment: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_downstream_401_becomes_a_502() {
+        let demoted = |mut status: StatusCode| {
+            demote_downstream_unauthorized(&mut status, "/api/github/viewer");
+            status
+        };
+        assert_eq!(demoted(StatusCode::UNAUTHORIZED), StatusCode::BAD_GATEWAY);
+        for kept in [StatusCode::OK, StatusCode::FORBIDDEN, StatusCode::NOT_FOUND] {
+            assert_eq!(demoted(kept), kept);
+        }
+    }
 
     fn path(uri: &str) -> Option<String> {
         api_path(&uri.parse().unwrap())
@@ -489,7 +513,6 @@ mod tests {
     /// refused at least once, so none passes on 404s alone.
     #[tokio::test]
     async fn every_scope_rule_holds_on_the_mounted_app() {
-        use axum::http::StatusCode;
         use axum::http::header::{AUTHORIZATION, HOST};
         use tower::ServiceExt;
 
@@ -537,5 +560,62 @@ mod tests {
             }
             assert!(refused > 0, "no route under {pattern} was refused");
         }
+    }
+
+    /// A feature route that answers 401 because a provider refused its token
+    /// must not reach the client as a 401, which every client reads as "sign
+    /// in again".
+    #[tokio::test]
+    async fn a_feature_route_401_reaches_the_client_as_a_502_with_its_body() {
+        use axum::http::header::AUTHORIZATION;
+        use tower::ServiceExt;
+
+        let store = crate::store::testing::store().await;
+        let state = crate::testing::state(crate::config::Config::default(), store.clone());
+        let features = axum::Router::new()
+            .route(
+                "/github/viewer",
+                axum::routing::get(|| async {
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({
+                            "error": "GitHub rejected the token.",
+                            "reason": "unauthorized",
+                        })),
+                    )
+                }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                native_guard,
+            ));
+        let app = axum::Router::new()
+            .nest("/api/sidecar/api", features)
+            .with_state(state);
+        let (_, token) =
+            crate::auth::create_device(&store, "reader", "token", &[Scope::Read], None)
+                .await
+                .unwrap();
+        let send = |bearer: String| {
+            let request = Request::builder()
+                .uri("/api/sidecar/api/github/viewer")
+                .header(AUTHORIZATION, format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+
+        let response = send(token).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["reason"], "unauthorized");
+        assert_eq!(body["error"], "GitHub rejected the token.");
+
+        // A token the server doesn't know is still this device's 401.
+        let response = send("not-a-token".into()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
