@@ -13,27 +13,8 @@ use yarvis_server::features::agents::{self, State};
 
 use crate::common::features::Api;
 
-/// Tools the shipped definitions name that other modules haven't registered yet.
-/// Added to the registry's names for the catalogue tests, so they test the
-/// catalogue rather than which tools exist;
-/// `ships_built_ins_that_name_only_registered_tools` checks the real set.
-const NOT_YET_PORTED_TOOLS: &[&str] = &[
-    "find_dangling_work",
-    "suggest_next_work",
-    "list_pr_reviews",
-    "find_review_candidates",
-    "list_workspaces",
-    "get_workspace_status",
-    "jira_search_issues",
-    "jira_get_issue",
-    "jira_create_issue",
-    "read_pr_for_merge_review",
-    "read_pr_file_for_merge_review",
-    "post_merge_review",
-];
-
 /// User definitions in a fresh temp folder, loaded against the registry's
-/// tool names plus [`NOT_YET_PORTED_TOOLS`].
+/// tool names.
 struct Agents {
     known: HashSet<String>,
     dir: tempfile::TempDir,
@@ -41,10 +22,8 @@ struct Agents {
 
 impl Agents {
     async fn new() -> Self {
-        let mut known = agents::known_tools(&Api::without_db().await.state);
-        known.extend(NOT_YET_PORTED_TOOLS.iter().map(|t| t.to_string()));
         Self {
-            known,
+            known: agents::known_tools(&Api::without_db().await.state),
             dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -556,9 +535,7 @@ mod the_catalogue {
         assert_eq!(Path::new(&catalog.user_dir), dir.path());
     }
 
-    // Fails until every tool in NOT_YET_PORTED_TOOLS is in the registry.
     #[tokio::test]
-    #[ignore = "the shipped definitions name tools other modules haven't ported yet"]
     async fn ships_built_ins_that_name_only_registered_tools() {
         let dir = tempfile::tempdir().unwrap();
         let mut api = Api::without_db().await;
@@ -939,8 +916,7 @@ mod decision_model {
         }
 
         /// User files standing in for the shipped `planner`, `project-manager`
-        /// and `merge-reviewer`, which name tools not registered yet (see
-        /// `NOT_YET_PORTED_TOOLS`). Same shape where it matters: `planner`
+        /// and `merge-reviewer`. Same shape where it matters: `planner`
         /// names no model or tier, and the other two hold an `unattended`
         /// grant on a tool that writes where others can see it.
         pub async fn stand_ins(&self) {
