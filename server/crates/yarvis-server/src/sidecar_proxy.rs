@@ -264,7 +264,7 @@ async fn forward(state: AppState, request: Request) -> Result<Response, ApiError
 /// out on any 401, so passing it through would lock the user out of everything.
 fn demote_downstream_unauthorized(status: &mut StatusCode, path: &str) {
     if *status == StatusCode::UNAUTHORIZED {
-        tracing::warn!("sidecar route {path} answered 401; sent to the client as 502");
+        tracing::warn!("sidecar route {path:?} answered 401; reporting 502");
         *status = StatusCode::BAD_GATEWAY;
     }
 }
