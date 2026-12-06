@@ -89,7 +89,7 @@ class WorkspaceDetailViewModelTest {
     }
 
     @Test
-    fun `stopping kills the session, then tells the sidecar`() = runTest {
+    fun `stopping kills the session, then tells the server`() = runTest {
         api.details += detail()
         api.sessions += session(PtyIds.agent("w1"), kind = "agent")
         val vm = viewModel()

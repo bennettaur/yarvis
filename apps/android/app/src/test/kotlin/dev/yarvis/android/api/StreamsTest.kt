@@ -70,7 +70,7 @@ class StreamsTest {
     }
 
     @Test
-    fun `a refused turn throws the sidecar's error`() = runTest {
+    fun `a refused turn throws the server's error`() = runTest {
         server.enqueue(json(503, """{"error":"database not configured"}"""))
         try {
             client.streamChat(ChatRequest("s1", "hi", "p", "m")).toList()

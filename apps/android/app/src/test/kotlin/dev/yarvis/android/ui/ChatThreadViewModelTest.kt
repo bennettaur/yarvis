@@ -209,7 +209,7 @@ class ChatThreadViewModelTest {
         api.streamError = ApiException(503, "database not configured")
         val vm = thread(sessionId = "s1")
         advanceUntilIdle()
-        // The sidecar saves the user's message before the turn fails.
+        // The server saves the user's message before the turn fails.
         api.stored += ChatMessage("m1", "s1", "user", "Hi", null, "")
         vm.send("Hi")
         advanceUntilIdle()
@@ -222,7 +222,7 @@ class ChatThreadViewModelTest {
         assertEquals(listOf("Hi"), api.requests.map { it.message })
         assertTrue(vm.state.value.running)
         assertNull(vm.state.value.failure)
-        // The sidecar saved the first attempt's message, so the retry isn't shown twice.
+        // The server saved the first attempt's message, so the retry isn't shown twice.
         assertEquals(listOf("user"), vm.state.value.messages.map { it.role })
         assertNull(vm.state.value.pendingMessage)
     }

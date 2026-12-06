@@ -89,7 +89,7 @@ class YarvisClientTest {
     }
 
     @Test
-    fun `sidecar calls go through the proxy with the bearer token`() = runTest {
+    fun `feature calls go under the sidecar prefix with the bearer token`() = runTest {
         server.enqueue(
             json(
                 200,
@@ -126,7 +126,7 @@ class YarvisClientTest {
     }
 
     @Test
-    fun `attention items decode with the fields the sidecar adds`() = runTest {
+    fun `attention items decode with the fields the server adds`() = runTest {
         server.enqueue(
             json(
                 200,
@@ -461,7 +461,7 @@ class YarvisClientTest {
     }
 
     @Test
-    fun `a sidecar validation error keeps its message`() = runTest {
+    fun `a server validation error keeps its message`() = runTest {
         server.enqueue(json(400, """{"error":{"formErrors":[],"fieldErrors":{"answers":["Required"]}}}"""))
         try {
             client.answerQuestion("q9", emptyList())

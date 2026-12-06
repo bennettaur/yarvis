@@ -37,7 +37,7 @@ data class TerminalState(
     val ctrlArmed: Boolean = false,
     /** Whether the keyboard composes words (swipe typing works) or sends each key as typed. */
     val wordInput: Boolean = true,
-    /** Agent and review sessions are started by the sidecar only, so they get no "new shell". */
+    /** Agent and review sessions are started by the server only, so they get no "new shell". */
     val canStartNewShell: Boolean = false,
 )
 
