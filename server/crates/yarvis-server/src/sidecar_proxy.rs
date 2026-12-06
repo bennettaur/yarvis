@@ -149,6 +149,11 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
     ("/api/jobs/agent-jobs", Methods::Writes, Scope::Admin),
+    (
+        "/api/revert-investigations/settings",
+        Methods::Writes,
+        Scope::Admin,
+    ),
     ("/api/heads-down/config", Methods::Writes, Scope::Admin),
     (
         "/api/heads-down/allowed-tools",
@@ -769,6 +774,7 @@ mod tests {
             (Method::PUT, "/api/github/config"),
             (Method::POST, "/api/repos"),
             (Method::POST, "/api/jobs/agent-jobs"),
+            (Method::PUT, "/api/revert-investigations/settings"),
             (Method::PUT, "/api/heads-down/allowed-tools/x"),
             (Method::POST, "/api/voice/server/start"),
             (Method::GET, "/api/mcp-endpoint/connection"),
@@ -786,6 +792,11 @@ mod tests {
             Scope::Read
         );
         assert_eq!(required_scope(&Method::GET, "/api/repos"), Scope::Read);
+        // Starting and dismissing an investigation stay `chat`.
+        assert_eq!(
+            required_scope(&Method::POST, "/api/revert-investigations/x/start"),
+            Scope::Chat
+        );
     }
 
     #[test]
