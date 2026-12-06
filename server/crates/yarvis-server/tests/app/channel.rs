@@ -589,11 +589,12 @@ mod relay_process {
         }
     }
 
-    /// Serves the session routes on a loopback port, as the relay reaches them.
+    /// Serves the session listener's app on a loopback port, as the relay
+    /// reaches it, so its requests pass the loopback `Host` check too.
     async fn serve(api: &Api) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = session_router(&api.state).with_state(api.state.clone());
+        let app = yarvis_server::session_listener::app(api.state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         port
     }

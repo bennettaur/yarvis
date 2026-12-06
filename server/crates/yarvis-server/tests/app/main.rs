@@ -65,6 +65,7 @@ mod todos;
 mod tool_families;
 mod verify;
 mod voice;
+mod voice_socket;
 mod web;
 mod wip;
 mod work_streams;
