@@ -67,7 +67,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
   }, []);
 
   // One status request at a time: the next is scheduled only after the last
-  // answers, so a slow sidecar can't run the outcome (and its restart) twice.
+  // answers, so a slow server can't run the outcome twice.
   useEffect(() => {
     if (!flow) return;
     let active = true;

@@ -238,16 +238,18 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
     let session_listener = yarvis_server::session_listener::bind(&state)
         .await
         .unwrap_or_else(|e| fail(format!("couldn't open the session listener: {e}")));
-    let session_port = state.session_port.get().unwrap_or_default();
+    let session_port = session_listener
+        .local_addr()
+        .unwrap_or_else(|e| fail(format!("couldn't read the session listener's port: {e}")))
+        .port();
     // Held until the server exits, which removes the file.
     let _discovery = yarvis_server::features::browser::discovery::write(&state, session_port);
-    let session_server = tokio::spawn(
-        axum::serve(
-            session_listener,
-            yarvis_server::session_listener::app(state.clone()),
-        )
-        .into_future(),
-    );
+    let session_app = yarvis_server::session_listener::app(state.clone());
+    let session_server = tokio::spawn(async move {
+        if let Err(e) = axum::serve(session_listener, session_app).await {
+            tracing::error!("the session listener stopped: {e}");
+        }
+    });
     let pty = state.pty.clone();
     // Listening first, so `/api/health` answers 503 while Postgres comes up
     // rather than the port refusing connections.
@@ -283,12 +285,13 @@ async fn start_when_database_ready(state: AppState, booted_at: chrono::DateTime<
         fail(format!("couldn't set up the database: {e}"));
     }
     // Keep serving: /health reports the error, and the app's loading screen
-    // shows it.
-    if let Err(e) = state.db.migrate_with_retry(None).await {
+    // shows it until the user asks for another try.
+    while let Err(e) = state.db.migrate_with_retry(None).await {
         let message = format!("couldn't set up the app's tables: {e}");
         tracing::error!("{message}");
         state.readiness.fail(&message);
-        return;
+        state.readiness.retry_requested().await;
+        tracing::info!("retrying the app's migrations");
     }
     tracing::info!("connected to the database");
     match state.approvals.deny_orphaned().await {

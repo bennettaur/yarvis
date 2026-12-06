@@ -72,6 +72,22 @@ import Testing
         #expect(updates == [.lagged, .refused(code: 4403)])
     }
 
+    @Test func aFirstConnectThatFailsDoesntAskForAResync() async throws {
+        let first = FakeSocket([], unreachable: true)
+        let second = FakeSocket([.message(eventText(seq: 1)), .close(4401)])
+        let stream = EventStream(baseURL: base, token: "tok", opener: FakeOpener([first, second]),
+                                 sleep: RecordingSleeper().sleeper)
+        await stream.start()
+        let updates = await collect(stream.updates)
+
+        // A stream that never opened had no events to miss.
+        #expect(updates == [
+            .disconnected(retryIn: .seconds(1)),
+            .event(ServerEvent(seq: 1, at: 1_763_600_000_000, deviceId: nil, kind: "approval.requested", data: .object([:]))),
+            .signedOut,
+        ])
+    }
+
     @Test func startsFromAGivenSeq() async throws {
         let socket = FakeSocket([.close(4401)])
         let stream = EventStream(baseURL: base, token: "t", since: 41, opener: FakeOpener([socket]),

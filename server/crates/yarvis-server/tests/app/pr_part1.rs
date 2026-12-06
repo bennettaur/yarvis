@@ -488,7 +488,10 @@ async fn list_pr_reviews_reports_which_step_of_a_review_the_user_reached() {
     assert_eq!(review["number"], 18);
     assert_eq!(review["progress"], "step 2 of 3");
     assert_eq!(review["finished"], false);
-    assert_eq!(review["currentStep"]["path"], "b.ts");
+    assert_eq!(
+        review["currentStep"]["path"],
+        pr_text_fenced(&result["warning"], "b.ts")
+    );
 }
 
 // A review read to the end isn't what "where did I leave off" is asking
@@ -599,7 +602,10 @@ async fn search_pr_insights_finds_an_insight_by_a_phrase_from_its_answer() {
         )
     );
     assert_eq!(found[0]["pullRequest"], "octo/web#18");
-    assert_eq!(found[0]["location"], "src/lib/pr/diff.ts:10-12");
+    assert_eq!(
+        found[0]["location"],
+        pr_text_fenced(&result["warning"], "src/lib/pr/diff.ts:10-12")
+    );
     assert_eq!(found[0]["posted"], false);
 }
 

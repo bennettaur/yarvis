@@ -22,9 +22,8 @@ export interface DbHealthResponse {
 }
 
 /**
- * Authenticated fetch against the sidecar. It sits behind the server's
- * `/api/sidecar` proxy, which checks the device token and swaps in the
- * sidecar's own.
+ * Authenticated fetch against the feature API, which the server serves under
+ * `/api/sidecar` and guards with the device token.
  */
 export function sidecarFetch(path: string, init: RequestInit = {}): Promise<Response> {
   return serverFetch(`/api/sidecar${path}`, init);
@@ -112,6 +111,16 @@ export async function getHealth(): Promise<HealthResponse> {
   const res = await sidecarFetch("/health");
   await ensureOk(res, "health check");
   return res.json();
+}
+
+/**
+ * Asks the server to run its migrations again after they failed. A 409 means
+ * startup isn't failed (any more), which leaves nothing to retry.
+ */
+export async function retryStartup(): Promise<void> {
+  const res = await sidecarFetch("/api/startup/retry", { method: "POST" });
+  if (res.status === 409) return;
+  await ensureOk(res, "startup retry");
 }
 
 export async function getStatus(): Promise<StatusResponse> {

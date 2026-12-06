@@ -18,8 +18,8 @@ pub struct Config {
     pub secrets: SecretsConfig,
     pub ssh_agent: SshAgentConfig,
     pub database: DatabaseConfig,
-    /// `[sidecar]`, which `server.toml` files written for the Bun server
-    /// have. Read and ignored, so those files still load.
+    /// `[sidecar]`, which `server.toml` files from an earlier release have.
+    /// Read and ignored, so those files still load.
     #[serde(rename = "sidecar")]
     _sidecar: Option<serde::de::IgnoredAny>,
 }
@@ -438,9 +438,9 @@ mod tests {
         with_path("   ").unwrap();
     }
 
-    /// A server.toml an older release wrote still loads.
+    /// A server.toml an earlier release wrote still loads.
     #[test]
-    fn the_old_sidecar_section_is_ignored() {
+    fn a_sidecar_section_is_ignored() {
         let config: Config = toml::from_str(
             "[sidecar]\nenabled = false\ncommand = [\"/bin/yarvis-sidecar\"]\nmigrations_dir = \"/x\"\n",
         )

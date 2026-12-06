@@ -150,10 +150,10 @@ fn read(root: &std::path::Path) -> Map<String, Value> {
     serde_json::from_str(&std::fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap()
 }
 
-/// A workspace provisioned by the Bun server names its `yarvis-sidecar` binary
-/// for the relay; the next start points it at this server.
+/// A workspace provisioned by an earlier release names its `yarvis-sidecar`
+/// binary for the relay; the next start points it at this server.
 #[test]
-fn a_relay_entry_naming_the_old_sidecar_is_repointed_at_this_server() {
+fn a_relay_entry_naming_the_sidecar_binary_is_repointed_at_this_server() {
     let root = tempfile::tempdir().unwrap();
     let old = json!({
         "mcpServers": {
@@ -187,6 +187,32 @@ fn a_relay_entry_naming_the_old_sidecar_is_repointed_at_this_server() {
         WORKSPACE_ID,
         Some(&relay())
     ));
+}
+
+/// A session can write the workspace root, so a `.mcp.json` symlinked to one
+/// of the user's files must not get that file overwritten.
+#[test]
+fn a_symlinked_file_is_left_alone_and_its_target_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("users-file.json");
+    let stale = json!({
+        "mcpServers": {
+            "yarvis-channel": { "command": "/old/yarvis-sidecar", "args": ["channel-relay"] },
+        },
+    })
+    .to_string();
+    std::fs::write(&target, &stale).unwrap();
+    std::os::unix::fs::symlink(&target, root.path().join(".mcp.json")).unwrap();
+
+    refresh_channel_relay(root.path(), WORKSPACE_ID, Some(&relay()));
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), stale);
+    assert!(
+        std::fs::symlink_metadata(root.path().join(".mcp.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[test]

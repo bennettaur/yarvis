@@ -4062,8 +4062,6 @@ dependencies = [
  "hmac 0.12.1",
  "html5gum",
  "http-body-util",
- "hyper",
- "hyper-util",
  "keyring",
  "libc",
  "oauth2",

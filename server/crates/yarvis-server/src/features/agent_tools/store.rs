@@ -221,9 +221,10 @@ struct Existing {
 
 impl Existing {
     /// Same name, description and schema, compared as JSON values. A hash alone
-    /// isn't enough: rows written by the Bun server hashed the schema with its
-    /// keys in the server's order and this build hashes them sorted, so such a
-    /// row would otherwise look changed and lose its consent on the first sync.
+    /// isn't enough: rows written by an earlier release hashed the schema with
+    /// its keys in the server's order and this build hashes them sorted, so
+    /// such a row would otherwise look changed and lose its consent on the
+    /// first sync.
     fn describes(&self, d: &ToolDescriptor) -> bool {
         self.name == d.name
             && self.description == d.description
@@ -479,7 +480,7 @@ mod tests {
     #[test]
     fn a_builtin_hashes_as_the_sidecar_did() {
         // sha256("t\ndoes t\nnull"): built-ins carry no schema, so a hash stored
-        // by the Bun server still matches and no row is re-embedded.
+        // by an earlier release still matches and no row is re-embedded.
         let expected: String = Sha256::digest(b"t\ndoes t\nnull")
             .iter()
             .map(|b| format!("{b:02x}"))

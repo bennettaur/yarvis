@@ -185,8 +185,8 @@ impl SettingsStore {
     }
 
     /// `YARVIS_SETTINGS_PATH`, else `~/.yarvis/settings.json`. The desktop
-    /// app's move of a pre-#277 file (`src-tauri/src/legacy_settings.rs`)
-    /// resolves the same way.
+    /// app's move of a file an earlier release kept elsewhere
+    /// (`src-tauri/src/legacy_settings.rs`) resolves the same way.
     pub fn default_path() -> PathBuf {
         settings_path_from(
             std::env::var_os("YARVIS_SETTINGS_PATH"),

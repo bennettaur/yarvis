@@ -1857,7 +1857,7 @@ mod embedder {
 
     #[test]
     fn hashes_words_into_the_same_buckets_as_the_sidecar() {
-        // Vectors stored by the Bun server's HashEmbedder must stay comparable.
+        // Vectors stored by an earlier release's HashEmbedder must stay comparable.
         let v = hash_embed("The quick brown fox, the LAZY dog 42");
         let nonzero: Vec<(usize, f32)> = v
             .iter()

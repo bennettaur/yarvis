@@ -368,7 +368,7 @@ impl PtyManager {
     /// Refuses a harness the feature code names on the assistant's behalf that
     /// the user hasn't allowed it to start. See
     /// [`harness::check_assistant_may_launch`].
-    pub fn check_sidecar_harness(
+    pub fn check_feature_harness(
         &self,
         requested: Option<&str>,
         resuming: bool,

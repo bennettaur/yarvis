@@ -187,7 +187,7 @@ export default function App() {
 
   // On launch, open the setup guide if it has never been closed and the
   // database or a chat provider is missing. BootGate holds the app until the
-  // sidecar answers, so a failure here is a real one; it opens nothing, and the
+  // server answers, so a failure here is a real one; it opens nothing, and the
   // Help menu still reaches the guide.
   useEffect(() => {
     shouldAutoOpenSetupGuide()

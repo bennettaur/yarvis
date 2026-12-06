@@ -151,19 +151,27 @@ async fn chat_event(state: &AppState, kind: EventType, payload: Value) {
     }
 }
 
-/// The fields of an issue worth reporting after a change, without its body.
-fn issue_result(i: &IssueSummary) -> serde_json::Map<String, Value> {
+/// The fields of an issue worth reporting, without its body.
+fn issue_result(i: &IssueSummary, fence: &TicketTextFence) -> serde_json::Map<String, Value> {
     let Value::Object(map) = json!({
         "number": i.external_id.parse::<i64>().ok(),
-        "title": sanitize_issue_text(&i.title),
+        "title": fence.fence_text(&i.title),
         "state": i.state,
         "url": i.url,
-        "assignees": i.assignees,
+        "assignees": i.assignees.iter().map(|a| sanitize_issue_text(a)).collect::<Vec<_>>(),
         "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
     }) else {
         unreachable!("json! of an object literal is an object")
     };
     map
+}
+
+/// An issue after a change, with the warning its fenced title needs.
+fn changed_issue(i: &IssueSummary) -> Value {
+    let fence = TicketTextFence::new();
+    let mut result = issue_result(i, &fence);
+    result.insert("warning".into(), json!(fence.warning()));
+    Value::Object(result)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -193,8 +201,7 @@ fn get_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     Err(e) => return Ok(failed(e)),
                 };
                 let fence = TicketTextFence::new();
-                let mut result = issue_result(&d.summary);
-                result.insert("title".into(), json!(fence.fence_text(&d.summary.title)));
+                let mut result = issue_result(&d.summary, &fence);
                 result.insert(
                     "author".into(),
                     json!(sanitize_issue_text(&d.summary.author)),
@@ -266,7 +273,7 @@ fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
-                Ok(Value::Object(issue_result(&created)))
+                Ok(changed_issue(&created))
             }
             .boxed()
         },
@@ -370,7 +377,7 @@ fn update_repo_issue(state: AppState) -> Arc<dyn Tool> {
                 // Re-read so the result is what GitHub stored, not what was asked for.
                 Ok(
                     match t.github.issue_detail(&t.owner, &t.repo, input.number).await {
-                        Ok(d) => Value::Object(issue_result(&d.summary)),
+                        Ok(d) => changed_issue(&d.summary),
                         Err(e) => failed(e),
                     },
                 )
@@ -474,7 +481,7 @@ fn file_yarvis_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
-                Ok(Value::Object(issue_result(&created)))
+                Ok(changed_issue(&created))
             }
             .boxed()
         },

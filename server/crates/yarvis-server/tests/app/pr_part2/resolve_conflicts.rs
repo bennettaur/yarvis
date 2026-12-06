@@ -47,7 +47,7 @@ fn names_the_pull_request_and_its_page_and_fences_the_branches_and_title() {
     assert!(text.contains(&format!(
         "Title: <pr-data-{nonce}>\nRename the API\n</pr-data-{nonce}>"
     )));
-    assert!(text.contains(&format!("Each item sits between <pr-data-{nonce}>")));
+    assert!(text.contains(&format!("sits between <pr-data-{nonce}>")));
 }
 
 // Outside the fence the steps name the branches by role only.

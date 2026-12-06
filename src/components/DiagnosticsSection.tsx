@@ -16,11 +16,11 @@ const LEVEL_COLOR: Record<LogLevel, string> = {
 };
 
 /**
- * The sidecar's log, read from inside the app. A packaged build has no terminal
+ * The server's log, read from inside the app. A packaged build has no terminal
  * attached, so this is the only place a failure's own explanation reaches the
  * user — and where they copy it from for a bug report.
  *
- * The tail is the sidecar's in-memory buffer, which resets when it restarts;
+ * The tail is the server's in-memory buffer, which resets when it restarts;
  * the file named at the bottom is the durable copy the server writes, which
  * is the one that survives the crash worth reporting.
  */

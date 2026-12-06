@@ -30,8 +30,7 @@ export interface StreamDropContext {
  * Where to find the server's log. Diagnostics lists only what the running
  * server has logged, so a crash or restart clears it there.
  */
-const SERVER_LOG_LOCATION =
-  "server.log, in ~/Library/Logs/com.mikebennett.yarvis/ when the app runs the server";
+const SERVER_LOG_LOCATION = "the server log (Settings → Diagnostics shows its recent lines)";
 
 /** A dead server refuses the connection at once; a hung one would never answer. */
 const HEALTH_TIMEOUT_MS = 3_000;

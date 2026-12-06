@@ -1,4 +1,4 @@
-//! The `fixtures/` files are what the Bun server generated for the same inputs,
+//! The `fixtures/` files are what an earlier release generated for the same inputs,
 //! so a rewrite of an existing workspace's settings changes nothing.
 
 use std::collections::HashMap;

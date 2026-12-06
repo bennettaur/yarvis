@@ -330,7 +330,7 @@ impl Approvals {
     /// Denies every approval this instance's previous run left pending.
     /// Whoever asked is gone, so an answer now would approve nothing. Another
     /// instance on the same database may still be waiting on its own, so
-    /// those stay; a row from before the column existed has no owner and is
+    /// those stay; a row with no owner, which an earlier release wrote, is
     /// denied. Run once at startup.
     pub async fn deny_orphaned(&self) -> Result<usize, StoreError> {
         let ids: Vec<String> = sqlx::query_scalar(

@@ -22,9 +22,10 @@ use crate::AppState;
 use crate::features::chat::tool_family::{FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
-/// A PR's title is its author's, and a guide step's explanation and an
-/// insight's answer are model text written from reading the PR, so all three
-/// are fenced. The question and the file location are the user's own notes.
+/// A PR's title and its file paths come from the PR's author, and a guide
+/// step's explanation and an insight's answer are model text written from
+/// reading the PR, so all of them are fenced. An insight's question is the
+/// user's own.
 const PR_TEXT_TAG: &str = "pr-text";
 
 /// `list_pr_reviews` and `search_pr_insights`, the read-only part of the
@@ -158,7 +159,7 @@ fn summarize_guide(guide: &PrGuide, nonce: &str) -> Value {
         .and_then(|i| steps.get(i));
     let current_step = current.map_or(Value::Null, |step| {
         json!({
-            "path": step.path,
+            "path": fence(&step.path, nonce, PR_TEXT_TAG),
             "startLine": step.start_line,
             "explanation": fence(&step.explanation, nonce, PR_TEXT_TAG),
             // What sort of stop it is, so "where did I leave off" can say the
@@ -208,7 +209,11 @@ fn summarize_insight(insight: &PrInsight, nonce: &str) -> Value {
     json!({
         "id": insight.id,
         "pullRequest": pull_request,
-        "location": format!("{}:{}-{}", insight.path, insight.start_line, insight.end_line),
+        "location": fence(
+            &format!("{}:{}-{}", insight.path, insight.start_line, insight.end_line),
+            nonce,
+            PR_TEXT_TAG,
+        ),
         "question": insight.question,
         "answer": fence(&insight.answer, nonce, PR_TEXT_TAG),
         "posted": insight.posted_at.is_some(),

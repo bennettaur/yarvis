@@ -190,8 +190,8 @@ pub fn render_server_config(existing: &str, inputs: &ServerConfigInputs) -> Resu
         }
     }
 
-    // Written by releases that bundled the Bun sidecar. The server ignores
-    // it; dropping it keeps the file from pointing at a binary that's gone.
+    // Written by an earlier release. The server ignores it; dropping it keeps
+    // the file from pointing at a binary that isn't shipped.
     doc.remove("sidecar");
 
     if let Some(schema) = database_schema {

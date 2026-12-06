@@ -65,8 +65,8 @@ pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool
 }
 
 /// Points the channel relay in each open workspace's `.mcp.json` at this
-/// server, for files the Bun server wrote (or this server at
-/// another path), and drops it where channel messaging is off. Runs before
+/// server, for files an earlier release wrote (or this server at another
+/// path), and drops it where channel messaging is off. Runs before
 /// sessions resume, since a resumed session reads the file as it starts.
 pub async fn refresh_channel_relays(state: &AppState) -> Result<usize, String> {
     let relay = if crate::features::channel::channel_messaging_enabled(state) {

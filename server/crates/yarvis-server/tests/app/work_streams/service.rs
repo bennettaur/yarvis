@@ -408,7 +408,12 @@ async fn fences_the_text_a_stream_carries_which_can_come_from_tickets_and_messag
 
     let result = call(&family(&api, false), "list_work_streams", json!({})).await;
     let listed = &result["streams"][0];
-    assert!(result["warning"].as_str().unwrap().contains("untrusted"));
+    assert!(
+        result["warning"]
+            .as_str()
+            .unwrap()
+            .contains("Untrusted text")
+    );
     let title = listed["title"].as_str().unwrap();
     let pattern =
         regex::Regex::new(r"^<recalled-content-\w+>\nAnswer Alex\n</recalled-content-\w+>$")

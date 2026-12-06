@@ -1,7 +1,7 @@
 //! The speech settings every surface shares, kept as one object under
 //! `voiceConfig` in `settings.json`. They live there rather than in the
 //! frontend because the Telegram bot runs in the server and needs the same
-//! settings (#226).
+//! settings.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

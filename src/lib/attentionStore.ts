@@ -158,7 +158,7 @@ function start(): void {
           if (event.type === "item") applyItem(event.item);
         }
       } catch (e) {
-        // Stream dropped (sidecar restart, network blip) — fall through to reconnect.
+        // Stream dropped (server restart, network blip) — fall through to reconnect.
         if (!signal.aborted) console.warn("[attention] stream dropped, reconnecting:", e);
       }
       if (signal.aborted) break;

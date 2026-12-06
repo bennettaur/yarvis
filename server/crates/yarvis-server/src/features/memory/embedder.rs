@@ -197,7 +197,7 @@ fn first_summary(vectors: &[Vec<f32>]) -> String {
 
 /// The hash embedder's vector: FNV-1a over each lowercase ASCII word, counted
 /// into [`EMBED_DIM`] buckets and L2-normalized. It reproduces 32-bit
-/// JavaScript arithmetic exactly, so vectors stored by the Bun server stay
+/// JavaScript arithmetic exactly, so vectors stored by an earlier release stay
 /// comparable.
 pub fn hash_embed(text: &str) -> Vec<f32> {
     let mut counts = vec![0f64; EMBED_DIM];

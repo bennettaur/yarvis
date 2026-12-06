@@ -5,11 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::State;
-use axum::routing::get;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use yarvis_llm::error::redact_secrets;
 
 use crate::AppState;
@@ -26,6 +28,8 @@ pub struct Readiness {
     tx: Arc<watch::Sender<Phase>>,
     /// When the process started, for `uptimeMs`.
     started: Instant,
+    /// Wakes startup to run the app's migrations again after they failed.
+    retry: Arc<Notify>,
 }
 
 impl Default for Readiness {
@@ -33,6 +37,7 @@ impl Default for Readiness {
         Self {
             tx: Arc::new(watch::Sender::new(Phase::Migrating)),
             started: Instant::now(),
+            retry: Arc::new(Notify::new()),
         }
     }
 }
@@ -61,6 +66,29 @@ impl Readiness {
     pub fn subscribe(&self) -> watch::Receiver<Phase> {
         self.tx.subscribe()
     }
+
+    /// Asks startup to run the app's migrations again, and reports
+    /// `Migrating` until it has. False unless startup failed, so a retry can't
+    /// start a second run beside one in progress.
+    pub fn request_retry(&self) -> bool {
+        let failed = self.tx.send_if_modified(|phase| {
+            if matches!(phase, Phase::Error(_)) {
+                *phase = Phase::Migrating;
+                true
+            } else {
+                false
+            }
+        });
+        if failed {
+            self.retry.notify_one();
+        }
+        failed
+    }
+
+    /// Resolves once a client asks for a retry with [`Self::request_retry`].
+    pub async fn retry_requested(&self) {
+        self.retry.notified().await;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,14 +116,16 @@ const SERVICE_NAME: &str = "yarvis-sidecar";
 /// How long `/api/db/health` waits for Postgres before calling it unreachable.
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// `/api/sidecar/health`, `/api/sidecar/api/status` and
-/// `/api/sidecar/api/db/health`, by their full paths. Behind the same guard
-/// as every feature route, so each needs a device token with `read`.
+/// `/api/sidecar/health`, `/api/sidecar/api/status`,
+/// `/api/sidecar/api/db/health` and `/api/sidecar/api/startup/retry`, by
+/// their full paths. Behind the same guard as every feature route, so each
+/// needs a device token with `read` (`chat` for the retry).
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/api/sidecar/health", get(health_route))
         .route("/api/sidecar/api/status", get(status_route))
         .route("/api/sidecar/api/db/health", get(db_health_route))
+        .route("/api/sidecar/api/startup/retry", post(retry_route))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::features::scopes::native_guard,
@@ -118,6 +148,16 @@ async fn health_route(State(state): State<AppState>) -> Json<Value> {
         body["error"] = json!(redact_secrets(message));
     }
     Json(body)
+}
+
+/// The loading screen's Retry: runs the app's migrations again after they
+/// failed, without restarting the server. 409 when startup hasn't failed.
+async fn retry_route(State(state): State<AppState>) -> Response {
+    if state.readiness.request_retry() {
+        StatusCode::ACCEPTED.into_response()
+    } else {
+        crate::error::ApiError::conflict("startup hasn't failed").into_response()
+    }
 }
 
 async fn status_route(State(state): State<AppState>) -> Json<Value> {

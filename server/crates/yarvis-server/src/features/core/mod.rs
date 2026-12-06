@@ -52,7 +52,7 @@ impl Core {
     pub async fn spawn_agent_session(&self, req: SpawnAgentSession) -> Result<(), CoreError> {
         validate_workspace_id(&req.workspace_id).map_err(CoreError::Refused)?;
         self.blocking(move |pty, _| {
-            pty.check_sidecar_harness(req.harness.as_deref(), false)?;
+            pty.check_feature_harness(req.harness.as_deref(), false)?;
             pty.spawn_claude_session(
                 &req.workspace_id,
                 req.cwd,
@@ -74,7 +74,7 @@ impl Core {
     pub async fn resume_agent_session(&self, grant: ResumeGrant) -> Result<(), CoreError> {
         validate_workspace_id(grant.workspace_id()).map_err(CoreError::Refused)?;
         self.blocking(move |pty, _| {
-            pty.check_sidecar_harness(Some(grant.harness()), true)?;
+            pty.check_feature_harness(Some(grant.harness()), true)?;
             pty.spawn_claude_session(
                 grant.workspace_id(),
                 grant.root_path().to_string(),

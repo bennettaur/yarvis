@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getHealth } from "../../lib/api";
+import { getHealth, retryStartup } from "../../lib/api";
 
 type Phase = "connecting" | "migrating" | "ready" | "error";
 
@@ -22,7 +22,8 @@ function BootSpinner() {
  * Gates the app behind a loading screen until the server reports ready
  * (`/health` `ready: true`). The server applies database migrations on
  * startup; this surfaces that as "Preparing your database…" and lets the user
- * retry or continue if it stalls or fails.
+ * retry or continue if it stalls or fails. Retry after a failure asks the
+ * server to run the migrations again.
  */
 export default function BootGate({
   children,
@@ -77,12 +78,17 @@ export default function BootGate({
     return () => clearTimeout(t);
   }, [phase, slowAfterMs]);
 
-  // Polls again. The server keeps retrying while the database is unreachable,
-  // but a migration that failed stays failed until the server restarts.
-  const retry = useCallback(() => {
+  // The server keeps retrying while the database is unreachable, but a
+  // migration that failed waits for this request before it runs again.
+  const retry = useCallback(async () => {
     setDetail(null);
     setSlow(false);
     setPhase("connecting");
+    try {
+      await retryStartup();
+    } catch {
+      // The poll shows whatever state the server is in, the failure included.
+    }
     setAttempt((a) => a + 1);
   }, []);
 
@@ -102,7 +108,7 @@ export default function BootGate({
           {detail && <p className="break-words text-xs text-zinc-500">{detail}</p>}
           <div className="flex gap-2">
             <button
-              onClick={retry}
+              onClick={() => void retry()}
               className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium hover:bg-indigo-500"
             >
               Retry
