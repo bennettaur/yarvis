@@ -3,8 +3,8 @@
  * Makes a signing key for the Yarvis merge reviewer. The private key goes to a
  * file only you can read, not the terminal, since a terminal's scrollback (or
  * an agent's transcript) would keep it. Paste the file's one line into Yarvis
- * under Settings → Credentials → "Merge reviewer signing key", restart the
- * sidecar, then delete the file.
+ * under Settings → Credentials → "Merge reviewer signing key", then delete the
+ * file.
  *
  * It prints the key's `VERIFY_ALLOWED_SIGNERS` line, limited to agent reviews,
  * to add to the repo variable beside the line from `verify:signers`.

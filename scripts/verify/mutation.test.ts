@@ -18,7 +18,6 @@ describe("mutationTargets", () => {
     ["src/lib/a.test.ts", new Set([1])],
     ["src/lib/types.d.ts", new Set([1])],
     ["src/components/B.tsx", new Set([2])],
-    ["sidecar/src/b.ts", new Set([1, 2])],
   ]);
   const hits = parseLcov(
     [
@@ -34,23 +33,16 @@ describe("mutationTargets", () => {
       "DA:1,1",
       "SF:src/components/B.tsx",
       "DA:2,1",
-      "SF:sidecar/src/b.ts",
-      "DA:1,1",
-      "DA:2,1",
     ].join("\n"),
     "",
     "/r",
   );
 
   it("turns covered changed lines into ranges, leaving out tests, declarations and unrun lines", () => {
-    expect(mutationTargets(added, hits, "frontend")).toEqual({
+    expect(mutationTargets(added, hits)).toEqual({
       targets: ["src/lib/a.ts:3-5", "src/lib/a.ts:9-9", "src/components/B.tsx:2-2"],
       skipped: 0,
     });
-  });
-
-  it("gives each suite only its own files", () => {
-    expect(mutationTargets(added, hits, "sidecar").targets).toEqual(["sidecar/src/b.ts:1-2"]);
   });
 
   it("caps the ranges and says how many it left out", () => {
@@ -61,7 +53,7 @@ describe("mutationTargets", () => {
       "",
       "/r",
     );
-    const { targets, skipped } = mutationTargets(many, manyHits, "frontend");
+    const { targets, skipped } = mutationTargets(many, manyHits);
     expect(targets).toHaveLength(40);
     expect(skipped).toBe(10);
   });
@@ -81,24 +73,11 @@ describe("relatedTests", () => {
     }
   }
 
-  it("runs the suite's changed tests plus each mutated file's sibling test", () => {
+  it("runs the changed tests plus each mutated file's sibling test", () => {
     withRepo(["src/lib/a.test.ts"], (root) => {
       expect(
-        relatedTests(
-          root,
-          "frontend",
-          ["src/lib/a.ts:3-5", "src/lib/b.ts:1-1"],
-          ["src/other.test.ts", "sidecar/src/x.test.ts"],
-        ),
+        relatedTests(root, ["src/lib/a.ts:3-5", "src/lib/b.ts:1-1"], ["src/other.test.ts"]),
       ).toEqual(["src/lib/a.test.ts", "src/other.test.ts"]);
-    });
-  });
-
-  it("finds sidecar siblings and keeps the paths repo-relative", () => {
-    withRepo(["sidecar/src/b.test.ts"], (root) => {
-      expect(relatedTests(root, "sidecar", ["sidecar/src/b.ts:1-2"], ["src/a.test.ts"])).toEqual([
-        "sidecar/src/b.test.ts",
-      ]);
     });
   });
 });
@@ -107,19 +86,13 @@ describe("testCommand", () => {
   const limitPrefix = `ulimit -t ${TEST_RUN_CPU_LIMIT_SECONDS} && exec`;
 
   it("quotes every path, so a file name can't add shell syntax", () => {
-    expect(testCommand("/bin/bun", "frontend", ["src/a;rm -rf x.test.ts"])).toBe(
+    expect(testCommand("/bin/bun", ["src/a;rm -rf x.test.ts"])).toBe(
       `${limitPrefix} '/bin/bun' test './src/a;rm -rf x.test.ts'`,
     );
   });
 
-  it("runs the sidecar suite from sidecar/, with paths relative to it", () => {
-    expect(testCommand("/bin/bun", "sidecar", ["sidecar/src/b.test.ts"])).toBe(
-      `cd sidecar && ${limitPrefix} '/bin/bun' test './src/b.test.ts'`,
-    );
-  });
-
   it("fails the run when the test command can't start", () => {
-    const result = Bun.spawnSync(["sh", "-c", testCommand("/no/such/bun", "frontend", [])]);
+    const result = Bun.spawnSync(["sh", "-c", testCommand("/no/such/bun", [])]);
     expect(result.exitCode).not.toBe(0);
   });
 
@@ -130,7 +103,7 @@ describe("testCommand", () => {
         join(dir, "spin.test.ts"),
         "import { it } from 'bun:test';\nit('spins', () => { for (;;) {} });\n",
       );
-      const command = testCommand(process.execPath, "frontend", ["spin.test.ts"], 1);
+      const command = testCommand(process.execPath, ["spin.test.ts"], 1);
       // The spawn timeout is only a backstop so a broken limit fails the test
       // instead of hanging it.
       const result = Bun.spawnSync(["sh", "-c", command], { cwd: dir, timeout: 20_000 });
@@ -155,7 +128,7 @@ describe("readStrykerReport", () => {
   it("scores caught mutants over those that ran, and lists the rest", () => {
     const result = readStrykerReport({
       files: {
-        "sidecar/src/a.ts": {
+        "src/lib/a.ts": {
           mutants: [
             mutant("Killed", 1),
             mutant("Timeout", 2),
@@ -168,7 +141,7 @@ describe("readStrykerReport", () => {
     expect(result).toEqual({
       score: 2 / 3,
       killed: 2,
-      survived: ["sidecar/src/a.ts:3 EqualityOperator → n <= lo"],
+      survived: ["src/lib/a.ts:3 EqualityOperator → n <= lo"],
     });
   });
 

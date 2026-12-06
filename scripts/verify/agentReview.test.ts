@@ -1,6 +1,7 @@
 /**
- * The merge reviewer in the sidecar writes agent reviews and reads reports;
- * the gate here reads agent reviews and writes reports. These check the two
+ * The merge reviewer's writer (`shared/agentReview.ts`, which yarvis-server
+ * ports) writes agent reviews and reads reports; the gate here reads agent
+ * reviews and writes reports. These check the two
  * sides agree, with real signatures checked by the real ssh-keygen.
  */
 
@@ -46,7 +47,7 @@ const reviewBody = renderAgentReview(
   key,
 );
 
-describe("an agent review from the sidecar", () => {
+describe("an agent review from the merge reviewer", () => {
   it("parses on the gate's side with the data it was given", () => {
     const review = parseSignedAgentReview(reviewBody);
     expect(review?.data).toEqual({
@@ -93,7 +94,7 @@ describe("an agent review from the sidecar", () => {
 });
 
 describe("a report from the gate's side", () => {
-  it("parses in the sidecar with the same payload the gate signs", () => {
+  it("parses on the merge reviewer's side with the same payload the gate signs", () => {
     const { body, data, payload } = renderReport(
       {
         goal: "g",
@@ -150,7 +151,7 @@ describe("a report from the gate's side", () => {
       },
       { repo: "bennettaur/yarvis", pr: 7 },
     );
-    // The gate signs the impact band; the sidecar's reader ignores fields it doesn't use.
+    // The gate signs the impact band; the merge reviewer's reader ignores fields it doesn't use.
     expect(data.impactBand).toBe(3);
     const parsed = parseReport(withSignature(body, "c2ln"));
     expect(parsed?.payload).toBe(payload);
