@@ -184,4 +184,22 @@ mod tests {
         let endpoints = from(&[("YARVIS_GITHUB_API_URL", "http://127.0.0.1:1")]);
         assert_eq!(endpoints.github, GithubEndpoints::default());
     }
+
+    #[test]
+    fn ignores_half_a_google_pair_and_a_google_override_off_this_machine() {
+        let default = google::Endpoints::default();
+        let half = from(&[("YARVIS_GOOGLE_TOKEN_URL", "http://127.0.0.1:2/token")]);
+        assert_eq!(half.google.token, default.token);
+        assert_eq!(half.google.calendar, default.calendar);
+
+        let remote = from(&[
+            (
+                "YARVIS_GOOGLE_CALENDAR_API_URL",
+                "https://calendar.example.com/calendar/v3",
+            ),
+            ("YARVIS_GOOGLE_TOKEN_URL", "http://127.0.0.1:2/token"),
+        ]);
+        assert_eq!(remote.google.token, default.token);
+        assert_eq!(remote.google.calendar, default.calendar);
+    }
 }
