@@ -90,11 +90,6 @@ final class ToolsTabModel {
         tokenRevealed = false
     }
 
-    private func restartSidecar() async throws {
-        try await client.restartSidecarAndWait()
-        settings.sidecarRestarted()
-    }
-
     // MARK: Decision model
 
     func refreshDecision() async {
@@ -223,7 +218,6 @@ final class ToolsTabModel {
         do {
             try await client.deleteMcpServer(id: s.id)
             try await client.deleteAllMcpSecrets(serverId: s.id)
-            try await restartSidecar()
             await refreshServers()
             await refreshTools()
         } catch {
@@ -325,7 +319,8 @@ final class ToolsTabModel {
         do {
             try await client.setMcpSecret(serverId: serverId, slot: slot, value: value)
             secretInputs[key] = ""
-            try await restartSidecar()
+            // An open connection still holds the old credentials.
+            _ = try await client.refreshMcpServer(id: serverId)
             await refreshServers()
         } catch {
             serversError = error.localizedDescription
@@ -338,7 +333,7 @@ final class ToolsTabModel {
         defer { secretBusy.remove(key) }
         do {
             try await client.deleteMcpSecret(serverId: serverId, slot: slot)
-            try await restartSidecar()
+            _ = try await client.refreshMcpServer(id: serverId)
             await refreshServers()
         } catch {
             serversError = error.localizedDescription

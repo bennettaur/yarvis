@@ -45,7 +45,7 @@ export const VERIFICATION_MODEL_LABELS: Record<VerificationModel, string> = {
   haiku: "Claude Haiku",
 };
 
-/** Claude Code's `--effort` levels; mirrors `CLAUDE_EFFORTS` in `sidecar/src/lib/claudeCli.ts`. */
+/** Claude Code's `--effort` levels; mirrors `CLAUDE_EFFORTS` in `server/crates/yarvis-agent-cli/src/claude_cli.rs`. */
 export const VERIFICATION_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 export type VerificationEffort = (typeof VERIFICATION_EFFORTS)[number];
@@ -94,10 +94,10 @@ export interface VerificationRunConfigPatch {
  */
 export type HarnessModels = Partial<Record<VerificationModel, string>>;
 
-/** Mirrors `harnessModelSchema` in `sidecar/src/pr/models.ts`. */
+/** Mirrors `valid_harness_model` in `server/crates/yarvis-server/src/features/pr/models.rs`. */
 export const HARNESS_MODEL_PATTERN = /^[A-Za-z0-9][\w.-]*\/[^\s#]+(#[\w.-]+)?$/;
 
-/** Mirrors `modelFitsHarness` in `sidecar/src/pr/models.ts`: Pi has no `#variant`. */
+/** Mirrors `model_fits_harness` in `server/crates/yarvis-server/src/features/pr/models.rs`: Pi has no `#variant`. */
 export function modelFitsHarness(kind: string, model: string): boolean {
   return HARNESS_MODEL_PATTERN.test(model) && (kind !== "pi" || !model.includes("#"));
 }
@@ -110,7 +110,7 @@ export function useVerificationSettings(): Resource<VerificationRunConfig> {
   return useCachedResource(VERIFICATION_SETTINGS_KEY, getVerificationRunConfig);
 }
 
-/** Mirrors `VERIFICATION_BUDGET_MIN_USD` in `sidecar/src/pr/models.ts`. */
+/** Mirrors `VERIFICATION_BUDGET_MIN_USD` in `server/crates/yarvis-server/src/features/pr/models.rs`. */
 export const VERIFICATION_BUDGET_MIN_USD = 0.25;
 
 export async function getVerificationRunConfig(): Promise<VerificationRunConfig> {

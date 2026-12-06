@@ -122,7 +122,7 @@ public struct OmniBuild: Sendable {
     private var failure: String?
 
     public static let noOutputMessage =
-        "The model returned no usable output. Check the selected model name and provider key (see console/sidecar logs)."
+        "The model returned no usable output. Check the selected model name and provider key (see the server log)."
 
     public init(current: JSONValue?) {
         spec = current.flatMap { $0.isOmniSpecWithContent ? $0 : nil } ?? .emptyOmniSpec
@@ -183,7 +183,7 @@ public struct OmniBuild: Sendable {
     }
 }
 
-/// The feature widgets in the sidecar's component catalog (`sidecar/src/omni/catalog.ts`).
+/// The feature widgets in the server's component catalog (`server/crates/yarvis-server/src/features/omni.rs`).
 public let omniWidgetTypes: Set<String> = [
     "Tasks", "Calendar", "CalendarWeek", "CalendarMonth", "CalendarDay", "Memory", "PullRequests",
     "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Sessions", "Alarms", "Settings", "Chat",

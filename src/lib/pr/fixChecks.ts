@@ -3,8 +3,8 @@ import type { AgentHandOffResult } from "./conflicts";
 import type { CheckItem, PrRef } from "./types";
 
 /**
- * Conclusions the sidecar hands to an agent as failures: the "failed" case of
- * `checkOutcome` in sidecar/src/reviewWorkspaces/verification.ts. The two are
+ * Conclusions the server hands to an agent as failures: the "failed" case of
+ * `check_outcome` in server/crates/yarvis-server/src/features/review_workspaces/verification.rs. The two are
  * kept in step by hand, and both sides' tests check the same table.
  */
 const FAILED_CONCLUSIONS = new Set([

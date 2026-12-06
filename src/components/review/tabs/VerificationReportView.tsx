@@ -100,9 +100,9 @@ const CLAIM_CLASS: Record<ClaimStatus, string> = {
 export const isUnmetClaim = (status: ClaimStatus) =>
   status === "partial" || status === "missing" || status === "contradicted";
 
-// The band labels, kind names and attention band copy `sidecar/src/verify/impact.ts`, the
-// evidence text copies `scripts/verify/report.ts`, and `LEVEL_FOR_BAND` copies the sidecar's
-// `reviewWorkspaces/verification.ts`. The frontend can't import them, so change both together.
+// The band labels, kind names and attention band copy `scripts/verify/shared/impact.ts`, the
+// evidence text copies `scripts/verify/report.ts`, and `LEVEL_FOR_BAND` copies the server's
+// `server/crates/yarvis-server/src/features/review_workspaces/verification/report.rs`. The frontend can't import them, so change both together.
 const IMPACT_LABEL: Record<ImpactBand, string> = {
   1: "minimal",
   2: "low",

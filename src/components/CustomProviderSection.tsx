@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getHealth, waitForSidecarReady } from "../lib/api";
 import type { ModelCapability } from "../lib/chat";
 import {
   type ConnectionTestResult,
@@ -21,29 +20,10 @@ import {
   updateCustomProvider,
 } from "../lib/customProviders";
 import type { DisplayError } from "../lib/errors";
-import { restartSidecar } from "../lib/keychain";
 import { CAPABILITY_HINTS, MODEL_CAPABILITIES } from "../lib/modelCatalog";
+import { StatusDot } from "./Dashboard";
 import ErrorNotice from "./ErrorNotice";
 import { MaskedInput } from "./MaskedInput";
-
-/**
- * Restarts the sidecar and waits for it to come back ready before resolving.
- * Captures the current uptime first so the readiness poll doesn't accept the
- * old process answering during the restart window.
- */
-async function restartAndWait(): Promise<void> {
-  let priorUptimeMs: number | undefined;
-  try {
-    priorUptimeMs = (await getHealth()).uptimeMs;
-  } catch {
-    // If the sidecar is already down, the restart will spawn a fresh one and
-    // the readiness poll will pick it up without an uptime baseline.
-  }
-  await restartSidecar();
-  await waitForSidecarReady({ minUptimeMsBefore: priorUptimeMs });
-}
-
-import { StatusDot } from "./Dashboard";
 
 interface Draft {
   id?: string;
@@ -82,7 +62,7 @@ function toInput(d: Draft): CustomProviderInput {
     apiKind: d.apiKind,
     models: d.models
       .map((m) => ({ ...m, id: m.id.trim() }))
-      // A hand-edited entry can arrive with no tags, which the sidecar would refuse to save.
+      // A hand-edited entry can arrive with no tags, which the server would refuse to save.
       .filter((m) => m.id && m.capabilities.length > 0),
     headerNames: d.headerNames.map((h) => h.trim()).filter(Boolean),
   };
@@ -91,9 +71,9 @@ function toInput(d: Draft): CustomProviderInput {
 /**
  * UI for managing user-defined LLM proxies (e.g. a litellm endpoint).
  * Structure (URL, API protocol, models, header names) lives in Postgres and is
- * managed via the sidecar HTTP API; the API key and header values live in the
- * Keychain via Tauri commands. Saves trigger a sidecar restart so the chat
- * picker reflects new providers and secret changes immediately.
+ * managed via the server's HTTP API; the API key and header values live in the
+ * secret store. The server reads both on each call, so a save applies to the
+ * next message.
  */
 export default function CustomProviderSection() {
   const [providers, setProviders] = useState<CustomProvider[]>([]);
@@ -148,9 +128,6 @@ export default function CustomProviderSection() {
       } else {
         await createCustomProvider(input);
       }
-      // The sidecar serves the provider list itself, so no restart is needed
-      // for the chat picker to see structural changes — but keeping the
-      // restart here is harmless and keeps secret-related flows consistent.
       await refresh();
       setEditingId(null);
       setDraft(blankDraft());
@@ -167,7 +144,6 @@ export default function CustomProviderSection() {
       try {
         await deleteCustomProvider(id);
         await deleteAllCustomProviderSecrets(id);
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -183,7 +159,6 @@ export default function CustomProviderSection() {
       try {
         await setCustomProviderSecret(id, slot, value);
         setSecretInputs((prev) => ({ ...prev, [key]: "" }));
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -196,7 +171,6 @@ export default function CustomProviderSection() {
     async (id: string, slot: "apiKey" | `header:${string}`) => {
       try {
         await deleteCustomProviderSecret(id, slot);
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -655,7 +629,7 @@ function ConnectionTests({ provider }: { provider: CustomProvider }) {
   const [modelResults, setModelResults] = useState<
     Record<string, ModelTestResult | "running" | undefined>
   >({});
-  // A request the sidecar itself refused. A failed test shows through ErrorNotice instead.
+  // A request the server itself refused. A failed test shows through ErrorNotice instead.
   const [requestError, setRequestError] = useState<string | null>(null);
 
   const testConnection = useCallback(async () => {

@@ -189,12 +189,7 @@ export const saveTerminalFontSize = (value: number | null) =>
 export const saveAttentionAnimation = (value: boolean | null) =>
   core<Settings>("set_attention_animation", { value });
 
-/**
- * The settings below are injected into the sidecar's environment at spawn
- * time, so a saved change only takes effect once the sidecar restarts — call
- * `restartSidecar` from `lib/keychain` after saving, the same as a Keychain
- * secret change.
- */
+/** The server reads the settings below on each call, so a save applies at once. */
 
 export const setAzureDevopsOrgUrl = (value: string | null) =>
   core<Settings>("set_azure_devops_org_url", { value });

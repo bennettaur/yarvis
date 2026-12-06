@@ -23,7 +23,7 @@ final class CredentialsTabModel {
     // Secrets
     private(set) var secrets: [SecretStatus] = []
     var inputs: [String: String] = [:]
-    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    /// Secrets with a save or clear running, so a second press can't send it twice.
     private(set) var secretBusy: Set<String> = []
     private(set) var secretsError: String?
     private(set) var database: DatabaseInfo?
@@ -115,12 +115,6 @@ final class CredentialsTabModel {
 
     func isPresent(_ key: String) -> Bool { secrets.first { $0.key == key }?.present ?? false }
 
-    /// Restarts the sidecar so a changed secret reaches it, then lets the
-    /// other pages reload what the old sidecar answered.
-    private func restartSidecar() async throws {
-        try await client.restartSidecarAndWait()
-        settings.sidecarRestarted()
-    }
 
     // MARK: Secret store
 
@@ -142,9 +136,9 @@ final class CredentialsTabModel {
             }
             adoptBackend(result.settings)
             backendNotice = CredentialsRules.copyNotice(result.copied, backend: backend)
-            // Re-saving the same store moved nothing; restarting would drop a running turn for no reason.
-            if CredentialsRules.switchNeedsRestart(result.copied) {
-                try await restartSidecar()
+            // Re-saving the same store changed nothing for other pages to reload.
+            if CredentialsRules.switchChangedSecrets(result.copied) {
+                settings.secretsChanged()
                 await refreshSecrets()
             }
         } catch {
@@ -164,7 +158,7 @@ final class CredentialsTabModel {
         do {
             try await client.setSecret(key, value: value)
             inputs[key] = ""
-            try await restartSidecar()
+            settings.secretsChanged()
             await refreshSecrets()
         } catch {
             secretsError = error.localizedDescription
@@ -177,7 +171,7 @@ final class CredentialsTabModel {
         secretsError = nil
         do {
             try await client.deleteSecret(key)
-            try await restartSidecar()
+            settings.secretsChanged()
             await refreshSecrets()
         } catch {
             secretsError = error.localizedDescription
@@ -234,15 +228,10 @@ final class CredentialsTabModel {
                 }
                 let who = CredentialsRules.githubWho(status)
                 githubFlow = nil
-                githubMessage = "Signed in\(who). Restarting the sidecar with the new token…"
-                // The sidecar already stored the token; it only takes effect on a restart.
-                do {
-                    try await restartSidecar()
-                    await refreshSecrets()
-                    githubMessage = outcome
-                } catch {
-                    githubMessage = "Signed in\(who), but restarting the sidecar failed: \(error.localizedDescription)"
-                }
+                // The server already stored the token and uses it from the next call.
+                settings.secretsChanged()
+                await refreshSecrets()
+                githubMessage = outcome
                 githubPoll = nil
                 return
             }
@@ -269,7 +258,7 @@ final class CredentialsTabModel {
         do {
             adoptIntegrations(try await client.setIntegrationSetting(meta.command, value.isEmpty ? nil : value))
             // These ride into the sidecar's environment at spawn.
-            try await restartSidecar()
+            settings.secretsChanged()
         } catch {
             integrationError = error.localizedDescription
         }

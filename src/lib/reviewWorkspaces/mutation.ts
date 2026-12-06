@@ -4,7 +4,7 @@ import { ensureOk, sidecarFetch, streamSSE } from "../api";
 /**
  * Client for a review PR's mutation testing: the latest pass and whether a new
  * one may start, starting and cancelling one, and following it live. Mirrors
- * `sidecar/src/reviewWorkspaces/mutationReport.ts` and `mutationTesting.ts`.
+ * `server/crates/yarvis-server/src/features/review_workspaces/mutation_report.rs` and `mutation_testing.rs`.
  *
  * Every string a pass reports that came from the PR, its tests or a model
  * (paths, code, test output, evidence, findings) is untrusted: show it as plain

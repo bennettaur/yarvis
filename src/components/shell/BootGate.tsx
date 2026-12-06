@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getHealth } from "../../lib/api";
-import { restartSidecar } from "../../lib/keychain";
 
 type Phase = "connecting" | "migrating" | "ready" | "error";
 
@@ -10,7 +9,7 @@ const STATUS_MESSAGE: Record<"connecting" | "migrating", string> = {
 };
 
 // How long to wait before offering an escape hatch, so a stuck or very slow
-// boot never traps the user (a sidecar migration that keeps failing, say).
+// boot never traps the user (a migration that keeps failing, say).
 const SLOW_AFTER_MS = 6000;
 
 function BootSpinner() {
@@ -20,8 +19,8 @@ function BootSpinner() {
 }
 
 /**
- * Gates the app behind a loading screen until the sidecar reports ready
- * (`/health` `ready: true`). The sidecar applies database migrations on
+ * Gates the app behind a loading screen until the server reports ready
+ * (`/health` `ready: true`). The server applies database migrations on
  * startup; this surfaces that as "Preparing your database…" and lets the user
  * retry or continue if it stalls or fails.
  */
@@ -35,10 +34,11 @@ export default function BootGate({
   const [phase, setPhase] = useState<Phase>("connecting");
   const [detail, setDetail] = useState<string | null>(null);
   const [slow, setSlow] = useState(false);
-  const [_attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState(0);
   // The poll must stop here, or its next failed check puts the boot screen back over the app.
   const continuedAnyway = useRef(false);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new attempt starts the poll again
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -58,7 +58,7 @@ export default function BootGate({
           return;
         }
       } catch {
-        // Sidecar not reachable yet (still spawning); keep waiting.
+        // Server not reachable yet (still starting); keep waiting.
         if (cancelled || continuedAnyway.current) return;
         setPhase("connecting");
       }
@@ -69,7 +69,7 @@ export default function BootGate({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (phase === "ready" || phase === "error") return;
@@ -77,15 +77,12 @@ export default function BootGate({
     return () => clearTimeout(t);
   }, [phase, slowAfterMs]);
 
-  const retry = useCallback(async () => {
+  // Polls again. The server keeps retrying while the database is unreachable,
+  // but a migration that failed stays failed until the server restarts.
+  const retry = useCallback(() => {
     setDetail(null);
     setSlow(false);
     setPhase("connecting");
-    try {
-      await restartSidecar();
-    } catch {
-      // If the restart command itself fails, polling will surface the state.
-    }
     setAttempt((a) => a + 1);
   }, []);
 
@@ -105,7 +102,7 @@ export default function BootGate({
           {detail && <p className="break-words text-xs text-zinc-500">{detail}</p>}
           <div className="flex gap-2">
             <button
-              onClick={() => void retry()}
+              onClick={retry}
               className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium hover:bg-indigo-500"
             >
               Retry

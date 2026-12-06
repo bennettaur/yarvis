@@ -107,8 +107,7 @@ struct SettingsTelegramTab: View {
         defer { busy = false }
         do {
             try await action()
-            try await client.restartSidecarAndWait()
-            settings.sidecarRestarted()
+            settings.secretsChanged()
             await refresh()
             return true
         } catch {

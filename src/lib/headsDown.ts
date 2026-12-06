@@ -145,7 +145,7 @@ export function mergeAnnouncementOf(item: {
 
 /**
  * An unresolved review thread on a PR heads-down mode wants to merge, as
- * `sidecar/src/headsDown/mergeFeedback.ts` sends it. Author and body are
+ * the server's `features/heads_down/merge_feedback.rs` sends it. Author and body are
  * third-party text.
  */
 export interface FeedbackThread {

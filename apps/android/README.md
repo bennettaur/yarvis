@@ -97,25 +97,23 @@ devices list, so you can revoke it there.
 
 - `api/` is the HTTP layer: OkHttp, kotlinx.serialization and coroutines,
   with no Android dependencies, so its tests run on the JVM against
-  MockWebServer. `Models.kt` mirrors the server's Rust structs and the
-  sidecar's rows.
-- Chat goes through the server's sidecar proxy (`/api/sidecar/api/chat/...`).
+  MockWebServer. `Models.kt` mirrors the server's Rust structs and rows.
+- Chat goes through the server's feature routes (`/api/sidecar/api/chat/...`).
   A turn is a `POST /api/chat` whose response is a server-sent event stream.
-  Stopping a turn closes that stream, which the sidecar takes as the user's
+  Stopping a turn closes that stream, which the server takes as the user's
   stop. Tool approvals are separate `POST`s while the stream stays open.
 - Attention is live from two places. The bell's items come from the
-  sidecar's SSE stream at `/api/sidecar/api/attention/stream`, not from server
+  SSE stream at `/api/sidecar/api/attention/stream`, not from server
   events, and the app reloads the pending list on every reconnect. Server
   approvals come from `/api/approvals`, reloaded on the `/api/events`
   WebSocket's `approval.requested` and `approval.answered`. That socket sends
   the token as its first message, resumes with `since`, reloads on `lagged`,
-  and reloads the sidecar's items on `sidecar.started`. It signs out on close
-  code 4401 and stops on 4403 or 4400.
+  signs out on close code 4401 and stops on 4403 or 4400.
 - The device token is encrypted with an AES-GCM key kept in the Android
   Keystore and stored in DataStore. A 401 from any request signs the app out.
   When an answer gets `403 reauth_required`, the app asks for a code, calls
   `/api/auth/reverify`, and retries once.
-- Workspaces go through the sidecar's `/api/workspaces` routes. The agent
+- Workspaces go through the server's `/api/workspaces` routes. The agent
   starts with the core's `pty_start_claude`, as on the web. The app doesn't
   start an agent just because a workspace was opened, so looking at one on a
   phone launches nothing.
@@ -148,7 +146,6 @@ Real background delivery needs push. That would take:
   device and dropped when the device is revoked.
 - The server sending a push (through the FCM HTTP v1 API, with a service
   account key in its secret store) when an attention item or approval
-  arrives. The sidecar's items would have to reach the server first, for
-  example as server events.
+  arrives. The bell's items would have to become server events first.
 - Keeping the push payload to a title and an id, with the app fetching the
   details itself, so prompt contents don't pass through Google.
