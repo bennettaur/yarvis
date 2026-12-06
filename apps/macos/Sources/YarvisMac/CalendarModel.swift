@@ -60,10 +60,6 @@ final class CalendarModel {
         loading = false
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     func resync() {
         guard status != nil else { return }
         Task { await loadStatus() }

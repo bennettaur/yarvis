@@ -69,15 +69,9 @@ final class ChatModel {
 
     // MARK: Interface for AppModel
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" {
-            reloadSessions()
-            reloadProviders()
-        }
-    }
-
     func resync() {
         reloadSessions()
+        reloadProviders()
         for thread in threads.values { thread.reload() }
         for thread in detachedThreads.values { thread.reload() }
     }

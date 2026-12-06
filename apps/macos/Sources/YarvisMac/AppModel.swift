@@ -193,7 +193,7 @@ final class AppModel {
                 guard let self else { return }
                 switch update {
                 case .event(let e): self.handle(e)
-                case .lagged: self.resync()
+                case .lagged, .reconnected: self.resync()
                 case .signedOut: self.serverSignedOut(connection: connection)
                 case .refused, .disconnected: break
                 }
@@ -205,29 +205,18 @@ final class AppModel {
         switch event.kind {
         case "approval.requested", "approval.answered":
             attention?.reloadApprovals()
-        case "sidecar.started":
-            attention?.reload()
         default:
             break
         }
-        chat?.handle(event)
-        omni?.handle(event)
         terminals?.handle(event)
         workspaces?.handle(event)
         review?.handle(event)
-        issues?.handle(event)
-        prs?.handle(event)
         settings?.handle(event)
-        memory?.handle(event)
-        calendar?.handle(event)
         alarms?.handle(event)
-        jobs?.handle(event)
-        headsDown?.handle(event)
-        tasks?.handle(event)
-        sessions?.handle(event)
     }
 
-    /// Events were missed (`lagged`), so every page reads its data again.
+    /// Events were missed (`lagged`), or the socket came back after a drop
+    /// that may have been a server restart, so every page reads its data again.
     private func resync() {
         attention?.reloadApprovals()
         attention?.reload()

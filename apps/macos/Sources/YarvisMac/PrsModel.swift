@@ -86,11 +86,7 @@ final class PrsModel {
         detail?.stop()
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
-    /// The sidecar restarted or events were missed: ask everything again.
+    /// The server may have restarted or events were missed: ask everything again.
     /// The last probe answers stay until new ones arrive, so a re-probe that
     /// fails doesn't turn a working provider into "none configured".
     func resync() {

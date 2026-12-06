@@ -65,10 +65,6 @@ final class OmniModel {
 
     // MARK: Interface for AppModel
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     func resync() {
         loadProviders()
         refreshLayouts()

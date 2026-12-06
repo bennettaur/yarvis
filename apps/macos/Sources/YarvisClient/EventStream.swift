@@ -1,14 +1,18 @@
 import Foundation
 
-/// The server's event stream (`/api/events`): alarms, approvals, devices, the
-/// sidecar restarting. One socket that reconnects on its own and asks for what
-/// it missed with `since`.
+/// The server's event stream (`/api/events`): alarms, approvals, devices and
+/// the rest. One socket that reconnects on its own and asks for what it missed
+/// with `since`.
 public actor EventStream {
     public enum Update: Sendable, Equatable {
         case event(ServerEvent)
         /// The client fell too far behind: reload what's on screen. The stream
         /// reconnects from now.
         case lagged
+        /// The socket is back after a drop. Missed events are replayed, but a
+        /// server restart also loses state no event records (running turns,
+        /// jobs, sessions), so reload what's on screen.
+        case reconnected
         /// 4401. The token is no good; sign in again. The stream has ended.
         case signedOut
         /// 4400 or 4403. The stream has ended.
@@ -28,6 +32,8 @@ public actor EventStream {
     private var socket: (any WebSocketConnection)?
     /// The highest `seq` seen, sent as `since` on the next connect.
     public private(set) var lastSeq: Int64?
+    /// Set when a connection drops, so the next connect yields `reconnected`.
+    private var dropped = false
 
     /// `since` replays events after that `seq` on the first connect; nil
     /// starts from now.
@@ -83,6 +89,10 @@ public actor EventStream {
             var reconnectNow = false
             do {
                 try await socket.send(.text(authHello(token: token, hello)))
+                if dropped {
+                    dropped = false
+                    continuation.yield(.reconnected)
+                }
                 receiving: while true {
                     let message = try await socket.receive()
                     activity.touch()
@@ -121,6 +131,7 @@ public actor EventStream {
             }
             if Task.isCancelled { return }
             if reconnectNow { continue }
+            dropped = true
             let wait = backoff.take()
             continuation.yield(.disconnected(retryIn: wait))
             do { try await sleep(wait) } catch { return }

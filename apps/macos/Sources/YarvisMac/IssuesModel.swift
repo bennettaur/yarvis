@@ -31,10 +31,6 @@ final class IssuesModel {
         }
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     /// Drops what's loaded so the next visit reads it again.
     func resync() {
         github.stale()
