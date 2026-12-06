@@ -47,7 +47,7 @@ export interface BaselineResult {
  * The directories that run their own `bun test` suite, each with its own
  * bunfig. `""` is the repo root and must stay last: it catches every path.
  */
-const SUITES = ["sidecar", ""];
+const SUITES = [""];
 
 /** Helpers and fixtures the tests import, which run in their PR versions too. */
 const TEST_SUPPORT = /(^|\/)(test|tests|fixtures|__fixtures__)\//;
@@ -233,7 +233,7 @@ export function runBaseline(
   try {
     run("git", ["worktree", "add", "--detach", baseTree, base], { cwd: root });
     // Reuse the PR checkout's installed packages rather than installing again.
-    for (const dir of ["node_modules", "sidecar/node_modules"]) {
+    for (const dir of ["node_modules"]) {
       if (existsSync(join(root, dir)) && !existsSync(join(baseTree, dir))) {
         symlinkSync(join(root, dir), join(baseTree, dir));
       }

@@ -148,14 +148,18 @@ pub fn write_for(state: &AppState, port: u16) -> std::io::Result<DiscoveryFile> 
     Ok(DiscoveryFile { path })
 }
 
-/// Called before the app's migrations. The file names the port of the
-/// loopback listener that serves `/browser`, which `features::session_router`
-/// gets only at cutover; until then the sidecar serves those routes and writes
-/// its own file with its own token. Writing one here would list an instance
-/// the host can't authenticate to, so this writes nothing yet.
-// cutover: call `write_for(state, session_port)` once the session listener
-// binds, and hold the returned `DiscoveryFile` until shutdown.
-pub async fn write(_state: &AppState) {}
+/// Writes this instance's file for the session listener on `port`, logging
+/// a failure rather than stopping the server: without it only the browser
+/// tools are missing. The file is removed when the returned value drops.
+pub fn write(state: &AppState, port: u16) -> Option<DiscoveryFile> {
+    match write_for(state, port) {
+        Ok(file) => Some(file),
+        Err(e) => {
+            tracing::error!("[browser] could not write the discovery file: {e}");
+            None
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -24,7 +24,7 @@ describe("parseJunit", () => {
   });
 
   it("prefixes the file with the suite directory", () => {
-    expect(parseJunit(JUNIT, "sidecar")[0].file).toBe("sidecar/src/a.test.ts");
+    expect(parseJunit(JUNIT, "sub")[0].file).toBe("sub/src/a.test.ts");
   });
 });
 

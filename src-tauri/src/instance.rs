@@ -12,7 +12,7 @@
 //! Nor do a dev build's Vite and local server ports, which the launcher moves
 //! with `YARVIS_DEV_PORT`. The local server inherits this process's environment, so
 //! `YARVIS_INSTANCE`, `YARVIS_BACKGROUND_WORKERS` and `YARVIS_DATABASE_URL`
-//! reach it and the sidecar it starts unchanged.
+//! reach it unchanged.
 
 /// Name reported by a process that was never given one.
 const PRIMARY: &str = "main";

@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getHealth, waitForSidecarReady } from "../lib/api";
-import { restartSidecar } from "../lib/keychain";
 import {
   deleteEmbeddingsSecret,
   type EmbedderHealth,
@@ -15,23 +13,6 @@ import {
   setEmbeddingsSecret,
 } from "../lib/memory";
 import { StatusDot } from "./Dashboard";
-
-/**
- * Restarts the sidecar and waits for it to come back ready before resolving, so
- * a newly-stored embeddings key is injected into a fresh process. Mirrors the
- * helper in CustomProviderSection.
- */
-async function restartAndWait(): Promise<void> {
-  let priorUptimeMs: number | undefined;
-  try {
-    priorUptimeMs = (await getHealth()).uptimeMs;
-  } catch {
-    // If the sidecar is already down, the restart spawns a fresh one and the
-    // readiness poll picks it up without an uptime baseline.
-  }
-  await restartSidecar();
-  await waitForSidecarReady({ minUptimeMsBefore: priorUptimeMs });
-}
 
 interface Draft {
   baseUrl: string;
@@ -66,8 +47,8 @@ export default function EmbeddingsSection() {
   /**
    * Values for header names that haven't been saved to the config yet. Captured
    * alongside the name so a brand-new header can ship with its value to the
-   * Keychain on the same Save — otherwise the sidecar restarts mid-configure
-   * with a header name but no value to send.
+   * Keychain on the same Save — otherwise the server embeds with a header name
+   * but no value to send.
    */
   const [pendingHeaderValues, setPendingHeaderValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -110,7 +91,7 @@ export default function EmbeddingsSection() {
       .map((name) => ({ name, value: pendingHeaderValues[name]?.trim() ?? "" }))
       .filter((p) => p.value.length > 0);
     setBusy("config");
-    let step: "save config" | "store header value" | "restart sidecar" | "refresh" = "save config";
+    let step: "save config" | "store header value" | "refresh" = "save config";
     try {
       await memSetEmbeddingsConfig({
         baseUrl: draft.baseUrl.trim(),
@@ -129,8 +110,6 @@ export default function EmbeddingsSection() {
           for (const { name } of pendingWrites) delete next[name];
           return next;
         });
-        step = "restart sidecar";
-        await restartAndWait();
       }
       step = "refresh";
       await refresh();
@@ -169,7 +148,6 @@ export default function EmbeddingsSection() {
       try {
         await setEmbeddingsSecret(slot, value);
         setSecretInputs((prev) => ({ ...prev, [inputKey]: "" }));
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -185,7 +163,6 @@ export default function EmbeddingsSection() {
       setBusy("secret");
       try {
         await deleteEmbeddingsSecret(slot);
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));

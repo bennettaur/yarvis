@@ -107,7 +107,7 @@ export async function speak(request: SpeakRequest): Promise<Blob> {
 
 export type TurnDetectorState = "stopped" | "starting" | "running" | "failed";
 
-/** The sidecar's turn detector for continuous mode (`sidecar/src/voice/turnDetector.ts`). */
+/** The server's turn detector for continuous mode (`server/crates/yarvis-server/src/features/voice/turn_detector.rs`). */
 export interface TurnDetectorStatus {
   state: TurnDetectorState;
   log: string[];

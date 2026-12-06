@@ -1,7 +1,7 @@
 import Foundation
 
-// Heads-down mode (sidecar `headsDown/routes.ts`) and the work streams it
-// pushes (`/api/work-streams`). Field names follow the sidecar's rows.
+// Heads-down mode (the server's `heads_down/routes.rs`) and the work streams
+// it pushes (`/api/work-streams`). Field names follow the server's rows.
 
 public struct HeadsDownRun: Codable, Sendable, Equatable {
     public var id: String

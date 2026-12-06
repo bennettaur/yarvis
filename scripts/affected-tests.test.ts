@@ -19,7 +19,7 @@ describe("SUITES", () => {
     }
   });
 
-  it("runs both suites in full when the selection itself changes", () => {
+  it("runs every suite in full when the selection itself changes", () => {
     for (const suite of Object.values(SUITES)) {
       expect(fullRunTrigger(suite, ["scripts/affected-tests.ts"])).toBe(
         "scripts/affected-tests.ts",
@@ -30,7 +30,7 @@ describe("SUITES", () => {
 
 describe("fullRunTrigger", () => {
   it("leaves an ordinary source change to bun's import tracing", () => {
-    expect(fullRunTrigger(SUITES.sidecar, ["sidecar/src/chat/agent.ts", "docs/x.md"])).toBeNull();
+    expect(fullRunTrigger(SUITES.frontend, ["src/lib/chat.ts", "docs/x.md"])).toBeNull();
   });
 
   it("runs everything when the lockfile changes", () => {
@@ -38,9 +38,7 @@ describe("fullRunTrigger", () => {
   });
 
   it("matches a folder entry against anything inside it", () => {
-    expect(fullRunTrigger(SUITES.sidecar, ["sidecar/drizzle/0063_x.sql"])).toBe(
-      "sidecar/drizzle/0063_x.sql",
-    );
+    expect(fullRunTrigger(SUITES.frontend, ["src/test/setup.ts"])).toBe("src/test/setup.ts");
   });
 
   it("matches a folder entry only inside that folder", () => {
@@ -49,15 +47,5 @@ describe("fullRunTrigger", () => {
 
   it("matches a file entry exactly, not as a prefix", () => {
     expect(fullRunTrigger(SUITES.frontend, ["tsconfig.json.bak"])).toBeNull();
-  });
-
-  it("runs the frontend suite in full for the sidecar preload it also loads", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["sidecar/src/test/setup.ts"])).toBe(
-      "sidecar/src/test/setup.ts",
-    );
-  });
-
-  it("keeps the sidecar's migrations from forcing a full frontend run", () => {
-    expect(fullRunTrigger(SUITES.frontend, ["sidecar/drizzle/0063_x.sql"])).toBeNull();
   });
 });

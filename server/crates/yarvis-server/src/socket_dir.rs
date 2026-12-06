@@ -1,5 +1,4 @@
-//! Where the server puts its Unix sockets (the control socket and the
-//! ssh-agent socket).
+//! Where the server puts its Unix socket (the ssh-agent's).
 //!
 //! A socket's path has to fit in `sun_path`, which is 104 bytes on macOS and
 //! 108 on Linux, so a socket in a deeply nested data dir can't be bound. In

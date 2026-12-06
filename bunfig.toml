@@ -1,12 +1,9 @@
-# Test runner config for the root workspace. The sidecar has its own suite (run
-# from sidecar/ via `bun run sidecar:test`); this preload registers a DOM and
-# stubs the Tauri runtime so component and library code under src/ can be
-# exercised in `bun test`. It also loads for the dev-script tests under scripts/,
-# which need none of it — keep anything added here harmless to a plain Bun suite.
-# The sidecar's preload is listed too, so a sidecar test started from the repo
-# root still stays away from the real ~/.yarvis.
+# Test runner config. The preload registers a DOM and stubs the Tauri runtime so
+# component and library code under src/ can be exercised in `bun test`. It also
+# loads for the dev-script tests under scripts/, which need none of it — keep
+# anything added here harmless to a plain Bun suite.
 [test]
-preload = ["./src/test/setup.ts", "./sidecar/src/test/setup.ts"]
+preload = ["./src/test/setup.ts"]
 
 # Only install versions published at least 7 days ago (in seconds), so a
 # malicious or broken release can be caught and pulled first. Add a package to

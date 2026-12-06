@@ -1,15 +1,36 @@
 # Porting the sidecar into yarvis-server
 
-The Bun sidecar (`sidecar/`) is being moved into the Rust server one module at
-a time. While that happens both run: yarvis-server answers the routes that
-have been ported and proxies every other `/api/sidecar/...` request to the
-sidecar, as it always has. When the last module moves, the sidecar, its
-supervisor, the proxy and the control socket go.
+The Bun sidecar (`sidecar/`) was moved into the Rust server one module at a
+time, and the port is finished. While it ran, yarvis-server answered the
+routes that had been ported and proxied every other `/api/sidecar/...`
+request to the sidecar. The cutover removed the sidecar, its supervisor, the
+proxy and the control socket. Every feature now runs in yarvis-server, still
+at `/api/sidecar/api/<path>` so every client keeps working. This file records
+how the port was done and keeps the conventions the Rust follows.
 
-Performance matters: the point of the port is one process that uses less
+Performance matters: the point of the port was one process that uses less
 memory and CPU than Bun plus Rust. Write the Rust the way you would for a hot
 path, and when you see a gain you don't take, add it to the list at the end of
 this file.
+
+## What replaced what
+
+| Sidecar | Server |
+| --- | --- |
+| The Bun process and its supervisor (`src/sidecar.rs`) | The features run in the server process (`src/features/`) |
+| The `/api/sidecar/*` proxy (`src/sidecar_proxy.rs`) | Native routes at `/api/sidecar/api/<path>`, behind `features::scopes::native_guard` and its `SCOPE_RULES` (`src/features/scopes.rs`). `/api/sidecar/health`, `/api/sidecar/api/status` and `/api/sidecar/api/db/health` come from `features/startup.rs` |
+| The control socket (`src/control.rs`, `core-control.sock`, `controlClient.ts`) | `Core` (`src/features/core/mod.rs`): the same methods as in-process calls, with the same guards (`src/pty/guards.rs`, the slash-command allowlist, `harness::check_assistant_may_launch`, resume only through a `ResumeGrant` from the startup sweep) |
+| The sidecar's loopback port for `/ingest/*`, `/mcp`, `/browser/*` and `/ingest/channel` | A second listener on 127.0.0.1 with an OS-picked port (`src/session_listener.rs`), which refuses a `Host` that isn't `127.0.0.1` or `localhost`. Sessions still find it through `YARVIS_SIDECAR_PORT` |
+| Session tokens derived from the sidecar's bearer | `src/session_tokens.rs`: one random set per server process, and a signing key for `YARVIS_SESSION_TOKEN` that only the server holds |
+| Secrets injected as env vars at spawn, and `restart_sidecar` to apply a change | The server reads the secret item when it needs a value, through a short-lived cache that a write updates. A saved MCP secret calls that server's `/refresh` |
+| `sidecar/src/settings/store.ts` | `SettingsStore`'s section API (`src/settings.rs`) |
+| Drizzle migrations | sqlx (`server/crates/yarvis-db/migrations`); Drizzle is frozen (`yarvis_db::legacy`) |
+| `logs/sidecar.log` and `lib/log.ts` | A redacted in-memory tail at `/api/sidecar/api/logs` (`features/logs/`); the desktop app writes the server's output to `~/Library/Logs/com.mikebennett.yarvis/server.log` |
+| `yarvis-sidecar channel-relay` | `yarvis-server channel-relay`. On start the server rewrites an open workspace's `.mcp.json` relay entry that names another binary |
+| `scripts/browser/host.ts`, `chat.ts`, `frames.ts`, `instances.ts` | `yarvis-server browser-host` (`features/browser/host/`), installed by `scripts/browser/install.ts` |
+| The turn detector script and its supervisor | `server/crates/yarvis-server/assets/voice/turn_server.py`, started by the server; `/api/voice/turn-detector/socket` relays in process (`features/voice/socket.rs`) |
+| `sidecar/src/omni/catalog.ts` | `src/omni/catalog.ts`; `src/omni/prompt.test.ts` keeps `features/omni_prompt.md` in step |
+| `scripts/compile-sidecar.ts`, the `sidecar:*` scripts, the `workspaces` entry in `package.json` | Gone. `tauri.release.conf.json` bundles only `binaries/yarvis-server`, and `[sidecar]` in `server.toml` is accepted and ignored |
 
 ## Where things go
 
@@ -17,47 +38,23 @@ this file.
 | --- | --- |
 | App data (the old Drizzle schema): pool, migrations, test schemas, `Timestamp` | `server/crates/yarvis-db` |
 | LLM providers, tool loop, streaming, embeddings (replaces the AI SDK) | `server/crates/yarvis-llm` |
-| A ported module's service and routes (`sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
+| A feature's service and routes (the old `sidecar/src/<module>/`) | `server/crates/yarvis-server/src/features/<module>.rs`, or a folder for a big one |
 | Its tests | `server/crates/yarvis-server/tests/app/<module>.rs`, added to `tests/app/main.rs` |
 
-Name the Rust module after the sidecar folder in snake case (`reviewWorkspaces`
-becomes `review_workspaces`), so either is easy to find from the other.
-
-## How a module is ported
-
-1. **Tests first.** Port the module's `*.test.ts` to `tests/app/<module>.rs`,
-   keeping each test's name and what it asserts. Where a behavior has no test,
-   write one against the sidecar first (in `sidecar/src`, run with
-   `bun run sidecar:test`), see it pass there, then port it. Prefer tests that
-   go through the HTTP route (`Api::call`) or the public service functions
-   over tests of private helpers.
-2. **Then the code.** Port the service functions and the routes. Keep the
-   route paths, methods, status codes and JSON field names exactly: the web
-   UI, the macOS app (`apps/macos`) and the Android app decode them.
-3. **Mount it.** Add `.nest("/<path>", <module>::router())` to
-   `features::router`. From then on the server answers that path, and the
-   sidecar's copy of the route is dead. Leave the sidecar's code in place:
-   other sidecar modules still import its functions until they move too.
-4. **Run the tests** until they pass, then the whole server suite (see
-   Commands), `cargo fmt` and `cargo clippy`.
-
-A path mounted here takes every method on it. A method you didn't port answers
-405 instead of reaching the sidecar, so port a route path whole.
-
-### Background work
-
-A module's routes can move before its background loops, since both copies
-share one database. A loop (job, poller, scheduler) moves only together with
-switching the sidecar's copy off, in the same change, or both will run.
-In-memory state that a route and a loop share (live agent runs, pending
-questions, streaming chat turns) means the routes and the loop move together.
+Each Rust module is named after the sidecar folder it came from, in snake
+case (`reviewWorkspaces` became `review_workspaces`), so either is easy to
+find from the other. A new feature mounts its router in `features::router`
+under `/api/sidecar/api/<path>`. Keep route paths, methods, status codes and
+JSON field names stable: the web UI, the macOS app (`apps/macos`) and the
+Android app decode them. Prefer tests that go through the HTTP route
+(`Api::call`) or the public service functions over tests of private helpers.
 
 ### Live updates across processes
 
 A stream or loop in the server that reacts to changes in a table (the alarm
-list's SSE stream and its scheduler, say) has to hear of writes the sidecar
-makes too, and those of a second instance sharing the database. An
-in-process channel can't. Use `db_notify` instead:
+list's SSE stream and its scheduler, say) has to hear of writes a second
+instance sharing the database makes. An in-process channel can't. Use
+`db_notify` instead:
 
 1. In a migration, add the `notify_change()` trigger to the table
    (`AFTER INSERT OR UPDATE OR DELETE ... FOR EACH ROW`, as
@@ -101,22 +98,8 @@ The server's own writes come back the same way, so don't publish them in
 process as well, or subscribers hear each change twice. `main` starts the
 listener on every instance with a database, background workers or not.
 
-This is the mechanism for the length of the port. Once the sidecar is gone,
-either keep it for multi-instance setups or replace it with in-process
-channels where a single instance is all there is.
-
-A ported route whose path a sidecar route still shares (`/api/attention/{id}`
-beside the sidecar's `/api/attention/permissions`) shadows it: axum matches
-`permissions` as an `{id}` and answers 405. `crate::app` routes such a path
-to `sidecar_proxy::proxy` explicitly.
-
-### Calling a module that hasn't moved
-
-Port the functions you need into the Rust module they belong to (the module
-named after the sidecar folder they live in), not into yours. The next person
-to port that module will find them there and port the rest around them. If
-that module's file doesn't exist yet, create it with just those functions and
-their tests.
+It began as the bridge to the sidecar's writes during the port. With the
+sidecar gone, it carries the writes of other instances sharing the database.
 
 ## Conventions
 
@@ -133,10 +116,7 @@ their tests.
   `<version>_<what_it_does>.sql`. `sqlx::migrate!` embeds every file in the
   folder, so there is no list to edit. Take the next free number in your
   workstream's block (see "Migration numbers" below). Never edit a migration
-  that has run: sqlx checksums its text. `legacy_drizzle/` is frozen. If
-  the sidecar's own tests need the change too, also add a Drizzle migration
-  under `sidecar/drizzle` (the server skips Drizzle in production, so it only
-  runs in the sidecar's test suite).
+  that has run: sqlx checksums its text. `legacy_drizzle/` is frozen.
 - **Request bodies.** Take `Bytes` and parse with `features::json_body`, which
   turns a bad body into a 400 the way the sidecar's `safeParse` did. Zod's
   `z.object` ignores unknown keys, so don't use `deny_unknown_fields`. Repeat
@@ -155,11 +135,11 @@ their tests.
 - **Errors.** Return `ApiError`; it serializes as `{ "error", "detail"? }`,
   which `readErrorDetail` in the web UI already reads. Where the sidecar
   answered `{ error: <zod object> }`, a string message is fine.
-- **Scopes.** Nothing to do per route: `native_guard` applies the same
-  `SCOPE_RULES` the proxy did and puts the `DeviceContext` in the request's
-  extensions (`Extension<DeviceContext>`), which replaces the sidecar's
+- **Scopes.** Nothing to do per route: `native_guard` applies `SCOPE_RULES`
+  and puts the `DeviceContext` in the request's extensions
+  (`Extension<DeviceContext>`), which replaced the sidecar's
   `X-Yarvis-Device-Id` header. A route that needs a new scope rule adds it to
-  `SCOPE_RULES` in `sidecar_proxy.rs`.
+  `SCOPE_RULES` in `features/scopes.rs`.
 - **Logging.** `tracing`, with the sidecar's `[scope]` prefix in the message.
 - **Secrets and settings.** In-process now: read the secret blob and
   `SettingsStore` from `AppState` instead of the env vars the supervisor
@@ -176,8 +156,8 @@ their tests.
   it) keeps that fallback: the blob's non-empty value first, then a
   non-empty environment variable (`features::llm::secret_or_env`). For the
   LLM keys that is `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` and
-  `CEREBRAS_API_KEY`; `HUGGINGFACE_API_KEY` and the other keys in the
-  sidecar's `config.ts` need it too when their modules move.
+  `CEREBRAS_API_KEY`; other credentials, such as `AZURE_DEVOPS_TOKEN`, go
+  through the same helper.
   A module whose sidecar code used `readSection`/`withSection` keeps the same
   top-level key in `settings.json` and goes through `SettingsStore`:
   `read_section::<T>(key)`, and `with_section(key, |current: Option<T>|
@@ -228,18 +208,17 @@ their tests.
     `AWS_SECRET_ACCESS_KEY`). `~/.aws` profiles, SSO and instance metadata
     (IMDS) are not read.
 - **Security rules in `AGENTS.md`** (fencing third-party text in prompts,
-  `resolveInWorktree`, hardened git env, symlink refusal, the approval rules
-  for tools, SSRF-guarded fetches) are part of the behavior being ported. Port
-  the checks and their tests with the code; never drop one to make a port
+  `resolve_in_worktree`, hardened git env, symlink refusal, the approval rules
+  for tools, SSRF-guarded fetches) are part of the features' behavior. Keep
+  the checks and their tests with the code; never drop one to make a change
   simpler.
-- **Comments.** Carry over the sidecar's comments that explain why, rewritten
-  for the Rust code. Drop the ones that describe Drizzle or Hono mechanics.
 
 ### Migration numbers
 
-While the last modules are ported in parallel, each workstream takes its
-migration versions from its own block of ten, so two branches never pick the
-same number. sqlx applies them in version order, and gaps are fine.
+While the last modules were ported in parallel, each workstream took its
+migration versions from its own block of ten, so two branches never picked the
+same number. sqlx applies them in version order, and gaps are fine. A new
+migration takes a number above every one already in `migrations/`.
 
 | Versions | Who |
 | --- | --- |
@@ -251,18 +230,14 @@ same number. sqlx applies them in version order, and gaps are fine.
 | `04N0`–`04N9` | phase 3 workstream N (3A = `0400`, ... 3E = `0440`) |
 | `0500`–`0509` | the cutover |
 
-A workstream that needs more than ten asks the integrator for another block.
-A migration must not depend on one from a block that hasn't merged yet; if it
-does, the integrator orders the merges.
-
 ### Workstream notes and the security checklist
 
 `docs/rust-port/notes/` has one file per workstream, listed in its
-`README.md`. A workstream records there what its port does differently from
-the sidecar. `docs/rust-port/security-checklist.md` maps each security rule
-in `AGENTS.md` to the workstream that carries it over. A workstream ticks its
-rows, with the test that proves each one, and the cutover doesn't start until
-every row is ticked.
+`README.md`. Each records what its port does differently from the sidecar.
+`docs/rust-port/security-checklist.md` maps each security rule in
+`AGENTS.md` to the workstream that carried it over, with the test that proves
+each one. A rule a port changed on purpose stays unticked, with a note in that
+workstream's file.
 
 ## Libraries
 
@@ -301,7 +276,17 @@ sandbox, not the code.
 
 ## Status
 
-| Module | State |
+The port is finished and the sidecar is removed. Every module runs in
+`server/crates/yarvis-server/src/features/`, and "What replaced what" above
+lists what took the place of the sidecar's process, proxy and control socket.
+The cutover's own notes are in `docs/rust-port/notes/cutover.md`.
+
+The table below records the modules that moved before the parallel
+workstreams, as each one landed, with what it does differently from the
+sidecar. Where a row says something still ran in Bun, a later workstream
+moved it. The workstreams' differences are in `docs/rust-port/notes/`.
+
+| Module | State when it moved |
 | --- | --- |
 | db (migrations) | done: sqlx baseline, Drizzle catch-up |
 | cc | done (routes, parsers, file readers). Any `read`-scope device can read every transcript and the whole prompt history, as through the proxy; narrowing that is a product decision |
@@ -316,10 +301,9 @@ sandbox, not the code.
 | attention | routes under `/api/attention` (list, stream, patch, clear) and the service; the stream is fed by the `attention_items_notify_change` trigger (through `db_notify`), so rows the sidecar writes reach it. Still in Bun: `/ingest/*` (hooks call the sidecar's port with the attention token), `/api/attention/permissions` (shares in-memory state with `/ingest/permission`), `raise.ts`, `category.ts`, `navTarget.ts`, `permissions.ts`. Changes from the sidecar: the stream also sends the items a `completed` item resolves, which the sidecar stored but never published; `PATCH` with a malformed id is a 404, not a 500; the stream ends when the listener reconnects or falls behind (see "Live updates across processes"); deleting a workspace streams its items, with `workspaceId` null (the foreign key's `ON DELETE SET NULL` fires the trigger), where the sidecar sent nothing. The `sessionKey` length check counts code points, as zod 4's `.max()` does (`"😀"` passes `.max(1)`), so a key of 256 emoji is accepted by both, though it is 512 UTF-16 units in a browser. Any `read`-scope device sees every item, hook payloads included, as through the proxy and as with `cc`; narrowing that is a product decision. Follow-up: the sidecar's own `/api/attention` routes are still mounted, and a trailing-slash path (`/api/attention/`) still reaches them through the proxy; at the end of the port, unmount all of them except `/permissions` |
 | llm | `yarvis-llm` crate in place. `features::llm` reads the `providerModels` section; the llm routes (`/api/model-catalog` and the rest) are not ported yet |
 | customProviders | done (service, routes, connection and model tests), on `yarvis-llm` for model resolution and the guarded GET. `features::llm` reads the `providerModels` section; its routes (`/api/model-catalog`) move with llm. The sidecar's `urlSafety.ts` now refuses all of fec0::/10, as `yarvis-llm` does, and both refuse control characters in a provider name. Differs from the sidecar: the model list is capped at 8 MiB, and a malformed section is a 500 rather than read as it is |
-| omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it); the server embeds a generated copy, `features/omni_prompt.md`, which `sidecar/src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB. When the sidecar is deleted, the prompt drift check (`omni/prompt.test.ts` and `omni/catalog.ts`) needs a new home with the web UI |
+| omni | done (service, routes). `catalog.ts` stays the source of the system prompt (the web UI types its renderers from it), and moved with the cutover to `src/omni/catalog.ts`; the server embeds a generated copy, `features/omni_prompt.md`, which `src/omni/prompt.test.ts` keeps in step. `features::llm::provider_context` gathers what `resolve_model` reads. Differs from the sidecar: a 400 carries a string, not zod's error object; a key changed in Settings applies without a restart; bodies are capped at 40 MiB |
 | memory | done (store, embedder, embeddings config, ranking, validity, decisions, ingest, recap, debug, routes). `tools.ts` and `PendingQuestions`' callers move with chat. `tasks_completed_between` is in `features::tasks` for the recap. Differs from the sidecar: routes that don't embed (list, delete, recap without a model) no longer fail on a bad embeddings config. Secrets are read per embedding request, so a provider change needs no restart before a re-embed, and an unreadable secrets store is an error rather than a quiet switch to the hash embedder. A malformed id on `DELETE /{id}` answers `{deleted:false}` instead of a 500. A search `limit` is clamped to 0–100 instead of passed through (a negative or fractional one was a 500). A row with a kind this build doesn't know is a 500 (the sidecar scored it `NaN`), and a memory with a zero vector (hash-embedded text with no ASCII words) scores as unrelated instead of `NaN`. The embeddings `baseUrl` must pass the outbound-URL check (loopback allowed), on save and when the embedder is chosen. An ingest that fails in the database answers 500 without the database's message; a provider or fetch failure is still a 502. The recap fences its material with a nonce (`features::fencing`, from `lib/fencing.ts`), as the sidecar's recap now does too |
-| voice | done for config, providers, `/transcribe`, `/speak`, saved voices and their clips, and the Voice Studio (`features/voice/`). The speech clients use `yarvis-llm`'s guarded same-origin requests, and `/speak` streams the provider's audio as it arrives. The speech server (`/voice/server…`) and the turn detector (`/voice/turn-detector…`) stay in the sidecar, which supervises both processes, so those paths still go through the proxy. The turn-detector WebSocket relay was already the server's. Differs from the sidecar: a redirect to another origin is refused rather than re-checked and followed, and the address is checked statically, not pinned at connect (as for custom providers); JSON bodies are capped at 5 MiB and a studio take at 64 MiB; a secrets read that fails lists the built-in providers as unavailable but fails a speech call with a 500; a malformed `voiceConfig` or `voiceProfiles` section, or a clip file that can't be written, is a 500 rather than a 400 |
-| everything else | not started |
+| voice | done for config, providers, `/transcribe`, `/speak`, saved voices and their clips, and the Voice Studio (`features/voice/`). The speech clients use `yarvis-llm`'s guarded same-origin requests, and `/speak` streams the provider's audio as it arrives. The speech server (`/voice/server…`) and the turn detector (`/voice/turn-detector…`) stayed in the sidecar at first, which supervised both processes; both later moved into the server. Differs from the sidecar: a redirect to another origin is refused rather than re-checked and followed, and the address is checked statically, not pinned at connect (as for custom providers); JSON bodies are capped at 5 MiB and a studio take at 64 MiB; a secrets read that fails lists the built-in providers as unavailable but fails a speech call with a 500; a malformed `voiceConfig` or `voiceProfiles` section, or a clip file that can't be written, is a 500 rather than a 400 |
 
 ## Optimizations noticed, not taken
 
@@ -352,9 +336,10 @@ sandbox, not the code.
 - `testing::new_schema` drops stale test schemas on every call. A
   process-wide `OnceCell` would do it once per test binary (the store's
   harness has the same pattern).
-- `settings.json` has no cross-process lock. The server and the sidecar each
-  serialize their own writes, but a save from one can still land between the
-  other's read and write and undo it. Both sides have always accepted that.
+- `settings.json` has no cross-process lock. Each server serializes its own
+  writes, but a save from a second instance sharing the file can still land
+  between the other's read and write and undo it. The app has always
+  accepted that.
   Each save writes its own uniquely named temp file, so two saves can't mix
   their bytes, but the later rename still wins.
 - Every section read parses the whole file, and every write re-reads it.
@@ -362,9 +347,9 @@ sandbox, not the code.
   the file's mtime and size would skip most parses on the hot paths (chat
   reads `chatConfig` every turn).
 - `serde_json` here is built without `preserve_order`, so the server writes
-  `settings.json` with its keys sorted, while the sidecar keeps insertion
-  order. Harmless, but a save from either side reorders the file.
-- A save doesn't fsync the temp file before the rename, on either side, so a
+  `settings.json` with its keys sorted. Harmless, but a save reorders a file
+  written by hand or by an older build.
+- A save doesn't fsync the temp file before the rename, so a
   power loss right after a save can leave an empty `settings.json`.
 - A server setter (`SettingsStore::update`) parses the file twice: once into
   `Settings`, then again as a document to overlay the fields onto. One parse
@@ -391,11 +376,6 @@ sandbox, not the code.
   the token expired at once (the sidecar has the same race). Both write the
   same row, so it costs a call to Google, not data. A per-process mutex
   around the refresh would make it one call.
-- The sidecar saves a Google token by deleting the row and inserting a new
-  one, without a lock, so a refresh in the server can find its row gone.
-  `valid_access_token` then re-reads once and uses the new row. This goes
-  away once the sidecar's calendar tools move and only the server writes the
-  table.
 - `find_meeting_alarm` filters by label with no index; `alarms` has only
   `(status, fire_at)`. Fine at hundreds of rows. An index on `label` would
   help if the history grows.
@@ -480,18 +460,6 @@ sandbox, not the code.
 - The OpenAI-audio transcription copies the recording once into a single
   multipart buffer. Sending the parts as a chained stream would skip that
   copy (recordings are capped at 25 MiB).
-- Follow-up: move the speech server and turn detector supervisors
-  (`voice/server.ts`, `voice/turnDetector.ts`) into the server. This fits the
-  end of the port, when the sidecar stops running at all. The hazard is
-  ownership of the speech server: only the instance that started it may stop
-  it, and a sidecar from an older build and the new server could both claim
-  it. The move needs a handoff plan through the shared record file beside
-  `settings.json` that says which instance started it, so exactly one side
-  owns the process at any time.
-  - A possible first step is moving only the turn detector. Each sidecar
-    starts its own on an OS-picked port, so there is nothing to hand off. It
-    would also let the server relay to it without asking the sidecar for its
-    URL on every socket.
 - The model test parses `settings.json` twice (`customProviders` and
   `providerModels`). One read handing back both sections would halve that.
 - `list_custom_providers` deserializes every row into owned `String`s and

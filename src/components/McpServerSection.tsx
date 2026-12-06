@@ -21,7 +21,6 @@ import {
   setMcpSecret,
   updateMcpServer,
 } from "../lib/mcp";
-import { restartAndWait } from "../lib/restart";
 import { openExternal } from "../lib/url";
 import { StatusDot } from "./Dashboard";
 import { MaskedInput } from "./MaskedInput";
@@ -85,13 +84,13 @@ const AUTHORIZE_POLL_ATTEMPTS = 60;
 
 /**
  * UI for managing connected MCP servers. Structure (transport, url/command,
- * args, header names) lives in Postgres via the sidecar HTTP API; HTTP auth
- * header values and stdio env-var values live in the macOS Keychain via Tauri
- * commands. Secret changes restart the sidecar so they take effect, then a
- * Refresh connects and syncs the server's tools into the registry.
+ * args, header names) lives in Postgres via the server's HTTP API; HTTP auth
+ * header values and stdio env-var values live in the secret store. A secret
+ * change reconnects that server so it takes effect, and Refresh connects and
+ * syncs the server's tools into the registry.
  *
  * An OAuth server skips the secret rows entirely: Authorize opens the browser,
- * the sidecar handles the callback and connects, and this view polls until the
+ * the server handles the callback and connects, and this view polls until the
  * token shows up rather than asking the user to come back and press anything.
  */
 export default function McpServerSection() {
@@ -176,7 +175,6 @@ export default function McpServerSection() {
       try {
         await deleteMcpServer(id);
         await deleteAllMcpSecrets(id);
-        await restartAndWait();
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -223,7 +221,7 @@ export default function McpServerSection() {
       try {
         const { authorizationUrl } = await authorizeMcpServer(id);
         openExternal(authorizationUrl);
-        // The sidecar's callback route finishes the exchange and connects; watch
+        // The server's callback route finishes the exchange and connects; watch
         // for the result rather than making the user come back and press
         // Connect. Whichever way it ends, the last poll leaves the card current.
         for (let i = 0; i < AUTHORIZE_POLL_ATTEMPTS; i++) {
@@ -271,7 +269,8 @@ export default function McpServerSection() {
       try {
         await setMcpSecret(id, slot, value);
         setSecretInputs((prev) => ({ ...prev, [key]: "" }));
-        await restartAndWait();
+        // An open connection still holds the old credentials.
+        await refreshMcpServer(id);
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
@@ -284,7 +283,7 @@ export default function McpServerSection() {
     async (id: string, slot: McpSecretSlot) => {
       try {
         await deleteMcpSecret(id, slot);
-        await restartAndWait();
+        await refreshMcpServer(id);
         await refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));

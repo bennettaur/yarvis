@@ -253,7 +253,7 @@ export default function OmniView() {
         // usable — otherwise the chat just re-enables with no feedback.
         if (!failureMessage && !prose.trim() && appliedCount === 0) {
           failureMessage =
-            "The model returned no usable output. Check the selected model name and provider key (see console/sidecar logs).";
+            "The model returned no usable output. Check the selected model name and provider key (see the server log).";
         }
         setError(failureMessage);
         setStreaming("");

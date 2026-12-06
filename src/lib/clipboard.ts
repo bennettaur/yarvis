@@ -6,8 +6,8 @@ import { core, localFeaturesAvailable, onNativeEvent } from "./core";
  * The clipboard book: snippets saved for good, plus the in-memory history of
  * what has passed through the system clipboard.
  *
- * The two halves come from different processes. Entries are rows the sidecar
- * owns (`sidecar/src/clipboard/`, mirrored by `ClipboardEntry` below); history
+ * The two halves come from different processes. Entries are rows the server
+ * owns (`server/crates/yarvis-server/src/features/clipboard/`, mirrored by `ClipboardEntry` below); history
  * and the clipboard itself belong to the Rust core, which never persists it.
  */
 

@@ -8,8 +8,8 @@ import { ensureOk, sidecarFetch, streamSSE } from "./api";
  */
 
 /**
- * What a run reports while it works. Mirrors the sidecar's `AgentRunEvent`
- * (`sidecar/src/agentRuns/events.ts`).
+ * What a run reports while it works. Mirrors the server's `AgentRunEvent`
+ * (`server/crates/yarvis-agent-cli/src/events.rs`).
  *
  * `subagentId` on `text` and `tool` is the id of the delegation that produced
  * it — the `subagent` event with the same `id` — or null for the main agent, so

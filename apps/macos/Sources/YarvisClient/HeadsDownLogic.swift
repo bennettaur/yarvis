@@ -194,7 +194,7 @@ public func dateForHHMM(_ value: String, on reference: Date = Date(), calendar: 
 
 // MARK: - Passes
 
-/// The sleep reasons the sidecar records for a pass cut short on purpose (`headsDown/pass.ts`).
+/// The sleep reasons the server records for a pass cut short on purpose (`heads_down/pass.rs`).
 private let stoppedByUser = "stopped by you"
 private let reachedStopTime = "reached the stop time"
 
@@ -498,7 +498,7 @@ extension MergeReview {
 }
 
 /// A GitHub PR's page. Merge feedback is only read for GitHub PRs
-/// (`headsDown/mergeFeedback.ts`), so a PR it names lives there.
+/// (`heads_down/merge_feedback.rs`), so a PR it names lives there.
 public func gitHubPullRequestURL(repo: String, number: Int) -> URL? {
     let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),

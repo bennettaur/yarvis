@@ -158,9 +158,9 @@ final class SettingsModel {
         app.openInBrowser()
     }
 
-    /// After a tab restarted the sidecar, so a new key or provider shows
-    /// on pages that read the old sidecar's answers.
-    func sidecarRestarted() {
+    /// After a tab changed a secret, so a new key or provider shows on pages
+    /// that read answers given under the old one.
+    func secretsChanged() {
         app.chat?.resync()
         app.workspaces?.resync()
         app.attention?.reload()

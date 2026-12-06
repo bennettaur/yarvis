@@ -6,7 +6,7 @@ export default defineConfig({
   testMatch: "*.demo.ts",
   outputDir: "./output/.playwright",
   globalSetup: "./globalSetup.ts",
-  // Flows share one sidecar and database, so they run one at a time.
+  // Flows share one server and database, so they run one at a time.
   workers: 1,
   fullyParallel: false,
   // Flows pause and type at human speed, so they run well past the 30s default.

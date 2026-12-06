@@ -39,9 +39,12 @@ describe("parseAppPlace", () => {
 
 describe("the yarvis-guide specialist's link list", () => {
   // The guide's prompt lists every valid yarvis:// address by hand, because the
-  // sidecar can't import the frontend's tab lists. This keeps the two in step.
+  // server can't import the frontend's tab lists. This keeps the two in step.
   const prompt = readFileSync(
-    join(import.meta.dir, "../../sidecar/src/agents/definitions/yarvis-guide.md"),
+    join(
+      import.meta.dir,
+      "../../server/crates/yarvis-server/src/features/agents/definitions/yarvis-guide.md",
+    ),
     "utf8",
   );
   const links = [...prompt.matchAll(/yarvis:\/\/[a-z/-]*[a-z]/g)].map((m) => m[0]);

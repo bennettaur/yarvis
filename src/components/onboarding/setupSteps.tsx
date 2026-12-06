@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { type DbHealthResponse, getDbHealth, getHealth } from "../../lib/api";
+import { type DbHealthResponse, getDbHealth } from "../../lib/api";
 import type { AppPlace } from "../../lib/appPlace";
 import { listProviders, type ProviderInfo } from "../../lib/chat";
 import { formatError } from "../../lib/errors";
 import { listSecretStatus, SECRETS, type SecretKey, setSecret } from "../../lib/keychain";
 import { configuredChatProviders } from "../../lib/onboarding";
 import { clearResourceCache } from "../../lib/resourceCache";
-import { restartAndWait } from "../../lib/restart";
 import { activeSecretBackend, getSettings, secretStoreName } from "../../lib/settings";
 import CustomProviderSection from "../CustomProviderSection";
 import { StatusDot } from "../Dashboard";
@@ -16,22 +15,10 @@ import SecretBackendSection from "../SecretBackendSection";
 
 const errorMessage = (e: unknown): string => formatError(e).message;
 
-/**
- * Saves one secret and restarts the sidecar so it picks the value up. When the
- * restart doesn't come back ready, the sidecar's own startup error (a failed
- * migration, say) is the useful thing to show, not the timeout.
- */
-async function saveSecretAndRestart(key: SecretKey, value: string): Promise<void> {
+/** Saves one secret. Cached answers were given without it, so they're dropped. */
+async function saveSecret(key: SecretKey, value: string): Promise<void> {
   await setSecret(key, value);
-  try {
-    await restartAndWait();
-  } catch (e) {
-    const health = await getHealth().catch(() => null);
-    throw new Error(health?.error ?? errorMessage(e));
-  } finally {
-    // Every cached answer came from the sidecar that just went away.
-    clearResourceCache();
-  }
+  clearResourceCache();
 }
 
 function useSecretPresent(key: SecretKey): [boolean | null, () => Promise<void>] {
@@ -50,7 +37,7 @@ function useSecretPresent(key: SecretKey): [boolean | null, () => Promise<void>]
   return [present, refresh];
 }
 
-/** Saving one secret from a step: the busy and error state around {@link saveSecretAndRestart}. */
+/** Saving one secret from a step: the busy and error state around {@link saveSecret}. */
 function useSaveSecret(key: SecretKey, afterSave: () => Promise<unknown>) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +45,7 @@ function useSaveSecret(key: SecretKey, afterSave: () => Promise<unknown>) {
     setBusy(true);
     setError(null);
     try {
-      await saveSecretAndRestart(key, value);
+      await saveSecret(key, value);
       return true;
     } catch (e) {
       setError(errorMessage(e));

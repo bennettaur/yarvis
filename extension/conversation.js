@@ -1,7 +1,7 @@
 // What the side panel's chat sends, kept apart from the panel's DOM code so it
 // can be tested.
 
-/** The sidecar refuses longer values, so they are cut here rather than failing the turn. */
+/** The server refuses longer values, so they are cut here rather than failing the turn. */
 export const MAX_TAB_URL_CHARS = 2_000;
 export const MAX_TAB_TITLE_CHARS = 500;
 export const MAX_SELECTION_CHARS = 2_000;

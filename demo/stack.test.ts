@@ -24,7 +24,7 @@ describe("demoDatabase", () => {
     expect(() => demoDatabase("postgres://localhost/demo%22")).toThrow();
   });
 
-  it("refuses a query parameter that sends the sidecar to another database", () => {
+  it("refuses a query parameter that sends the server to another database", () => {
     for (const param of ["database", "dbname", "db"]) {
       expect(() => demoDatabase(`postgres://localhost/yarvis_demo?${param}=yarvis`)).toThrow();
     }

@@ -1,6 +1,6 @@
 /**
  * Fills the demo database with a believable week of work. Rows go through the
- * sidecar's own API wherever it has a route, so they're exactly what the app
+ * server's own API wherever it has a route, so they're exactly what the app
  * would have written. Every name and detail here is made up.
  */
 
@@ -20,8 +20,8 @@ function inDays(days: number): string {
 /**
  * Marks Google Calendar as connected. There's no route for it (the token
  * normally arrives through the OAuth callback), so the row goes straight into
- * the table, whose columns are `googleTokens` in `sidecar/src/db/schema.ts`.
- * The scope is `CALENDAR_SCOPE` from `sidecar/src/google/client.ts`. It doesn't
+ * the `google_tokens` table. The scope is `CALENDAR_SCOPE` from the server's
+ * `features/google.rs`. It doesn't
  * expire during a run, so nothing tries to refresh it.
  */
 function connectGoogle(databaseUrl: string): void {
@@ -35,26 +35,26 @@ function connectGoogle(databaseUrl: string): void {
 }
 
 export async function seed({
-  sidecarUrl,
-  sidecarToken,
+  apiUrl,
+  deviceToken,
   databaseUrl,
 }: {
-  sidecarUrl: string;
-  sidecarToken: string;
+  apiUrl: string;
+  deviceToken: string;
   databaseUrl: string;
 }): Promise<void> {
   async function get<T>(path: string): Promise<T> {
-    const res = await fetch(`${sidecarUrl}${path}`, {
-      headers: { Authorization: `Bearer ${sidecarToken}` },
+    const res = await fetch(`${apiUrl}${path}`, {
+      headers: { Authorization: `Bearer ${deviceToken}` },
     });
     if (!res.ok) throw new Error(`reading ${path} failed: ${res.status} ${await res.text()}`);
     return (await res.json()) as T;
   }
 
   async function post<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(`${sidecarUrl}${path}`, {
+    const res = await fetch(`${apiUrl}${path}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${sidecarToken}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${deviceToken}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`seeding ${path} failed: ${res.status} ${await res.text()}`);
@@ -97,9 +97,9 @@ export async function seed({
   // that stream, so reading it to the end waits for it and the status is
   // checked afterwards.
   const workspace = await post<{ id: string }>("/api/workspaces", { name: "Payment step" });
-  const provisionResponse = await fetch(`${sidecarUrl}/api/workspaces/${workspace.id}/provision`, {
+  const provisionResponse = await fetch(`${apiUrl}/api/workspaces/${workspace.id}/provision`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${sidecarToken}` },
+    headers: { Authorization: `Bearer ${deviceToken}` },
   });
   await provisionResponse.text();
   const provisioned = await get<{ status: string }>(`/api/workspaces/${workspace.id}`);

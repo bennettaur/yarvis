@@ -7,8 +7,8 @@ import { join, resolve } from "node:path";
 /**
  * A real `yarvis-server` for the end-to-end tests: its own temp data dir and
  * HOME, its own schema in the `TEST_DATABASE_URL` Postgres, the vault backend
- * so nothing touches the Keychain, the ssh-agent on, no sidecar, and the built
- * web UI from `dist/`.
+ * so nothing touches the Keychain, the ssh-agent on, and the built web UI
+ * from `dist/`.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -81,8 +81,6 @@ export async function startServer(): Promise<TestServer> {
       `backend = "vault"`,
       "[ssh_agent]",
       "enabled = true",
-      "[sidecar]",
-      "enabled = false",
       "[database]",
       `url = ${JSON.stringify(databaseUrl)}`,
       `schema = ${JSON.stringify(schema)}`,

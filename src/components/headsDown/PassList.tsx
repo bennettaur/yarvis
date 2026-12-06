@@ -6,7 +6,7 @@ import TurnActivity from "../TurnActivity";
 import AgentMark from "./AgentMark";
 import type { LivePass } from "./useLivePass";
 
-/** The sleep reasons the sidecar records for a pass cut short on purpose (`headsDown/pass.ts`). */
+/** The sleep reasons the server records for a pass cut short on purpose (`heads_down/pass.rs`). */
 const STOPPED_BY_USER = "stopped by you";
 const REACHED_STOP_TIME = "reached the stop time";
 

@@ -12,6 +12,9 @@ import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
+import type { Facts } from "./collect.ts";
+import { isMeasurableSource } from "./diffCoverage.ts";
+import { ghApi, ghApiPages, run } from "./exec.ts";
 import {
   ATTENTION_BAND,
   BAND_LABELS,
@@ -24,10 +27,7 @@ import {
   REACHES,
   type Reach,
   scoreImpact,
-} from "../../sidecar/src/verify/impact.ts";
-import type { Facts } from "./collect.ts";
-import { isMeasurableSource } from "./diffCoverage.ts";
-import { ghApi, ghApiPages, run } from "./exec.ts";
+} from "./shared/impact.ts";
 import { REPORT_NAMESPACE, signPayload } from "./signing.ts";
 import { floorTier, isDependencyFile, stricterTier, type Tier } from "./tier.ts";
 

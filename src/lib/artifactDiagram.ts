@@ -2,8 +2,8 @@
  * Reads a diagram artifact into Excalidraw element skeletons for
  * `convertToExcalidrawElements`.
  *
- * The agent writes the skeletons itself and the sidecar validates them
- * (`sidecar/src/artifacts/diagram.ts`), placing arrows bound at both ends.
+ * The agent writes the skeletons itself and the server validates them
+ * (`server/crates/yarvis-server/src/features/artifacts/diagram.rs`), placing arrows bound at both ends.
  * This file keeps only the same properties again, since the content is still
  * model-written. Plain data here so it can be tested without loading
  * Excalidraw, which needs a canvas and is only fetched when a diagram is opened.

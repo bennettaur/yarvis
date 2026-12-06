@@ -67,7 +67,7 @@ export default function Dashboard() {
       <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
         <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-zinc-500">System</h2>
         <Row
-          label="Sidecar"
+          label="Server"
           value={
             <>
               <StatusDot state={health === "checking" ? null : health === "ok"} />

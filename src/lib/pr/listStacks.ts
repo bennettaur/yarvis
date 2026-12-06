@@ -53,7 +53,7 @@ function breakCycles(prs: PrSummary[], parentOf: Map<PrSummary, PrSummary>): voi
  * Nests each stack in one repo's PRs under its bottom PR.
  *
  * A PR is stacked on another when it targets that PR's head branch — the same
- * inference `GitHubClient.prStack` (sidecar/src/github/client.ts) makes. A list
+ * inference `GithubClient::pr_stack` (server/crates/yarvis-forge/src/github/client.rs) makes. A list
  * row has no worktree to ask `gh stack`, so this is branch inference only; a
  * PR's own stack view stays the authority. Only PRs in the list are linked, so
  * a stack whose middle layer is missing from the list shows as two.

@@ -1442,3 +1442,31 @@ mod ask_user {
         assert_eq!(reply.text(), "No question with that id.");
     }
 }
+
+#[tokio::test]
+async fn hands_the_frontend_the_endpoint_and_token_for_outside_clients() {
+    let api = Api::without_db().await;
+    api.state.session_port.set(8765);
+    let (status, body) = api.get("/api/mcp-endpoint/connection").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({
+            "url": "http://127.0.0.1:8765/mcp",
+            "token": api.state.session_tokens.mcp,
+        })
+    );
+    // It carries the MCP token, so even reading it is `admin`.
+    let reader = api.token_with(&[yarvis_server::auth::Scope::Read]).await;
+    let (status, _) = api
+        .call_as(Some(&reader), "GET", "/api/mcp-endpoint/connection", None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_connection_is_unavailable_until_the_session_listener_opens() {
+    let api = Api::without_db().await;
+    let (status, _) = api.get("/api/mcp-endpoint/connection").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

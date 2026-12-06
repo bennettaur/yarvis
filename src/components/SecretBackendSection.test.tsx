@@ -8,8 +8,8 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 /**
  * Covers the backend switch end to end through `invoke` rather than stubbing
  * `lib/settings` — the command name and argument shape are the seam that
- * breaks against the Rust side. `lib/api` is stubbed because saving also
- * restarts the sidecar and waits for it to come back.
+ * breaks against the Rust side. `lib/api` is stubbed so nothing reaches a
+ * real server.
  */
 
 const invoked: Array<{ command: string; args: unknown }> = [];
@@ -70,14 +70,12 @@ mock.module("@tauri-apps/api/core", () => ({
       return { settings: stored, copied: copiedResult };
     }
     if (command === "get_settings") return stored;
-    if (command === "restart_sidecar") return undefined;
     return nativeInvoke(command);
   },
 }));
 
 stubSidecarApi({
   getHealth: async () => ({ status: "ok", service: "sidecar", ready: true, uptimeMs: 1000 }),
-  waitForSidecarReady: async () => {},
 });
 
 const SecretBackendSection = (await import("./SecretBackendSection")).default;
@@ -145,7 +143,7 @@ describe("SecretBackendSection", () => {
     expect(html).toContain('value="Yarvis Secrets"');
   });
 
-  it("sends the vault and item to the core, then restarts the sidecar", async () => {
+  it("sends the vault and item to the core", async () => {
     const host = await mount();
     choose(host, "onepassword");
     await settle();
@@ -157,7 +155,6 @@ describe("SecretBackendSection", () => {
       command: "set_secret_backend",
       args: { backend: "onepassword", vault: "Private", item: "Yarvis Secrets" },
     });
-    expect(invoked.map((c) => c.command)).toContain("restart_sidecar");
   });
 
   it("reports the new store as in use once the switch succeeds", async () => {
@@ -198,18 +195,15 @@ describe("SecretBackendSection", () => {
 
     expect(host.textContent).toContain("1Password has no vault named 'Typo'");
     expect(host.textContent).toContain("In use: macOS Keychain");
-    expect(invoked.map((c) => c.command)).not.toContain("restart_sidecar");
   });
 
-  // Re-saving the same selection must not claim the store was empty, nor
-  // restart the sidecar for a change that didn't happen.
+  // Re-saving the same selection must not claim the store was empty.
   it("reports a re-save of the current selection as no change", async () => {
     copiedResult = "unchanged";
     const host = await mount();
     await clickSave(host);
 
     expect(host.textContent).toContain("Already using macOS Keychain");
-    expect(invoked.map((c) => c.command)).not.toContain("restart_sidecar");
   });
 
   it("switches back to the Keychain without needing the vault fields", async () => {

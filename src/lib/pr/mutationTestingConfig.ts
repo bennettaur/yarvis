@@ -26,9 +26,9 @@ export const DEFAULT_MUTATION_TESTING_CONFIG: MutationTestingConfig = {
 };
 
 /**
- * The limits the sidecar enforces, so the inputs can say so before a save is
- * refused. Keep in sync with `mutationTestingConfigSchema` in
- * `sidecar/src/reviewWorkspaces/mutationConfig.ts`. The budgets have no upper
+ * The limits the server enforces, so the inputs can say so before a save is
+ * refused. Keep in sync with `MutationTestingConfig` in
+ * `server/crates/yarvis-server/src/features/review_workspaces/mutation_config.rs`. The budgets have no upper
  * limit because nothing stops a pass that goes over them.
  */
 export const MUTATION_LIMITS: Record<

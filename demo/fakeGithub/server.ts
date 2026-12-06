@@ -1,6 +1,6 @@
 /**
  * A stand-in for api.github.com, answering the REST and GraphQL calls the
- * sidecar's `GitHubClient` makes from the data in `data.ts`. The sidecar finds
+ * server's GitHub client makes from the data in `data.ts`. The server finds
  * it through YARVIS_GITHUB_API_URL and YARVIS_GITHUB_GRAPHQL_URL.
  *
  * GraphQL isn't parsed. Every query gets the same response, holding the fields

@@ -1,6 +1,6 @@
 /**
  * A stand-in chat model that speaks the OpenAI chat-completions API, so the
- * sidecar can use it as an ordinary custom provider. It answers from the
+ * server can use it as an ordinary custom provider. It answers from the
  * canned replies in `script.ts`, streamed a few characters at a time so a
  * recording shows the reply being written.
  */
@@ -51,7 +51,7 @@ function isOmniBuilder(request: ChatRequest): boolean {
 
 /**
  * The user's latest message. Omni Chat's screen snapshot is also a user
- * message, but the sidecar sends it before the user's, so it's never last.
+ * message, but the server sends it before the user's, so it's never last.
  */
 function latestUserText(request: ChatRequest): string {
   const users = request.messages.filter((m) => m.role === "user");
@@ -166,7 +166,7 @@ async function respondStreaming(
   } else {
     send({ role: "assistant", content: "" });
     for (const { chunk, delayMs } of splitForStreaming(step.text, isOmni, pace)) {
-      // The sidecar hung up, e.g. the user stopped the turn.
+      // The server hung up, e.g. the user stopped the turn.
       if (res.destroyed) return;
       send({ content: chunk });
       await sleep(delayMs);

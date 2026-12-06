@@ -70,7 +70,7 @@ private struct SecretsCard: View {
 
     var body: some View {
         SettingsCard(title: "Secrets",
-                     help: "Stored in whichever secret store is selected above. Saving reloads the sidecar so changes take effect right away.") {
+                     help: "Stored in whichever secret store is selected above. Changes take effect right away.") {
             VStack(alignment: .leading, spacing: 14) {
                 DatabaseRow(model: model)
                 ForEach(CredentialsRules.secrets) { meta in
@@ -143,7 +143,7 @@ private struct IntegrationSettingsCard: View {
 
     var body: some View {
         SettingsCard(title: "Settings",
-                     help: "Stored in `~/.yarvis/settings.json`, not the Keychain. Saving reloads the sidecar so changes take effect right away.") {
+                     help: "Stored in `~/.yarvis/settings.json`, not the Keychain. Changes take effect right away.") {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(CredentialsRules.integrationSettings) { meta in
                     VStack(alignment: .leading, spacing: 4) {

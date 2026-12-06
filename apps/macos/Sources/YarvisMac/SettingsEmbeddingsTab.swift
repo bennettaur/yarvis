@@ -174,9 +174,7 @@ struct SettingsEmbeddingsTab: View {
             }
             if !writes.isEmpty {
                 for (name, _) in writes { pendingValues[name] = nil }
-                step = "restart sidecar"
-                try await client.restartSidecarAndWait()
-                settings.sidecarRestarted()
+                settings.secretsChanged()
             }
             step = "refresh"
             await refresh()
@@ -201,8 +199,7 @@ struct SettingsEmbeddingsTab: View {
         defer { busy = nil }
         do {
             try await client.setEmbeddingsSecret(slot: slot, value: value)
-            try await client.restartSidecarAndWait()
-            settings.sidecarRestarted()
+            settings.secretsChanged()
             await refresh()
             return true
         } catch {
@@ -216,8 +213,7 @@ struct SettingsEmbeddingsTab: View {
         defer { busy = nil }
         do {
             try await client.deleteEmbeddingsSecret(slot: slot)
-            try await client.restartSidecarAndWait()
-            settings.sidecarRestarted()
+            settings.secretsChanged()
             await refresh()
         } catch {
             self.error = error.localizedDescription

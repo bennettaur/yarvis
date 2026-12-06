@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-// Mirrors the sidecar's `sidecar/src/github/deviceFlow.ts` types.
+// Mirrors the server's `server/crates/yarvis-forge/src/github/device_flow.rs` types.
 export interface DeviceFlowStart {
   id: string;
   userCode: string;

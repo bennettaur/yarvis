@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { isFailingCheck } from "./fixChecks";
 import type { CheckItem } from "./types";
 
-// The same table as `failingChecks` in sidecar/src/pr/fixChecks.test.ts, so the
+// The same table as `failing_checks` in server/crates/yarvis-server/src/features/pr/fix_checks.rs, so the
 // button and what the agent is sent can't drift apart.
 const FAILING = ["FAILURE", "failure", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"];
 const NOT_FAILING = ["SUCCESS", "SKIPPED", "NEUTRAL", "CANCELLED", "STALE", "PENDING"];

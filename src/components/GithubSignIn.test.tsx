@@ -66,11 +66,11 @@ describe("GithubSignIn", () => {
     expect(mounted.host.textContent).toContain("Signed in to GitHub as octocat.");
   });
 
-  it("says so when the restart after signing in fails", async () => {
+  it("says so when refreshing after signing in fails", async () => {
     const mounted = await mountForInteraction(
       <GithubSignIn
         onSignedIn={async () => {
-          throw new Error("sidecar didn't come back");
+          throw new Error("server didn't answer");
         }}
       />,
     );
@@ -78,7 +78,7 @@ describe("GithubSignIn", () => {
 
     click(mounted.host, "Sign in with GitHub");
     await new Promise((resolve) => setTimeout(resolve, AFTER_ONE_POLL_MS + 50));
-    expect(mounted.host.textContent).toContain("restarting the sidecar failed");
+    expect(mounted.host.textContent).toContain("refreshing failed");
   });
 
   it("cancels the sign-in when the user backs out", async () => {

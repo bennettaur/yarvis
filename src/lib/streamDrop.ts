@@ -27,13 +27,13 @@ export interface StreamDropContext {
 }
 
 /**
- * Where to find the log the server keeps of the sidecar's output.
- * Diagnostics lists only what the running sidecar has logged, so a crash or
- * restart clears it there.
+ * Where to find the server's log. Diagnostics lists only what the running
+ * server has logged, so a crash or restart clears it there.
  */
-const SIDECAR_LOG_LOCATION = "sidecar.log, in logs/ under the server's data folder";
+const SERVER_LOG_LOCATION =
+  "server.log, in ~/Library/Logs/com.mikebennett.yarvis/ when the app runs the server";
 
-/** A dead sidecar refuses the connection at once; a hung one would never answer. */
+/** A dead server refuses the connection at once; a hung one would never answer. */
 const HEALTH_TIMEOUT_MS = 3_000;
 
 function formatElapsed(ms: number): string {
@@ -44,7 +44,7 @@ function formatElapsed(ms: number): string {
 /**
  * Explains a chat stream that was cut off. The browser only reports a generic
  * fetch failure ("Load failed" in WebKit), which gives the user nothing to act
- * on, so this checks whether the sidecar is still up and whether it restarted
+ * on, so this checks whether the server is still up and whether it restarted
  * during the turn, and records how far the turn got.
  */
 export function describeStreamDrop(
@@ -64,20 +64,20 @@ export function describeStreamDrop(
 
   let message: string;
   if (health instanceof Error) {
-    lines.push(`Sidecar now: not answering (${health.message})`);
-    message = `Lost the connection to the sidecar mid-turn, and it isn't answering now. It may have crashed; check ${SIDECAR_LOG_LOCATION}.`;
+    lines.push(`Server now: not answering (${health.message})`);
+    message = `Lost the connection to the server mid-turn, and it isn't answering now. It may have crashed; check ${SERVER_LOG_LOCATION}.`;
   } else if (health.uptimeMs < elapsed) {
-    lines.push(`Sidecar now: up, restarted ${formatElapsed(health.uptimeMs)} ago`);
-    message = `The sidecar restarted during this turn, which cut the reply off. Saving API keys or other secrets in Settings restarts it; if you didn't, check ${SIDECAR_LOG_LOCATION} for a crash.`;
+    lines.push(`Server now: up, restarted ${formatElapsed(health.uptimeMs)} ago`);
+    message = `The server restarted during this turn, which cut the reply off. If you didn't restart it, check ${SERVER_LOG_LOCATION} for a crash.`;
   } else {
-    lines.push(`Sidecar now: up for ${formatElapsed(health.uptimeMs)}, so it did not restart`);
+    lines.push(`Server now: up for ${formatElapsed(health.uptimeMs)}, so it did not restart`);
     message =
-      'The connection to the sidecar dropped mid-turn, though the sidecar kept running. Settings → Diagnostics may show a matching "[chat] client closed the stream" warning.';
+      'The connection to the server dropped mid-turn, though the server kept running. Settings → Diagnostics may show a matching "[chat] client closed the stream" warning.';
   }
   return { message, detail: lines.join("\n") };
 }
 
-/** `describeStreamDrop` with the sidecar's current health fetched for it. */
+/** `describeStreamDrop` with the server's current health fetched for it. */
 export async function explainStreamDrop(context: StreamDropContext): Promise<DisplayError> {
   const timeout = new Promise<Error>((resolve) =>
     setTimeout(

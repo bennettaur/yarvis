@@ -57,7 +57,7 @@ export default function CalendarConnectionGate({
         <p className="text-xs text-zinc-600">
           The redirect URI to register is{" "}
           <code className="rounded bg-zinc-800 px-1">
-            http://127.0.0.1:&lt;sidecar-port&gt;/oauth/google/callback
+            http://127.0.0.1:&lt;server-port&gt;/api/oauth/google/callback
           </code>{" "}
           (loopback; any port is accepted for Desktop clients).
         </p>

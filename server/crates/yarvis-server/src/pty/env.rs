@@ -1,6 +1,6 @@
-//! The environment a PTY gets beyond the server's own: the sidecar tokens
-//! that let a session reach back into the sidecar, and which ssh-agent its git
-//! signs with.
+//! The environment a PTY gets beyond the server's own: the scoped tokens
+//! that let a session reach back into the server's session listener, and
+//! which ssh-agent its git signs with.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -8,20 +8,19 @@ use std::path::Path;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::config::SshAgentConfig;
+use std::sync::Arc;
 
-/// What a session needs from the running sidecar to reach back into it. Set by
-/// whatever starts the sidecar ([`super::PtyManager::set_sidecar_env`]);
-/// until then sessions get none of the sidecar variables.
+use crate::config::SshAgentConfig;
+use crate::session_listener::SessionPort;
+use crate::session_tokens::SessionTokens;
+
+/// What a session needs to reach back into the server: the session
+/// listener's port and the scoped tokens. Sessions spawned before the
+/// listener binds get none of these variables.
 #[derive(Clone)]
-pub struct SidecarSessionEnv {
-    pub port: u16,
-    /// The token for `/ingest/*`, the same in every session.
-    pub attention_token: String,
-    /// The sidecar's full-access bearer. It only signs session and harness
-    /// tokens here and never reaches a session itself.
-    pub signing_key: String,
-    pub mcp_token: Option<String>,
+pub struct SessionAccess {
+    pub tokens: Arc<SessionTokens>,
+    pub port: SessionPort,
 }
 
 /// The `SSH_AUTH_SOCK` a PTY gets, or `None` to leave it unset.
@@ -86,7 +85,7 @@ pub(crate) fn is_attention_addressable(id: &str) -> bool {
     surface == "tab:terminal" || surface.strip_prefix("ws:").is_some_and(|id| !id.is_empty())
 }
 
-/// Environment a PTY needs to reach back into the sidecar.
+/// Environment a PTY needs to reach back into the server's session listener.
 ///
 /// The attention token lets a tool running in the session (a Claude Code session
 /// and its hooks, a script) raise an attention item for *that* session. The
@@ -99,8 +98,8 @@ pub(crate) fn is_attention_addressable(id: &str) -> bool {
 /// is the same in every session, so on its own it can't stop one session from
 /// speaking for another; the agent-session registry needs that, because a
 /// registered pid decides who `send_session_instruction` will type at. It is
-/// signed with `signing_key`, the sidecar's full-access bearer, which no session
-/// holds, so no session can mint another's. See `session_token`.
+/// signed with `signing_key`, which only the server holds, so no session can
+/// mint another's. See `session_token`.
 ///
 /// The MCP token lets a Claude Code session reach the Yarvis memory tools via
 /// the `.mcp.json` written at the workspace root, which references it rather
@@ -144,9 +143,9 @@ pub(crate) fn session_env(
     env
 }
 
-/// A PTY's session token: an HMAC of its session key under the sidecar's
-/// bearer. The sidecar holds the bearer too, so it recomputes this from the
-/// session key a request names instead of keeping a list of issued tokens. The
+/// A PTY's session token: an HMAC of its session key under the server's
+/// signing key. The server recomputes it from the session key a request names
+/// instead of keeping a list of issued tokens. The
 /// `session:` prefix keeps these from being valid for any other use of that key.
 pub(crate) fn session_token(signing_key: &str, session_key: &str) -> String {
     hmac_sha256_hex(signing_key, &format!("session:{session_key}"))
@@ -217,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_session_gets_no_sidecar_tokens() {
+    fn a_review_session_gets_no_session_tokens() {
         assert!(!is_attention_addressable(&review_session_id(
             "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70"
         )));
@@ -316,8 +315,7 @@ mod tests {
 
     #[test]
     fn hmac_sha256_hex_matches_the_standard() {
-        // RFC 4231 test case 2. The sidecar verifies with node:crypto's
-        // HMAC-SHA256, so both ends have to agree with the standard.
+        // RFC 4231 test case 2.
         assert_eq!(
             hmac_sha256_hex("Jefe", "what do ya want for nothing?"),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
@@ -333,9 +331,9 @@ mod tests {
     }
 
     #[test]
-    fn harness_token_matches_the_sidecars_known_answer() {
-        // The same value is pinned in the sidecar's agentSessionIngest tests,
-        // so a change to the signed string on either side fails both.
+    fn harness_token_matches_its_known_answer() {
+        // Pinned so a change to the signed string is a deliberate one: tokens
+        // in sessions started before an upgrade stop verifying.
         assert_eq!(
             harness_token("bearer", "ws-claude:a", "pi"),
             "910404caedb054b27aa5de4f10d54a8297b04f4b9806a05304fbeaf442ed8abd"

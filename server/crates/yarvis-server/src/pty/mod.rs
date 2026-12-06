@@ -4,8 +4,7 @@
 //! server, independent of any client. Clients attach by a stable id over
 //! `/api/pty/{id}` ([`ws`]) and get the scrollback plus every byte after it,
 //! so switching tabs, reloading the page, or watching from a second device
-//! doesn't touch the shell. The sidecar reaches sessions only through the
-//! control channel ([`crate::control`]), which types into them through
+//! doesn't touch the shell. The features type into them only through
 //! [`PtyManager::send_session_instruction`] and
 //! [`PtyManager::send_session_slash_command`].
 //!
@@ -39,7 +38,7 @@ use crate::harness::{self, HarnessSummary, ResolvedHarness};
 use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
-pub use env::SidecarSessionEnv;
+pub use env::SessionAccess;
 use env::{harness_token, session_env, ssh_auth_sock};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
@@ -164,7 +163,7 @@ struct Inner {
     ssh_agent: SshAgentConfig,
     /// The server ssh-agent's socket path. See [`PtyManager::set_server_ssh_agent`].
     server_ssh_agent: RwLock<Option<PathBuf>>,
-    sidecar_env: RwLock<Option<SidecarSessionEnv>>,
+    session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
 }
@@ -257,6 +256,7 @@ impl PtyManager {
         secrets: SecretBlob,
         events: EventLog,
         ssh_agent: SshAgentConfig,
+        session: SessionAccess,
         options: PtyOptions,
     ) -> Self {
         Self {
@@ -267,7 +267,7 @@ impl PtyManager {
                 events,
                 ssh_agent,
                 server_ssh_agent: RwLock::new(None),
-                sidecar_env: RwLock::new(None),
+                session,
                 options,
                 next_client: AtomicU64::new(0),
             }),
@@ -282,23 +282,9 @@ impl PtyManager {
         &self.inner.options
     }
 
-    /// Sets the sidecar details later spawns get. Called by
-    /// whatever starts the sidecar, each time it does.
-    pub fn set_sidecar_env(&self, env: Option<SidecarSessionEnv>) {
-        *self
-            .inner
-            .sidecar_env
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = env;
-    }
-
-    /// The sidecar details spawns get now.
-    pub fn sidecar_env(&self) -> Option<SidecarSessionEnv> {
-        self.inner
-            .sidecar_env
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// The port and tokens sessions are given to reach the server.
+    pub fn session_access(&self) -> &SessionAccess {
+        &self.inner.session
     }
 
     /// Sets the server ssh-agent's socket path, used when `ssh_agent.enabled`
@@ -462,26 +448,22 @@ impl PtyManager {
             }
             // Read back by the SessionStart hook, so a relaunch after a restart
             // resumes with the harness the session started with. Signed below,
-            // once the bearer is in reach.
+            // once the signing key is in reach.
             cmd.env(AGENT_HARNESS_ENV, &agent.identity.harness_id);
         }
-        // Every session the UI can show carries the sidecar port and the two
-        // scoped tokens, so whatever runs in it can post to the ingest endpoint
-        // (keyed by this exact PTY id) and call the MCP endpoint, without ever
-        // seeing the full-access bearer. The bearer only signs tokens.
-        let sidecar = self
-            .inner
-            .sidecar_env
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(sidecar) = sidecar {
+        // Every session the UI can show carries the session listener's port
+        // and the two scoped tokens, so whatever runs in it can post to the
+        // ingest endpoint (keyed by this exact PTY id) and call the MCP
+        // endpoint. The signing key only signs tokens and never reaches it.
+        let access = &self.inner.session;
+        if let Some(port) = access.port.get() {
+            let tokens = &access.tokens;
             for (key, value) in session_env(
                 id,
-                sidecar.port,
-                &sidecar.attention_token,
-                &sidecar.signing_key,
-                sidecar.mcp_token.as_deref(),
+                port,
+                &tokens.attention,
+                &tokens.signing_key,
+                Some(&tokens.mcp),
             ) {
                 cmd.env(key, value);
             }
@@ -491,7 +473,7 @@ impl PtyManager {
             if let Some(agent) = &spec.agent {
                 cmd.env(
                     AGENT_HARNESS_TOKEN_ENV,
-                    harness_token(&sidecar.signing_key, id, &agent.identity.harness_id),
+                    harness_token(&tokens.signing_key, id, &agent.identity.harness_id),
                 );
             }
         }

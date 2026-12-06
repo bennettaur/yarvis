@@ -13,6 +13,14 @@ generic test such as the scope table in `core_api.rs`. Where a command is
 tested only by calling its server module directly, with no test sending the
 HTTP request, the Notes say "route: scope table only".
 
+The audit was made while the Bun sidecar still ran beside the server. The
+port that followed moved the sidecar's features into the server and removed
+the sidecar, its supervisor (`srv/sidecar.rs`), the `/api/sidecar/*` proxy
+(`srv/sidecar_proxy.rs`) and the control socket (`srv/control.rs`), along
+with their tests (`srvt/sidecar.rs`, `srvt/control_socket.rs`). Rows that
+cite them record the audit. [rust-port.md](rust-port.md) lists what replaced
+each one.
+
 Paths: `srv/` is `server/crates/yarvis-server/src/`, `srvt/` is
 `server/crates/yarvis-server/tests/`, `tauri/` is `src-tauri/src/`, `e2e` is
 `e2e/client-server.e2e.ts`.
@@ -69,9 +77,9 @@ a terminal of an app opened from Finder.
 
 Loose ends from rows that are fine on their own:
 
-- `get_sidecar_log_path` is dropped on purpose. Diagnostics no longer asks for
-  it, and it and the docs name `logs/sidecar.log` under the server's data
-  folder instead of a full path.
+- `get_sidecar_log_path` is dropped on purpose. Diagnostics reads the
+  server's redacted log tail at `/api/sidecar/api/logs`, and the desktop app
+  writes the server's output to `~/Library/Logs/com.mikebennett.yarvis/`.
 - The legacy `alarms.json` import is dropped on purpose (ce6ebfc1), and the
   sidecar's import code went with it. Someone upgrading from a build before
   #486 (October 2026) loses their alarms;
@@ -82,8 +90,9 @@ Loose ends from rows that are fine on their own:
   them.
 - Most settings and secret commands are tested only at the module level.
   Only `set_secret`, `list_secret_status`, `get_settings`, `set_agent`,
-  `set_max_pty_sessions`, `set_secret_backend` and `restart_sidecar` go
-  through `/api/core` in a test. I checked the frontend's argument names against the server's
+  `set_max_pty_sessions` and `set_secret_backend` went through `/api/core`
+  in a test at the time of the audit, as did `restart_sidecar`, which was
+  later removed with the sidecar. I checked the frontend's argument names against the server's
   argument structs by reading them, and they match.
 - No frontend test counts for any row except `src/lib/pty.test.ts`, which
   drives the real PTY client against a fake socket. The e2e covers sign-in,
@@ -257,6 +266,15 @@ reached from the frontend through `core()` in `src/lib/core.ts`.
 
 ## Control channel
 
+The control socket was later removed. Its methods are in-process calls on
+`Core` (`srv/features/core/mod.rs`), tested in `srvt/app/core.rs`, for
+example `save_github_token_writes_only_that_key`,
+`save_mcp_oauth_writes_one_servers_oauth_subtree`,
+`every_session_method_checks_the_workspace_id`,
+`send_types_only_at_the_registered_agent` and
+`spawn_review_starts_a_session_and_kill_review_ends_it`. Releasing an alarm
+goes through `srv/features/alarms.rs:release_alarm`.
+
 | Old (origin/main) | Now | Test | Status | Notes |
 |---|---|---|---|---|
 | Socket `core-control.sock`, 0700 folder, 0600 file, stale socket cleared | `srv/control.rs:start`, in the server's data dir, `[server] socket_dir`, or `~/.yarvis/run/<hash>` when the data dir path is too long (`srv/socket_dir.rs`) | `srvt/control_socket.rs::the_socket_is_private_to_the_user`, `srvt/control_socket.rs::socket_dir_gets_a_working_private_socket`; `srv/control.rs::a_stale_socket_is_cleared_but_a_planted_file_is_not` | covered | Permissions now fail closed. |
@@ -277,6 +295,14 @@ reached from the frontend through `core()` in `src/lib/core.ts`.
 | `harness.runEnv` | `srv/control.rs:harness_run_env` → `harness::headless_run_env` | `srvt/control_socket.rs::harness_run_env_refuses_a_blank_or_unknown_harness`; `srv/control.rs::reads_the_harness_the_sidecar_asks_for_and_answers_its_run_env`; `srv/harness.rs::a_headless_run_takes_only_a_claude_code_harness_and_only_its_program` and 2 more | covered | The success path over the socket isn't tested. |
 
 ## Sidecar
+
+The sidecar was later removed, so the rows below describe the stack at the
+time of the audit. Its features run in the server (`srv/features/`). Secrets
+are read from the secret store when needed, not passed as environment
+variables, so there is no restart to apply a change. The scoped tokens come
+from `srv/session_tokens.rs`, and `/ingest/*` and `/mcp` are served by the
+session listener (`srv/session_listener.rs`). Logs go to `tracing`, with a
+redacted tail in `srv/features/logs/`.
 
 | Old (origin/main) | Now | Test | Status | Notes |
 |---|---|---|---|---|
@@ -338,6 +364,9 @@ reached from the frontend through `core()` in `src/lib/core.ts`.
 ## OAuth callbacks and deep links
 
 Main registered no deep-link scheme, so there is nothing to port.
+
+The MCP callback row cites the proxy, since removed. The server serves that
+callback itself (`srv/features/mcp/routes.rs:callback_route`).
 
 | Old (origin/main) | Now | Test | Status | Notes |
 |---|---|---|---|---|

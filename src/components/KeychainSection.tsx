@@ -8,7 +8,6 @@ import {
   setSecret,
 } from "../lib/keychain";
 import { clearResourceCache } from "../lib/resourceCache";
-import { restartAndWait } from "../lib/restart";
 import { StatusDot } from "./Dashboard";
 import DatabaseUrlRow from "./DatabaseUrlRow";
 import { GithubSignIn } from "./GithubSignIn";
@@ -17,10 +16,9 @@ import { MaskedInput } from "./MaskedInput";
 /**
  * Manages the built-in app secrets (provider API keys, GitHub token, Google
  * OAuth client secret), and shows the database URL, which isn't one of them. Values live in whichever store
- * `SecretBackendSection` selects; saving reloads the sidecar so changes take
- * effect immediately. Telegram's secrets have their own dedicated
- * `TelegramSection`, and the non-secret settings that ride alongside these into
- * the sidecar's environment live in `IntegrationSettingsSection`.
+ * `SecretBackendSection` selects; a change takes effect on the server's next
+ * call. Telegram's secrets have their own dedicated `TelegramSection`, and the
+ * related non-secret settings live in `IntegrationSettingsSection`.
  */
 export default function KeychainSection() {
   const [secrets, setSecrets] = useState<SecretStatus[]>([]);
@@ -52,10 +50,9 @@ export default function KeychainSection() {
       try {
         await setSecret(key, value);
         setInputs((prev) => ({ ...prev, [key]: "" }));
-        await restartAndWait();
-        // Every cached answer was given by the sidecar that just went away,
-        // under the credentials that just changed — including which providers
-        // are configured at all, which the PR tab holds for ten minutes.
+        // Every cached answer was given under the credentials that just
+        // changed, including which providers are configured at all, which the
+        // PR tab holds for ten minutes.
         clearResourceCache();
         await refresh();
       } catch (e) {
@@ -70,7 +67,6 @@ export default function KeychainSection() {
       setError(null);
       try {
         await deleteSecret(key);
-        await restartAndWait();
         clearResourceCache();
         await refresh();
       } catch (e) {
@@ -80,9 +76,8 @@ export default function KeychainSection() {
     [refresh],
   );
 
-  // The sidecar already stored the token; it only takes effect on a restart.
+  // The server already stored the token and uses it from the next call.
   const onGithubSignedIn = useCallback(async () => {
-    await restartAndWait();
     clearResourceCache();
     await refresh();
   }, [refresh]);
@@ -93,8 +88,7 @@ export default function KeychainSection() {
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
       <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">Secrets</h2>
       <p className="mb-4 text-xs text-zinc-500">
-        Stored in whichever secret store is selected above. Saving reloads the sidecar so changes
-        take effect right away.
+        Stored in whichever secret store is selected above. Changes take effect right away.
       </p>
       <div className="space-y-5">
         <DatabaseUrlRow />

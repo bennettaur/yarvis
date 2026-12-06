@@ -9,8 +9,8 @@
 import type { ExcalidrawElementSkeleton } from "@excalidraw/excalidraw/data/transform";
 
 /*
- * The graph types mirror the sidecar's `GraphNode`, `GraphEdge` and
- * `PrGuideGraph` (`sidecar/src/pr/graph.ts`, `sidecar/src/db/schema.ts`), the
+ * The graph types mirror the server's `GraphNode`, `GraphEdge` and
+ * `GraphSnapshot` (`server/crates/yarvis-server/src/features/pr/graph.rs`), the
  * way `guide.ts` mirrors the step types.
  */
 

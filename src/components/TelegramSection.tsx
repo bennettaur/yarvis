@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { getHealth, waitForSidecarReady } from "../lib/api";
 import {
   deleteSecret,
   listSecretStatus,
-  restartSidecar,
   type SecretKey,
   type SecretStatus,
   setSecret,
@@ -13,18 +11,6 @@ import { getSettings, type Settings, setTelegramOtpWindowMinutes } from "../lib/
 import { StatusDot } from "./Dashboard";
 import { MaskedInput } from "./MaskedInput";
 
-/** Trigger a sidecar restart and wait for it to come back ready. */
-async function restartAndWait(): Promise<void> {
-  let priorUptimeMs: number | undefined;
-  try {
-    priorUptimeMs = (await getHealth()).uptimeMs;
-  } catch {
-    // already down — the readiness poll will catch the new process anyway.
-  }
-  await restartSidecar();
-  await waitForSidecarReady({ minUptimeMsBefore: priorUptimeMs });
-}
-
 /**
  * Configures the Telegram remote-control bot: a bot token, the allowlist of
  * chat ids permitted to talk to it, and an optional OTP re-auth window. The
@@ -32,8 +18,8 @@ async function restartAndWait(): Promise<void> {
  * is the bot's only access-control check while OTP is off, so it keeps the
  * Keychain's authorization gate rather than becoming a freely-editable plain
  * setting); the OTP window is a plain setting in `~/.yarvis/settings.json`
- * and can be shown and edited in place. Saving any of them reloads the
- * sidecar so the bot picks up the change.
+ * and can be shown and edited in place. The bot picks up a change on its
+ * next message.
  */
 export default function TelegramSection() {
   const [secrets, setSecrets] = useState<SecretStatus[]>([]);
@@ -73,7 +59,6 @@ export default function TelegramSection() {
       try {
         await setSecret(key, trimmed);
         reset();
-        await restartAndWait();
         await refresh();
       } finally {
         setBusy(false);
@@ -87,7 +72,6 @@ export default function TelegramSection() {
       setBusy(true);
       try {
         await deleteSecret(key);
-        await restartAndWait();
         await refresh();
       } finally {
         setBusy(false);
@@ -99,7 +83,7 @@ export default function TelegramSection() {
   // Persist the enrolled OTP secret + window and turn the gate on. The window
   // (a setting) is saved before the secret so the gate never activates with a
   // stale or missing window. A blank window is passed through as `null` so it
-  // tracks the sidecar's default rather than pinning today's default forever.
+  // tracks the server's default rather than pinning today's default forever.
   const enableOtp = useCallback(async () => {
     if (!pendingOtpSecret) return;
     let minutes: number | null = null;
@@ -116,7 +100,6 @@ export default function TelegramSection() {
       await setTelegramOtpWindowMinutes(minutes);
       await setSecret("telegram_otp_secret", pendingOtpSecret);
       setPendingOtpSecret(null);
-      await restartAndWait();
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -131,7 +114,6 @@ export default function TelegramSection() {
     try {
       await deleteSecret("telegram_otp_secret");
       await setTelegramOtpWindowMinutes(null);
-      await restartAndWait();
       await refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
