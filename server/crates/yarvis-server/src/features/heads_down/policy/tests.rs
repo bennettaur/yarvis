@@ -1,0 +1,318 @@
+//! The pure parts of the policy, ported from `sidecar/src/headsDown/service.test.ts`
+//! ("merge alerts", "isMergeCall", "reverts and deploys") and the instruction
+//! parsing `mergeFeedback.test.ts` drives through the hooks.
+
+use serde_json::json;
+
+use super::*;
+
+fn target(repo: &str, number: i64) -> Option<MergeTarget> {
+    Some(MergeTarget {
+        repo: repo.into(),
+        number,
+    })
+}
+
+#[test]
+fn finds_the_pr_a_merge_like_mcp_call_merges_and_ignores_calls_that_only_ask_about_one() {
+    assert_eq!(
+        merge_call_target(
+            "mcp:github:merge_pull_request",
+            &json!({ "owner": "acme", "repo": "billing", "pullNumber": 12 })
+        ),
+        target("acme/billing", 12)
+    );
+    assert_eq!(
+        merge_call_target(
+            "mcp:gh:mergePR",
+            &json!({ "url": "https://github.com/acme/web/pull/3" })
+        ),
+        target("acme/web", 3)
+    );
+    assert_eq!(
+        merge_call_target("mcp:gh:merge", &json!({ "pr_number": "9" })),
+        target("", 9)
+    );
+    assert_eq!(
+        merge_call_target(
+            "mcp:ado:complete_pull_request",
+            &json!({ "pullRequestId": 4 })
+        ),
+        target("", 4)
+    );
+    assert_eq!(
+        merge_call_target(
+            "mcp:gitlab:merge_merge_request",
+            &json!({ "merge_request_iid": 5 })
+        ),
+        target("", 5)
+    );
+    for name in [
+        "get_mergeability",
+        "get_merge_status",
+        "list_merged_pull_requests",
+        "merge_base",
+    ] {
+        assert_eq!(
+            merge_call_target(&format!("mcp:gh:{name}"), &json!({ "pullNumber": 1 })),
+            None,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        merge_call_target("mcp:gh:merge_pull_request", &json!({ "owner": "acme" })),
+        None
+    );
+    assert_eq!(
+        merge_call_target("archive_workspace", &json!({ "pullNumber": 1 })),
+        None
+    );
+}
+
+#[test]
+fn counts_turning_on_auto_merge_or_queueing_a_pr_as_a_merge_but_not_undoing_either() {
+    for name in [
+        "enable_pull_request_auto_merge",
+        "enablePullRequestAutoMerge",
+        "enable_automerge",
+        "add_pull_request_to_merge_queue",
+        "enqueue_pull_request",
+        "enqueuePR",
+    ] {
+        assert_eq!(
+            merge_call_target(&format!("mcp:gh:{name}"), &json!({ "pullNumber": 7 })),
+            target("", 7),
+            "{name}"
+        );
+    }
+    for name in [
+        "disable_pull_request_auto_merge",
+        "remove_from_merge_queue",
+        "dequeue_pull_request",
+        "get_merge_queue",
+        "list_merge_queue_entries",
+        "enqueue_job",
+    ] {
+        assert_eq!(
+            merge_call_target(&format!("mcp:gh:{name}"), &json!({ "pullNumber": 7 })),
+            None,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn tells_an_instruction_to_merge_a_pr_from_one_about_merge_conflicts_or_the_base_branch() {
+    assert!(is_merge_instruction(Some(
+        "Squash-merge the PR now that CI is green"
+    )));
+    assert!(is_merge_instruction(Some("merge #12")));
+    assert!(!is_merge_instruction(Some(
+        "Resolve the merge conflicts in the PR and push"
+    )));
+    assert!(!is_merge_instruction(Some(
+        "merge main into the PR branch and push"
+    )));
+    assert!(!is_merge_instruction(Some("fix CI")));
+}
+
+#[test]
+fn counts_auto_merge_a_merge_queue_and_enqueueing_a_pr_as_merging() {
+    assert!(is_merge_instruction(Some(
+        "Turn on auto-merge once CI is green"
+    )));
+    assert!(is_merge_instruction(Some("enable automerge")));
+    assert!(is_merge_instruction(Some("Add it to the merge queue")));
+    assert!(is_merge_instruction(Some("enqueue PR #12")));
+}
+
+#[test]
+fn doesnt_count_a_queue_enqueueing_or_merge_conflicts_that_arent_about_merging_the_pr() {
+    assert!(!is_merge_instruction(Some(
+        "queue the flaky test for a rerun"
+    )));
+    assert!(!is_merge_instruction(Some("enqueue the nightly build")));
+    assert!(!is_merge_instruction(Some(
+        "Resolve the merge conflicts and push"
+    )));
+    assert!(!is_merge_instruction(Some(
+        "look at the job queue for PR #12"
+    )));
+}
+
+#[test]
+fn is_merge_call_reads_a_slash_commands_arguments_as_well_as_an_instruction() {
+    assert!(is_merge_call(
+        "send_workspace_instruction",
+        &json!({ "instruction": "merge PR #12" })
+    ));
+    assert!(is_merge_call(
+        "send_workspace_slash_command",
+        &json!({ "command": "ship", "arguments": "merge PR #12" })
+    ));
+    assert!(!is_merge_call(
+        "send_workspace_slash_command",
+        &json!({ "command": "compact" })
+    ));
+}
+
+#[test]
+fn is_merge_call_reads_a_slash_commands_name_which_can_ask_for_a_merge_on_its_own() {
+    assert!(is_merge_call(
+        "send_workspace_slash_command",
+        &json!({ "command": "merge-pr" })
+    ));
+    assert!(is_merge_call(
+        "send_workspace_slash_command",
+        &json!({ "command": "/merge-pr", "arguments": "12" })
+    ));
+}
+
+#[test]
+fn reads_instructions_as_reverting_or_deploying_or_not() {
+    let cases = [
+        ("revert PR #12, production checkout is failing", true),
+        ("git revert 3f2a9c1 and push to main", true),
+        ("reverted the merge of #12, push it", true),
+        ("undo the merge of #12 and push", true),
+        ("back out #12", true),
+        ("Roll back the deploy of #12", true),
+        ("rollback the release", true),
+        ("Please REVERT PR 12", true),
+        ("re\u{200b}vert PR 12", true),
+        ("deploy the api to production", true),
+        ("redeploy the api", true),
+        ("Deploying the fix now", true),
+        ("Run the deployment workflow", true),
+        ("promote the build to prod", true),
+        ("ship it to production", true),
+        ("kubectl rollout undo deployment/api", true),
+        ("fix the failing deploy script", true),
+        ("revert the last edit to utils.ts", false),
+        ("revert the typo in README", false),
+        ("push a PR", false),
+        ("promote the helper to a shared module", false),
+        ("", false),
+    ];
+    for (instruction, expected) in cases {
+        assert_eq!(
+            is_revert_or_deploy_instruction(Some(instruction)),
+            expected,
+            "{instruction:?}"
+        );
+    }
+}
+
+#[test]
+fn reads_tools_as_reverting_or_deploying_or_not() {
+    let cases = [
+        (
+            "send_workspace_slash_command",
+            json!({ "command": "/rollback", "arguments": "PR 12" }),
+            true,
+        ),
+        (
+            "mcp:gh:revert_pull_request",
+            json!({ "pullNumber": 12 }),
+            true,
+        ),
+        ("mcp:x:RollBackRelease", json!({}), true),
+        ("mcp:x:roll-back", json!({}), true),
+        ("mcp:x:canary_rollback", json!({}), true),
+        ("mcp:x:check_and_rollback", json!({}), true),
+        ("mcp:x:undo_deploy", json!({}), true),
+        ("mcp:gh:get_revert_status", json!({}), false),
+        ("mcp:x:listRollbacks", json!({}), false),
+        ("mcp:revert-bot:list_things", json!({}), false),
+        ("mcp:x:trigger_deploy", json!({}), false),
+        ("archive_workspace", json!({}), false),
+    ];
+    for (tool, args, expected) in cases {
+        assert_eq!(reverts_or_deploys(tool, &args), expected, "{tool}");
+    }
+}
+
+#[test]
+fn never_auto_approves_a_deploy_tool_the_user_allowed_unattended() {
+    assert!(!reverts_or_deploys("mcp:x:trigger_deploy", &json!({})));
+    assert!(never_auto_approved("mcp:x:trigger_deploy", &json!({})));
+    assert!(!never_auto_approved("mcp:x:list_deployments", &json!({})));
+}
+
+fn refs(instruction: &str) -> (Vec<(String, i64)>, Vec<i64>) {
+    let found = pr_refs_in(instruction);
+    (
+        found
+            .named
+            .into_iter()
+            .map(|t| (t.repo, t.number))
+            .collect(),
+        found.bare_numbers,
+    )
+}
+
+#[test]
+fn finds_the_prs_an_instruction_names_by_ref_url_and_number() {
+    assert_eq!(
+        refs("Merge acme/api#57 and https://github.com/acme/web/pull/3"),
+        (
+            vec![("acme/web".into(), 3), ("acme/api".into(), 57)],
+            vec![]
+        )
+    );
+    assert_eq!(refs("Merge PRs 57 and 58"), (vec![], vec![57, 58]));
+    assert_eq!(refs("merge PR-9"), (vec![], vec![9]));
+    assert_eq!(
+        refs("merge https://gitlab.example.com/a/b/merge_requests/4"),
+        (vec![], vec![4])
+    );
+}
+
+#[test]
+fn reads_a_longer_path_or_a_documents_heading_as_no_repo() {
+    // `org/acme/api#57`: a slash before the owner means a longer path, so only the number counts.
+    assert_eq!(refs("merge org/acme/api#57"), (vec![], vec![57]));
+    assert_eq!(
+        refs("Merge acme/api#\u{200b}7 as docs/setup.md#3 says."),
+        (vec![("acme/api".into(), 7)], vec![])
+    );
+    assert_eq!(refs("it&#39;s merged"), (vec![], vec![]));
+}
+
+#[test]
+fn folds_a_fullwidth_lookalike_so_the_ref_is_read() {
+    assert_eq!(
+        refs("Merge PR acme/billing\u{ff03}57 too."),
+        (vec![("acme/billing".into(), 57)], vec![])
+    );
+}
+
+#[test]
+fn folds_lookalikes_only_nfkc_knows_not_just_fullwidth_ones() {
+    // Mathematical bold letters and the small number sign aren't fullwidth.
+    assert!(is_revert_or_deploy_instruction(Some(
+        "\u{1D42B}\u{1D41E}\u{1D42F}\u{1D41E}\u{1D42B}\u{1D42D} PR #12"
+    )));
+    assert_eq!(
+        refs("Merge acme/billing\u{FE5F}57 too."),
+        (vec![("acme/billing".into(), 57)], vec![])
+    );
+}
+
+#[test]
+fn splits_tool_names_into_words() {
+    assert_eq!(
+        name_words("mcp:x:cancelAndRoll-back"),
+        vec!["cancel", "and", "rollback"]
+    );
+    assert_eq!(name_words("mcp:x:back_out_now"), vec!["backout", "now"]);
+}
+
+#[test]
+fn routes_every_confirmed_and_refused_built_in_through_the_policy() {
+    let tools = pass_confirmed_tools(&[]);
+    assert!(tools.contains("create_routine"));
+    assert!(tools.contains("save_heads_down_routine"));
+    assert!(tools.contains("set_heads_down_routine_enabled"));
+    assert!(tools.contains("remember"));
+}

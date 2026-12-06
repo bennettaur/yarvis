@@ -62,6 +62,7 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+unicode-normalization = "0.1.26"
 url = "2"
 uuid = { version = "1", features = ["serde"] }
 yarvis-agent-cli = { path = "../yarvis-agent-cli" }

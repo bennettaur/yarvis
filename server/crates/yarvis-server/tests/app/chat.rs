@@ -1890,7 +1890,6 @@ mod agent {
         }
 
         #[tokio::test]
-        #[ignore = "waits for the tasks, repos, scheduled tasks and heads-down tool families"]
         async fn offers_only_the_read_only_tools_not_ones_that_write_or_act() {
             let (api, session) = setup().await;
             let model = ScriptedModel::new(vec![Step::text("still running")]);

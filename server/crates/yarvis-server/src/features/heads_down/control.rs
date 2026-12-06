@@ -17,6 +17,7 @@ use super::service::{
 use crate::AppState;
 use crate::features::jobs::store::{FinishJob, FinishStatus, claim_job, finish_job};
 use crate::features::scheduled_tasks::service::cancel_pending_wakes;
+use crate::features::work_streams::service::drop_open_streams;
 
 pub const NOT_RUNNING: &str = "heads-down mode isn't on";
 
@@ -229,14 +230,9 @@ async fn clear_holding_lease(state: &AppState, db: &PgPool) -> Result<Cleared, C
     dismiss_open_questions(db).await?;
     changed(state);
     Ok(Cleared {
-        dropped_streams: dropped,
+        dropped_streams: dropped.len(),
         deleted_messages,
     })
-}
-
-/// Drops every open work stream except watches, returning how many.
-async fn drop_open_streams(_db: &PgPool) -> sqlx::Result<usize> {
-    unimplemented!("work_streams: drop_open_streams")
 }
 
 #[cfg(test)]

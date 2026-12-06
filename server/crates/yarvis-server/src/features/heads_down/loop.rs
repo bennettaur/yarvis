@@ -366,6 +366,7 @@ pub fn start(state: &AppState) {
                 &run,
                 PassOptions {
                     timeout: Some(timeout),
+                    ..Default::default()
                 },
             )
             .await

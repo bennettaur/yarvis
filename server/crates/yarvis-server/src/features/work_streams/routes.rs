@@ -1,0 +1,147 @@
+//! Routes for work streams, mounted under `/api/work-streams`. Ported from
+//! `sidecar/src/workStreams/routes.ts`.
+//!
+//! The UI reads them to show what heads-down mode is pushing forward, and the
+//! user can reprioritize, pause or close a stream, or add one from Omni Chat
+//! with its first note. Everything else, later notes included, is written by
+//! the agent through its tools.
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::quick_task::{
+    Decider, ProposeInput, QuickTaskProposal, create_stream_for_kind, llm_decider,
+    propose_quick_task,
+};
+use super::service::{
+    ListStreamsOptions, UpdateOptions, UpdateStreamInput, WorkStream, WorkStreamWithLinks,
+    get_stream, list_streams, update_stream,
+};
+use super::types::{WorkStreamLinkRef, WorkStreamStatus};
+use crate::AppState;
+use crate::error::{ApiError, ApiResult};
+use crate::features::todos::Priority;
+use crate::features::workspaces::service::get_workspace;
+use crate::features::{QueryPairs, json_body, parse_uuid};
+
+pub fn router() -> Router<AppState> {
+    router_with(None)
+}
+
+/// [`router`] with the quick-task proposer's model call replaced, for tests.
+pub fn router_with(decider: Option<Decider>) -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_route))
+        // Omni Chat's "send to heads down": the first call only proposes, the
+        // second writes what the user confirmed.
+        .route(
+            "/quick-task/propose",
+            post(move |state: State<AppState>, body: Bytes| {
+                propose_route(state, body, decider.clone())
+            }),
+        )
+        .route("/quick-task", post(quick_task_route))
+        .route("/{id}", get(get_route).patch(patch_route))
+}
+
+async fn list_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> ApiResult<Json<Vec<WorkStreamWithLinks>>> {
+    let mut statuses = Vec::new();
+    for raw in query.all("status") {
+        let status = WorkStreamStatus::parse(raw)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown status: {raw}")))?;
+        statuses.push(status);
+    }
+    let options = ListStreamsOptions {
+        statuses: (!statuses.is_empty()).then_some(statuses),
+        ..ListStreamsOptions::default()
+    };
+    Ok(Json(list_streams(state.db.pool()?, &options).await?))
+}
+
+async fn propose_route(
+    State(state): State<AppState>,
+    body: Bytes,
+    decider: Option<Decider>,
+) -> ApiResult<Json<QuickTaskProposal>> {
+    let mut input: ProposeInput = json_body(&body)?;
+    input.check().map_err(ApiError::bad_request)?;
+    let db = state.db.pool()?.clone();
+    let decider = decider.unwrap_or_else(|| llm_decider(state.clone()));
+    match propose_quick_task(&db, input, &decider).await {
+        Ok(proposal) => Ok(Json(proposal)),
+        Err(detail) => {
+            tracing::error!("[work-streams] quick-task propose failed: {detail}");
+            Err(
+                ApiError::new(StatusCode::BAD_GATEWAY, "could not propose a task")
+                    .with_detail(detail),
+            )
+        }
+    }
+}
+
+async fn quick_task_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<WorkStreamWithLinks>)> {
+    let mut proposal: QuickTaskProposal = json_body(&body)?;
+    proposal.check().map_err(ApiError::bad_request)?;
+    let db = state.db.pool()?;
+    for link in &proposal.links {
+        if let WorkStreamLinkRef::Workspace { workspace_id } = &link.link_ref {
+            let exists = match Uuid::parse_str(workspace_id) {
+                Ok(id) => get_workspace(db, id).await?.is_some(),
+                Err(_) => false,
+            };
+            if !exists {
+                return Err(ApiError::bad_request("that workspace no longer exists"));
+            }
+        }
+    }
+    let stream = create_stream_for_kind(db, proposal).await?;
+    Ok((StatusCode::CREATED, Json(stream)))
+}
+
+async fn get_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<WorkStreamWithLinks>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    get_stream(state.db.pool()?, id)
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+#[derive(Deserialize)]
+struct PatchBody {
+    status: Option<WorkStreamStatus>,
+    priority: Option<Priority>,
+    paused: Option<bool>,
+}
+
+async fn patch_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<WorkStream>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let body: PatchBody = json_body(&body)?;
+    let patch = UpdateStreamInput {
+        status: body.status,
+        priority: body.priority,
+        paused: body.paused,
+        ..UpdateStreamInput::default()
+    };
+    update_stream(state.db.pool()?, id, patch, UpdateOptions::default())
+        .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}

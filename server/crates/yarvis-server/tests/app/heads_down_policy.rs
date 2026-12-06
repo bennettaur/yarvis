@@ -1,1 +1,253 @@
-//! Tests for heads-down policy, auto-approval and routines.
+//! Tests for heads-down policy, auto-approval and merge feedback. Ported from
+//! `sidecar/src/headsDown/autoApprove.test.ts`, `mergeFeedback.test.ts` and
+//! the policy cases in `service.test.ts` ("what a pass may do", merge alerts,
+//! reverts and deploys). The pure cases are unit tests in
+//! `src/features/heads_down/policy/tests.rs`.
+
+mod auto_approve;
+mod decide;
+mod hooks;
+mod merge_feedback;
+mod tools;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use yarvis_llm::complexity::ModelSelection;
+use yarvis_llm::decision::DecisionModelConfig;
+use yarvis_server::features::chat::tool_review::ToolReviewOutcome;
+use yarvis_server::features::heads_down::auto_approve::{
+    PassReviewContext, ReviewDeps, approval_question, approval_situation,
+};
+use yarvis_server::features::heads_down::policy::{PassHookOptions, pass_approval_hooks};
+use yarvis_server::features::heads_down::service::{
+    AnswerInput, HeadsDownRun, QuestionInput, QuestionKind, StopAtChange, answer_question,
+    ask_question, start_run,
+};
+use yarvis_server::features::mcp::chat_tools::{ApprovalRequest, ApprovalRequested, ReviewCall};
+use yarvis_server::features::memory::embedder::Embedder;
+use yarvis_server::features::memory::store::MemoryStore;
+use yarvis_server::features::work_streams::service::{
+    CreateStreamInput, LinkToStreamInput, create_stream, link_to_stream,
+};
+use yarvis_server::features::work_streams::types::{WorkStreamLinkRef, WorkStreamLinkSource};
+
+use crate::common::features::Api;
+
+const WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
+
+fn workspace_id() -> Uuid {
+    WORKSPACE_ID.parse().unwrap()
+}
+
+async fn run(db: &PgPool, focus: Option<&str>) -> HeadsDownRun {
+    start_run(db, focus, StopAtChange::Keep).await.unwrap()
+}
+
+/// The user answering an approval for `tool` with `args` on the page.
+async fn user_answers(db: &PgPool, choice: &str, tool: &str, args: Value) {
+    let question = ask_question(
+        db,
+        &QuestionInput {
+            kind: QuestionKind::Approval,
+            situation: Some(approval_situation(tool, &args)),
+            action: Some(tool.into()),
+            tool_args: Some(args),
+            ..QuestionInput::question(approval_question(tool))
+        },
+    )
+    .await
+    .unwrap();
+    answer(db, question.id, choice).await;
+}
+
+async fn answer(db: &PgPool, id: Uuid, choice: &str) {
+    answer_question(
+        db,
+        &MemoryStore::new(db.clone()),
+        &Embedder::Hash,
+        id,
+        &AnswerInput {
+            choice: Some(choice.into()),
+            answer: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn allow_unattended(db: &PgPool, tool: &str) {
+    let name = tool.rsplit(':').next().unwrap();
+    sqlx::query(
+        "INSERT INTO agent_tools (id, source, name, content_hash, unattended)
+         VALUES ($1, 'mcp', $2, 'h', true)",
+    )
+    .bind(tool)
+    .bind(name)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn seed_workspace(db: &PgPool, created_minutes_ago: i64) {
+    sqlx::query(
+        "INSERT INTO workspaces (id, name, slug, status, root_path, created_at)
+         VALUES ($1, 'billing', 'billing', 'active', '/tmp/ws', now() - make_interval(mins => $2::int))",
+    )
+    .bind(workspace_id())
+    .bind(created_minutes_ago as i32)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+fn workspace_ref() -> WorkStreamLinkRef {
+    WorkStreamLinkRef::Workspace {
+        workspace_id: WORKSPACE_ID.into(),
+    }
+}
+
+/// A stream the user made in chat, linking `link`.
+async fn stream_linking(db: &PgPool, link: WorkStreamLinkRef, by: WorkStreamLinkSource) -> Uuid {
+    let stream = create_stream(db, CreateStreamInput::new("ship billing"))
+        .await
+        .unwrap();
+    link_to_stream(
+        db,
+        stream.id,
+        LinkToStreamInput {
+            created_by: by,
+            ..LinkToStreamInput::new(link)
+        },
+    )
+    .await
+    .unwrap();
+    stream.id
+}
+
+/// Decision model calls that never touch a network; `approves` is its verdict.
+#[derive(Clone)]
+struct FakeDeps {
+    approves: bool,
+    enabled: bool,
+    usable: bool,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeDeps {
+    fn new(approves: bool) -> Self {
+        Self {
+            approves,
+            enabled: true,
+            usable: true,
+            calls: Arc::default(),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl ReviewDeps for FakeDeps {
+    async fn settings(&self) -> DecisionModelConfig {
+        DecisionModelConfig {
+            auto_approve_heads_down: self.enabled,
+            ..DecisionModelConfig::default()
+        }
+    }
+
+    async fn resolve_model(&self, _saved: Option<&ModelSelection>) -> Option<ModelSelection> {
+        self.usable.then(|| ModelSelection {
+            provider: "custom:local".into(),
+            model: "jev".into(),
+            effort: None,
+        })
+    }
+
+    async fn review(
+        &self,
+        _selection: &ModelSelection,
+        call: &ReviewCall,
+        _user_request: &str,
+        _cancel: CancellationToken,
+    ) -> ToolReviewOutcome {
+        self.calls.lock().unwrap().push(call.id.clone());
+        ToolReviewOutcome {
+            approved: self.approves,
+            reason: if self.approves {
+                "posts the review request asked for".into()
+            } else {
+                "no".into()
+            },
+        }
+    }
+}
+
+fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
+    PassReviewContext {
+        db: db.clone(),
+        user_request: "Ship the billing PR".into(),
+        cancel: CancellationToken::new(),
+        deps: Arc::new(deps),
+    }
+}
+
+/// A pass's hooks, counting how often they say the questions changed.
+struct Hooks {
+    hooks: yarvis_server::features::mcp::chat_tools::ApprovalHooks,
+    changed: Arc<Mutex<usize>>,
+}
+
+impl Hooks {
+    fn new(api: &Api, run: &HeadsDownRun, opts: PassHookOptions) -> Self {
+        let changed = Arc::new(Mutex::new(0));
+        let counter = changed.clone();
+        let hooks = pass_approval_hooks(
+            &api.state,
+            api.db().clone(),
+            run.clone(),
+            Arc::new(move || *counter.lock().unwrap() += 1),
+            opts,
+        );
+        Self { hooks, changed }
+    }
+
+    async fn request(&self, call_id: &str, tool: &str, args: Value) -> ApprovalRequested {
+        (self.hooks.on_request)(ApprovalRequest {
+            tool_call_id: call_id.into(),
+            id: tool.into(),
+            args,
+            reason: None,
+            description: None,
+            messages: Arc::default(),
+        })
+        .await
+    }
+
+    fn changed(&self) -> usize {
+        *self.changed.lock().unwrap()
+    }
+}
+
+/// The answer the approval wrapper would get for this call.
+async fn approved(api: &Api, call_id: &str) -> bool {
+    api.state
+        .tool_approvals
+        .wait(call_id, &CancellationToken::new(), Duration::from_secs(1))
+        .await
+}
+
+async fn count(db: &PgPool, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql).fetch_one(db).await.unwrap()
+}
+
+fn pr_args(number: i64) -> Value {
+    json!({ "owner": "acme", "repo": "billing", "pullNumber": number })
+}
