@@ -36,12 +36,10 @@ use crate::features::workspaces::claude_session::{
     AgentSendFailure, AgentSendResult, AgentWorkspace, SendToAgentOptions, StartClaudeSessionInput,
     agent_tab_pids, send_session_instruction, send_to_workspace_agent_with, start_claude_session,
 };
-use crate::features::workspaces::claude_settings::{
-    ExtraWorktreeForSettings, RepoForSettings, WorkspaceForSettings, write_claude_settings,
-};
-use crate::features::workspaces::service::session_side::stop_claude_session;
+use crate::features::workspaces::claude_settings::write_claude_settings;
+use crate::features::workspaces::service::session_side::{settings_view, stop_claude_session};
 use crate::features::workspaces::service::{
-    WorkspaceDetail, WorkspaceStatus, assert_safe_branch_name, find_repo_for_pr, get_workspace,
+    WorkspaceStatus, assert_safe_branch_name, find_repo_for_pr, get_workspace,
 };
 
 /// Longest PR title quoted into the instructions; the rest is dropped.
@@ -360,32 +358,6 @@ const RESOLVE_CONFLICTS_HANDOFF: AgentHandOff = AgentHandOff {
     kickoff: RESOLVE_CONFLICTS_KICKOFF,
     purpose: "resolve-conflicts",
 };
-
-/// What writing the workspace's Claude settings needs from it.
-fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
-    WorkspaceForSettings {
-        id: detail.id.to_string(),
-        root_path: detail.root_path.clone().into(),
-        repos: detail
-            .repos
-            .iter()
-            .map(|wr| RepoForSettings {
-                status: wr.status.as_str().to_string(),
-                branch: wr.branch.clone(),
-                worktree_path: wr.worktree_path.clone().into(),
-                primary_clone_path: wr.repo.primary_clone_path.clone().into(),
-                extra_worktrees: wr
-                    .extra_worktrees
-                    .iter()
-                    .map(|e| ExtraWorktreeForSettings {
-                        branch: e.branch.clone(),
-                        worktree_path: e.worktree_path.clone().into(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    }
-}
 
 /// Hands instructions to a workspace's agent: typed at the prompt of one
 /// that is running, or as the kickoff of one started there. An agent that

@@ -10,7 +10,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, Local, Utc};
 use futures_util::Stream;
@@ -25,17 +25,24 @@ use super::config::{
     get_heads_down_config, heads_down_config_or_default, is_hhmm, save_heads_down_config,
     start_of_local_day,
 };
+use super::config::{is_night_shift, is_within_working_hours, routine_switch};
 use super::control::{
     ControlError, NOT_RUNNING, clear_heads_down, parse_stop_time, pause_heads_down,
     resume_heads_down, set_heads_down_stop_time, start_heads_down, stop_heads_down,
 };
 use super::hub::HeadsDownStreamEvent;
 use super::pass::pass_model_choice;
+use super::routines::{
+    DueInput, EVERY_PATTERN, NewRoutine, NightShiftMode, RoutineCatalog, RoutineFileError,
+    RoutineSource, delete_routine_file, is_routine_name, reload_routines, routine_catalog,
+    routine_schedules, set_routine_enabled, with_switches, write_routine_file,
+};
 use super::service::{
     AnswerError, AnswerInput, HeadsDownPass, ListQuestionsOptions, QuestionStatus, StopAtChange,
     add_message, answer_question, count_passes_since, dismiss_question, get_active_run, get_pass,
     last_finished_pass, list_auto_approvals, list_messages, list_passes, list_questions,
-    list_unattended_tools, pass_call_summaries, pass_limit_reached, set_tool_unattended,
+    list_unattended_tools, pass_call_summaries, pass_limit_reached, routine_history,
+    set_tool_unattended,
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -66,6 +73,10 @@ pub fn router() -> Router<AppState> {
         .route("/stop-at", put(stop_at_route))
         .route("/clear", post(clear_route))
         .route("/config", get(get_config_route).put(put_config_route))
+        .route("/routines", get(routines_route).post(add_routine_route))
+        .route("/routines/reload", post(reload_routines_route))
+        .route("/routines/{name}/enabled", put(routine_enabled_route))
+        .route("/routines/{name}", delete(delete_routine_route))
         .route("/allowed-tools", get(allowed_tools_route))
         .route("/allowed-tools/{id}", put(allow_tool_route))
         .route("/auto-approvals", get(auto_approvals_route))
@@ -429,6 +440,180 @@ async fn put_config_route(
         state.heads_down.wake();
     }
     Ok(Json(saved))
+}
+
+// The files say what each routine does and the switches in the settings
+// whether it runs: the page lists what loaded, where each stands, names the
+// directory, and shows files that failed. Writes go through the same file
+// helpers a pass's approved proposal uses.
+async fn routines_response(state: &AppState, catalog: &RoutineCatalog) -> ApiResult<Value> {
+    let history = routine_history(state.db.pool()?).await?;
+    let config = heads_down_config_or_default(&state.settings).await;
+    let local = Local::now();
+    let now = local.with_timezone(&Utc);
+    let routines = with_switches(&catalog.routines, &config.routines);
+    let schedules = routine_schedules(&DueInput {
+        routines: &routines,
+        last_done: &history.last_done,
+        last_offered: &history.last_offered,
+        now,
+        within_working_hours: is_within_working_hours(&local, config.working_hours.as_ref()),
+        during_night_shift: is_night_shift(&local, config.night_shift.as_ref()),
+        limit: usize::try_from(config.max_routines_per_pass).unwrap_or(0),
+    });
+    let listed: Vec<Value> = routines
+        .iter()
+        .map(|r| {
+            let schedule = schedules.get(&r.name);
+            json!({
+                "name": r.name,
+                "description": r.description,
+                "everyMinutes": r.every_minutes,
+                "workingHoursOnly": r.working_hours_only,
+                "nightShift": r.night_shift,
+                "enabled": r.enabled,
+                "enabledByDefault": r.enabled_by_default,
+                // The user's own switch, or null when the file's default decides.
+                "switchedTo": routine_switch(&config.routines, &r.name),
+                "once": r.once,
+                "source": r.source,
+                "path": (r.source == RoutineSource::User).then_some(&r.path),
+                "tools": r.tools,
+                "config": r.config,
+                "body": r.prompt,
+                "lastDoneAt": history.last_done.get(&r.name).map(|t| yarvis_db::Timestamp(*t)),
+                "nextPass": schedule.is_some_and(|s| s.next_pass),
+                "queued": schedule.is_some_and(|s| s.queued),
+                "dueAt": schedule.and_then(|s| s.due_at),
+                "heldBy": schedule.and_then(|s| s.held_by),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "routines": listed,
+        "problems": catalog.problems,
+        "userDir": catalog.user_dir,
+        "maxRoutinesPerPass": config.max_routines_per_pass,
+    }))
+}
+
+async fn routines_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let catalog = routine_catalog(&state.heads_down.routines).await;
+    Ok(Json(routines_response(&state, &catalog).await?))
+}
+
+async fn reload_routines_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
+    let catalog = reload_routines(&state.heads_down.routines).await;
+    Ok(Json(routines_response(&state, &catalog).await?))
+}
+
+fn routine_error(e: RoutineFileError) -> ApiError {
+    match e {
+        RoutineFileError::Refused(message) => ApiError::bad_request(message),
+        other => ApiError::internal(other),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RoutineBody {
+    name: String,
+    description: String,
+    every: Option<String>,
+    once: Option<bool>,
+    working_hours: Option<bool>,
+    night_shift: Option<NightShiftMode>,
+    tools: Option<Vec<String>>,
+    body: String,
+}
+
+impl RoutineBody {
+    fn checked(self) -> ApiResult<NewRoutine> {
+        let description = self.description.trim().to_string();
+        let body = self.body.trim().to_string();
+        let tools = self.tools.unwrap_or_default();
+        let every_ok = self.every.as_deref().is_none_or(|e| {
+            regex::Regex::new(EVERY_PATTERN)
+                .expect("EVERY_PATTERN is a regex")
+                .is_match(e)
+        });
+        if !is_routine_name(&self.name)
+            || !(1..=200).contains(&chars(&description))
+            || !every_ok
+            || tools.len() > 20
+            || tools.iter().any(|t| !(1..=200).contains(&chars(t)))
+            || !(1..=4000).contains(&chars(&body))
+        {
+            return Err(ApiError::bad_request("invalid routine"));
+        }
+        let once = self.once.unwrap_or(false);
+        if !once && self.every.is_none() {
+            return Err(ApiError::bad_request(
+                "give how often it runs, or make it a one-off",
+            ));
+        }
+        Ok(NewRoutine {
+            name: self.name,
+            description,
+            every: self.every,
+            working_hours: self.working_hours.unwrap_or(false),
+            night_shift: self.night_shift.unwrap_or_default(),
+            tools,
+            config: Default::default(),
+            once,
+            body,
+        })
+    }
+}
+
+async fn add_routine_route(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let routine = json_body::<RoutineBody>(&body)?.checked()?;
+    let routines = &state.heads_down.routines;
+    write_routine_file(routines, &state.settings, &routine, false)
+        .await
+        .map_err(routine_error)?;
+    changed(&state);
+    let catalog = routine_catalog(routines).await;
+    Ok((
+        StatusCode::CREATED,
+        Json(routines_response(&state, &catalog).await?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct EnabledBody {
+    enabled: bool,
+}
+
+async fn routine_enabled_route(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let body: EnabledBody = json_body(&body)?;
+    let routines = &state.heads_down.routines;
+    set_routine_enabled(routines, &state.settings, &name, body.enabled)
+        .await
+        .map_err(routine_error)?;
+    changed(&state);
+    let catalog = routine_catalog(routines).await;
+    Ok(Json(routines_response(&state, &catalog).await?))
+}
+
+async fn delete_routine_route(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let routines = &state.heads_down.routines;
+    delete_routine_file(routines, &name)
+        .await
+        .map_err(routine_error)?;
+    changed(&state);
+    let catalog = routine_catalog(routines).await;
+    Ok(Json(routines_response(&state, &catalog).await?))
 }
 
 // MCP tools heads-down mode may call without asking. Kept with the tool's

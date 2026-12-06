@@ -42,6 +42,11 @@ pub fn state_with_secrets(
     let mut state = AppState::with_stores(config, store, settings, blob, vault);
     // The default root is the user's real workspaces folder.
     state.workspaces = crate::features::workspaces::State::with_root(dir.join("workspaces"));
+    // The default is the user's real routines folder.
+    state.heads_down.routines =
+        crate::features::heads_down::routines::Routines::with_dir(dir.join("routines"));
+    // The default is the user's real specialists folder.
+    state.agents = crate::features::agents::State::with_dir(dir.join("agents"));
     state
 }
 
