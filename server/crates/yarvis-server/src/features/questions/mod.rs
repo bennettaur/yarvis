@@ -2,7 +2,6 @@
 //! attention bell. The agent side asks and waits through `ask_user` (the
 //! chat built-ins in [`tools`], and the MCP endpoint); the routes here are
 //! what the answer dialog reads and replies with, under `/api/questions`.
-//! Ported from `sidecar/src/questions/`.
 
 pub mod contract;
 pub mod service;

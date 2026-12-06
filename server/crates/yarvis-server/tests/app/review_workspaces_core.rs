@@ -1,7 +1,5 @@
 //! Tests for review workspaces: service, routes, queue and drafts.
-//! Ported from `sidecar/src/reviewWorkspaces/routes.test.ts` and
-//! `drafts.test.ts`. The provider is faked; git is real, against a local
-//! `file://` remote.
+//! The provider is faked; git is real, against a local `file://` remote.
 
 pub(crate) mod fixture;
 pub(crate) mod kickoff;

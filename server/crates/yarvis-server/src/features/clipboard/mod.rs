@@ -119,8 +119,8 @@ pub async fn create_entry(db: &PgPool, input: NewEntry) -> Result<ClipboardEntry
 /// with never-used entries falling back to newest-first. An optional query
 /// narrows by label, content, or tag.
 pub async fn list_entries(db: &PgPool, filter: &EntryFilter) -> sqlx::Result<Vec<ClipboardEntry>> {
-    // Like the sidecar, the query is not escaped: `%` and `_` in it act as
-    // wildcards. One statement text for every filter, so it stays prepared.
+    // The query is not escaped: `%` and `_` in it act as wildcards. One
+    // statement text for every filter, so it stays prepared.
     let pattern = filter
         .query
         .as_deref()
@@ -291,7 +291,7 @@ impl From<ClipboardError> for RouteError {
     }
 }
 
-/// zod's limits from the sidecar's schemas, in code points.
+/// Field limits, in code points.
 const MAX_LABEL_LEN: usize = 200;
 /// Cap on stored content: the book is for snippets, not documents.
 const MAX_CONTENT_LEN: usize = 8_000;
@@ -333,8 +333,7 @@ fn check_tags(tags: &[String]) -> RouteResult<()> {
     Ok(())
 }
 
-/// A field the sidecar's schema marked `.optional()`: absent is fine, `null`
-/// is not.
+/// A field that may be absent but not `null`.
 fn reject_null<T>(field: &str, patch: Patch<T>) -> RouteResult<Option<T>> {
     match patch {
         Patch::Absent => Ok(None),
@@ -499,7 +498,7 @@ async fn patch_route(
         pinned: reject_null("pinned", body.pinned)?,
     };
     let Some(id) = parse_uuid(&id) else {
-        // The screen runs before the lookup, as in the sidecar: a credential
+        // The screen runs before the lookup: a credential
         // is refused whether or not the entry exists.
         if let Some(content) = &patch.content {
             assert_storable(content)?;

@@ -1,5 +1,4 @@
 //! The hourly `revert-investigation` job.
-//! Ported from `sidecar/src/revertInvestigation/job.ts`.
 
 use std::sync::Arc;
 use std::time::Duration;

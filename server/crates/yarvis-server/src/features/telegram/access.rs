@@ -1,6 +1,6 @@
 //! What the bot does with an incoming message, decided from the message and
 //! the allowlist alone, with no I/O, so the access boundary is testable on its
-//! own. Ported from `sidecar/src/telegram/access.ts`.
+//! own.
 
 use super::client::TelegramMessage;
 use super::commands::ParsedCommand;

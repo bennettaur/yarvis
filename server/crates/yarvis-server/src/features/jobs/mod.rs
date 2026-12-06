@@ -1,5 +1,4 @@
 //! Work on a schedule: the scheduler, its leases, and every job.
-//! Ported from `sidecar/src/jobs/`.
 
 pub mod agent_jobs;
 pub mod cc_sessions;

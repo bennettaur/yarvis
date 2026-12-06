@@ -1,5 +1,5 @@
 //! Puts a review clone's git configuration back the way it was after a PR's
-//! setup script has run. Ported from `sidecar/src/reviewWorkspaces/setupGuard.ts`.
+//! setup script has run.
 //!
 //! Setup runs the PR's own code (a `postinstall`, say) in a linked worktree,
 //! and a linked worktree's git dir is the shared clone's. Code running there

@@ -1,5 +1,4 @@
 //! Tests for PR asks, evidence, guides, tours and models.
-//! Ported from `sidecar/src/pr/{guides,insights,reviewTools}.test.ts`.
 
 use std::sync::{Arc, Mutex};
 
@@ -725,8 +724,8 @@ fn the_graph_tool_schemas_match_the_sidecars() {
 }
 
 // ---- PR models ----
-// Ported from `sidecar/src/pr/{models,modelRoutes}.test.ts`. Each `Api` gets
-// its own temp settings file, so nothing here reaches the user's.
+// Each `Api` gets its own temp settings file, so nothing here reaches the
+// user's.
 
 use yarvis_llm::registry::{ProviderContext, default_provider_model};
 use yarvis_server::features::pr::models::*;
@@ -1226,8 +1225,8 @@ async fn rereview_answers_its_own_defaults_off_until_turned_on_apart_from_the_ve
         read,
         json!({ "model": "haiku", "maxBudgetUsd": 0.5, "autoStart": true })
     );
-    // The verification route lists harnesses and sections, which aren't
-    // ported yet, so its settings are read directly.
+    // Read the saved settings directly, without the route's harness and section
+    // lists.
     let verification = get_verification_run_config(&api.state.settings)
         .await
         .unwrap();
@@ -1257,7 +1256,6 @@ async fn rereview_refuses_values_it_doesnt_know() {
 }
 
 // ---- guide runs ----
-// Ported from `sidecar/src/pr/guideRun.test.ts`.
 
 mod guide_runs {
     use std::time::Duration;
@@ -1559,7 +1557,6 @@ mod guide_runs {
 }
 
 // ---- review start tools ----
-// Ported from `sidecar/src/pr/startReviewTools.test.ts`.
 
 mod review_start_tools {
     use futures_util::FutureExt;

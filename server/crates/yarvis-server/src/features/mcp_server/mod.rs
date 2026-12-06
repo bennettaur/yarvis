@@ -1,6 +1,6 @@
 //! The MCP endpoint Yarvis serves to Claude Code sessions and other MCP
 //! clients, behind its own scoped token. `features/mcp` is the other side:
-//! the servers Yarvis connects out to. Ported from `sidecar/src/mcpServer/`.
+//! the servers Yarvis connects out to.
 
 pub mod actions;
 pub mod handler;

@@ -6,7 +6,7 @@
 //!
 //! The union is then split into work still owed (`in_progress`) and work that
 //! has landed or been signed off (`complete`), so the UI can collapse the
-//! latter. Ported from `sidecar/src/github/reviewing.ts`.
+//! latter.
 
 use std::collections::{HashMap, HashSet};
 
@@ -35,7 +35,7 @@ const MAX_VIEWED_LOOKUPS: usize = 40;
 /// Upper bound on the event rows scanned for viewed PRs within the lookback.
 const MAX_VIEWED_EVENTS: i64 = 500;
 
-/// How many hits each involvement search returns, as the sidecar's default.
+/// How many hits each involvement search returns.
 const INVOLVEMENT_SEARCH_LIMIT: i64 = 50;
 
 #[derive(Debug)]
@@ -192,7 +192,7 @@ pub async fn get_reviewing_list(
 }
 
 /// PRs by key, keeping first-insertion order so the partition's stable sort
-/// breaks ties the way the sidecar's `Map` iteration did.
+/// breaks ties by first appearance.
 #[derive(Default)]
 struct Found {
     order: Vec<String>,

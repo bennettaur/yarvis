@@ -1,4 +1,4 @@
-//! Picking among a workspace repo's PRs. Ported from `sidecar/src/workspaces/prs.ts`.
+//! Picking among a workspace repo's PRs.
 //!
 //! A repo can have several PRs, but some places need one: the right column's
 //! checks, the stack view's anchor, the merged PR archive records. They use the

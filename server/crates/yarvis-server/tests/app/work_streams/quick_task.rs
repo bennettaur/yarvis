@@ -1,4 +1,4 @@
-//! `quickTask.test.ts`.
+//! Tests for quick tasks.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

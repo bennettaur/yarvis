@@ -106,8 +106,7 @@ async fn history_route(
 
 /// `?limit=` as a count: `Number(raw)` in JavaScript terms (blank is 0, `0x`
 /// literals work), a value that isn't a finite number is 50, and a fraction is
-/// cut off. Kept for parity with the sidecar, which clients were written
-/// against.
+/// cut off. Clients depend on these semantics.
 fn history_limit(raw: Option<&str>) -> i64 {
     const DEFAULT: i64 = 50;
     let Some(raw) = raw else { return DEFAULT };

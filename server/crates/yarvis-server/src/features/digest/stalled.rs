@@ -9,7 +9,6 @@
 //! before it, and there are at most three. Dismissing a reminder stops them
 //! for that item; "not doing this" to the assistant records a dismissal,
 //! which drops the item from the dangling work altogether.
-//! Ported from `sidecar/src/digest/stalled.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;

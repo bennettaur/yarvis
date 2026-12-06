@@ -1,6 +1,5 @@
 //! Headless Claude Code runs a feature starts and the UI follows live: a
-//! verification report, a mutation-testing pass. Ported from
-//! `sidecar/src/agentRuns/service.ts`.
+//! verification report, a mutation-testing pass.
 //!
 //! The feature's own route starts the run and gets its id back at once; the
 //! run carries on in the background whether or not anyone is watching,

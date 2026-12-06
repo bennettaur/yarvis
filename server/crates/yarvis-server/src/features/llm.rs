@@ -1,5 +1,5 @@
-//! The storage half of `sidecar/src/llm/`: reading the `providerModels`
-//! settings section, and gathering what model resolution needs. The catalogue
+//! The storage half of model resolution: reading the `providerModels`
+//! settings section, and gathering what resolution needs. The catalogue
 //! and resolution logic is in `yarvis-llm`, which reads no storage.
 //!
 //! A section that doesn't fit its type is an error the caller turns into a
@@ -43,7 +43,7 @@ pub async fn list_provider_models(
 /// providers' keys, the custom providers and their credentials, the saved
 /// catalogue, and Bedrock's region and credentials from the environment.
 /// Reads the secrets store once. Built-in keys and the Anthropic base URL
-/// fall back to the server's environment, as the sidecar's did.
+/// fall back to the server's environment.
 pub async fn provider_context(
     secrets: &SecretBlob,
     settings: &SettingsStore,
@@ -92,9 +92,9 @@ pub async fn provider_context_with(
     })
 }
 
-/// `ANTHROPIC_BASE_URL`, read the way the sidecar's `@ai-sdk/anthropic` read
-/// it: one trailing slash dropped, and the bare API origin given its `/v1`.
-/// A blank value counts as unset; the SDK refused it at resolve time.
+/// `ANTHROPIC_BASE_URL`, read the way `@ai-sdk/anthropic` reads it: one
+/// trailing slash dropped, and the bare API origin given its `/v1`. A blank
+/// value counts as unset; the SDK refused it at resolve time.
 fn anthropic_base_url(env: impl Fn(&str) -> Option<String>) -> String {
     const API_ORIGIN: &str = "https://api.anthropic.com";
     let Some(raw) = env("ANTHROPIC_BASE_URL").filter(|v| !v.trim().is_empty()) else {
@@ -109,9 +109,8 @@ fn anthropic_base_url(env: impl Fn(&str) -> Option<String>) -> String {
 }
 
 /// The non-empty value saved under `key` in the secrets blob, else the
-/// non-empty environment variable `var`. The sidecar inherited the server's
-/// environment and the supervisor set the blob's values over it, so a key
-/// set only in the environment still worked.
+/// non-empty environment variable `var`, so a key set only in the environment
+/// still works.
 pub fn secret_or_env(
     root: &Value,
     key: &str,

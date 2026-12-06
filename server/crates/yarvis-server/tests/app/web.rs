@@ -1,8 +1,7 @@
-//! Tests for `read_web_page`: `web/fetch.test.ts` and `web/tools.test.ts`.
+//! Tests for `read_web_page`.
 //!
-//! The sidecar swapped in a fake `fetch`; here each test runs a raw HTTP
-//! server on loopback, which the fetch is allowed to reach, so headers,
-//! redirects and slow bodies are under the test's control.
+//! Each test runs a raw HTTP server on loopback, which the fetch is allowed to
+//! reach, so headers, redirects and slow bodies are under the test's control.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

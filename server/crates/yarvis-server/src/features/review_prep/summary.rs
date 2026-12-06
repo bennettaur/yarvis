@@ -4,8 +4,6 @@
 //! The verdict is a short form of the Decision panel's suggestion, read from
 //! the checks alone. CI and bot comments are left out, since they are read from
 //! the provider when the panel opens, so the item never says "approve".
-//!
-//! Ported from `sidecar/src/reviewPrep/summary.ts`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

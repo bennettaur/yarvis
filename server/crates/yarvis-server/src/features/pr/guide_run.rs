@@ -1,7 +1,5 @@
 //! Writing a guided review, shared by the PRs tab's route and the assistant's
 //! `start_pr_guided_review` tool so both save, notify and log the same way.
-//!
-//! Ported from `sidecar/src/pr/guideRun.ts`.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

@@ -1,6 +1,5 @@
 //! Omni Chat's "send to heads down": one line the user typed becomes a
 //! proposed work stream, which the user confirms before anything is written.
-//! Ported from `sidecar/src/workStreams/quickTask.ts`.
 
 use std::sync::{Arc, LazyLock};
 

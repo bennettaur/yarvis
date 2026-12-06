@@ -7,7 +7,6 @@
 //! The queue is per server, like the kickoff it is built on: a chat turn runs
 //! in one instance, and `start_verification` still refuses a second run of a
 //! section across instances.
-//! Ported from `sidecar/src/reviewWorkspaces/queue.ts`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

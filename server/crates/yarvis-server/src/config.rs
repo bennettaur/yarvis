@@ -18,8 +18,8 @@ pub struct Config {
     pub secrets: SecretsConfig,
     pub ssh_agent: SshAgentConfig,
     pub database: DatabaseConfig,
-    /// `[sidecar]`, from a release that ran the Bun sidecar. Read and
-    /// ignored, so a `server.toml` written by one still loads.
+    /// `[sidecar]`, which `server.toml` files written for the Bun server
+    /// have. Read and ignored, so those files still load.
     #[serde(rename = "sidecar")]
     _sidecar: Option<serde::de::IgnoredAny>,
 }

@@ -6,8 +6,7 @@
 //! key and any custom header values — lives here, in the secrets store. It
 //! nests under one key of the shared secrets blob and holds a JSON map:
 //! `{ "<provider-id>": { "apiKey"?: string, "headers": { "<name>": string } } }`.
-//! The server reads it when it tests a provider, and injects it into the
-//! sidecar at spawn time as the `YARVIS_CUSTOM_PROVIDER_SECRETS` env var.
+//! The server reads it when it tests a provider.
 
 use std::collections::BTreeMap;
 
@@ -52,8 +51,7 @@ fn provider_entry<'a>(blob: &'a mut Value, id: &str) -> &'a mut Map<String, Valu
 }
 
 /// Header names the user must not be able to override on outbound provider
-/// requests. Keeps the sidecar's RESERVED_HEADER_NAMES set and this Rust
-/// validator in lockstep — both guard the same surface from different angles.
+/// requests.
 const RESERVED_HEADER_NAMES: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -243,9 +241,8 @@ pub(crate) fn provider_secrets(
         .unwrap_or_default()
 }
 
-/// Returns the raw JSON blob to inject as `YARVIS_CUSTOM_PROVIDER_SECRETS`, or
-/// `None` when nothing is stored. Takes the already-read secrets blob so the
-/// sidecar spawn reads the secrets store only once.
+/// Returns the custom providers' subtree of an already-read secrets blob as
+/// JSON, or `None` when nothing is stored.
 pub fn build_sidecar_env(root: &Value) -> Option<String> {
     let blob = providers_from_root(root);
     if blob.as_object().map(|o| o.is_empty()).unwrap_or(true) {

@@ -4,7 +4,7 @@
 //! Each tool carries its own `Confirm` and `scheduled_task_ok`, so a module
 //! adds tools without editing a shared list. `chat::destructive_tools`
 //! derives the confirmation sets from the families, and a test pins those
-//! sets to the sidecar's lists by name.
+//! sets to fixed lists of tool names.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -210,7 +210,7 @@ impl FamilyTool {
 /// What a module's `tools(deps)` returns.
 #[derive(Clone)]
 pub struct ToolFamily {
-    /// The sidecar's family key (`tasks`, `githubIssues`, `prReview`, ...).
+    /// The family key (`tasks`, `githubIssues`, `prReview`, ...).
     /// The registry seeds policy by it, so it stays camelCase, as stored rows
     /// already name it.
     pub name: &'static str,

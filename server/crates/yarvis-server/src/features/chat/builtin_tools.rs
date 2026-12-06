@@ -4,7 +4,7 @@
 
 use crate::features::chat::tool_family::{ToolDeps, ToolFamily, ToolPolicy};
 
-/// Every built-in family, in the sidecar's order.
+/// Every built-in family.
 pub fn builtin_tool_families(deps: &ToolDeps) -> Vec<ToolFamily> {
     use crate::features::*;
     vec![

@@ -1,7 +1,7 @@
 //! Workspaces service: the repo registry plus provisioning, syncing and
 //! teardown of the per-workspace worktrees. Git and filesystem work goes
 //! through `yarvis_git`; this module owns the database state and the
-//! orchestration. Ported from `sidecar/src/workspaces/service.ts`.
+//! orchestration.
 
 mod archive;
 mod extra;

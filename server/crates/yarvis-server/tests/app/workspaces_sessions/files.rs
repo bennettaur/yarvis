@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/files.test.ts`.
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -143,8 +141,8 @@ fn refuses_a_symlink_pointing_out_of_the_worktree() {
 
 #[test]
 fn refuses_a_symlinked_folder_holding_git_under_another_case() {
-    // Not in the sidecar's suite: a link to a folder whose own `.Git` is the
-    // target, so only the resolved path's segments show it.
+    // A link to a folder whose own `.Git` is the target, so only the resolved
+    // path's segments show it.
     let f = fixture();
     fs::create_dir_all(f.worktree.join("vendor/.Git")).unwrap();
     write(&f.worktree.join("vendor/.Git/config"), "x");
@@ -360,8 +358,8 @@ fn refuses_a_write_that_escapes_the_worktree() {
 
 #[test]
 fn refuses_a_write_through_a_dangling_symlink() {
-    // Not in the sidecar's suite: a link to a file that doesn't exist yet is
-    // checked lexically, and the open must not create its target.
+    // A link to a file that doesn't exist yet is checked lexically, and the
+    // open must not create its target.
     let f = fixture();
     symlink(f.outside.join("planted"), f.worktree.join("dangling")).unwrap();
     assert_eq!(

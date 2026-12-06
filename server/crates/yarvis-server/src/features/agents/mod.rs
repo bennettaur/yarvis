@@ -1,5 +1,4 @@
 //! Specialists: the agents chat can delegate to, defined as markdown files.
-//! Ported from `sidecar/src/agents/`.
 
 pub mod catalog;
 pub mod decide;

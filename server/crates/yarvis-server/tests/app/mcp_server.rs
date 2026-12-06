@@ -1,8 +1,6 @@
-//! Tests for the MCP endpoint Yarvis serves at `/mcp`. Ported from
-//! `sidecar/src/mcpServer/server.test.ts` and `routes.test.ts`. The sidecar
-//! drove the tools through an in-memory transport with a fake memory store;
-//! these go through the HTTP endpoint and the real store. Git and the PR
-//! provider stay behind `WorkspaceActions`, which a fake stands in for.
+//! Tests for the MCP endpoint Yarvis serves at `/mcp`. They go through the HTTP
+//! endpoint and the real memory store. Git and the PR provider stay behind
+//! `WorkspaceActions`, which a fake stands in for.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -623,8 +621,7 @@ mod endpoint {
         let mut fixture: Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut ours = schemas();
-        // The fixture has no add_worktree: the sidecar's snapshot server had
-        // no proven terminal.
+        // The fixture has no add_worktree: its server had no proven terminal.
         ours.as_object_mut().unwrap().remove("add_worktree");
         fixture.as_object_mut().unwrap().remove("add_worktree");
         assert_eq!(ours, fixture);

@@ -2,8 +2,7 @@
 //! `sandbox-exec` profile each process runs under, the prompt text that says
 //! where the checkout is and how to answer, and reading that answer back out
 //! of the last message. Neither CLI has a structured-output tool, so the
-//! answer is the last message, parsed as JSON. Ported from
-//! `agentRuns/sandboxedCli.ts`.
+//! answer is the last message, parsed as JSON.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

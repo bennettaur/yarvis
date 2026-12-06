@@ -1,4 +1,4 @@
-//! The `addExtraWorktree` cases of `sidecar/src/workspaces/routes.test.ts`.
+//! The cases for adding an extra worktree.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

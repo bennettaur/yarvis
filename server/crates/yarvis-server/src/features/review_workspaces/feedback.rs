@@ -3,8 +3,6 @@
 //! it to the workspace, asked about it). The weekly review reflection reads it
 //! back to see which checks help and which are noise, so the reason is the
 //! reviewer's own words and the item is stored as the report showed it.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/feedback.ts`.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State as AxumState};
@@ -127,7 +125,7 @@ fn parse_item(value: Option<&Value>) -> Result<Value, String> {
 }
 
 impl FeedbackInput {
-    /// Checks a request body, as the sidecar's `feedbackInputSchema` did.
+    /// Checks a request body against the feedback input's limits.
     pub fn parse(body: &Value) -> Result<Self, String> {
         let Value::Object(body) = body else {
             return Err("expected an object".into());

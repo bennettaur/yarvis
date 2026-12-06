@@ -3,7 +3,6 @@
 //! link are the source of truth, so each JIRA write here degrades to a warning
 //! rather than aborting, the mirror of GitHub's assign and label in
 //! `issues::service`.
-//! Ported from `sidecar/src/jira/service.ts`.
 
 use std::fmt::Display;
 

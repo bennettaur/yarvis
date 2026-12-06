@@ -1,5 +1,5 @@
 //! The Telegram remote-control bot: chat with Yarvis and run a few commands
-//! from a Telegram chat on the allowlist. Ported from `sidecar/src/telegram/`.
+//! from a Telegram chat on the allowlist.
 
 pub mod access;
 pub mod bot;

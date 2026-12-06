@@ -6,7 +6,6 @@
 //! alike. A row runs under the scheduler name `agent-job:<id>`, which ties it
 //! to its lease in `job_runs`. It comes from the id rather than the user's
 //! title, so renaming a job doesn't orphan its lease.
-//! Ported from `sidecar/src/jobs/agentJobs.ts`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

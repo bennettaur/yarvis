@@ -7,7 +7,7 @@
 //! than followed: it would replay the body and every custom header there.
 //! Each hop gets the same static URL check the provider's base URL got when
 //! it was saved, without resolving DNS, so a LAN hostname that works for a
-//! chat turn works here too. Unlike the sidecar's pinned transport, the
+//! chat turn works here too. Unlike [`crate::untrusted`], the
 //! address a name resolves to is not pinned and checked.
 
 use std::time::Duration;

@@ -1,34 +1,29 @@
 //! User-editable settings the server owns.
 //!
 //! Non-secret preferences, persisted in `~/.yarvis/settings.json` (or
-//! `YARVIS_SETTINGS_PATH`, which the sidecar honors too) and written with an
-//! atomic rename. Secrets belong in the secrets blob ([`crate::secret_blob`]);
-//! the fields here are values the server itself reads, enforces, or injects
-//! into the sidecar's environment, so a client can change them without the
-//! server having to ask the sidecar.
+//! `YARVIS_SETTINGS_PATH`) and written with an atomic rename. Secrets belong in
+//! the secrets blob ([`crate::secret_blob`]); the fields here are values the
+//! server itself reads or enforces.
 //!
 //! The document also holds sections: top-level keys owned by one module each
 //! (`customProviders`, `mcpServers`, `voiceConfig`, `chatConfig`, ...). A
-//! module ported from the sidecar reads and writes its own through
-//! [`SettingsStore::read_section`] and [`SettingsStore::with_section`], the
-//! twins of `readSection` and `withSection` in `sidecar/src/settings/store.ts`;
-//! modules still in the sidecar use those. Either way a save rewrites the
-//! whole document and carries every key it didn't change across, so the
-//! server's fields and every section survive each other's writes.
+//! module reads and writes its own through [`SettingsStore::read_section`] and
+//! [`SettingsStore::with_section`]. A save rewrites the whole document and
+//! carries every key it didn't change across, so the server's fields and every
+//! section survive each other's writes.
 //!
 //! A section is decoded into the caller's type, and a module defines a struct
 //! for its own section. That struct must keep the keys it doesn't model, since
-//! the sidecar or a newer build may have written them, so it carries
+//! an older or newer build may have written them, so it carries
 //! `#[serde(flatten)] extra: serde_json::Map<String, Value>` (and so does each
 //! struct nested inside it).
 //!
-//! Deliberate differences from the sidecar's store:
-//! - The sidecar only casts a section. Here one that doesn't fit the type is
-//!   an error on read, and [`SettingsStore::with_section`] then writes nothing
-//!   rather than replace what's there.
-//! - The sidecar reads a file that isn't a JSON object as empty and overwrites
-//!   it on the next save. Here reads still see it as empty, but every write,
-//!   the server's setters included, refuses it with an error naming the file.
+//! Writes are strict:
+//! - A section that doesn't fit the type is an error on read, and
+//!   [`SettingsStore::with_section`] then writes nothing rather than replace
+//!   what's there.
+//! - A file that isn't a JSON object reads as empty, but every write, the
+//!   server's setters included, refuses it with an error naming the file.
 //! - A section write can't touch a key the server's [`Settings`] owns.
 //!
 //! [`crate::features::settings`] writes `structuralSettingsMigrated` and the
@@ -114,13 +109,13 @@ pub struct Settings {
     /// pending. Unset means on; only `false` turns it off.
     pub attention_animation: Option<bool>,
     /// Slash commands, beyond [`agent_policy::DEFAULT_ALLOWED_SLASH_COMMANDS`],
-    /// that the sidecar may send to a workspace's agent session. Names only,
-    /// without the leading `/`. Kept here rather than in the sidecar's sections
-    /// because no sidecar route or tool writes these, so the assistant can't
-    /// widen its own allowlist.
+    /// that the assistant may send to a workspace's agent session. Names only,
+    /// without the leading `/`. Kept here rather than in a section because no
+    /// route or tool writes these, so the assistant can't widen its own
+    /// allowlist.
     pub allowed_slash_commands: Option<Vec<String>>,
     /// Whether the assistant may message workspace sessions over a Claude Code
-    /// channel (`sidecar/src/channel`). Experimental, so unset means off. Kept
+    /// channel. Experimental, so unset means off. Kept
     /// here for the same reason as `allowed_slash_commands`.
     pub channel_messaging: Option<bool>,
     /// Set once the Keychain migration has run, so steady-state startup never
@@ -171,7 +166,6 @@ const LEGACY_SETTING_KEYS: &[&str] = &[
     "telegram_otp_window_minutes",
 ];
 
-/// Mirrors `DEFAULT_OTP_WINDOW_MINUTES` in `sidecar/src/config.ts`.
 const DEFAULT_TELEGRAM_OTP_WINDOW_MINUTES: u32 = 120;
 
 /// The settings file, and the in-process lock that serializes its setters.
@@ -190,10 +184,9 @@ impl SettingsStore {
         }
     }
 
-    /// `YARVIS_SETTINGS_PATH`, else `~/.yarvis/settings.json`. The sidecar
-    /// resolves the same way (`sidecar/src/settings/store.ts`), and it inherits
-    /// the server's environment, so both read the same file. So does the
-    /// desktop app's move of a pre-#277 file (`src-tauri/src/legacy_settings.rs`).
+    /// `YARVIS_SETTINGS_PATH`, else `~/.yarvis/settings.json`. The desktop
+    /// app's move of a pre-#277 file (`src-tauri/src/legacy_settings.rs`)
+    /// resolves the same way.
     pub fn default_path() -> PathBuf {
         settings_path_from(
             std::env::var_os("YARVIS_SETTINGS_PATH"),
@@ -560,7 +553,7 @@ impl SettingsStore {
     }
 
     /// Stores the Telegram OTP re-auth window, or clears it back to the
-    /// sidecar's default with `None`.
+    /// default with `None`.
     pub fn set_telegram_otp_window_minutes(&self, value: Option<u32>) -> Result<(), String> {
         if value == Some(0) {
             return Err("the OTP window must be at least 1 minute".to_string());
@@ -923,8 +916,7 @@ fn read_document(path: &Path) -> Map<String, Value> {
 
 /// The whole document, for a write. A missing file is an empty document. One
 /// that exists but isn't a JSON object is refused, so no save replaces a file
-/// the user may still be able to fix. The sidecar reads it as empty and
-/// overwrites it.
+/// the user may still be able to fix.
 fn load_document(path: &Path) -> Result<Map<String, Value>, SectionError> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
@@ -957,8 +949,7 @@ fn save(path: &Path, settings: &Settings) -> Result<(), String> {
 }
 
 /// Writes the whole document atomically (temp file, then rename), so a crash
-/// mid-write can't leave settings.json truncated. The same steps as
-/// `writeDocument` in `sidecar/src/settings/store.ts`.
+/// mid-write can't leave settings.json truncated.
 ///
 /// The temp file's name is unique to this write and it is created fresh
 /// (`O_EXCL`, which never follows a symlink), so two processes saving at once
@@ -982,7 +973,7 @@ fn write_document(path: &Path, document: &Map<String, Value>) -> std::io::Result
         std::fs::create_dir_all(dir)?;
         // `create_dir_all` leaves an existing directory's mode alone, so a
         // folder an older build or another tool made too open is tightened
-        // on every save, as the sidecar does. The file can hold a JIRA email.
+        // on every save. The file can hold a JIRA email.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1208,9 +1199,8 @@ mod tests {
         assert_eq!(serialized, listed);
     }
 
-    /// Ported from `sidecar/src/settings/store.test.ts`; the rest of that file
-    /// is in `tests/app/settings.rs`. The empty-variable case is the server's
-    /// own: it falls back to `~/.yarvis`, while the sidecar's `??` keeps `""`.
+    /// The rest of the settings cases are in `tests/app/settings.rs`. An empty
+    /// variable falls back to `~/.yarvis`.
     #[test]
     fn resolves_the_override_path() {
         assert_eq!(
@@ -1567,8 +1557,8 @@ mod tests {
         assert_eq!(store.snapshot().azure_devops_org_url, None);
     }
 
-    /// Each field the Settings screen saves lands in its own key and reaches
-    /// the sidecar under the variable it reads.
+    /// Each field the Settings screen saves lands in its own key and is read
+    /// back by the server.
     #[test]
     fn the_jira_and_google_fields_are_stored_and_reach_the_sidecar() {
         let (_dir, store) = temp_store();
@@ -1734,7 +1724,7 @@ mod tests {
         assert_eq!(fake.contents().as_deref(), Some(held));
     }
 
-    /// The sidecar keeps its own sections in this same file, so a save must
+    /// Sections owned by other modules live in this same file, so a save must
     /// carry them across, and a cleared field must not keep its value.
     #[test]
     fn a_save_keeps_the_sidecar_sections_and_clears_what_it_clears() {

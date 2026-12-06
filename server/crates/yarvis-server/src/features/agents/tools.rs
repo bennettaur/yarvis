@@ -3,7 +3,6 @@
 //! A specialist's prompt can be more specific than one shared system prompt,
 //! and its tool list is a subset, so a summarizer that can't start work
 //! can't start work whatever it reads.
-//! Ported from `sidecar/src/agents/tools.ts`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

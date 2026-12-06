@@ -1,6 +1,5 @@
 //! Review marks as a review workspace uses them: the last review of a PR and
 //! the commit it was at, kept alive in the review clone.
-//! Ported from `sidecar/src/reviewWorkspaces/reviewMarks.ts`.
 
 use serde::Serialize;
 use uuid::Uuid;

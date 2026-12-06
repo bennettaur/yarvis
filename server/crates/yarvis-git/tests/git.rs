@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/git.test.ts`.
-
 mod common;
 
 use std::path::{Path, PathBuf};

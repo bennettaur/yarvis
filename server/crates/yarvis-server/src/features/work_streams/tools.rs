@@ -1,5 +1,5 @@
 //! Work stream tools: the assistant's record of the threads of work it is
-//! pushing forward. Ported from `sidecar/src/workStreams/tools.ts`.
+//! pushing forward.
 //!
 //! Not on the MCP endpoint, for the same reason todos aren't: a coding session
 //! writing here would be one agent editing another's plan.
@@ -106,7 +106,7 @@ fn refusal(message: &str) -> Value {
     json!({ "error": message })
 }
 
-// ---- input types, shaped like the sidecar's zod schemas ----
+// ---- input types ----
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]

@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewPrep/routes.test.ts`.
-
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use yarvis_server::features::pr::types::PrRef;

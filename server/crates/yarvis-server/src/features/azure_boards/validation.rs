@@ -1,7 +1,6 @@
 //! Input rules shared by the Azure Boards routes, the agent's Boards tools and
 //! the per-repo tracker setting, which all hand these values to the same
 //! client. The client doesn't check them.
-//! Ported from `sidecar/src/azureBoards/validation.ts`.
 
 /// The largest work item id. It keeps a long digit string from turning into
 /// an imprecise number.

@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewPrep/seen.ts`.
-
 use sqlx::PgPool;
 
 /// Records that the user opened a PR's Since last review tab, which lets the

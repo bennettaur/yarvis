@@ -6,8 +6,6 @@
 //!
 //! Every string here was written by a check, a scanner or a bot, so it is
 //! shown as plain text and never put into a prompt.
-//!
-//! Ported from `sidecar/src/pr/evidence.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -1193,8 +1191,8 @@ mod tests {
                 plain_text(text, MAX_TEXT_CHARS);
             }
         }
-        // Debug builds are slower than the sidecar's JIT, so the bound is
-        // looser than its 500ms; a backtracking regex would take minutes.
+        // Debug builds are slow, so the bound is loose; a backtracking regex
+        // would take minutes.
         assert!(started.elapsed().as_millis() < 5_000);
     }
 

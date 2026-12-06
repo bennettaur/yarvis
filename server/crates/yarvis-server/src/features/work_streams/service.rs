@@ -1,6 +1,5 @@
 //! Work streams: the threads of work heads-down mode pushes forward, each with
-//! the tickets, workspaces, PRs and messages it involves. Ported from
-//! `sidecar/src/workStreams/service.ts`.
+//! the tickets, workspaces, PRs and messages it involves.
 //!
 //! Like `agent_todos`, this is the assistant's working state, so it isn't
 //! exposed over the MCP endpoint. Unlike a todo, a stream is about work that

@@ -1,8 +1,7 @@
 //! Background runs in flight in this process, with what it takes for any
 //! number of viewers to follow one: recent history for whoever joins late,
 //! then the live events after that. A run finishes whether or not anyone is
-//! watching; a viewer closing its stream only stops following. Ported from
-//! `lib/runRegistry.ts`.
+//! watching; a viewer closing its stream only stops following.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

@@ -1,6 +1,3 @@
-//! Ported from `sidecar/src/alarms/service.test.ts` and
-//! `sidecar/src/alarms/routes.test.ts`.
-
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -346,8 +343,7 @@ async fn wakes_for_an_alarm_another_process_writes() {
     let task = tokio::spawn(recording_scheduler(&api, &fired).run());
     until_rung(&fired, 1).await;
 
-    // The way the sidecar's chat tools write: straight to the table, with
-    // nothing in this process told.
+    // A row written straight to the table, with nothing in this process told.
     sqlx::query("INSERT INTO alarms (label, fire_at) VALUES ('from chat', now())")
         .execute(api.db())
         .await

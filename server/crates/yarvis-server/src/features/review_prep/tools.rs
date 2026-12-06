@@ -1,7 +1,5 @@
 //! Finding PRs for the user to review, and getting one ready. Neither posts
 //! anything to a PR: no comment, approval or review request.
-//!
-//! Ported from `sidecar/src/reviewPrep/tools.ts`.
 
 use std::sync::Arc;
 

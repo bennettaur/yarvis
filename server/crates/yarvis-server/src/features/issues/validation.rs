@@ -1,6 +1,5 @@
 //! GitHub owner and repo names. Both go into `{owner}/{repo}/...` API paths
 //! with the user's token attached, so they must not carry extra path segments.
-//! Ported from `sidecar/src/issues/validation.ts`.
 
 /// A GitHub user or org name: 1 to 39 characters, alphanumeric or `-`, not
 /// starting with `-`.

@@ -1,7 +1,6 @@
 //! `/api/sidecar/api/jobs`: the built-in jobs' state and run now, the
 //! consent settings for the jobs that reach off the machine, and the user's
 //! own scheduled jobs.
-//! Ported from `sidecar/src/jobs/routes.ts`.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};

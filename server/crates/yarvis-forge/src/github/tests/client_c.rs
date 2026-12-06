@@ -1,5 +1,5 @@
 //! Stacked pull requests, restack detection, review contributions, endpoints
-//! and review threads, ported from the sidecar's `client.test.ts`.
+//! and review threads.
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};

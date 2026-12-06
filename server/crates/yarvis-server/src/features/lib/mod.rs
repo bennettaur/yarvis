@@ -1,5 +1,4 @@
-//! Small shared helpers: keyed locks and run registries. Ported from
-//! `sidecar/src/lib/`.
+//! Small shared helpers: keyed locks and run registries.
 
 pub mod keyed_lock;
 pub mod run_registry;

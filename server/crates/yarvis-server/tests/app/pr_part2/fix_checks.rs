@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/pr/fixChecks.test.ts`.
-
 use std::path::Path;
 
 use yarvis_server::features::pr::fix_checks::{

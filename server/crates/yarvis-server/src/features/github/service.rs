@@ -1,5 +1,4 @@
 //! Saved PR search filters and starred PRs, persisted in Postgres.
-//! Ported from `sidecar/src/github/service.ts`.
 
 use serde::Serialize;
 use sqlx::PgPool;

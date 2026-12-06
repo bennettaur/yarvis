@@ -5,7 +5,6 @@
 //! over the screen, so a pass gets less: only meeting alarms, whose label and
 //! time come from a calendar event the user is going to, and no cancelling,
 //! so it can't be talked into silencing an alarm the user is counting on.
-//! Ported from `sidecar/src/alarms/tools.ts`.
 
 use std::sync::Arc;
 

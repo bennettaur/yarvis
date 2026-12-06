@@ -13,7 +13,6 @@
 //! comes from git objects; the changed blobs are then downloaded in one batch
 //! and the worktree checked out, tracked by `worktree_status`, which only
 //! setup and code navigation wait on.
-//! Ported from `sidecar/src/reviewWorkspaces/service.ts`.
 
 mod deps;
 mod lifecycle;

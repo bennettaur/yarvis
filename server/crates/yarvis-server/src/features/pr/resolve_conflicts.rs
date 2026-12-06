@@ -1,6 +1,5 @@
 //! "Resolve conflicts" on a pull request: hand a coding agent the job of
 //! merging the PR's base branch into it and resolving what clashes.
-//! Ported from `sidecar/src/pr/resolveConflicts.ts`.
 //!
 //! Where the agent comes from depends on what the PR already has. A workspace
 //! with an agent running gets the instructions typed at its prompt; a

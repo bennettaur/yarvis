@@ -1,5 +1,4 @@
-//! Canary for the lockdown on headless agent runs. Ported from
-//! `sidecar/src/agentRuns/canary.ts`.
+//! Canary for the lockdown on headless agent runs.
 //!
 //! It runs the real `claude`, which needs network access and a signed-in
 //! Claude Code, so it is ignored by default and skips when `claude` isn't on

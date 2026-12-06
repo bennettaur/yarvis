@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/workspaces/activity.test.ts` and the
-//! `workspaceAgentBusyReason` case of `agentBusy.test.ts`.
+//! Tests for workspace activity and the agent-busy reason.
 
 use std::fs;
 use std::path::PathBuf;

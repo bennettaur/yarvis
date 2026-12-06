@@ -5,7 +5,7 @@
 //! the id of every inserted or updated row on `yarvis_attention_items`, which
 //! [`crate::db_notify`] hears. One task per process reads the changed rows
 //! back and fans each stream frame out to every open `/api/attention/stream`.
-//! So a row the Bun sidecar writes reaches the UI the same way as one written
+//! So a row written by another process reaches the UI the same way as one written
 //! here, and a write here is delivered once, through the trigger, with no
 //! second in-process publish.
 //!
@@ -44,7 +44,7 @@ const STREAM_BUFFER: usize = 1024;
 /// stuck reconnecting doesn't hold the response.
 const LISTEN_WAIT: Duration = Duration::from_secs(5);
 
-/// A live delta on the attention stream, as the sidecar's hub sent it.
+/// A live delta on the attention stream.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum StreamEvent<'a> {

@@ -1,5 +1,5 @@
 //! Where clicking an attention item lands, and the checks on a target an
-//! agent hands in. Ported from `sidecar/src/attention/navTarget.ts`.
+//! agent hands in.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -79,8 +79,8 @@ impl AttentionNavTarget {
         serde_json::to_value(self).expect("a nav target always serializes")
     }
 
-    /// Parses and checks a target an agent handed in, as the sidecar's
-    /// `navTargetSchema` did. The error names what was wrong.
+    /// Parses and checks a target an agent handed in. The error names what was
+    /// wrong.
     pub fn from_agent(value: Value) -> Result<Self, String> {
         let target: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         target.validate()?;

@@ -1,6 +1,6 @@
 //! Which sources the work-in-progress roll-up reads, and the issue labels
 //! that drive its labeled-issues source. Kept in the `wipConfig` section of
-//! `settings.json`. Ported from `sidecar/src/wip/config.ts`.
+//! `settings.json`.
 
 use serde::{Deserialize, Serialize};
 

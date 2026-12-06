@@ -1,4 +1,4 @@
-//! Voice routes (`sidecar/src/voice/routes.ts`), mounted at `/voice`.
+//! Voice routes, mounted at `/voice`.
 //!
 //! The loop itself lives in the frontend: record, `POST /transcribe`, hand
 //! the text to the chat stream, speak each finished sentence through
@@ -91,8 +91,7 @@ pub fn router() -> Router<AppState> {
         .route("/turn-detector/start", post(turn_detector_start_route))
 }
 
-// --- Request checks. They repeat the sidecar's zod schemas; lengths count
-// code points, as zod 4 does.
+// --- Request checks. Lengths count code points.
 
 fn too_long(field: &str, max: usize) -> ApiError {
     ApiError::bad_request(format!("{field} must be at most {max} characters"))

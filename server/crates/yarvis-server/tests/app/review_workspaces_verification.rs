@@ -1,7 +1,5 @@
 //! Tests for verification reports: starting each section's run, the
 //! checklist, and the report put together from the sections' results.
-//! Ported from the "verification report" tests in
-//! `sidecar/src/reviewWorkspaces/routes.test.ts`.
 //!
 //! The fake `claude` records its stdin, argv and harness key, holds the run
 //! open until the test writes `release` into its folder, reads src/a.ts's
@@ -1700,8 +1698,8 @@ async fn keeps_the_last_good_result_in_view_when_a_re_run_fails() {
     assert_eq!(tests["result"]["current"], false);
 }
 
-/// The sidecar made the run's `program` throw; here a checkout gone from disk
-/// fails the run's own start check, before any row is written.
+/// A checkout gone from disk fails the run's own start check, before any row is
+/// written.
 #[tokio::test]
 async fn removes_the_context_folder_and_records_nothing_when_the_run_cant_start() {
     let v = Verify::new().await;

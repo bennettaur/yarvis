@@ -1,6 +1,5 @@
 //! A read-only, prioritized roll-up of everything the user has in flight,
 //! read from the PR, issue, task and workspace services. It owns no table.
-//! Ported from `sidecar/src/wip/service.ts`.
 
 use std::collections::HashSet;
 use std::fmt::Display;

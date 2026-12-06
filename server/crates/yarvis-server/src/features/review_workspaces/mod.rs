@@ -1,5 +1,4 @@
 //! Review workspaces: PR checkouts for verification reports, re-reviews and mutation testing.
-//! Ported from `sidecar/src/reviewWorkspaces/`.
 
 pub mod agent_context;
 pub mod cache;

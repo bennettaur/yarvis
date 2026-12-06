@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/testSandbox.test.ts`.
-//!
 //! The tests under "running a command" and "a sandbox session" start
 //! `sandbox-exec`, which can't nest inside another Seatbelt sandbox, and read
 //! the process table with `ps` and `lsof`: run them outside any sandbox.

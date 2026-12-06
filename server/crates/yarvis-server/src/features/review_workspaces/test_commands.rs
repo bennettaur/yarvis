@@ -1,5 +1,5 @@
 //! The test commands mutation testing may run, and how many tests each one
-//! reports. Ported from `sidecar/src/reviewWorkspaces/testCommands.ts`.
+//! reports.
 //!
 //! The planning run proposes a command per group of test files; the server
 //! runs it only when it starts with one of the runners below. The allowlist is
@@ -292,7 +292,7 @@ fn flags(sets: &[FlagSet]) -> Flags {
 
 /// Flags before and after a `--` separator, per family. A package script's
 /// runner is unknown, so after `--` it takes what any of the node runners
-/// allows; later sets win on a name, as the sidecar's object spread did.
+/// allows; later sets win on a name.
 static FLAGS: LazyLock<HashMap<Family, (Flags, Flags)>> = LazyLock::new(|| {
     let none = || flags(&[]);
     HashMap::from([

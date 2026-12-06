@@ -1,7 +1,5 @@
 //! `send_to_workspace_agent`, the one way text is forwarded into a session.
-//! Ported from the `send_workspace_instruction` and `sendToWorkspaceAgent`
-//! cases of `sidecar/src/workspaces/tools.test.ts` that test it rather than
-//! the tool around it.
+//! These cover it rather than the `send_workspace_instruction` tool around it.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

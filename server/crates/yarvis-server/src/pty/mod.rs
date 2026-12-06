@@ -365,8 +365,9 @@ impl PtyManager {
         })
     }
 
-    /// Refuses a harness the sidecar names on the assistant's behalf that the
-    /// user hasn't allowed it to start. See [`harness::check_assistant_may_launch`].
+    /// Refuses a harness the feature code names on the assistant's behalf that
+    /// the user hasn't allowed it to start. See
+    /// [`harness::check_assistant_may_launch`].
     pub fn check_sidecar_harness(
         &self,
         requested: Option<&str>,
@@ -383,8 +384,8 @@ impl PtyManager {
     }
 
     /// Returns the configured agent harnesses, so a client's own launches use
-    /// the same commands the sidecar's are built from and label the tab the
-    /// same way.
+    /// the same commands the server's own launches are built from and label the
+    /// tab the same way.
     pub fn agent_config(&self) -> AgentConfig {
         let (builtin, stored, default_id) = self.harness_settings();
         let harnesses = harness::all(builtin, &stored);
@@ -706,7 +707,7 @@ impl PtyManager {
     /// exits.
     ///
     /// The launch line is built here rather than taken from the caller, so a
-    /// caller (the control channel included) chooses only *whether* to start
+    /// caller (`Core` included) chooses only *whether* to start
     /// an agent and which saved harness, by id, never what runs. The command
     /// itself comes from settings, which only an admin device can write; the
     /// one caller-supplied value that reaches the line is `name`, which
@@ -719,7 +720,8 @@ impl PtyManager {
     /// machine, such as a Telegram turn.
     ///
     /// `resume` is the id of a Claude Code session to continue, which the
-    /// sidecar passes when it relaunches a workspace's agent after a restart.
+    /// startup sweep passes when it relaunches a workspace's agent after a
+    /// restart.
     ///
     /// `harness` is the id of a saved harness; `None` means the default. An id
     /// that names no saved harness is refused rather than replaced by the
@@ -777,8 +779,8 @@ impl PtyManager {
     /// `review-claude:<workspace_id>`, for the user to ask questions about its
     /// PRs. Like [`Self::spawn_claude_session`], the caller chooses only
     /// whether to start it: the program comes from the built-in agent's command
-    /// (`agentCommand`), and the flags are fixed here. The sidecar supplies the
-    /// folder to start in, the checkouts to add, the settings, a line of
+    /// (`agentCommand`), and the flags are fixed here. The feature code supplies
+    /// the folder to start in, the checkouts to add, the settings, a line of
     /// context for the prompt and whether the user chose to load the repos' own
     /// config, as it already does for the headless runs it spawns itself, so
     /// this grants it nothing new. Refused when the built-in agent isn't Claude
@@ -851,8 +853,8 @@ impl PtyManager {
     /// check needs the foreground process group, so it is refused on platforms
     /// that can't report one.
     ///
-    /// `agent_pids` are the agent processes the sidecar has on record for this
-    /// session. They only widen what is recognised as the agent: a pid that
+    /// `agent_pids` are the agent processes the SessionStart hook registered for
+    /// this session. They only widen what is recognised as the agent: a pid that
     /// has exited or doesn't lead the foreground matches nothing.
     ///
     /// What it still cannot establish is *what the agent is showing*. An agent

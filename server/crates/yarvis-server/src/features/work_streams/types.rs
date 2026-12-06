@@ -291,8 +291,8 @@ pub struct ShipReviewGate {
     pub note: String,
 }
 
-/// Checks a ref as the sidecar's `linkRef` schema did, for input that didn't
-/// come through a tool's schema check. URLs must be http(s): a ref's URL is
+/// Checks a ref, for input that didn't come through a tool's schema check.
+/// URLs must be http(s): a ref's URL is
 /// shown to the user, and another scheme (`javascript:`, `file:`) would run or
 /// open something on click.
 pub fn check_link_ref(link_ref: &WorkStreamLinkRef) -> Result<(), String> {

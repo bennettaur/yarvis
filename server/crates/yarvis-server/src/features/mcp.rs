@@ -1,7 +1,6 @@
 //! The MCP client: servers Yarvis connects out to, their OAuth, the tools they
-//! offer a chat turn, and the approvals those tools go through. Ported from
-//! `sidecar/src/mcp/`. Also the page an OAuth redirect lands on, which the
-//! Google callback shares.
+//! offer a chat turn, and the approvals those tools go through. Also the page
+//! an OAuth redirect lands on, which the Google callback shares.
 
 pub mod approvals;
 pub mod call_reason;

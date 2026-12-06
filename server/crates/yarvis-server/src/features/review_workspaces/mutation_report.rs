@@ -6,7 +6,6 @@
 //! (paths, code, test output, evidence, findings) is untrusted text. It is
 //! stored as given (redacted for credential shapes) and must be shown as plain
 //! text: never rendered as HTML or markdown, never fed to a prompt unfenced.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationReport.ts`.
 
 use serde::{Deserialize, Serialize};
 

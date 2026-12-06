@@ -1,6 +1,5 @@
 //! Tests for agent runs: starting single and fan-out runs on Claude Code,
 //! OpenCode and Pi, the startup sweep, and the routes viewers follow them on.
-//! Ported from `sidecar/src/agentRuns/service.test.ts` and `routes.test.ts`.
 //!
 //! The fake CLIs are shell scripts. On macOS the first exec of a freshly
 //! written executable waits several seconds on a security scan, which would

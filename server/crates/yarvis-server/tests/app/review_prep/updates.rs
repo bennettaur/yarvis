@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewPrep/updates.test.ts`.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

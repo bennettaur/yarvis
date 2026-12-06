@@ -2,9 +2,6 @@
 //! commits), one file's interdiff, the PR's commits and one commit's own
 //! diff. The git is in `since_review`; this resolves which commits to
 //! compare, from the PR row and its marks, and caches the answers by sha.
-//!
-//! Ported from the read half of `sidecar/src/reviewWorkspaces/reviewMarks.ts`
-//! and its routes in `routes.ts`.
 
 use std::collections::HashMap;
 use std::sync::Arc;

@@ -1,7 +1,5 @@
-//! Ported from `sidecar/src/google/calendarRoutes.test.ts`,
-//! `sidecar/src/google/service.test.ts` and the parts of
-//! `sidecar/src/google/client.test.ts` the routes use. Google is a local
-//! server that records each request and answers what the test set.
+//! Google is a local server that records each request and answers what the
+//! test set.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -1143,8 +1141,8 @@ async fn creating_an_event_needs_more_than_read() {
     assert!(s.google.seen().is_empty());
 }
 
-/// The sidecar saves a token by deleting the row and inserting a new one, so
-/// a reconnect during a refresh leaves the refresh nothing to update.
+/// A reconnect saves a token by deleting the row and inserting a new one, so
+/// one during a refresh leaves the refresh nothing to update.
 async fn reconnect_during_refresh(s: &Setup, expires_in_ms: i64) {
     *s.google.meanwhile.lock().unwrap() = Some((
         s.api.db().clone(),

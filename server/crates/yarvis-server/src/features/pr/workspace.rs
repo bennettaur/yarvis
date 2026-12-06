@@ -1,5 +1,4 @@
 //! Opening a workspace on a pull request someone else raised.
-//! Ported from `sidecar/src/pr/workspace.ts`.
 //!
 //! The issue "Start work" flow cuts a fresh branch and hands the agent a
 //! ticket. This is its counterpart for a PR that already exists: the workspace

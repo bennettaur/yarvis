@@ -2,7 +2,6 @@
 //! standing instructions are markdown files embedded like the agent
 //! definitions; the task prompt carries this PR's specifics, with everything
 //! that came from the PR (paths, code, test output) fenced as data.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationPrompts.ts`.
 
 use std::collections::HashMap;
 use std::path::Path;

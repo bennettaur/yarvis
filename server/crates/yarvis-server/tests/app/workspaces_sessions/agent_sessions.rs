@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/workspaces/agentSessionIngest.test.ts`, plus the
-//! session wording and command-prefix cases of `tools.test.ts`.
+//! Tests for agent session ingest, plus the session wording and command-prefix
+//! cases.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

@@ -2,7 +2,6 @@
 //! Y?" from. `search_yarvis_docs` and `read_yarvis_doc` read the embedded
 //! user docs. `yarvis_setup_status` reports whether each part of the app is
 //! configured, never the values, so no secret reaches the model.
-//! Ported from `sidecar/src/help/tools.ts`.
 
 use std::sync::Arc;
 

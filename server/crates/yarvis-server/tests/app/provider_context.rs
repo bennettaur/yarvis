@@ -108,8 +108,8 @@ async fn prefers_the_saved_key_over_the_environment() {
     );
 }
 
-/// The supervisor skipped an empty saved value, so the inherited variable
-/// stayed in the sidecar's environment.
+/// An empty saved value is skipped, so the inherited environment variable is
+/// used.
 #[tokio::test]
 async fn an_empty_saved_key_falls_back_to_the_environment() {
     let env = env().await;

@@ -395,8 +395,8 @@ async fn delete_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    // The sidecar let a malformed id reach Postgres here and answered 500;
-    // nothing can match it, so it is reported as not deleted instead.
+    // A malformed id can't match a todo, so it is reported as not deleted
+    // rather than reaching Postgres.
     let deleted = match parse_uuid(&id) {
         Some(id) => delete_todo(state.db.pool()?, id).await?,
         None => false,
@@ -404,7 +404,7 @@ async fn delete_route(
     Ok(Json(json!({ "deleted": deleted })))
 }
 
-/// zod's limits from the sidecar's schemas, in code points.
+/// The tool schemas' limits, in code points.
 const MAX_TITLE_LEN: usize = 500;
 const MAX_DETAILS_LEN: usize = 4000;
 const MAX_NOTE_LEN: usize = 2000;

@@ -3,8 +3,6 @@
 //! hand-offs to a workspace. Unlike the `/api/github` and `/api/azure` routes,
 //! one path shape serves both providers: the ref is in the body (or the
 //! query), and the provider only decides which client backs the exploration.
-//!
-//! Ported from `sidecar/src/pr/routes.ts`.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -214,7 +212,7 @@ async fn source_for(state: &AppState, pr: &PrRef) -> ApiResult<Arc<dyn PrCodeSou
         .map_err(ApiError::bad_request)
 }
 
-/// Records an event without holding the response for it, as the sidecar did.
+/// Records an event without holding the response for it.
 fn emit_in_background(db: &PgPool, kind: EventType, pr: &PrRef, payload: Value) {
     let db = db.clone();
     let source = provider_name(pr);

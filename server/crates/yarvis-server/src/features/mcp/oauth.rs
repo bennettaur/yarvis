@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/mcp/oauth.ts`: the MCP authorization flow
-//! (OAuth 2.1 + PKCE) for HTTP servers, on rmcp's `AuthorizationManager`.
+//! The MCP authorization flow (OAuth 2.1 + PKCE) for HTTP servers, on rmcp's
+//! `AuthorizationManager`.
 //!
 //! Two stores, split by lifetime:
 //!
@@ -77,9 +77,9 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// One server's OAuth bundle as the secret store keeps it. The same JSON the
-/// sidecar wrote, plus `tokensReceivedAt` so expiry can be checked. A bundle
-/// the sidecar wrote lacks it and refreshes on its first 401 instead.
+/// One server's OAuth bundle as the secret store keeps it, plus
+/// `tokensReceivedAt` so expiry can be checked. A bundle stored without it
+/// refreshes on its first 401 instead.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthCredentials {

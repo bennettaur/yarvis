@@ -3,7 +3,6 @@
 //! a Yarvis task, or a brief the chat agent composed). Keeping the path, the
 //! document framing and the tool-result shape here lets one fixed launch
 //! instruction serve every producer.
-//! Ported from `sidecar/src/workspaces/brief.ts`.
 
 use std::path::{Path, PathBuf};
 

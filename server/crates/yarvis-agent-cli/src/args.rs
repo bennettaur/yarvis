@@ -1,6 +1,6 @@
 //! How a headless Claude Code run is launched: the locked-down settings, the
 //! guardrail its system prompt leads with, the checks on what a caller may ask
-//! for, and the argv. Ported from the launch half of `agentRuns/service.ts`.
+//! for, and the argv.
 //!
 //! These runs are pointed at a pull request's checkout, which its author
 //! controls, so the run is told, not trusted:
@@ -215,7 +215,7 @@ const DISABLED_BUILTIN_PLUGINS: [&str; 13] = [
     "cc-plugin-verbs",
 ];
 
-/// The user's home folder, as the sidecar's `os.homedir()` read it.
+/// The user's home folder.
 pub fn home_dir() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"))
 }

@@ -1,6 +1,5 @@
 //! Every worktree of a workspace repo's clone that sits inside the workspace
 //! folder: the one provisioning cut, and any an agent added beside it.
-//! Ported from `sidecar/src/workspaces/worktrees.ts`.
 //!
 //! An agent building a stack of pull requests usually gives each branch its
 //! own worktree, and the branch the workspace started on is not always a layer
@@ -237,7 +236,7 @@ pub enum ResolveWorktreeError {
 }
 
 impl From<ResolveWorktreeError> for ApiError {
-    /// As the sidecar's routes mapped the messages: "not found" is 404, an
+    /// Maps the messages to a status: "not found" is 404, an
     /// archive in progress 409, anything else from git 400.
     fn from(e: ResolveWorktreeError) -> Self {
         match e {

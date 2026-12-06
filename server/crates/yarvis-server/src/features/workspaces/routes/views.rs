@@ -104,8 +104,8 @@ async fn detect_prs(
     Ok(Json(json!({ "repos": repos })))
 }
 
-/// A PR number as the sidecar's `z.coerce.number()` read one: a positive
-/// integer up to [`MAX_PR_NUMBER`], given as a number or as digits.
+/// A PR number: a positive integer up to [`MAX_PR_NUMBER`], given as a number
+/// or as digits.
 fn pr_number(value: &Value) -> Option<i64> {
     let number = match value {
         Value::Number(n) => n

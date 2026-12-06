@@ -1,7 +1,6 @@
 //! The tools only a heads-down pass has: asking the user without waiting for
 //! them, telling them about a merge, reporting a watch, and ending the pass
-//! with notes and a sleep length. Ported from
-//! `sidecar/src/headsDown/passTools.ts`.
+//! with notes and a sleep length.
 
 use std::sync::{Arc, Mutex};
 

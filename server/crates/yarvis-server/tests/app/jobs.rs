@@ -1,5 +1,4 @@
 //! Tests for the job scheduler and `/api/jobs`.
-//! Ported from `sidecar/src/jobs/{store,scheduler,registry,routes}.test.ts`.
 //! The job bodies' own tests (consolidation, the session digest) are in
 //! `jobs_bodies.rs`.
 

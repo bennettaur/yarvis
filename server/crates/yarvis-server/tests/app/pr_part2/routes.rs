@@ -1,6 +1,5 @@
-//! Ported from `sidecar/src/pr/routes.test.ts`, and the `GET /review-mark`
-//! cases of `reviewMarks.test.ts`. Bodies that zod answered with a flattened
-//! error object answer `{ "error": "<message>" }` here, as every ported route does.
+//! Tests for the PR routes, including `GET /review-mark`. Invalid bodies answer
+//! `{ "error": "<message>" }`, as every route does.
 
 use async_trait::async_trait;
 use axum::http::StatusCode;

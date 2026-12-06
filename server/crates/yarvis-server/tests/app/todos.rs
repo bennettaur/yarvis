@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/todos/service.test.ts`, plus route tests the
-//! sidecar didn't have.
+//! Tests for the todo service and routes.
 
 use axum::http::StatusCode;
 use serde_json::json;

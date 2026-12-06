@@ -150,7 +150,7 @@ pub fn strip_invisible(text: &str) -> StrippedText {
     StrippedText { text, removed }
 }
 
-/// JavaScript's `\s`, which the sidecar's whitespace handling used. Unlike
+/// JavaScript's `\s`. Unlike
 /// `char::is_whitespace` it includes U+FEFF and leaves out U+0085.
 pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
@@ -798,8 +798,8 @@ mod tests {
         extract_visible_text(html, BASE).text
     }
 
-    /// Debug builds are several times slower than the sidecar's JIT, so the
-    /// bound is looser than its one second; a quadratic path still blows it.
+    /// Debug builds are several times slower than release, so the bound is
+    /// loose; a quadratic path still blows it.
     fn assert_fast(what: &str, run: impl FnOnce()) {
         let started = Instant::now();
         run();

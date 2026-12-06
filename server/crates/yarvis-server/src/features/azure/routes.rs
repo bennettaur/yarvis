@@ -1,5 +1,4 @@
 //! Azure DevOps PR dashboard routes, at `/api/azure`.
-//! Ported from `sidecar/src/azure/routes.ts`.
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -83,7 +82,7 @@ impl From<ClientError> for Failure {
 
 type RouteResult = Result<Response, Failure>;
 
-/// Turns a failure into the sidecar's response. Azure's own error is logged in
+/// Turns a failure into the API response. Azure's own error is logged in
 /// full but answered with a fixed message: a 401 or 403 means Azure rejected
 /// the PAT itself (expired, or missing the Code (Read) scope), which the PRs
 /// page reports apart from an unconfigured one.

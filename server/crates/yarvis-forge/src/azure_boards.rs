@@ -1,4 +1,4 @@
-//! The Azure Boards work-item client. Ported from `sidecar/src/azureBoards/`.
+//! The Azure Boards work-item client.
 //!
 //! It uses the same PAT and org URL as the Azure DevOps PR client. A work item
 //! id is unique across the org, so most calls are org-level; comments and a

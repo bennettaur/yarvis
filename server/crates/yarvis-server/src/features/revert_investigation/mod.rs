@@ -1,5 +1,4 @@
 //! Investigations into why a PR the user shipped was reverted.
-//! Ported from `sidecar/src/revertInvestigation/`.
 
 pub mod detect;
 pub mod job;

@@ -1,7 +1,5 @@
 //! Tests for the attention remainder: raising items, categories, the
-//! assistant's attention tools, permissions and `/ingest`. Ported from
-//! `sidecar/src/attention/raise.test.ts` and the ingest and permission half
-//! of `routes.test.ts`.
+//! assistant's attention tools, permissions and `/ingest`.
 
 use std::sync::{Arc, Mutex};
 
@@ -1196,8 +1194,8 @@ mod ingest {
         }
     }
 
-    /// The sidecar guarded the whole `/ingest` prefix with the attention
-    /// token; here each handler checks it, so every route is checked here.
+    /// Each ingest handler checks the attention token itself, so every route is
+    /// checked here.
     #[tokio::test]
     async fn refuses_every_token_but_the_attention_token_on_every_ingest_route() {
         let api = Api::new().await;

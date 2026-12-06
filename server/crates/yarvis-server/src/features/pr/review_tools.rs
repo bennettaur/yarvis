@@ -6,8 +6,6 @@
 //! moving through it in the UI, and an insight is a record of a question they
 //! actually asked; the assistant reporting on either is useful, inventing
 //! either is not.
-//!
-//! Ported from `sidecar/src/pr/reviewTools.ts`.
 
 use std::sync::Arc;
 

@@ -2,7 +2,6 @@
 //! structured suggestions and the app renders them, so the two reflections
 //! read the same and the title, the heading and the next step are never model
 //! text.
-//! Ported from `sidecar/src/reflections/report.ts`.
 
 use chrono::{DateTime, Datelike, Duration, Utc};
 use schemars::JsonSchema;

@@ -1,6 +1,6 @@
 //! Which built-ins ask before they run, derived from each tool's `Confirm`
 //! and `scheduled_task_ok` rather than kept as name lists. `tests/app/chat.rs`
-//! pins the derived sets to the sidecar's lists, so adding a tool to one is a
+//! pins the derived sets to fixed lists of tool names, so adding a tool to one is a
 //! reviewed change there too.
 //!
 //! A typed turn is read before it is sent; a spoken one is not, and neither
@@ -83,8 +83,7 @@ pub fn flag_set(args: &Value, name: &str) -> bool {
     args.get(name) == Some(&Value::Bool(true))
 }
 
-/// An argument the model gave at all, null included, as the sidecar's
-/// `!== undefined` read it.
+/// An argument the model gave at all, null included.
 pub fn arg_given(args: &Value, name: &str) -> bool {
     args.get(name).is_some()
 }

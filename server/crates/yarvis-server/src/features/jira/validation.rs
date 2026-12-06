@@ -1,6 +1,5 @@
 //! JIRA keys. They go into JIRA API paths with the user's API token, and the
 //! client doesn't check them, so every route and tool does.
-//! Ported from `sidecar/src/jira/validation.ts`.
 
 /// An issue key: project key and number, like "PROJ-45". Case-insensitive;
 /// JIRA's own keys are upper case.

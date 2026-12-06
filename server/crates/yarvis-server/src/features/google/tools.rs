@@ -2,7 +2,7 @@
 //! the review on Thursday" actionable; creating an event is the one write,
 //! and there is deliberately no tool to move or cancel one: an agent putting
 //! something on a calendar is recoverable, an agent silently cancelling a
-//! meeting is not. Ported from `sidecar/src/google/tools.ts`.
+//! meeting is not.
 
 use std::sync::Arc;
 

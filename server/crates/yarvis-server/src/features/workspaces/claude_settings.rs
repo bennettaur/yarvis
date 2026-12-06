@@ -1,7 +1,7 @@
 //! Generates the `.claude/settings.json` hook config that makes a
 //! Yarvis-launched Claude Code session register itself with its workspace,
 //! signal the app when it needs the user, and let the app answer its
-//! permission prompts. Ported from `sidecar/src/workspaces/claudeSettings.ts`.
+//! permission prompts.
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +26,8 @@ const INGEST_MARKERS: [&str; 4] = [
     "/ingest/activity",
 ];
 
-/// The header names as the sidecar wrote them into the hook commands, so a
-/// rewrite of an existing workspace leaves our hook commands unchanged. They
+/// The header names as written into the hook commands, so a rewrite of an
+/// existing workspace leaves its hook commands unchanged. They
 /// are `SESSION_KEY_HEADER` and friends, capitalized.
 const SESSION_KEY_HEADER_NAME: &str = "X-Yarvis-Session-Key";
 const SESSION_TOKEN_HEADER_NAME: &str = "X-Yarvis-Session-Token";
@@ -422,7 +422,7 @@ pub(crate) fn read_json_object(file: &Path, what: &str) -> Map<String, Value> {
     }
 }
 
-/// Pretty JSON with a trailing newline, as the sidecar wrote these files.
+/// Pretty JSON with a trailing newline.
 pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::io::Result<()> {
     let mut text = serde_json::to_string_pretty(value).map_err(std::io::Error::other)?;
     text.push('\n');

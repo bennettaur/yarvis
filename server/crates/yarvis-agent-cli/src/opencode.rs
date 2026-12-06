@@ -1,5 +1,4 @@
 //! Runs a part of a fan-out run on OpenCode (v2) instead of Claude Code.
-//! Ported from `agentRuns/opencode.ts`.
 //!
 //! The same rules hold as for a Claude Code run, met OpenCode's way:
 //!

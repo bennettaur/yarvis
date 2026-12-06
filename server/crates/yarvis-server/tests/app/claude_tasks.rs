@@ -1,5 +1,4 @@
 //! Tests for Claude Code tasks.
-//! Ported from `sidecar/src/claudeTasks/service.test.ts`.
 //!
 //! The fake `claude` is a shell script reached through one dispatcher
 //! symlink, as in `agent_runs.rs`, so a Mac's first-exec scan runs once.

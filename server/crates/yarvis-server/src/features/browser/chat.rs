@@ -245,7 +245,7 @@ async fn create_session(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let db = database(&state)?;
-    // A body that isn't JSON counts as no title, as the sidecar read it.
+    // A body that isn't JSON counts as no title.
     let parsed = match serde_json::from_slice::<Value>(&body) {
         Ok(value) => serde_json::from_value::<CreateSessionBody>(value)
             .map_err(|_| ApiError::bad_request("invalid session"))?,

@@ -10,7 +10,6 @@
 //! single inline comment as a COMMENTED review, and the app logs those as
 //! `pr.commented` with no review id, so syncing COMMENTED reviews would log
 //! each one twice.
-//! Ported from `sidecar/src/jobs/githubReviewSync.ts`.
 
 use std::sync::Arc;
 

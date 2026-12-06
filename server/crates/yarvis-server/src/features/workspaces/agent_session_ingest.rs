@@ -3,7 +3,6 @@
 //! session's shell, which holds only that token. A request must also carry its
 //! PTY's own session token, so all a caller can do is record that a Claude
 //! session in its own terminal started or ended.
-//! Ported from `sidecar/src/workspaces/agentSessionIngest.ts`.
 
 use std::collections::HashMap;
 

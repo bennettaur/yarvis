@@ -5,8 +5,6 @@
 //! what connects to what, and then lays out a path from the outside in — the
 //! request that arrives, then what handles it, down to what it finally writes —
 //! so a reviewer meets each piece after the thing that calls it.
-//!
-//! Ported from `sidecar/src/pr/tour.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -65,7 +63,7 @@ const MAX_EXPLANATION: usize = 600;
 const MAX_CONTEXT: usize = 2000;
 const MAX_NOTE: usize = 400;
 
-/// The longest path a step may name, as the sidecar's schema bounded it.
+/// The longest path a step may name.
 const MAX_PATH: usize = 1024;
 
 const SUBMIT_TOOL: &str = "submit_tour";
@@ -217,10 +215,10 @@ fn normalize_finding_kind(raw: Option<&Value>) -> PrGuideFindingKind {
         .unwrap_or(PrGuideFindingKind::Other)
 }
 
-/// The validator's complaints, as `path: message` in the wording the
-/// sidecar's schema used. Only the schema's own words and the field names and
-/// indexes it walks go in, never a submitted value: that was written by the
-/// model from text the pull request's author controls.
+/// The validator's complaints, as `path: message` in zod's wording. Only the
+/// schema's own words and the field names and indexes it walks go in, never a
+/// submitted value: that was written by the model from text the pull request's
+/// author controls.
 #[derive(Default)]
 struct Issues {
     list: Vec<String>,

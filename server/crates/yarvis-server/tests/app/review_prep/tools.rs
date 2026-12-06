@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/reviewPrep/tools.test.ts`, plus the schema
-//! snapshot against the sidecar's.
+//! Tests for the review prep tools, including their schema snapshot.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

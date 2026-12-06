@@ -2,7 +2,6 @@
 //! agent sees them. Commands and environment are left out: the model picks a
 //! harness by id and never needs to see how it is launched. Resolution is
 //! `crate::harness`'s, so this listing and the launch can't disagree.
-//! Ported from `sidecar/src/workspaces/harnesses.ts`.
 
 use serde::Serialize;
 

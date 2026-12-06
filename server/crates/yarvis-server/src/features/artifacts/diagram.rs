@@ -11,7 +11,7 @@
 //!
 //! Elements stay JSON objects rather than structs: an upsert merges properties
 //! into the stored object, and the merged object is checked again as a whole,
-//! as the sidecar's zod schemas did. The checks word their errors like zod's,
+//! the way zod schemas would. The checks word their errors like zod's,
 //! since the model reads them back.
 
 use std::collections::{HashMap, HashSet};

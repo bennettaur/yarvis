@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/events/{service,routes}.test.ts`. The emission
-//! hook tests for chat sessions and tasks move with those modules.
+//! The emission hook tests for chat sessions and tasks live with those
+//! modules.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};

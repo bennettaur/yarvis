@@ -1,5 +1,4 @@
 //! Heads-down mode: unattended passes that move the user's work along.
-//! Ported from `sidecar/src/headsDown/`.
 
 pub mod attention;
 pub mod auto_approve;

@@ -1,7 +1,7 @@
 //! The append-only event log, and the `/api/events` WebSocket that streams it.
 //!
 //! Every event records the device whose request caused it (`None` for the
-//! server's own work, such as a sidecar restart). A client that reconnects
+//! server's own work, such as a restart). A client that reconnects
 //! sends the last `seq` it saw and gets everything after it, so a phone that
 //! slept through an approval request still sees it.
 

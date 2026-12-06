@@ -432,9 +432,9 @@ mod tests {
         args.iter().map(|s| s.to_string()).collect()
     }
 
-    // Unlike the sidecar test, this doesn't set the secrets in the process
-    // environment: `set_var` is unsafe while other test threads read it. A
-    // variable outside the allowlist that is always set stands in for them.
+    // This doesn't set the secrets in the process environment: `set_var` is
+    // unsafe while other test threads read it. A variable outside the
+    // allowlist that is always set stands in for them.
     #[test]
     fn strips_provider_secrets_but_keeps_allowlisted_vars() {
         let env = scrubbed_env(&BTreeMap::new(), &[]);

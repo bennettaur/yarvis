@@ -1,7 +1,7 @@
 //! Real git repos for this layer's tests: a bare repo served over `file://`
 //! with partial-clone filtering on, holding a base branch and a pull request
 //! exposed the way providers expose them (`refs/pull/<n>/head`, and Azure's
-//! `refs/pull/<n>/merge`). Ported from `sidecar/src/reviewWorkspaces/testRepo.ts`.
+//! `refs/pull/<n>/merge`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

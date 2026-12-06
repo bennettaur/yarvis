@@ -1,6 +1,6 @@
 //! What every headless Claude Code launch shares, whether it is a scheduled
 //! job or a streamed agent run: which program to start, where it may start,
-//! and the environment it is given. Ported from `lib/claudeCli.ts`.
+//! and the environment it is given.
 
 use std::path::{Path, PathBuf};
 

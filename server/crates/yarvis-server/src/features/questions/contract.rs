@@ -1,7 +1,6 @@
 //! What `ask_user` and `wait_for_answer` look like to the agent calling them.
 //! Shared by the MCP tools a coding session reaches (`mcp_server`) and the
 //! in-app agent's built-ins ([`super::tools`]), so the two stay the same tool.
-//! Ported from `sidecar/src/questions/contract.ts`.
 
 use std::collections::HashSet;
 use std::time::Duration;

@@ -1,6 +1,3 @@
-//! Ported from `sidecar/src/customProviders/service.test.ts` and
-//! `routes.test.ts`.
-
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -278,8 +275,8 @@ mod service {
         assert_eq!(models_json(&row), read_back());
     }
 
-    /// Not in the sidecar's tests: a key this build doesn't model rides
-    /// along, on the row it belongs to and on the other rows a write touches.
+    /// A key this build doesn't model rides along, on the row it belongs to and
+    /// on the other rows a write touches.
     #[tokio::test]
     async fn keeps_keys_it_doesnt_model_through_a_write() {
         let (_dir, store) = temp_store();
@@ -540,8 +537,7 @@ mod routes {
         }
     }
 
-    /// Not in the sidecar, which only cast: a section it can't read answers
-    /// 500 and is never saved over.
+    /// A section this build can't read answers 500 and is never saved over.
     #[tokio::test]
     async fn answers_500_for_a_malformed_section_and_leaves_the_file_alone() {
         let env = env().await;

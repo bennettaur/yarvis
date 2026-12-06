@@ -1,6 +1,5 @@
 //! Heads-down mode's state: whether it is running, what each pass did, what
 //! the user told it, and what it asked them.
-//! Ported from `sidecar/src/headsDown/service.ts`.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -316,7 +315,7 @@ pub fn hash_args(args: &Value) -> String {
 }
 
 /// JSON with object keys sorted, written as JS's `JSON.stringify` writes it
-/// so a hash matches one the sidecar stored.
+/// so a hash matches one already stored.
 fn stable_json(value: &Value) -> String {
     match value {
         Value::Array(items) => {
@@ -538,7 +537,7 @@ fn choice_label(text: &str) -> String {
             in_run = false;
         }
     }
-    // 80 UTF-16 units, as the sidecar's `slice(0, 80)` counted.
+    // 80 UTF-16 units.
     let mut out = String::new();
     let mut units = 0;
     for c in flat.trim().chars() {

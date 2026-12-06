@@ -1,4 +1,4 @@
-//! The Azure DevOps pull-request client. Ported from `sidecar/src/azure/`.
+//! The Azure DevOps pull-request client.
 //!
 //! A PR is addressed by project, repository (its name works as the id) and
 //! pull-request id. The organization is fixed by the configured org URL.

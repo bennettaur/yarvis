@@ -6,7 +6,7 @@
 //! an instruction or an allowed slash command to a running session, and
 //! archive a workspace, closing its linked issues. No general shell access:
 //! every git action here is a fixed sequence the model only picks the targets
-//! of. Ported from `sidecar/src/workspaces/tools.ts`.
+//! of.
 
 mod lifecycle;
 mod messaging;

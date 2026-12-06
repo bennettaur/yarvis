@@ -1,5 +1,4 @@
-//! Tests for the channel relay. Ported from `sidecar/src/channel/hub.test.ts`
-//! and `routes.test.ts`.
+//! Tests for the channel relay.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -253,8 +252,8 @@ async fn forgets_a_terminal_entirely() {
 
 #[tokio::test]
 async fn a_dropped_poll_frees_the_terminal_without_swallowing_a_send() {
-    // Not in the sidecar's suite: an aborted request in Rust is a dropped
-    // future, which must leave no waiter behind for a send to vanish into.
+    // An aborted request in Rust is a dropped future, which must leave no
+    // waiter behind for a send to vanish into.
     let hub = ChannelHub::default();
     let who = relay(4242);
     let poll = hub.next(KEY, &who).unwrap();

@@ -1,5 +1,4 @@
 //! `/api/sidecar/api/repos` and `/api/sidecar/api/workspaces`.
-//! Ported from `sidecar/src/workspaces/routes.ts`.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -30,8 +29,7 @@ use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
 mod views;
 
-/// The verification report's sections, in report order. Mirrors
-/// `REPORT_SECTIONS` in the sidecar's `reviewWorkspaces/verification.ts`.
+/// The verification report's sections, in report order.
 const REPORT_SECTIONS: [&str; 17] = [
     "summary",
     "changeMap",
@@ -92,8 +90,8 @@ fn db(state: &AppState) -> ApiResult<&sqlx::PgPool> {
     Ok(state.db.pool()?)
 }
 
-/// An error the service wrote for the user, with the status the sidecar gave
-/// it: "not found" is 404, "being archived" 409, anything else 400.
+/// An error the service wrote for the user, with a status by kind:
+/// "not found" is 404, "being archived" 409, anything else 400.
 fn error_status(e: WorkspaceError) -> ApiError {
     match e {
         WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
@@ -111,7 +109,7 @@ fn error_status(e: WorkspaceError) -> ApiError {
     }
 }
 
-/// A 400 with the service's message, as the sidecar's catch-alls sent.
+/// A 400 with the service's message.
 fn bad_request(e: WorkspaceError) -> ApiError {
     match e {
         WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
@@ -686,7 +684,7 @@ async fn archive(
     Path(id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Response> {
-    // A body that isn't JSON is read as no options, as the sidecar did.
+    // A body that isn't JSON is read as no options.
     let body: ArchiveBody = if body.is_empty() {
         ArchiveBody::default()
     } else {

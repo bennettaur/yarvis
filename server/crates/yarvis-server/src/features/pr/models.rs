@@ -1,8 +1,6 @@
 //! Which model backs each PR review feature, and how the verification report
 //! and the "What's changed" summary run. Each is one plain object in
 //! `~/.yarvis/settings.json`: `prModels`, `prVerification` and `prRereview`.
-//!
-//! Ported from `sidecar/src/pr/models.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -117,7 +115,6 @@ impl VerificationModel {
 }
 
 /// Claude Code's `--effort` levels.
-// Mirrors `CLAUDE_EFFORTS` in `sidecar/src/lib/claudeCli.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaudeEffort {

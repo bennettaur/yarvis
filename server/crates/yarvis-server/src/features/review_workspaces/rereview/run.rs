@@ -1,7 +1,4 @@
 //! Starting a re-review and looking up a PR's latest, and their routes.
-//!
-//! Ported from the run half of `sidecar/src/reviewWorkspaces/rereview.ts` and
-//! its routes in `routes.ts`.
 
 use std::sync::{Arc, LazyLock, Mutex};
 

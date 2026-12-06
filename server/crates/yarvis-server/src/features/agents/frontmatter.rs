@@ -1,14 +1,13 @@
 //! Reading the YAML frontmatter of an agent definition file.
 //!
 //! Splitting the document is ours; parsing the block is `serde_yaml_ng`'s.
-//! A hand-rolled subset in the sidecar once turned every description
-//! containing a comma into a list, which is why a real parser owns it.
+//! A hand-rolled subset parser turned every description containing a comma
+//! into a list, which is why a real parser owns it.
 //!
 //! What stays ours is validation: YAML will hand back a nested map or a
 //! misspelled key, and this format has no meaning for either. Every reader
 //! below fails with the file named, because a half-understood definition is a
 //! prompt or a tool list that isn't what its author wrote.
-//! Ported from `sidecar/src/agents/frontmatter.ts`.
 
 use std::fs::File;
 use std::io::Read;

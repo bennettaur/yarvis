@@ -1,5 +1,4 @@
 //! Chat turns: the agent loop, its tool set and its routes.
-//! Ported from `sidecar/src/chat/`.
 
 pub mod agent;
 pub mod builtin_tools;

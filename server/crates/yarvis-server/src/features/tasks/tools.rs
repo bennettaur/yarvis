@@ -1,6 +1,6 @@
 //! Task tools bound to the database and the chat session. The chat model
 //! calls these to capture intentions ("I plan to...") and to answer recall
-//! questions ("what's left to do?"). Ported from `sidecar/src/chat/tools.ts`.
+//! questions ("what's left to do?").
 
 use std::sync::Arc;
 
@@ -157,7 +157,7 @@ struct FindSimilarInput {
     include_done: Option<bool>,
 }
 
-/// A score rounded to two places, as the sidecar's `toFixed(2)` gave it.
+/// A score rounded to two places.
 fn round2(score: f64) -> f64 {
     (score * 100.0).round() / 100.0
 }

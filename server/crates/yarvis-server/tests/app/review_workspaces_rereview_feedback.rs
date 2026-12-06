@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewWorkspaces/feedback.test.ts`.
-
 use axum::http::StatusCode;
 use chrono::Duration;
 use serde_json::{Value, json};

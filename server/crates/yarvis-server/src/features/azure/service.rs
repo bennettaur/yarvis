@@ -1,5 +1,4 @@
 //! Saved Azure DevOps PR searches and starred PRs, persisted in Postgres.
-//! Ported from `sidecar/src/azure/service.ts`.
 
 use serde::Serialize;
 use sqlx::PgPool;

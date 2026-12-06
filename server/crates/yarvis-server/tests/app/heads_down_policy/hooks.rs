@@ -1,4 +1,4 @@
-//! `service.test.ts`: a pass's approval hooks, and the merge alert backstop.
+//! A pass's approval hooks, and the merge alert backstop.
 
 use std::collections::HashSet;
 

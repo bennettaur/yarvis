@@ -1,4 +1,4 @@
-//! `service.test.ts`.
+//! Tests for the work stream service.
 
 use chrono::Duration;
 use serde_json::json;

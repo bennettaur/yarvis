@@ -1,5 +1,4 @@
 //! GitHub routes, the sign-in flow and review syncing.
-//! Ported from `sidecar/src/github/`.
 
 pub mod auth_routes;
 pub mod config;

@@ -1,5 +1,4 @@
 //! Slash commands an allowlisted chat can send.
-//! Ported from `sidecar/src/telegram/commands.ts`.
 
 use yarvis_llm::catalog::ModelCapability;
 use yarvis_llm::registry::{ProviderInfo, available_providers, pick_default_model};

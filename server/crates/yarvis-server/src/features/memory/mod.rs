@@ -1,8 +1,8 @@
-//! Memory (`sidecar/src/memory/`): typed memories in Postgres found by
+//! Memory: typed memories in Postgres found by
 //! pgvector similarity, the embedder that makes their vectors, document
 //! ingest, the recap, and the routes under `/api/memory`.
 //!
-//! The chat and MCP tools over memory (`tools.ts`) move with chat.
+//! The chat and MCP tools over memory are in [`tools`].
 
 pub mod debug;
 pub mod decisions;

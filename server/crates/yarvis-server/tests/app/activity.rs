@@ -1,5 +1,4 @@
 //! Tests for the activity feed: the hook ingest and the live stream.
-//! Ported from `sidecar/src/activity/routes.test.ts`.
 
 use std::time::Duration;
 

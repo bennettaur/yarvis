@@ -10,8 +10,6 @@
 //! is acted on only once the head has stayed put for [`SETTLE`], so a burst of
 //! pushes gives one alert. A merged or closed PR is left alone; the review-prep
 //! job archives what it opened.
-//!
-//! Ported from `sidecar/src/reviewPrep/updates.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

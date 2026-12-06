@@ -3,7 +3,7 @@
 //! head its diff is against this PR's code: the base side of its hunks names
 //! this PR's head lines. A finding on one of those lines may already be fixed
 //! upstack, which the reviewer wants to know before asking the author for it
-//! again. Ported from `sidecar/src/pr/upstack.ts`.
+//! again.
 
 use std::sync::LazyLock;
 

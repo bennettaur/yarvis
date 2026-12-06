@@ -1,7 +1,6 @@
 //! The facts a weekly reflection works from, gathered in code so the
 //! routine's model only has to judge them. Every string a person wrote is
 //! plain here; the tools that hand this to a model fence it.
-//! Ported from `sidecar/src/reflections/gather.ts` and `seams.ts`.
 
 use std::collections::HashSet;
 use std::sync::Arc;

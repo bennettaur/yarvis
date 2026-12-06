@@ -1,4 +1,4 @@
-//! `autoApprove.test.ts`: the precedent, the review, and auto mode in a pass's hooks.
+//! The precedent, the review, and auto mode in a pass's hooks.
 
 use yarvis_server::features::heads_down::auto_approve::{
     AutoApproveCall, auto_approve_reason, user_approved_before,

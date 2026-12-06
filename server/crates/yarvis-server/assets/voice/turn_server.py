@@ -23,10 +23,10 @@ finished their turn or is only thinking. A finished turn goes back to the
 webview as its audio, which the webview transcribes with the configured
 speech-to-text provider.
 
-The sidecar starts this with `uv run --script`, passing a random token in
+The server starts this with `uv run --script`, passing a random token in
 YARVIS_TURN_TOKEN that every connection must present. It prints
 `YARVIS_TURN_READY <port>` once the models are loaded and it is listening, and
-exits when its stdin closes, so a sidecar killed without warning doesn't leave
+exits when its stdin closes, so a server killed without warning doesn't leave
 it running.
 
 Protocol, per connection:
@@ -282,7 +282,7 @@ async def main() -> None:
         sys.exit("YARVIS_TURN_TOKEN is not set")
 
     # Watched before the models load, which takes minutes on a first start: a
-    # sidecar killed meanwhile shouldn't leave this downloading.
+    # server killed meanwhile shouldn't leave this downloading.
     threading.Thread(target=exit_when_stdin_closes, daemon=True).start()
     models = Models()
 

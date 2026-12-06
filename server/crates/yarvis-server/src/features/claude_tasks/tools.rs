@@ -1,5 +1,4 @@
 //! `start_claude_code_task` and `get_claude_code_task`.
-//! Ported from `sidecar/src/claudeTasks/tools.ts`.
 
 use std::sync::Arc;
 

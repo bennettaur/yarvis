@@ -1,6 +1,5 @@
-//! Tests for the tool registry. Ported from `sidecar/src/agentTools/`:
-//! `store.test.ts` and `registry.test.ts`, plus the registry behaviour only
-//! the Rust side tests (consent reset on a resync, family policy seeding).
+//! Tests for the tool registry: its store and registry behaviour, plus consent
+//! reset on a resync and family policy seeding.
 
 use serde_json::{Value, json};
 use yarvis_llm::generate::tool;

@@ -2,8 +2,6 @@
 //! (behind its bearer wall, like the rest of it), and the settings section
 //! on a router of its own, since it lives in settings.json rather than the
 //! database.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationRoutes.ts` and the routes
-//! in `mutationConfig.ts`.
 
 use std::convert::Infallible;
 use std::sync::LazyLock;

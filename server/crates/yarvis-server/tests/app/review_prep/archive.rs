@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/reviewPrep/archive.test.ts`.
-
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 

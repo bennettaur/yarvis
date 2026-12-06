@@ -344,7 +344,7 @@ mod pr_statuses_by_number {
 
         let error = gh.pr_statuses_by_number(&refs).await.unwrap_err();
 
-        // The sidecar threw a RangeError; this is the client's input-refused error.
+        // Too many refs is the client's input-refused error.
         assert!(matches!(error, ClientError::InvalidInput(_)));
         assert!(requests.all().is_empty());
     }

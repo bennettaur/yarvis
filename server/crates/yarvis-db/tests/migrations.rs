@@ -156,7 +156,7 @@ impl TestDatabase {
     }
 }
 
-/// Builds `public` the way the Bun sidecar did, up to and including migration
+/// Builds `public` the way the Bun server did, up to and including migration
 /// `through`: Drizzle's statements, recorded in Drizzle's table.
 async fn migrate_like_drizzle(pool: &PgPool, through: usize) {
     pool.execute(

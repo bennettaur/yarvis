@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/tasks/{service,routes,reconcile,similarity}.test.ts`,
-//! plus route tests the sidecar's suite gained before the port.
+//! Tests for the task service, routes, reconciliation and similarity.
 
 use axum::http::StatusCode;
 use chrono::NaiveDate;
@@ -376,8 +375,7 @@ async fn reads_a_single_task_by_id_and_none_for_an_unknown_one() {
 
 #[tokio::test]
 async fn an_empty_patch_returns_the_task_untouched() {
-    // Rust only: the sidecar's `updateTask` threw on an empty patch (a 500), so
-    // there is no sidecar behavior to port.
+    // An empty patch isn't an error.
     let api = Api::new().await;
     let task = create_task(api.db(), daily("as is")).await.unwrap();
     let same = update_task(api.db(), task.id, TaskPatch::default())
@@ -1153,9 +1151,7 @@ async fn routes_need_chat_to_change_a_task() {
     assert_eq!(status, StatusCode::OK);
 }
 
-// Rust only. These have no sidecar counterpart because the sidecar answered
-// them with a 500 (a malformed id, an impossible date, a missing session) or
-// built nothing to compare.
+// Refusals: a malformed id, an impossible date, a missing session.
 
 #[tokio::test]
 async fn routes_refuse_a_body_that_is_not_json() {

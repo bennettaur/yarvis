@@ -1,16 +1,16 @@
 //! Live updates from the app database, for changes another process makes.
 //!
-//! While the port runs, the sidecar (and a second server instance) write the
-//! same tables this server serves, and an in-process channel never hears of
-//! those writes. So a watched table has a trigger (`notify_change()` in
+//! Another process (a second server instance, say) can write the same tables
+//! this server serves, and an in-process channel never hears of those writes.
+//! So a watched table has a trigger (`notify_change()` in
 //! `yarvis-db/migrations/`) that sends a Postgres `NOTIFY` on the channel
 //! `yarvis_<table>`, with the table's schema as the payload. The prefix keeps
 //! the channels apart from other apps' on a shared Postgres. A table whose
 //! subscribers need to know which row changed uses `notify_row_change()`
 //! instead, which sends `<schema>:<id>`. [`DbNotify`] holds one `LISTEN`
-//! connection for the whole server and fans each notice out to its
-//! subscribers. The server's own writes come back the same way, so a
-//! subscriber hears of every change once, whoever made it.
+//! connection for the whole server and fans each notice out to its subscribers.
+//! The server's own writes come back the same way, so a subscriber hears of
+//! every change once, whoever made it.
 //!
 //! Notices from other schemas are dropped: instances and test schemas can
 //! share one database.

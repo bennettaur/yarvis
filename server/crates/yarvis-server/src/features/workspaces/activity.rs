@@ -1,6 +1,6 @@
 //! What a workspace's coding-agent session was last doing, read from the
 //! Claude Code transcripts under `~/.claude/projects` and recapped by a
-//! low-tier model. Ported from `sidecar/src/workspaces/activity.ts`.
+//! low-tier model.
 //!
 //! Read on demand when the chat agent asks, rather than swept on a schedule
 //! like the transcript digest, and kept out of memory: the answer is only true

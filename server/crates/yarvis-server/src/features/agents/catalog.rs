@@ -14,7 +14,6 @@
 //! Deliberately not read: anything inside a workspace or repo. A definition
 //! carries a system prompt and a tool list, so a repo that could contribute one
 //! could hand the agent instructions and the means to act on them.
-//! Ported from `sidecar/src/agents/catalog.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

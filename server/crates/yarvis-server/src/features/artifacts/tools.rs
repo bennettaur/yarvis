@@ -35,7 +35,7 @@ use crate::features::chat::tool_family::{
 };
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 
-/// `lib/fencing.ts`'s default tag, which these tools' results have always used.
+/// The tag that fences these tools' results.
 const TAG: &str = "recalled-content";
 
 const TOO_LARGE: &str = "That would make the artifact longer than 100000 characters. Summarize or trim it, or start a new artifact.";

@@ -1,5 +1,5 @@
-//! Tests for the tool families of modules ported before chat: tasks,
-//! projects, todos, events, memory, alarms and calendar.
+//! Tests for the tool families of tasks, projects, todos, events, memory,
+//! alarms and calendar.
 
 use std::sync::{Arc, Mutex};
 
@@ -579,8 +579,7 @@ mod memory {
     #[tokio::test]
     async fn always_asks_about_a_tool_that_needs_the_users_go_ahead() {
         let api = Api::new().await;
-        // delete_task is destructive and ported; the sidecar's test named
-        // start_work_on_issue, whose family isn't ported yet.
+        // delete_task is destructive, so it always asks.
         let result = consult(&new_turn(&api), Some("delete_task")).await;
         assert_eq!(result["verdict"], json!("ask"));
         assert_eq!(result["reason"], json!("needs-confirmation"));

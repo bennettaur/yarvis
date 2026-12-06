@@ -1,6 +1,6 @@
 //! The bounded, redacted tail of the server's log that `/api/logs` serves.
 //! The Diagnostics view reads it so a failure can be looked at from inside
-//! the app. Ported from `sidecar/src/lib/log.ts` and `logs/routes.ts`.
+//! the app.
 
 pub mod state;
 
@@ -19,8 +19,8 @@ pub fn router() -> Router<AppState> {
     Router::new().route("/", get(recent))
 }
 
-/// The query as sent; every value is checked by hand, as the sidecar's zod
-/// schema did, so a bad one is a 400 rather than ignored.
+/// The query as sent; every value is checked by hand, so a bad one is a 400
+/// rather than ignored.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawQuery {

@@ -1,7 +1,6 @@
-//! For tests of the routes ported from the sidecar: an app with the app data
-//! on a fresh schema and a device holding every scope, and requests by the
-//! path the sidecar used (`/api/events`), sent where clients send them
-//! (`/api/sidecar/api/events`).
+//! For tests of the routes: an app with the app data on a fresh schema and a
+//! device holding every scope, and requests by the route's own path
+//! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -65,7 +64,7 @@ impl Api {
             .1
     }
 
-    /// `path` is the sidecar's own, starting `/api/`.
+    /// `path` is the route's own, starting `/api/`.
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call_as(Some(&self.token), method, path, body).await
     }

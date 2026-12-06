@@ -1,8 +1,7 @@
 //! Review workspaces: PRs checked out locally for review, and the git reads
 //! the review UI makes against them. PR metadata (description, reviewers,
 //! checks, threads) stays on the provider routes; this is only what needs the
-//! checkout. A path not registered here still reaches the sidecar.
-//! Ported from `sidecar/src/reviewWorkspaces/routes.ts`.
+//! checkout.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -158,8 +157,7 @@ fn parse_name(value: Option<&Value>) -> Result<String, ApiError> {
     Ok(name.to_string())
 }
 
-/// A body that is missing or not JSON reads as `null`, as the sidecar's
-/// `c.req.json().catch(() => null)` did.
+/// A body that is missing or not JSON reads as `null`.
 fn body_value(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap_or(Value::Null)
 }

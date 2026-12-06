@@ -1,4 +1,4 @@
-//! `ship.test.ts`.
+//! Tests for shipping a work stream.
 
 use std::sync::Arc;
 

@@ -1,4 +1,4 @@
-//! Ported from `sidecar/src/mcp/service.ts`: MCP server CRUD, and connecting
+//! MCP server CRUD, and connecting
 //! a server to fill the tool registry from it.
 //!
 //! The server rows live in `settings.json` under `mcpServers`, keyed by id.

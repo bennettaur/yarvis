@@ -8,7 +8,6 @@
 //! Evaluated in the zone of the `now` the caller passes, which is the
 //! machine's local zone in the scheduler: the user writes "08:45" meaning the
 //! clock in front of them, DST shifts included.
-//! Ported from `sidecar/src/jobs/cron.ts`.
 
 use chrono::{DateTime, TimeZone, Utc};
 use croner::Cron;

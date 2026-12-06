@@ -29,8 +29,7 @@ const SUMMARY_INPUT_CHARS: usize = 400_000;
 /// Longest summary accepted; a longer one would not be much of a saving.
 const SUMMARY_MAX_OUTPUT_TOKENS: u32 = 4_000;
 
-/// Lengths count UTF-16 units, as the sidecar's did, so a threshold means the
-/// same thing on both.
+/// Lengths count UTF-16 units, as JavaScript's `length` does.
 fn js_len(text: &str) -> usize {
     text.encode_utf16().count()
 }

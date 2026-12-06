@@ -1,7 +1,6 @@
 //! The per-file patches a review agent run reads: one file per changed file,
 //! under `patches/` in the run's private context folder at a path that
 //! mirrors the repo's, and an index listing every changed file with its patch.
-//! Ported from `sidecar/src/reviewWorkspaces/patchFiles.ts`.
 //!
 //! Nothing is left out to keep the material small. A binary file has no
 //! patch; any other file has one, cut off past [`PATCH_LIMITS`]'s cap, with the

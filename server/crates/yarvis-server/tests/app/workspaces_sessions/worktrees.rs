@@ -1,6 +1,5 @@
-//! `resolve_worktree` and the worktree listing. Ported from the worktree
-//! cases of `sidecar/src/workspaces/routes.test.ts` (as service calls; the
-//! routes are 1A's) and `extraWorktrees` in `git.test.ts`.
+//! `resolve_worktree` and the worktree listing, as service calls; the routes
+//! are 1A's.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -212,8 +211,8 @@ async fn still_reads_a_worktree_an_archive_stopped_on() {
 
 #[tokio::test]
 async fn doesnt_resolve_a_repo_of_an_archived_workspace() {
-    // Not in the sidecar's suite: an archived workspace's folder name can be
-    // reused, so its stale repo id must not reach the new one's worktrees.
+    // An archived workspace's folder name can be reused, so its stale repo id
+    // must not reach the new one's worktrees.
     let p = provisioned().await;
     sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
         .bind(p.workspace_id)

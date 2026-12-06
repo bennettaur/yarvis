@@ -1,4 +1,4 @@
-//! Tests for review prep. Ported from `sidecar/src/reviewPrep/*.test.ts`.
+//! Tests for review prep.
 //!
 //! The provider, settings and verification runs are faked; git is real,
 //! against the local `file://` remote the review workspace tests use. The

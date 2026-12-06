@@ -1,6 +1,5 @@
 //! JIRA tools for the chat agent: search by JQL, read, create, edit,
 //! transition, assign and comment on an issue, and start work on one.
-//! Ported from `sidecar/src/jira/tools.ts`.
 //!
 //! Ticket text other people wrote (summaries, descriptions, comments, names,
 //! labels) is sanitized before the model sees it. A description and comments

@@ -2,7 +2,6 @@
 //! `/api`. Like the agent-session hooks, a request needs the scoped ingest
 //! token and its PTY's own session token, so a relay can only read the
 //! messages meant for the terminal it runs in and answer as that terminal.
-//! Ported from `sidecar/src/channel/routes.ts`.
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, State};

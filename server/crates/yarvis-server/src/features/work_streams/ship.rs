@@ -1,5 +1,5 @@
 //! Ship streams: a work stream that carries one GitHub PR from CI to
-//! production through fixed stages. Ported from `sidecar/src/workStreams/ship.ts`.
+//! production through fixed stages.
 //!
 //! The stage, and how each stage ended, are recorded here so the Heads down
 //! page can show them. A pass reports the current stage done or failed and the
@@ -149,7 +149,7 @@ pub fn parse_ship_pr(input: &str) -> Option<ShipPr> {
     });
     let text = input.trim();
     let caps = PR_URL.captures(text).or_else(|| PR_REF.captures(text))?;
-    // JavaScript's safe-integer range, which the sidecar checked against.
+    // Within JavaScript's safe-integer range, which the web UI can hold exactly.
     let number: i64 = caps[3]
         .parse()
         .ok()

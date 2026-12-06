@@ -1,6 +1,6 @@
 //! A review workspace's Claude Code session: the locked-down launch line, the
-//! settings and prompt files it reads, and the checks on what the sidecar sends
-//! for one. `spawn_review_claude_session` in the parent module starts it.
+//! settings and prompt files it reads, and the checks on what the feature code
+//! sends for one. `spawn_review_claude_session` in the parent module starts it.
 
 use std::io::Write;
 use std::path::Path;
@@ -10,7 +10,7 @@ use crate::harness::runs_claude_code;
 
 /// The PTY id prefix for a review workspace's Claude Code session. Not attention
 /// addressable (`is_attention_addressable`), so the session gets none of the
-/// sidecar tokens: it runs in code someone else wrote.
+/// session tokens: it runs in code someone else wrote.
 pub(crate) const REVIEW_CLAUDE_PREFIX: &str = "review-claude:";
 
 /// The PTY id of a review workspace's Claude Code session.
@@ -118,8 +118,9 @@ pub(crate) const REVIEW_SESSION_UNSET_ENV: &[&str] = &[
 /// The launch line for a review session. The user's own settings, skills,
 /// plugins and MCP servers load, since the user drives the session. The
 /// repos' project config (skills from the checkouts) loads only when the user
-/// chose `load_repo_config`. The file at `settings` (JSON the sidecar builds,
-/// with the checkouts added) layers the edit denies and the sandbox on top.
+/// chose `load_repo_config`. The file at `settings` (the JSON
+/// `features/review_workspaces/claude_session.rs` builds, with the checkouts
+/// added) layers the edit denies and the sandbox on top.
 /// No Claude in Chrome, which acts in the user's signed-in browser outside the
 /// sandbox. The default permission mode, so anything the user hasn't allowed
 /// asks the user, who is at the tab to answer. An interactive shell outlives
@@ -165,7 +166,7 @@ pub(crate) const REVIEW_PROMPT_FILE: &str = "system-prompt.md";
 /// Longest line the core types into a fresh shell; see `review_launch_command`.
 pub(crate) const MAX_LAUNCH_LINE_BYTES: usize = 1000;
 
-/// The sidecar's settings with the checkouts added as
+/// The feature code's session settings with the checkouts added as
 /// `permissions.additionalDirectories`, which does what `--add-dir` does
 /// without a path per checkout on the launch line.
 pub(crate) fn review_settings_with_dirs(
@@ -187,7 +188,7 @@ pub(crate) fn review_settings_with_dirs(
 
 /// Where a review session's settings and prompt files go:
 /// `<workspacesRoot>/.review/<id>/.ask-claude`, in the review workspace's own
-/// folder. Not the session folder, which the sidecar empties before every
+/// folder. Not the session folder, which the feature code empties before every
 /// start, even while a session is running from those files. The session's
 /// sandbox can't write here: it writes only to its folder and the checkouts,
 /// and denies both. `real_cwd` is the checked `.review-sessions/<id>` folder.
@@ -242,14 +243,15 @@ pub(crate) fn write_review_file(
     Ok(target)
 }
 
-/// Most PR checkouts a review session takes. The sidecar refuses a workspace
-/// with more before it asks (`MAX_SESSION_PRS` in `reviewWorkspaces/claudeSession.ts`).
+/// Most PR checkouts a review session takes. The feature code refuses a
+/// workspace with more before it asks (`MAX_SESSION_PRS` in
+/// `features/review_workspaces/claude_session.rs`).
 pub(crate) const MAX_REVIEW_DIRS: usize = 20;
 
-/// Longest context the sidecar may append to the guardrail: a sentence per PR.
+/// Longest context the feature code may append to the guardrail: a sentence per PR.
 pub(crate) const MAX_REVIEW_CONTEXT_CHARS: usize = 8_000;
 
-/// Checks what the sidecar sent for a review session and returns the context,
+/// Checks what the feature code sent for a review session and returns the context,
 /// cleaned for the launch line. Pure, apart from asking whether each folder
 /// exists, so it can be unit-tested without a `PtyManager`.
 pub(crate) fn check_review_spawn(

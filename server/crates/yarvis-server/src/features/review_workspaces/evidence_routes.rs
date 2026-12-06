@@ -1,7 +1,6 @@
 //! What the PR's provider says about a review workspace's PR: CI checks,
 //! scanning alerts and bot comments, and what the PRs stacked above it change
-//! in it. Ported from the evidence and upstack routes in
-//! `sidecar/src/reviewWorkspaces/routes.ts`.
+//! in it.
 
 use std::sync::Arc;
 

@@ -1,7 +1,6 @@
 //! The agent's own todo tools. Not registered on the MCP endpoint: this is
 //! the in-app assistant's working state, and a Claude Code session writing to
 //! it would be one agent rewriting another's plan.
-//! Ported from `sidecar/src/todos/tools.ts`.
 
 use std::sync::Arc;
 

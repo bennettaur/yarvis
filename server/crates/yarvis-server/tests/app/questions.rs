@@ -1,11 +1,9 @@
-//! Tests for questions to the user. Ported from
-//! `sidecar/src/questions/routes.test.ts` and `tools.test.ts`.
+//! Tests for questions to the user.
 //!
-//! The sidecar drove the asking side over the MCP endpoint. That endpoint is
-//! ported separately, so these tests ask through the service the endpoint
-//! calls, as a coding agent's call does, and answer through the routes. The
-//! MCP-only cases (reply headers, the session-token proof, refusing bad
-//! input over MCP) belong with the endpoint's tests.
+//! These tests ask through the service the MCP endpoint calls, as a coding
+//! agent's call does, and answer through the routes. The MCP-only cases (reply
+//! headers, the session-token proof, refusing bad input over MCP) belong with
+//! the endpoint's tests.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

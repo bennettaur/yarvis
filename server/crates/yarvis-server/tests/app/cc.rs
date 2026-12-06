@@ -1,7 +1,5 @@
 //! The `/api/cc` routes and the file readers behind them. The parser tests
-//! are beside the parsers, in `features/cc/parse.rs`. The route tests mirror
-//! `sidecar/src/cc/routes.test.ts`, which pins the same contract on the
-//! sidecar.
+//! are beside the parsers, in `features/cc/parse.rs`.
 
 use std::fs::{self, File};
 use std::path::Path;
@@ -440,8 +438,8 @@ async fn accepts_a_session_id_ending_in_a_dot() {
     assert_eq!(body.as_array().unwrap().len(), 1);
 }
 
-/// `~/.claude` is the user's own, so a link in it is followed, as in the
-/// sidecar. Pinned here so refusing links later is a decision.
+/// `~/.claude` is the user's own, so a link in it is followed.
+/// Pinned here so refusing links later is a decision.
 #[cfg(unix)]
 #[tokio::test]
 async fn follows_a_symlinked_session_file_and_plan() {
@@ -477,7 +475,7 @@ async fn a_directory_named_like_a_plan_is_refused_and_left_out_of_the_list() {
     let (status, body) = home.get("/plans/x.md").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, json!({ "error": "invalid plan" }));
-    // The sidecar's list failed with a 500 here; this one skips it.
+    // The list skips it rather than failing.
     let (status, body) = home.get("/plans").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().unwrap().len(), 1);
@@ -608,7 +606,7 @@ mod history {
         assert_eq!(displays(&home, "?project=%2Fa&limit=1").await, ["three"]);
         assert_eq!(displays(&home, "?project=").await.len(), 4);
         assert!(displays(&home, "?project=%2Fnone").await.is_empty());
-        // `slice(0, -1)` drops the oldest, and the sidecar let it through.
+        // A negative limit drops the oldest entry rather than being refused.
         assert_eq!(displays(&home, "?limit=-1").await, ["", "three", "two"]);
     }
 }

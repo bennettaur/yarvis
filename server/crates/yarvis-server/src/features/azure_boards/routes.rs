@@ -2,7 +2,6 @@
 //! DevOps PAT and org URL the PR dashboard already has. As with JIRA, stars,
 //! saved filters and workspace links go through `/issues/azure`; the live
 //! queries and edits live here.
-//! Ported from `sidecar/src/azureBoards/routes.ts`.
 
 use axum::Router;
 use axum::body::Bytes;

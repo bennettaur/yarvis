@@ -6,8 +6,6 @@
 //! is no poller watching pull requests that have a guide: a review action or a
 //! merge goes through this service on its way out, a detail load reports a
 //! closed PR, and anything neither of those catches ages out of the sweep.
-//!
-//! Ported from `sidecar/src/pr/guides.ts`.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;

@@ -12,8 +12,6 @@
 //!   that was approved, merged or closed, or whose item they dismissed.
 //! - Drops backlogged PRs that no longer need the user's review, and starts
 //!   backlogged PRs while slots are free.
-//!
-//! Ported from `sidecar/src/reviewPrep/archive.ts`.
 
 use std::path::Path;
 use std::sync::Arc;

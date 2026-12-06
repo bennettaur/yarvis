@@ -1,7 +1,6 @@
 //! Reading and writing a single file inside a workspace repo's worktree, for
 //! the editor tab. Git is not involved: the editor shows the file as it is on
 //! disk, which is what the agent working in the worktree is also seeing.
-//! Ported from `sidecar/src/workspaces/files.ts`.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};

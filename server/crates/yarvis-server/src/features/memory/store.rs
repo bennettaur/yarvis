@@ -415,8 +415,7 @@ impl MemoryStore {
                 Ok(record)
             })
             .collect::<Result<Vec<_>, MemoryError>>()?;
-        // Stable, as the sidecar's sort was, so equal scores keep the
-        // distance order.
+        // Stable, so equal scores keep the distance order.
         results.sort_by(|a, b| b.score.unwrap_or(0.0).total_cmp(&a.score.unwrap_or(0.0)));
         results.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         memory_debug(DebugScope::Memory, || {
@@ -761,9 +760,9 @@ fn object_or_empty(value: Option<Value>) -> Map<String, Value> {
 }
 
 /// Cosine similarity from pgvector's distance. A row with no embedding has
-/// no distance, which the sidecar's `Number(null)` read as 0, so it gets a
-/// similarity of 1. A zero vector (the hash embedder's, for text with no ASCII
-/// words) gives a NaN distance, which would otherwise sort above every match.
+/// no distance, which counts as 0, so it gets a similarity of 1. A zero vector
+/// (the hash embedder's, for text with no ASCII words) gives a NaN distance,
+/// which would otherwise sort above every match.
 fn similarity_from(distance: Option<f64>) -> f64 {
     match distance {
         None => 1.0,

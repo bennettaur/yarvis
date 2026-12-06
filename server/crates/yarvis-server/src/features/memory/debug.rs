@@ -83,8 +83,7 @@ pub fn vector_summary(vector: &[f32]) -> String {
     format!("dim={} norm={norm:.2}", vector.len())
 }
 
-/// A short, single-line preview of user text. `max` counts UTF-16 units, as
-/// the sidecar's `slice` did.
+/// A short, single-line preview of user text. `max` counts UTF-16 units.
 pub fn preview(text: &str, max: usize) -> String {
     let one_line = text
         .split(is_js_space)

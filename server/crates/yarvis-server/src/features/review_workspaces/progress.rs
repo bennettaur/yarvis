@@ -9,7 +9,6 @@
 //! about a million characters per PR however chatty a setup script is. That is
 //! the live tail; the setup log stored on the row is a separate, smaller tail
 //! (`SETUP_LOG_CAP`) that outlives the run.
-//! Ported from `sidecar/src/reviewWorkspaces/progress.ts`.
 
 use std::collections::HashMap;
 use std::future::Future;

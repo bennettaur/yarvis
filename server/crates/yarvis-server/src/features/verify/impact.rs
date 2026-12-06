@@ -9,8 +9,6 @@
 //! This is separate from the risk tier in `scripts/verify/tier.ts`, which
 //! asks whether a safeguard needs a person to check it. This asks how likely
 //! the PR is to break something, and how much would break.
-//!
-//! Ported from `sidecar/src/verify/impact.ts`.
 
 use serde::{Deserialize, Serialize};
 

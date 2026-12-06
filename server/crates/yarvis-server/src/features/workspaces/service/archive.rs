@@ -122,7 +122,7 @@ const INTEGRITY_BODY_CAP: usize = 1000;
 /// doesn't hammer it.
 const SYMLINK_ALERT_INTERVAL: Duration = Duration::from_secs(60);
 
-/// The first `max` characters, as the sidecar's `slice` cut them.
+/// The first `max` characters.
 fn cap(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }

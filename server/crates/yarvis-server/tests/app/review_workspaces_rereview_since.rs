@@ -1,5 +1,4 @@
-//! The since-review and commit reads, ported from the since-review tests in
-//! `sidecar/src/reviewWorkspaces/reviewMarks.test.ts`.
+//! The since-review and commit reads.
 
 use axum::http::StatusCode;
 use serde_json::Value;

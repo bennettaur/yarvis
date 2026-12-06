@@ -276,7 +276,7 @@ pub async fn list_changed_files(
             });
         }
     }
-    // Case-insensitive first, close to the sidecar's `localeCompare` order.
+    // Case-insensitive first, close to `localeCompare` order.
     files.sort_by(|a, b| {
         a.path
             .to_lowercase()

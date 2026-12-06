@@ -842,7 +842,7 @@ async fn start_core(state: &AppState, booted_at: chrono::DateTime<chrono::Utc>) 
         )
         .await;
     }
-    // After the structural config is copied, since the ported modules read it.
+    // After the structural config is copied, since the feature modules read it.
     yarvis_server::features::startup::run(state.clone(), booted_at).await;
 }
 

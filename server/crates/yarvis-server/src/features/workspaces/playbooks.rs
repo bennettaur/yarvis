@@ -1,6 +1,5 @@
 //! Per-repo prompts for shipping a PR, one per step from CI to production, and
-//! for the Playbook verification check (verify). Ported from
-//! `sidecar/src/workspaces/playbooks.ts`.
+//! for the Playbook verification check (verify).
 //!
 //! They are stored in the repo's settings and nowhere else. An agent reads them
 //! as the user's own instructions with nobody watching, so text from the repo

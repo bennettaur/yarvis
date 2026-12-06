@@ -9,7 +9,6 @@
 //! The task text is the chat model's own words, which may have been composed
 //! after reading a ticket or a web page, so the run gets nothing it could
 //! publish with and nothing of the user's it could gather up and hand back.
-//! Ported from `sidecar/src/claudeTasks/service.ts`.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;

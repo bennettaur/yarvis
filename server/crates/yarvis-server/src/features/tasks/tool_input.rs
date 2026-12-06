@@ -1,5 +1,5 @@
-//! Small helpers shared by the tool families of the modules ported before
-//! chat (tasks, projects, todos, events, memory, alarms, calendar).
+//! Small helpers shared by the tool families of tasks, projects, todos, events,
+//! memory, alarms and calendar.
 
 use chrono::NaiveDate;
 use sqlx::PgPool;
@@ -41,7 +41,7 @@ pub fn iso_date(raw: &str, field: &str) -> Result<NaiveDate, ToolError> {
         .ok_or_else(|| ToolError::InvalidInput(format!("{field}: YYYY-MM-DD")))
 }
 
-/// An id the sidecar passed straight to Postgres. A string that isn't a uuid
+/// An id from the model, passed straight to Postgres. A string that isn't a uuid
 /// can't name a row, so it reads as "not found" (`None`) rather than failing.
 pub fn loose_uuid(raw: &str) -> Option<Uuid> {
     Uuid::parse_str(raw).ok()

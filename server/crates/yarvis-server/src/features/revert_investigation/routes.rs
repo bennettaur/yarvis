@@ -1,5 +1,4 @@
 //! `/api/sidecar/api/revert-investigations`.
-//! Ported from `sidecar/src/revertInvestigation/routes.ts`.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -37,7 +36,7 @@ async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
 }
 
 async fn start_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
-    // The database check comes first, as the sidecar's middleware ran it.
+    // The database check comes first.
     state.db.pool()?;
     let id = investigation_id(&id)?;
     match start_investigation(&state, id, &StartDeps::default())

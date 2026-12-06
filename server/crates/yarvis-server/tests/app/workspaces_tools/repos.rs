@@ -179,7 +179,7 @@ fn issue(number: i64, title: &str) -> Value {
     })
 }
 
-/// The sidecar's `fakeGitHub`: one open issue, #99, and every write accepted.
+/// A fake GitHub: one open issue, #99, and every write accepted.
 /// `fail` names a path fragment to answer with `(status, message)`.
 fn github_answer(
     fail: Option<(&'static str, u16, &'static str)>,

@@ -2,7 +2,6 @@
 //! agent keeps the tickets, their priorities and the current focus here, and
 //! the narrative in memory, so a planning turn can read a project's state
 //! without hoping the right paragraph comes back from a semantic search.
-//! Ported from `sidecar/src/projects/tools.ts`.
 
 use std::sync::Arc;
 

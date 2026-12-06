@@ -1,7 +1,5 @@
-//! Tests for specialists and the decision playground. Ported from
-//! `sidecar/src/agents/catalog.test.ts`, `decide.test.ts`, `run.test.ts` and
-//! `decisionPlaygroundRoutes.test.ts`; the frontmatter tests are unit tests in
-//! `features/agents/frontmatter.rs`.
+//! Tests for specialists and the decision playground. The frontmatter tests are
+//! unit tests in `features/agents/frontmatter.rs`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,7 +13,7 @@ use yarvis_server::features::agents::{self, State};
 
 use crate::common::features::Api;
 
-/// Tools the shipped definitions name that other modules haven't ported yet.
+/// Tools the shipped definitions name that other modules haven't registered yet.
 /// Added to the registry's names for the catalogue tests, so they test the
 /// catalogue rather than which tools exist;
 /// `ships_built_ins_that_name_only_registered_tools` checks the real set.
@@ -941,7 +939,7 @@ mod decision_model {
         }
 
         /// User files standing in for the shipped `planner`, `project-manager`
-        /// and `merge-reviewer`, which name tools not ported yet (see
+        /// and `merge-reviewer`, which name tools not registered yet (see
         /// `NOT_YET_PORTED_TOOLS`). Same shape where it matters: `planner`
         /// names no model or tier, and the other two hold an `unattended`
         /// grant on a tool that writes where others can see it.

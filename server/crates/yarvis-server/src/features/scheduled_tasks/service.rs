@@ -2,7 +2,7 @@
 //! the chat they came from. "I'm getting my PRs mergeable" can become a task
 //! that checks on them in an hour; "this week's goals are…" can become a
 //! mid-week check-in. A task watching something unfinished schedules the next
-//! one. Ported from `sidecar/src/scheduledTasks/service.ts`.
+//! one.
 
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;

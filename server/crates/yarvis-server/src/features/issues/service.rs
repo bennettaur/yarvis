@@ -3,8 +3,6 @@
 //! the text handling every tracker shares. Issue content itself is fetched live
 //! from the provider, not stored here. A ticket is keyed by
 //! (provider, source_key, external_id) whatever its tracker.
-//!
-//! Ported from `sidecar/src/issues/service.ts`.
 
 use std::fmt::Display;
 

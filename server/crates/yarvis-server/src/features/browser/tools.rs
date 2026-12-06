@@ -1077,9 +1077,8 @@ mod tests {
             assert!(elements.ends_with(&format!("</browser-elements-{nonce}>")));
         }
 
-        // The sidecar's test called `execute` directly, skipping zod's default
-        // for `mode`; through the schema, as a model's call goes, the click
-        // carries `mode: "center"`.
+        // Through the schema, as a model's call goes, the click carries
+        // `mode: "center"`; calling `execute` directly skips that default.
         #[tokio::test]
         async fn sends_click_scroll_and_navigate_to_the_browser_as_given() {
             let bridge = BrowserBridge::default();

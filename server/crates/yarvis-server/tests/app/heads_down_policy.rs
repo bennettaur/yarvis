@@ -1,8 +1,5 @@
-//! Tests for heads-down policy, auto-approval and merge feedback. Ported from
-//! `sidecar/src/headsDown/autoApprove.test.ts`, `mergeFeedback.test.ts` and
-//! the policy cases in `service.test.ts` ("what a pass may do", merge alerts,
-//! reverts and deploys). The pure cases are unit tests in
-//! `src/features/heads_down/policy/tests.rs`.
+//! Tests for heads-down policy, auto-approval and merge feedback. The pure
+//! cases are unit tests in `src/features/heads_down/policy/tests.rs`.
 
 mod auto_approve;
 mod decide;

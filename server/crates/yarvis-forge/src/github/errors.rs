@@ -1,5 +1,5 @@
 //! Why a GitHub call failed, read from GitHub's own answer. Callers branch on
-//! `FailureReason`, so the classification here is the sidecar's, rule for rule.
+//! `FailureReason`, so a change to a rule here changes what they do.
 
 use reqwest::header::HeaderMap;
 use serde::Serialize;
@@ -159,7 +159,7 @@ pub fn github_error_from(
 fn read_github_message(headers: &HeaderMap, body: &[u8]) -> (Option<String>, Vec<String>) {
     let text = String::from_utf8_lossy(body);
     match serde_json::from_str::<Value>(&text) {
-        // `null` has no fields to read, which the sidecar treated as no message.
+        // `null` has no fields to read, which reads as no message.
         Ok(Value::Null) => (None, Vec::new()),
         Ok(parsed) => {
             let message = parsed

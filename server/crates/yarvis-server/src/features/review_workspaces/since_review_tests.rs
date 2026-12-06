@@ -1,5 +1,4 @@
-//! Ported from `sidecar/src/reviewWorkspaces/sinceReview.test.ts`, against
-//! real git: a `file://` remote and a blobless review clone of it.
+//! Tests against real git: a `file://` remote and a blobless review clone of it.
 
 use std::path::PathBuf;
 use std::sync::Arc;

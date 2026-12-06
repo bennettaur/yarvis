@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/mcpConfig.test.ts`.
-
 use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
@@ -152,8 +150,8 @@ fn read(root: &std::path::Path) -> Map<String, Value> {
     serde_json::from_str(&std::fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap()
 }
 
-/// A workspace provisioned while the Bun sidecar ran names the sidecar's
-/// binary for its relay; the next start points it at this server.
+/// A workspace provisioned by the Bun server names its `yarvis-sidecar` binary
+/// for the relay; the next start points it at this server.
 #[test]
 fn a_relay_entry_naming_the_old_sidecar_is_repointed_at_this_server() {
     let root = tempfile::tempdir().unwrap();

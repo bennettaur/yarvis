@@ -2,7 +2,6 @@
 //! `~/.yarvis/settings.json`. Per machine, like the rest of that file, which
 //! is the point for working hours: a day-job laptop keeps office hours and a
 //! contracting one may tag people at any time.
-//! Ported from `sidecar/src/headsDown/config.ts`.
 
 use std::collections::BTreeMap;
 
@@ -141,14 +140,13 @@ fn integer(value: Option<&Value>) -> Option<i64> {
     })
 }
 
-/// Reads a stored section the way the sidecar did: defaults for every key
+/// Reads a stored section: defaults for every key
 /// left out, and anything a hand edit broke replaced rather than trusted.
 pub fn parse_config(stored: Option<&Map<String, Value>>) -> HeadsDownConfig {
     let d = HeadsDownConfig::default();
     let Some(s) = stored else { return d };
     let get = |key: &str| s.get(key);
-    // Keys the sidecar spread over the defaults unchecked. A value of the
-    // wrong type here would have broken the sidecar too, so the default wins.
+    // A stored value of the wrong type falls back to the default.
     let int_or = |key: &str, fallback: i64| match get(key) {
         None => fallback,
         Some(v) => integer(Some(v)).unwrap_or(fallback),
@@ -467,8 +465,8 @@ mod tests {
         }
     }
 
-    /// A local time in a fixed zone, standing in for the sidecar's pinned
-    /// test timezone. 2026-10-19 is a Monday.
+    /// A local time in a fixed zone, so tests don't depend on the
+    /// machine's timezone. 2026-10-19 is a Monday.
     fn at(local: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(&format!("{local}-04:00")).unwrap()
     }

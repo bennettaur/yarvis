@@ -3,7 +3,6 @@
 //! the longest any one test command may run. Kept under the `mutationTesting`
 //! key in `~/.yarvis/settings.json`, like the PR review models, and read at the
 //! start of every pass so a change applies to the next.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationConfig.ts`.
 
 use std::sync::LazyLock;
 

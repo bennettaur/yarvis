@@ -1,6 +1,5 @@
 //! Whether a workspace's agent is in the middle of something, so a caller
 //! about to type at its prompt can ask the user first.
-//! Ported from `sidecar/src/workspaces/agentBusy.ts`.
 //!
 //! Nothing reports "working" directly: the hooks a Yarvis session runs only
 //! say when it is *waiting*: a `completed` item when a turn ends, `idle` when

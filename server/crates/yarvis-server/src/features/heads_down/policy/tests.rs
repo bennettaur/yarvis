@@ -1,6 +1,5 @@
-//! The pure parts of the policy, ported from `sidecar/src/headsDown/service.test.ts`
-//! ("merge alerts", "isMergeCall", "reverts and deploys") and the instruction
-//! parsing `mergeFeedback.test.ts` drives through the hooks.
+//! The pure parts of the policy: merge alerts, merge-call detection, reverts and
+//! deploys, and the instruction parsing the merge-feedback hooks drive.
 
 use serde_json::json;
 

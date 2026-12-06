@@ -1,4 +1,4 @@
-//! Reading GitHub's loosely typed JSON the way the sidecar's `any` code did:
+//! Reading GitHub's loosely typed JSON the way JavaScript would:
 //! a missing field and `null` read the same, and a wrong type reads as absent.
 
 use serde_json::Value;

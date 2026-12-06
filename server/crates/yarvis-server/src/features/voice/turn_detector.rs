@@ -436,7 +436,6 @@ fn encode_uri_component(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! Ported from `sidecar/src/voice/turnDetector.test.ts`.
 
     use super::*;
     use crate::features::voice::processes::ExitInfo;
@@ -722,7 +721,7 @@ mod tests {
         );
     }
 
-    // "when the sidecar exits": the exit hook kills `exit_target`.
+    // The exit hook kills `exit_target` when the server exits.
 
     #[tokio::test]
     async fn kills_a_running_server_however_often_it_restarts() {

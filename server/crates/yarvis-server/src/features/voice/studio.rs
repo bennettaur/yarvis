@@ -1,4 +1,4 @@
-//! The Voice Studio (`sidecar/src/voice/studio.ts`): speak one piece of text
+//! The Voice Studio: speak one piece of text
 //! in several voices at once, keep the takes worth keeping.
 //!
 //! Takes are scratch files. Each generation clears the previous batch, so

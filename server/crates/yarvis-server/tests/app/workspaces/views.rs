@@ -1,6 +1,6 @@
-//! The PR and stack route cases of `sidecar/src/workspaces/routes.test.ts`,
-//! and the worktree cases 1B's `workspaces_sessions` tests don't cover. The
-//! stack's own cases belong with `stack.rs`.
+//! The PR and stack route cases, and the worktree cases 1B's
+//! `workspaces_sessions` tests don't cover. The stack's own cases belong with
+//! `stack.rs`.
 
 use tokio::sync::Semaphore;
 use yarvis_git::{GitFuture, GitRunOptions, GitRunner};

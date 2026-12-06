@@ -6,8 +6,6 @@
 //! Each rule is about where something hides, not about whether it is bad:
 //! almost every PR that touches CI or adds a binary is fine. That is the
 //! check's call, with the evidence in front of it.
-//!
-//! Ported from `sidecar/src/reviewWorkspaces/tripwires.ts`.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;

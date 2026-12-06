@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/pr/workspace.test.ts`.
-
 use sqlx::Row;
 use yarvis_server::features::pr::workspace::{
     PrWorkspaceError, PrWorkspaceOptions, PrWorkspaceResult, start_workspace_for_pr,

@@ -17,7 +17,6 @@
 //!
 //! Copies are removed when their run ends, however it ends; the startup sweep
 //! removes what a crashed server left.
-//! Ported from `sidecar/src/reviewWorkspaces/mutantCopy.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;

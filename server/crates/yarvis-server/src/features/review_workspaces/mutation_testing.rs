@@ -18,7 +18,6 @@
 //! user agreed to run: setup consent granted for the current head, and setup
 //! succeeded, or there was no setup script and the user confirmed running the
 //! tests anyway.
-//! Ported from `sidecar/src/reviewWorkspaces/mutationTesting.ts`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

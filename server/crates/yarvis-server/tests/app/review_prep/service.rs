@@ -1,5 +1,5 @@
-//! Ported from `sidecar/src/reviewPrep/service.test.ts`. `needsNoReview`'s
-//! tests are unit tests in `review_prep::service`.
+//! Tests for the review prep service. `needsNoReview`'s tests are unit tests in
+//! `review_prep::service`.
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;

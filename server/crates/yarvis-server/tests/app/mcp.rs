@@ -1,8 +1,7 @@
-//! Ported from `sidecar/src/mcp/`: `routes.test.ts` and the CRUD and delete
-//! halves of `service.test.ts`, plus what only the Rust side tests: live
-//! tools against a real MCP server, and a stdio server's environment.
-//! The pure halves (`config.test.ts`, `oauth.test.ts`, `connectionError`)
-//! are unit tests beside the code.
+//! Tests for the MCP routes and the CRUD and delete halves of the service, plus
+//! live tools against a real MCP server and a stdio server's environment.
+//! The pure halves (config, OAuth, connection errors) are unit tests beside the
+//! code.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -540,7 +539,7 @@ mod tool_registry_routes {
         assert_eq!(row["policy"], "search");
     }
 
-    /// The tests above on the built-ins ported so far: listing the tools
+    /// The tests above on the built-ins: listing the tools
     /// seeds them from the same families a turn assembles.
     #[tokio::test]
     async fn seeds_the_ported_built_ins_with_their_familys_policy() {

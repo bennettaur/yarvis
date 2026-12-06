@@ -1,4 +1,4 @@
-//! Tests for JIRA. Ported from `sidecar/src/jira/routes.test.ts`.
+//! Tests for JIRA.
 //!
 //! The cases that reach JIRA run against `fake_jira`, a stand-in transport.
 
@@ -121,7 +121,7 @@ mod input_validation {
     }
 
     /// `native_guard` refuses dot segments and encoded slashes for every
-    /// ported route, so these never reach the handler.
+    /// route, so these never reach the handler.
     #[tokio::test]
     async fn never_routes_a_key_that_climbs_out_of_the_path() {
         let api = configured().await;
@@ -362,7 +362,7 @@ pub mod fake_jira {
     }
 }
 
-/// The tools against a fake JIRA. Ported from `sidecar/src/jira/tools.test.ts`.
+/// The tools against a fake JIRA.
 mod tools_with_jira {
     use serde_json::Value;
     use yarvis_server::features::chat::tool_family::{ToolDeps, ToolFamily};

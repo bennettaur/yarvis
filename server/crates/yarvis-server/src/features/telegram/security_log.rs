@@ -2,7 +2,6 @@
 //! `GET /api/telegram/security-events` serves it to the desktop app, which
 //! polls it and raises OS notifications so the user sees unlock and lockout
 //! activity they didn't start. It resets on restart, like the unlock state.
-//! Ported from `sidecar/src/telegram/securityLog.ts`.
 
 use std::collections::VecDeque;
 

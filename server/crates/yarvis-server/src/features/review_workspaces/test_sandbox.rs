@@ -34,7 +34,6 @@
 //! helper under `sandbox-exec` and runs every command as the helper's child,
 //! which inherits the sandbox. Commands are argv, never a shell line, with no
 //! provider secrets or SSH agent, each in its own process group.
-//! Ported from `sidecar/src/reviewWorkspaces/testSandbox.ts`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};

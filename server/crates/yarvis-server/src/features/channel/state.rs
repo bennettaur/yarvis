@@ -1,6 +1,6 @@
 //! Messages between the Yarvis agent and the Claude Code sessions it
 //! launched, carried over Claude Code's channel feature instead of typed into
-//! the PTY. Ported from `sidecar/src/channel/hub.ts`.
+//! the PTY.
 //!
 //! Each session runs a small relay (`yarvis-server channel-relay`) as a stdio
 //! MCP server. The relay long-polls `/ingest/channel/next` for messages

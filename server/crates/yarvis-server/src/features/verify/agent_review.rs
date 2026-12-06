@@ -3,8 +3,6 @@
 //! (`scripts/verify/gate.ts`) reads this format back, and
 //! `scripts/verify/agentReview.test.ts` checks the two agree: change both
 //! together.
-//!
-//! Ported from `sidecar/src/verify/agentReview.ts`.
 
 use std::sync::LazyLock;
 
@@ -123,7 +121,7 @@ pub struct AgentReviewInput<'a> {
     pub now: DateTime<Utc>,
 }
 
-/// The signed data, in the key order the sidecar wrote.
+/// The signed data, in the key order the signature covers.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewData<'a> {

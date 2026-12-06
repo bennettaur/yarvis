@@ -4,7 +4,6 @@
 //! The turn has nobody at the other end to approve anything, so
 //! `run_agent_turn` gives it only the read-only tools a scheduled task may
 //! use and no MCP tools.
-//! Ported from `sidecar/src/scheduledTasks/job.ts`.
 
 use std::sync::Arc;
 use std::time::Duration;

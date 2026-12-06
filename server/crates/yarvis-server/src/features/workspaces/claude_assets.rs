@@ -1,6 +1,5 @@
 //! Copies each workspace repo's `.claude/skills` and `.claude/agents` entries
 //! up into the workspace root's own `.claude` directory.
-//! Ported from `sidecar/src/workspaces/claudeAssets.ts`.
 //!
 //! Claude Code only discovers skills and agents under the directory it starts
 //! in, and a workspace root sits one level above the repos, so a repo's own

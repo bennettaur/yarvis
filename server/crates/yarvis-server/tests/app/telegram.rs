@@ -1,5 +1,5 @@
-//! Tests for the Telegram bot. Ported from `sidecar/src/telegram/bot.test.ts`
-//! and `routes.test.ts`; the pure modules' tests are unit tests beside them.
+//! Tests for the Telegram bot and routes; the pure modules' tests are unit
+//! tests beside them.
 
 use std::sync::Mutex;
 

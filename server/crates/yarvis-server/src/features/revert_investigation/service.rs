@@ -2,7 +2,6 @@
 //! asks; a workspace and a Claude Code session start only when the user says
 //! so (or `autoStart` is on). The session writes `ROOT_CAUSE_FILE`; a later
 //! run of the job sees it and tells the user it is ready.
-//! Ported from `sidecar/src/revertInvestigation/service.ts`.
 
 use std::path::Path;
 use std::sync::Arc;

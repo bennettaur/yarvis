@@ -1,7 +1,6 @@
 //! "Fix failing checks" on a pull request: hand a coding agent the PR's failed
 //! CI checks to diagnose and fix. The agent is found or started the same way
 //! "Resolve conflicts" finds one ([`deliver_to_workspace`]).
-//! Ported from `sidecar/src/pr/fixChecks.ts`.
 
 use std::sync::LazyLock;
 

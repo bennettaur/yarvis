@@ -1,6 +1,5 @@
 //! Connections to the MCP servers Yarvis is a client of, and their OAuth
-//! state. Ported from `sidecar/src/mcp/connectionManager.ts`. AppState holds
-//! one as `mcp`.
+//! state. AppState holds one as `mcp`.
 //!
 //! Connections outlive chat turns, so a server's tools stay ready. The tool
 //! registry (embeddings and policy) is in Postgres; this only holds the live

@@ -15,8 +15,7 @@
 //!    reasoned disagreement still waits for the reviewer to resolve it.
 //!
 //! This file holds the answer's checks, the material the agent reads and the
-//! sizing; starting runs and the routes are in [`run`]. Ported from
-//! `sidecar/src/reviewWorkspaces/rereview.ts`.
+//! sizing; starting runs and the routes are in [`run`].
 
 use std::collections::{BTreeSet, HashMap};
 

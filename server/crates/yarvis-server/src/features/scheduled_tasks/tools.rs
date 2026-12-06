@@ -1,5 +1,4 @@
 //! `schedule_task`, `list_scheduled_tasks` and `cancel_scheduled_task`.
-//! Ported from `sidecar/src/scheduledTasks/tools.ts`.
 
 use std::sync::Arc;
 

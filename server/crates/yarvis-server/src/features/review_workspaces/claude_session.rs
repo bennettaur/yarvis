@@ -18,7 +18,6 @@
 //! parents. So the shell starts in a folder of Yarvis's own, emptied before
 //! every start, and the checkouts reach the session as additional
 //! directories.
-//! Ported from `sidecar/src/reviewWorkspaces/claudeSession.ts`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

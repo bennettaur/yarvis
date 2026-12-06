@@ -1,5 +1,3 @@
-//! Ported from `sidecar/src/workspaces/claudeAssets.test.ts`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -454,7 +452,7 @@ fn writes_an_empty_manifest_for_a_workspace_with_no_repos() {
     assert!(ws.root.join(".claude/.yarvis-copied.json").exists());
 }
 
-// ---- userClaudeEntries (covered through routes.test.ts in the sidecar) ----
+// ---- userClaudeEntries ----
 
 #[test]
 fn lists_what_in_claude_is_the_users_own() {

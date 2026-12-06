@@ -878,8 +878,7 @@ mod linked_issues {
     }
 }
 
-/// The sidecar's file had no cases for these; they check the tools hand 2H's
-/// service results back in the sidecar's shapes.
+/// These check the tools hand 2H's service results back in the tools' shapes.
 mod revert_investigations {
     use super::*;
 

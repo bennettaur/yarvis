@@ -2,8 +2,6 @@
 //! together while it reads, and to read that back. They sit beside the
 //! reading tools in `code_tools`, over a `CodeGraph` the caller keeps for the
 //! run.
-//!
-//! Ported from the graph half of `sidecar/src/pr/codeTools.ts`.
 
 use std::sync::{Arc, Mutex};
 
@@ -162,7 +160,7 @@ fn query_graph(graph: SharedGraph) -> Arc<dyn Tool> {
                     check_len(id, "id", 0, 200)?;
                 }
                 let graph = graph.lock().unwrap();
-                // An empty id reads as no id, as it did in the sidecar.
+                // An empty id reads as no id.
                 let Some(id) = input.id.filter(|id| !id.is_empty()) else {
                     return Ok(json!({
                         "entryPoints": graph.entry_points(),

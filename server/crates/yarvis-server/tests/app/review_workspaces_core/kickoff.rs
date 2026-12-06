@@ -1,7 +1,6 @@
 //! Starting a PR's verification report from outside its workspace, and the
-//! verification queue. Ported from `sidecar/src/reviewWorkspaces/kickoff.test.ts`.
-//! The tests that went through the assistant's tools there call the kickoff
-//! and queue directly here; the tools are tested with `pr::start_review_tools`.
+//! verification queue. The tests call the kickoff and queue directly; the tools
+//! are tested with `pr::start_review_tools`.
 //!
 //! The fake `claude` holds each run open until the test writes `release`
 //! into its folder, then answers with the section's part of [`report`].

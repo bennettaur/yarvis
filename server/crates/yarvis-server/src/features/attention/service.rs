@@ -1,5 +1,5 @@
 //! The attention stream's storage. Producers (a Claude Code hook through the
-//! sidecar's ingest route, the in-app chat agent, background work) create
+//! ingest route, the in-app chat agent, background work) create
 //! items; the UI lists pending items, follows the live stream and moves an
 //! item along as the user reads, resolves or dismisses it.
 

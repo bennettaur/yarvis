@@ -4,8 +4,6 @@
 //! whole change, this follows one thread from the lines the reviewer selected
 //! (what calls this, what does that helper do, why is this guard here) and
 //! answers in a couple of paragraphs.
-//!
-//! Ported from `sidecar/src/pr/ask.ts`.
 
 use std::sync::Arc;
 

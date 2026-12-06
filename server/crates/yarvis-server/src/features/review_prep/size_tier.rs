@@ -3,8 +3,6 @@
 //! and malicious-intent checks, plus the repo's own. A big one also gets the
 //! flow diagram and the Story walkthrough, so they are ready when the user
 //! opens it. Everything else runs the repo's default checks.
-//!
-//! Ported from `sidecar/src/reviewPrep/sizeTier.ts`.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

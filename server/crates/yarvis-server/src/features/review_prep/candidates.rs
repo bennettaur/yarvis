@@ -4,8 +4,6 @@
 //! why it was found and what deciding whether to review it needs: draft,
 //! approvals, size, the user's own last review, and whether it is already in
 //! a review workspace. Which to pick is the scout's call, by its prompt.
-//!
-//! Ported from `sidecar/src/reviewPrep/candidates.ts`.
 
 use std::collections::{HashMap, HashSet};
 
