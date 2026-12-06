@@ -108,7 +108,7 @@ async fn emits_a_body_that_the_ingest_route_accepts() {
         )
         .body(Body::from(payload.to_string()))
         .unwrap();
-    let response = session_router()
+    let response = session_router(&api.state)
         .with_state(api.state.clone())
         .oneshot(request)
         .await

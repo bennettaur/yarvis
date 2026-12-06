@@ -534,7 +534,7 @@ mod ingest {
             request = request.header(name, value);
         }
         let request = request.body(Body::from(body.to_string())).unwrap();
-        let router = session_router().with_state(api.state.clone());
+        let router = session_router(&api.state).with_state(api.state.clone());
         async move {
             let response = router.oneshot(request).await.unwrap();
             let status = response.status();
@@ -1227,6 +1227,27 @@ mod ingest {
         }
         assert!(waiting_requests(&api).await.is_empty());
         assert!(pending_items(&api).await.is_empty());
+    }
+
+    /// The `/ingest` fallback is a handler that checks no token itself, so
+    /// only the prefix-wide guard can refuse it: a route that forgets the
+    /// extractor is still behind the attention token.
+    #[tokio::test]
+    async fn guards_the_whole_prefix_even_where_a_handler_checks_no_token() {
+        let api = Api::new().await;
+        let device = vec![("authorization".into(), format!("Bearer {}", api.token))];
+        for headers in [Vec::new(), device] {
+            let (status, _) = post(&api, "/ingest/no-such-route", &headers, &json!({})).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = post(
+            &api,
+            "/ingest/no-such-route",
+            &ingest_auth(&api),
+            &json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

@@ -300,7 +300,7 @@ fn request(
 }
 
 async fn send(api: &Api, req: Request<Body>) -> (StatusCode, Value) {
-    let res = session_router()
+    let res = session_router(&api.state)
         .with_state(api.state.clone())
         .oneshot(req)
         .await
@@ -371,7 +371,7 @@ async fn answers_409_to_a_second_relay_while_the_first_owns_the_channel() {
     let held = tokio::spawn({
         let api_state = api.state.clone();
         async move {
-            session_router()
+            session_router(&api_state)
                 .with_state(api_state)
                 .oneshot(first)
                 .await
@@ -399,7 +399,7 @@ async fn delivers_a_message_to_its_own_terminals_poll_and_records_the_reply() {
         .unwrap();
     let state = api.state.clone();
     let poll = tokio::spawn(async move {
-        let res = session_router()
+        let res = session_router(&state)
             .with_state(state)
             .oneshot(poll)
             .await
@@ -594,7 +594,7 @@ mod relay_process {
     async fn serve(api: &Api) -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = session_router().with_state(api.state.clone());
+        let app = session_router(&api.state).with_state(api.state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         port
     }
@@ -760,7 +760,7 @@ mod relay_subprocess {
             let api = Api::new().await;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
-            let app = session_router().with_state(api.state.clone());
+            let app = session_router(&api.state).with_state(api.state.clone());
             tokio::spawn(async move { axum::serve(listener, app).await });
             Self { dir, api, port }
         }

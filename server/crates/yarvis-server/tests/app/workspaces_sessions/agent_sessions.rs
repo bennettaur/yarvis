@@ -136,7 +136,7 @@ impl Ctx {
         if !opts.no_session_key {
             req = req.header("x-yarvis-session-key", key);
         }
-        session_router()
+        session_router(&self.api.state)
             .with_state(self.api.state.clone())
             .oneshot(req.body(Body::from(body.to_string())).unwrap())
             .await
@@ -410,7 +410,7 @@ async fn registers_the_session_it_runs_in_with_the_shells_parent_as_the_pid() {
     let c = Ctx::new().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let app = session_router().with_state(c.api.state.clone());
+    let app = session_router(&c.api.state).with_state(c.api.state.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let env = HashMap::from([
