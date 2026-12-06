@@ -1036,12 +1036,17 @@ impl Session {
     }
 
     fn stop_polling(&self) {
-        let was = self
-            .running
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                Some(n.saturating_sub(1))
-            })
-            .unwrap_or(0);
+        // A compare-exchange loop: `fetch_update` is deprecated and its
+        // replacement, `try_update`, is newer than the crate's MSRV.
+        let mut was = self.running.load(Ordering::SeqCst);
+        while let Err(actual) = self.running.compare_exchange_weak(
+            was,
+            was.saturating_sub(1),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            was = actual;
+        }
         if was <= 1
             && let Some(task) = lock(&self.poller).take()
         {

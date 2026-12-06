@@ -35,7 +35,9 @@ function dispatch(event: ServerEvent): void {
       try {
         listener(event);
       } catch (e) {
-        console.error(`[events] a ${event.kind} listener threw:`, e);
+        // The kind comes off the wire: keep it out of the format string, and
+        // strip line breaks so it can't fake a log line.
+        console.error("[events] a %s listener threw:", event.kind.replace(/\n|\r/g, ""), e);
       }
     }
   }

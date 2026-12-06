@@ -138,6 +138,13 @@ test("setup, the vault passphrase, and sign-in with a code", async () => {
   }).toPass({ timeout: 15_000 });
   await enterApp();
 
+  // A fresh install has no chat provider, so the setup guide opens over the
+  // app. Skipping it marks it seen, so it stays closed for the rest of the run.
+  const guide = page.getByRole("dialog", { name: "Set up Yarvis" });
+  await expect(guide).toBeVisible();
+  await guide.getByRole("button", { name: "Skip setup" }).click();
+  await expect(guide).toBeHidden();
+
   // Sign out by dropping the token, then sign in: a wrong code first.
   await page.evaluate((key) => localStorage.removeItem(key), TOKEN_KEY);
   await page.reload();
