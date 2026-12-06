@@ -116,11 +116,11 @@ class ServerEventsSocketTest {
     }
 
     @Test
-    fun `a dropped connection is retried`() = runTest {
+    fun `a dropped connection is retried, and the reconnect asks for a reload`() = runTest {
         server.enqueue(MockResponse.Builder().code(502).build())
         connection { ws -> ws.close(4401, "sign in first") }
 
-        assertEquals(listOf(EventsSignal.SignedOut), socket().signals().toList())
+        assertEquals(listOf(EventsSignal.Reconnected, EventsSignal.SignedOut), socket().signals().toList())
         assertEquals(2, server.requestCount)
     }
 
