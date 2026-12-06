@@ -85,7 +85,9 @@ type RouteResult = Result<Response, Failure>;
 /// Turns a failure into the API response. Azure's own error is logged in
 /// full but answered with a fixed message: a 401 or 403 means Azure rejected
 /// the PAT itself (expired, or missing the Code (Read) scope), which the PRs
-/// page reports apart from an unconfigured one.
+/// page tells apart from an unconfigured one by the `reason`. The status is
+/// 502 either way, never a 401: every Yarvis client reads a 401 as its own
+/// device token being rejected and signs out.
 fn respond(method: &Method, uri: &Uri, result: RouteResult) -> Response {
     match result {
         Ok(response) => response,
@@ -99,20 +101,16 @@ fn respond(method: &Method, uri: &Uri, result: RouteResult) -> Response {
             tracing::error!("[azure] {method} {} failed: {e}", uri.path());
             let unauthorized =
                 matches!(e, ClientError::Status { status, .. } if status == 401 || status == 403);
-            let (status, error, reason) = if unauthorized {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    "azure devops rejected the token",
-                    "unauthorized",
-                )
+            let (error, reason) = if unauthorized {
+                ("azure devops rejected the token", "unauthorized")
             } else {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    "azure devops request failed",
-                    "upstream_error",
-                )
+                ("azure devops request failed", "upstream_error")
             };
-            (status, Json(json!({ "error": error, "reason": reason }))).into_response()
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": error, "reason": reason })),
+            )
+                .into_response()
         }
     }
 }

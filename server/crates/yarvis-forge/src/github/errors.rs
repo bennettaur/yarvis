@@ -33,14 +33,15 @@ impl FailureReason {
         }
     }
 
-    /// The status a route answers with for this reason.
+    /// The status a route answers with for this reason. Never 401: every
+    /// Yarvis client reads a 401 as its own device token being rejected and
+    /// signs out, so GitHub rejecting its token is an upstream failure.
     pub fn http_status(self) -> u16 {
         match self {
-            Self::Unauthorized => 401,
+            Self::Unauthorized | Self::UpstreamError => 502,
             Self::SsoRequired | Self::MissingPermission | Self::Forbidden => 403,
             Self::RateLimited => 429,
             Self::NotFound => 404,
-            Self::UpstreamError => 502,
         }
     }
 }

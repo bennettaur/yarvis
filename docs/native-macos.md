@@ -257,11 +257,12 @@ without a database, so a failed list leaves the dropdown empty.
 
 ## What in the API gets in the way
 
-- **A provider's 401 looks like a revoked device.** The server answers a
-  token GitHub or Azure refused with `401`, so the client's rule that a
-  `401` means signing out would also fire for it. The PRs page's probes
-  tell the two apart by the response's `reason`
-  field; the other provider calls don't yet.
+- **A provider rejecting its token is a 502, not a 401.** The server
+  answers a token GitHub or Azure refused with `502` and
+  `reason: "unauthorized"`, and turns any other `401` from a feature route
+  behind the device check into a `502` too, so a `401` only ever means this
+  device. The PRs page's probes read the `reason` to tell a rejected token
+  from an outage.
 - **The feature routes have no typed schema.** `/api/sidecar/api/*` is a
   few hundred routes. A Swift client hand-writes types for each screen it
   rebuilds, so a change to a route's response has to be matched in Swift
