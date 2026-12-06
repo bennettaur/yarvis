@@ -227,8 +227,10 @@ function hasAnyScope(granted: string, accepted: string): boolean {
     .some((scope) => have.has(scope));
 }
 
-const STATUS_BY_REASON: Record<GitHubFailureReason, 401 | 403 | 404 | 429 | 502> = {
-  unauthorized: 401,
+// Never 401: every Yarvis client reads a 401 as its own device token being
+// rejected and signs out. GitHub rejecting its token is an upstream failure.
+const STATUS_BY_REASON: Record<GitHubFailureReason, 403 | 404 | 429 | 502> = {
+  unauthorized: 502,
   sso_required: 403,
   missing_permission: 403,
   forbidden: 403,

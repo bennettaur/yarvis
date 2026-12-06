@@ -445,11 +445,12 @@ describe("github refusals", () => {
     return { status: res.status, body: (await res.json()) as { error: string; reason: string } };
   }
 
-  it("401s with a sign-in hint when GitHub rejects the token", async () => {
+  it("502s with a sign-in hint when GitHub rejects the token", async () => {
     const { status, body } = await viewerAnswering(
       () => new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 }),
     );
-    expect(status).toBe(401);
+    // Not a 401, which clients read as their own device being signed out.
+    expect(status).toBe(502);
     expect(body.reason).toBe("unauthorized");
     expect(body.error).toContain("Sign in to GitHub again");
   });

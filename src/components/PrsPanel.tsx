@@ -64,10 +64,14 @@ async function probeGithub(): Promise<GithubProbeResult> {
   }
 }
 
-/** The sidecar's `{ error, reason }` for a GitHub route it answered with a 4xx. */
+/**
+ * The sidecar's `{ error, reason }` for a GitHub route that failed. Any error
+ * status counts: GitHub rejecting the token comes back as a 502, so it isn't
+ * mistaken for this device being signed out.
+ */
 function githubRefusal(e: unknown): { error: string; reason: string } | null {
   const { status, detail } = (e ?? {}) as Partial<SidecarError>;
-  if (typeof status !== "number" || status < 400 || status >= 500) return null;
+  if (typeof status !== "number" || status < 400) return null;
   try {
     const body = JSON.parse(detail ?? "") as { error?: unknown; reason?: unknown };
     if (typeof body.error === "string" && typeof body.reason === "string") {
@@ -91,7 +95,9 @@ async function probeAzure(): Promise<AzureProbeResult> {
     await azViewer();
     return true;
   } catch (e) {
-    if (e instanceof AzureViewerError && e.status >= 400 && e.status < 500) return e.reason;
+    if (!(e instanceof AzureViewerError)) throw e;
+    // A rejected token is a 502 (see `githubRefusal`), but still a definite answer.
+    if ((e.status >= 400 && e.status < 500) || e.reason === "unauthorized") return e.reason;
     throw e;
   }
 }
