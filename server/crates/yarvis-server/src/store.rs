@@ -95,6 +95,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "approvals that cover later requests for a while",
         include_str!("../migrations/0002_approval_grants.sql"),
     ),
+    (
+        3,
+        "the instance that asked for an approval",
+        include_str!("../migrations/0003_approval_instance.sql"),
+    ),
 ];
 
 #[derive(Clone)]

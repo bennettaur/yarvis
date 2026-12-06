@@ -50,7 +50,7 @@ pub async fn bind(state: &AppState) -> std::io::Result<TcpListener> {
 /// can point a name it controls at 127.0.0.1 and reach a loopback port from
 /// the user's browser.
 pub fn app(state: AppState) -> Router {
-    crate::features::session_router()
+    crate::features::session_router(&state)
         .layer(axum::middleware::from_fn(loopback_host))
         .with_state(state)
 }

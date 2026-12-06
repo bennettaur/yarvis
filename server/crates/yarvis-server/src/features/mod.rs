@@ -137,15 +137,22 @@ pub fn router(state: &AppState) -> Router<AppState> {
 /// `/api`, each behind its own scoped token rather than a device token.
 /// Served only on the session listener ([`crate::session_listener`]), on
 /// loopback, never on the main one.
-pub fn session_router() -> Router<AppState> {
+pub fn session_router(state: &AppState) -> Router<AppState> {
+    // Every handler also checks the attention token itself. The layer keeps a
+    // route that forgets to from being open, as the sidecar's prefix-wide
+    // middleware did; it covers the fallback too, so unknown paths answer 401.
+    let ingest = Router::new()
+        .merge(attention::ingest::router())
+        .nest("/activity", activity::ingest_router())
+        .nest("/agent-session", workspaces::agent_session_ingest::router())
+        .nest("/channel", channel::router())
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_extractor_with_state::<
+            attention::ingest::IngestToken,
+            AppState,
+        >(state.clone()));
     Router::new()
-        .nest("/ingest", attention::ingest::router())
-        .nest("/ingest/activity", activity::ingest_router())
-        .nest(
-            "/ingest/agent-session",
-            workspaces::agent_session_ingest::router(),
-        )
-        .nest("/ingest/channel", channel::router())
+        .nest("/ingest", ingest)
         .nest("/browser", browser::router())
         .nest("/mcp", mcp_server::endpoint_router())
 }

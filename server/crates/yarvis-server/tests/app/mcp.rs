@@ -1017,7 +1017,12 @@ mod live_tools {
             .execute(json!({"text": "hi"}), context())
             .await
             .unwrap();
-        assert_eq!(out, json!("echo: hi"));
+        // What the server sent comes back fenced as data.
+        let out = out.as_str().unwrap();
+        assert!(
+            out.contains("<mcp-result-") && out.contains(">\necho: hi\n</mcp-result-"),
+            "{out}"
+        );
         // The server's custom header went with every request.
         assert!(
             seen.lock()

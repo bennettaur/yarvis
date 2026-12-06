@@ -618,7 +618,7 @@ mod tests {
 
     async fn approvals() -> Approvals {
         let store = crate::store::testing::store().await;
-        Approvals::new(store.clone(), EventLog::new(store))
+        Approvals::new(store.clone(), EventLog::new(store), "main")
     }
 
     fn agent(approvals: &Approvals, timeout: Duration) -> VaultAgent {

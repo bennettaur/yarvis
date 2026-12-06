@@ -123,3 +123,14 @@ impl Api {
         )
     }
 }
+
+/// `text` as a tool fences it under `tag`, with the nonce `warning` names.
+pub fn fenced_under(warning: &Value, tag: &str, text: &str) -> String {
+    let warning = warning.as_str().expect("the warning is a string");
+    let nonce = warning
+        .split(&format!("<{tag}-"))
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .unwrap_or_else(|| panic!("the warning names no <{tag}-…> nonce: {warning}"));
+    format!("<{tag}-{nonce}>\n{text}\n</{tag}-{nonce}>")
+}

@@ -171,3 +171,29 @@ async fn reports_the_database_unreachable_before_it_is_ready() {
     let (_, body) = get(&api, "/api/sidecar/api/db/health", Some(&api.token)).await;
     assert_eq!(body, json!({ "configured": true, "reachable": false }));
 }
+
+// Background work
+
+/// A second instance sharing the database still becomes ready, but runs none
+/// of the work singular to the machine or the database. The built-in tool sync
+/// is awaited behind the same gate as the scheduler, poller and loops, so no
+/// built-in rows means the gate held.
+#[tokio::test]
+async fn an_instance_without_background_workers_is_ready_and_starts_none_of_them() {
+    let api = Api::new().await;
+    let mut state = api.state.clone();
+    state.instance = yarvis_server::instance::Instance {
+        name: "second".into(),
+        background_workers: false,
+    };
+
+    startup::run(state, chrono::Utc::now()).await;
+
+    assert_eq!(api.state.readiness.phase(), Phase::Ready);
+    let builtins: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM agent_tools WHERE source = 'builtin'")
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    assert_eq!(builtins, 0);
+}

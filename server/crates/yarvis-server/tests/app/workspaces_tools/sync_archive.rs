@@ -32,6 +32,8 @@ struct SyncScript {
     fetch_fails: bool,
     /// What a rejected push says; the push succeeds when unset.
     push_rejected: Option<&'static str>,
+    /// The integrity check's `for-each-ref` fails, as on a corrupt clone.
+    refs_unreadable: bool,
 }
 
 /// Git scripted for the sync. `per_worktree` keys a script by a fragment of
@@ -57,6 +59,7 @@ fn sync_git(
         let fail = |stderr: &str| exit(1, stderr);
         match arg(0) {
             "fetch" if script.fetch_fails => fail("could not read from remote"),
+            "for-each-ref" if script.refs_unreadable => fail("fatal: bad object"),
             "status" => stdout(script.dirty),
             "symbolic-ref" => stdout(&format!("{}\n", script.head_branch.unwrap_or(&branch))),
             // No rebase directory.
@@ -168,6 +171,39 @@ mod sync {
         // The conflict is what the workspace's agent needs to resolve it.
         assert!(!git.calls().iter().any(|c| c.iter().any(|a| a == "--abort")));
         assert!(!any_call(&git, "push"));
+    }
+
+    #[tokio::test]
+    async fn wont_merge_or_push_when_the_integrity_check_cant_read_the_clone() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Unchecked").await;
+        let clone = ctx.detail(id).await.repos[0]
+            .repo
+            .primary_clone_path
+            .clone();
+        // A git folder with nothing in it to find, so only the failing read
+        // can stop the sync.
+        std::fs::create_dir_all(Path::new(&clone).join(".git")).unwrap();
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                refs_unreadable: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let result = sync(
+            &mut ctx,
+            &git,
+            json!({ "workspaceIds": [id], "push": true }),
+        )
+        .await;
+
+        let repo = only_repo(&result);
+        assert_eq!(repo["merge"], "skipped", "{result}");
+        assert!(note(repo).contains("couldn't check the refs"), "{result}");
+        assert!(!any_call(&git, "merge") && !any_call(&git, "push"));
     }
 
     #[tokio::test]

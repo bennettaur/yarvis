@@ -517,6 +517,47 @@ mod family {
         }
     }
 
+    #[test]
+    fn a_specialist_gets_post_merge_review_only_with_an_unattended_grant() {
+        let family = merge_review_tools(Arc::new(FakeSource {
+            github: None,
+            key: None,
+        }));
+        let ids: Vec<String> = [
+            "read_pr_for_merge_review",
+            "read_pr_file_for_merge_review",
+            "post_merge_review",
+        ]
+        .iter()
+        .map(|n| format!("builtin:{n}"))
+        .collect();
+        let names = |granted: &[String]| -> Vec<String> {
+            let mut names: Vec<String> = yarvis_server::features::agents::run::select_tools(
+                &family.tools,
+                &ids,
+                &std::collections::HashSet::new(),
+                granted,
+            )
+            .iter()
+            .map(|t| t.spec().name.clone())
+            .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(
+            names(&[]),
+            ["read_pr_file_for_merge_review", "read_pr_for_merge_review"]
+        );
+        assert_eq!(
+            names(&["builtin:post_merge_review".to_string()]),
+            [
+                "post_merge_review",
+                "read_pr_file_for_merge_review",
+                "read_pr_for_merge_review"
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn refuses_an_owner_the_schema_doesnt_allow() {
         let family = merge_review_tools(Arc::new(FakeSource {

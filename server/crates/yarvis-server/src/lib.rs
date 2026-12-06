@@ -168,9 +168,10 @@ impl AppState {
             },
         );
         pty.set_server_ssh_agent(ssh_agent::configured_socket(&config));
+        let instance = instance::Instance::from_env();
         Self {
             account: Account::new(store.clone()),
-            approvals: Approvals::new(store.clone(), events.clone()),
+            approvals: Approvals::new(store.clone(), events.clone(), &instance.name),
             auth_limiter: RateLimiter::new(AUTH_REQUESTS_PER_MINUTE, Duration::from_secs(60)),
             vault,
             ssh_agent: SshAgent::default(),
@@ -190,7 +191,7 @@ impl AppState {
             attention: features::attention::AttentionHub::default(),
             google: features::google::Google::new(endpoints.google.clone()),
             claude_home: features::cc::default_claude_home(),
-            instance: instance::Instance::from_env(),
+            instance,
             session_tokens,
             session_port,
             endpoints: endpoints.clone(),

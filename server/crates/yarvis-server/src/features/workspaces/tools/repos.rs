@@ -16,8 +16,9 @@ use super::{Ctx, NoInput, UuidArg, chat_event, db, error, failed, provision_fail
 use crate::features::events::EventType;
 use crate::features::github::github_client;
 use crate::features::issues::service::{
-    IN_PROGRESS_LABEL, IssuePromptInput, StartWorkSideEffectOptions, UpsertLinkInput,
-    apply_start_work_side_effects, build_issue_prompt, sanitize_issue_text, upsert_link,
+    IN_PROGRESS_LABEL, IssuePromptInput, StartWorkSideEffectOptions, TicketTextFence,
+    UpsertLinkInput, apply_start_work_side_effects, build_issue_prompt, sanitize_issue_text,
+    upsert_link,
 };
 use crate::features::workspaces::brief::{WORKSPACE_BRIEF_FILE, kick_off_result};
 use crate::features::workspaces::claude_session::session_description;
@@ -263,24 +264,23 @@ pub(super) fn list_repo_issues(ctx: Ctx) -> Arc<dyn Tool> {
                     Ok(issues) => issues,
                     Err(e) => return Ok(error(e.to_string())),
                 };
-                // Issue titles are third-party text flowing into the model's
-                // context; strip the hidden, bidi and comment characters that
-                // could smuggle instructions the rendered issue wouldn't show.
-                Ok(Value::Array(
-                    issues
-                        .iter()
-                        .map(|i| {
-                            json!({
-                                "number": i.external_id.parse::<i64>().ok(),
-                                "title": sanitize_issue_text(&i.title),
-                                "url": i.url,
-                                "author": i.author,
-                                "assignees": i.assignees,
-                                "labels": i.labels.iter().map(|l| &l.name).collect::<Vec<_>>(),
-                            })
+                // Whoever can file an issue writes its title, so it is fenced
+                // as data under a nonce the warning names.
+                let fence = TicketTextFence::new();
+                let issues: Vec<Value> = issues
+                    .iter()
+                    .map(|i| {
+                        json!({
+                            "number": i.external_id.parse::<i64>().ok(),
+                            "title": fence.fence_text(&i.title),
+                            "url": i.url,
+                            "author": sanitize_issue_text(&i.author),
+                            "assignees": i.assignees,
+                            "labels": i.labels.iter().map(|l| sanitize_issue_text(&l.name)).collect::<Vec<_>>(),
                         })
-                        .collect(),
-                ))
+                    })
+                    .collect();
+                Ok(json!({ "warning": fence.warning(), "issues": issues }))
             }
             .boxed()
         },

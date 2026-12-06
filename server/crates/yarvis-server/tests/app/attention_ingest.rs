@@ -534,7 +534,7 @@ mod ingest {
             request = request.header(name, value);
         }
         let request = request.body(Body::from(body.to_string())).unwrap();
-        let router = session_router().with_state(api.state.clone());
+        let router = session_router(&api.state).with_state(api.state.clone());
         async move {
             let response = router.oneshot(request).await.unwrap();
             let status = response.status();
@@ -1154,6 +1154,100 @@ mod ingest {
             StatusCode::FORBIDDEN
         );
         assert_eq!(waiting_requests(&api).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn refuses_settling_with_a_session_token_that_doesnt_prove_its_session() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let _asked = ask(&api, hook_input()).await;
+        let tokens = &api.state.session_tokens;
+        let bad: [(&str, Option<String>); 6] = [
+            (
+                "minted for another terminal",
+                Some(token_for(
+                    &format!("ws:{WORKSPACE_ID}/t9/p1"),
+                    &tokens.signing_key,
+                )),
+            ),
+            (
+                "signed with the ingest token",
+                Some(token_for(&session_key(), &tokens.attention)),
+            ),
+            ("the ingest token itself", Some(tokens.attention.clone())),
+            ("the signing key itself", Some(tokens.signing_key.clone())),
+            ("not a token at all", Some("not-hex".into())),
+            ("missing", None),
+        ];
+        for (label, token) in bad {
+            let mut headers: Headers = permission_auth(&api)
+                .into_iter()
+                .filter(|(name, _)| name != "x-yarvis-session-token")
+                .collect();
+            if let Some(token) = token {
+                headers.push(("x-yarvis-session-token".into(), token));
+            }
+            assert_eq!(
+                settle(&api, json!({ "hook_event_name": "Stop" }), &headers).await,
+                StatusCode::FORBIDDEN,
+                "{label}"
+            );
+            assert_eq!(waiting_requests(&api).await.len(), 1, "{label}");
+        }
+    }
+
+    /// The sidecar guarded the whole `/ingest` prefix with the attention
+    /// token; here each handler checks it, so every route is checked here.
+    #[tokio::test]
+    async fn refuses_every_token_but_the_attention_token_on_every_ingest_route() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let tokens = &api.state.session_tokens;
+        let wrong = [
+            ("a device token", api.token.clone()),
+            ("the signing key", tokens.signing_key.clone()),
+            ("the MCP token", tokens.mcp.clone()),
+            ("the browser token", tokens.browser.clone()),
+        ];
+        let routes = [
+            "/ingest/attention",
+            "/ingest/permission",
+            "/ingest/permission/settled",
+            "/ingest/agent-session",
+            "/ingest/activity",
+            "/ingest/channel/reply",
+        ];
+        for (label, bearer) in wrong {
+            let mut headers = permission_auth(&api);
+            headers[0].1 = format!("Bearer {bearer}");
+            for path in routes {
+                let (status, _) = post(&api, path, &headers, &hook_input()).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{label} on {path}");
+            }
+        }
+        assert!(waiting_requests(&api).await.is_empty());
+        assert!(pending_items(&api).await.is_empty());
+    }
+
+    /// The `/ingest` fallback is a handler that checks no token itself, so
+    /// only the prefix-wide guard can refuse it: a route that forgets the
+    /// extractor is still behind the attention token.
+    #[tokio::test]
+    async fn guards_the_whole_prefix_even_where_a_handler_checks_no_token() {
+        let api = Api::new().await;
+        let device = vec![("authorization".into(), format!("Bearer {}", api.token))];
+        for headers in [Vec::new(), device] {
+            let (status, _) = post(&api, "/ingest/no-such-route", &headers, &json!({})).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, _) = post(
+            &api,
+            "/ingest/no-such-route",
+            &ingest_auth(&api),
+            &json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

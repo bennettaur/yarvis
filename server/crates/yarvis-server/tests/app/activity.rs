@@ -66,7 +66,7 @@ async fn ingest_with(api: &Api, post: Post, body: &Value) -> StatusCode {
     if let Some(bearer) = post.bearer {
         request = request.header("authorization", format!("Bearer {bearer}"));
     }
-    session_router()
+    session_router(&api.state)
         .with_state(api.state.clone())
         .oneshot(request.body(Body::from(body.to_string())).unwrap())
         .await

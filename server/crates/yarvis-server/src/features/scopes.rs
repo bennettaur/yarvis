@@ -96,6 +96,11 @@ pub const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
     ("/api/jobs/agent-jobs", Methods::Writes, Scope::Admin),
+    (
+        "/api/revert-investigations/settings",
+        Methods::Writes,
+        Scope::Admin,
+    ),
     ("/api/heads-down/config", Methods::Writes, Scope::Admin),
     (
         "/api/heads-down/allowed-tools",
@@ -366,6 +371,7 @@ mod tests {
             (Method::POST, "/api/voice/server/start"),
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
+            (Method::PUT, "/api/revert-investigations/settings"),
         ] {
             assert_eq!(
                 required_scope(&method, path),
@@ -379,6 +385,11 @@ mod tests {
             Scope::Read
         );
         assert_eq!(required_scope(&Method::GET, "/api/repos"), Scope::Read);
+        // Starting and dismissing an investigation stay `chat`.
+        assert_eq!(
+            required_scope(&Method::POST, "/api/revert-investigations/x/start"),
+            Scope::Chat
+        );
     }
 
     #[test]
@@ -467,6 +478,64 @@ mod tests {
             "/api/./x",
         ] {
             assert_eq!(decoded_path(bad), None, "{bad}");
+        }
+    }
+
+    /// A rule holds only if the route it names sits behind `native_guard`.
+    /// This sends every rule's path, and a path under it, to the mounted app
+    /// from a device holding every scope but the one the rule asks for. A path
+    /// no route serves answers 404 before the guard runs; anything other than
+    /// 403 or 404 means a route answered without the guard. Each rule must be
+    /// refused at least once, so none passes on 404s alone.
+    #[tokio::test]
+    async fn every_scope_rule_holds_on_the_mounted_app() {
+        use axum::http::StatusCode;
+        use axum::http::header::{AUTHORIZATION, HOST};
+        use tower::ServiceExt;
+
+        let store = crate::store::testing::store().await;
+        let state = crate::testing::state(crate::config::Config::default(), store.clone());
+        for (pattern, methods, scope) in SCOPE_RULES {
+            let others: Vec<Scope> = Scope::ALL.into_iter().filter(|s| s != scope).collect();
+            let (_, token) = crate::auth::create_device(&store, "scoped", "token", &others, None)
+                .await
+                .unwrap();
+            let base = pattern.replace('*', "x");
+            let methods: &[Method] = match methods {
+                Methods::All => &[Method::GET, Method::POST],
+                Methods::Writes => &[Method::POST, Method::PUT, Method::PATCH, Method::DELETE],
+            };
+            let mut refused = 0;
+            // `/api/mcp` is a prefix only; its routes sit a level down.
+            let deeper = if base == "/api/mcp" {
+                "/api/mcp/servers".to_string()
+            } else {
+                format!("{base}/x")
+            };
+            for path in [base.clone(), deeper] {
+                for method in methods {
+                    let request = Request::builder()
+                        .method(method.clone())
+                        .uri(format!("/api/sidecar{path}"))
+                        .header(HOST, "localhost")
+                        .header("content-type", "application/json")
+                        .header(AUTHORIZATION, format!("Bearer {token}"))
+                        .body(Body::from("{}"))
+                        .unwrap();
+                    let status = crate::app(state.clone())
+                        .oneshot(request)
+                        .await
+                        .unwrap()
+                        .status();
+                    assert!(
+                        matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND),
+                        "{method} {path} without {} answered {status}",
+                        scope.as_str()
+                    );
+                    refused += usize::from(status == StatusCode::FORBIDDEN);
+                }
+            }
+            assert!(refused > 0, "no route under {pattern} was refused");
         }
     }
 }
