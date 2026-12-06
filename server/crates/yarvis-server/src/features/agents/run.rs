@@ -540,6 +540,20 @@ mod tests {
     }
 
     #[test]
+    fn withholds_read_web_page_until_it_is_granted() {
+        let tools = [fake("read_web_page", Confirm::When(Arc::new(|_| false)))];
+        let asked = ids(&["builtin:read_web_page"]);
+        let names = |granted: &[&str]| -> Vec<String> {
+            select_tools(&tools, &asked, &HashSet::new(), &ids(granted))
+                .iter()
+                .map(|t| t.spec().name.clone())
+                .collect()
+        };
+        assert!(names(&[]).is_empty());
+        assert_eq!(names(&["builtin:read_web_page"]), ["read_web_page"]);
+    }
+
+    #[test]
     fn honours_a_tool_the_user_has_disabled_in_the_tool_manager_grant_or_not() {
         assert_eq!(
             select(

@@ -1912,6 +1912,10 @@ mod pass_tools {
             .execute(proposal("release", "Look\u{200B} at it"), context())
             .await;
         assert!(hidden.is_err(), "{hidden:?}");
+        let mut hidden_description = proposal("release", "Look at it");
+        hidden_description["description"] = json!("Checks\u{200B} the release");
+        let hidden_description = create.execute(hidden_description, context()).await;
+        assert!(hidden_description.is_err(), "{hidden_description:?}");
 
         let saved = call(
             &deps,
