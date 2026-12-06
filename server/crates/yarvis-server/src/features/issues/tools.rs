@@ -194,6 +194,7 @@ fn get_repo_issue(state: AppState) -> Arc<dyn Tool> {
                 };
                 let fence = TicketTextFence::new();
                 let mut result = issue_result(&d.summary);
+                result.insert("title".into(), json!(fence.fence_text(&d.summary.title)));
                 result.insert(
                     "author".into(),
                     json!(sanitize_issue_text(&d.summary.author)),

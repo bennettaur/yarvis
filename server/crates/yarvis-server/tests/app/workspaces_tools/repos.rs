@@ -12,6 +12,7 @@ use yarvis_server::features::workspaces::service::{self, CreateRepoInput};
 use yarvis_server::features::workspaces::tools::WorkspaceToolSeams;
 
 use super::{Ctx, fake_github, id_of, ok_git};
+use crate::common::features::fenced_under;
 
 async fn repo_with(ctx: &Ctx, input: CreateRepoInput) -> service::Repo {
     service::create_repo(ctx.api.db(), ctx.root.path(), input)
@@ -248,9 +249,14 @@ mod list_repo_issues {
             .run("list_repo_issues", json!({ "repoId": repo.id }))
             .await;
 
-        assert_eq!(result.as_array().unwrap().len(), 1, "{result}");
-        assert_eq!(result[0]["number"], 99);
-        assert_eq!(result[0]["title"], "Fix the widget");
+        let issues = result["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{result}");
+        assert_eq!(issues[0]["number"], 99);
+        // The title is the filer's text, so it comes back fenced as data.
+        assert_eq!(
+            issues[0]["title"],
+            fenced_under(&result["warning"], "ticket-text", "Fix the widget")
+        );
     }
 
     #[tokio::test]

@@ -170,10 +170,18 @@ fn search(state: AppState) -> Arc<dyn Tool> {
                     Err(text) => boards.search_title(text).await,
                 };
                 Ok(match rows {
-                    Ok(rows) => rows
-                        .iter()
-                        .map(|r| Value::Object(work_item_result(r)))
-                        .collect(),
+                    Ok(rows) => {
+                        let fence = TicketTextFence::new();
+                        let items: Vec<Value> = rows
+                            .iter()
+                            .map(|r| {
+                                let mut item = work_item_result(r);
+                                item.insert("title".into(), json!(fence.fence_text(&r.title)));
+                                Value::Object(item)
+                            })
+                            .collect();
+                        json!({ "warning": fence.warning(), "workItems": items })
+                    }
                     Err(e) => failed(e),
                 })
             }
@@ -206,6 +214,10 @@ fn get_work_item(state: AppState) -> Arc<dyn Tool> {
                 };
                 let fence = TicketTextFence::new();
                 let mut result = work_item_result(&d.detail.summary);
+                result.insert(
+                    "title".into(),
+                    json!(fence.fence_text(&d.detail.summary.title)),
+                );
                 result.insert("priority".into(), json!(d.priority));
                 result.insert(
                     "allowedStates".into(),
@@ -219,7 +231,7 @@ fn get_work_item(state: AppState) -> Arc<dyn Tool> {
                             json!({
                                 "id": r.id,
                                 "relation": r.relation,
-                                "title": sanitize_issue_text(&r.title),
+                                "title": fence.fence_text(&r.title),
                                 "state": r.state,
                                 "type": r.item_type,
                             })

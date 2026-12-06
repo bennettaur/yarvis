@@ -9,7 +9,7 @@ use yarvis_server::features::chat::tool_family::{
     AttentionState, ToolDeps, ToolFamily, UntrustedReads,
 };
 
-use crate::common::features::Api;
+use crate::common::features::{Api, fenced_under};
 
 fn deps(api: &Api, session_id: &str) -> ToolDeps {
     ToolDeps {
@@ -1230,10 +1230,13 @@ mod calendar {
         let result = call(&family, "list_calendar_events", json!({})).await;
         assert!((now() - at("timeMin")) / day_ms < 0.01);
         assert!(((at("timeMax") - now()) / day_ms - 7.0).abs() < 0.01);
+        // What an invite's sender wrote is fenced under the nonce the note names.
+        let fenced = |text: &str| fenced_under(&result["note"], "calendar-text", text);
+        assert_eq!(result["events"][0]["title"], fenced("Retro"));
         assert_eq!(
             result["events"][0]["attachments"],
             json!([{
-                "title": "Notes by Gemini",
+                "title": fenced("Notes by Gemini"),
                 "url": "https://docs.google.com/document/d/abc",
                 "mimeType": "application/vnd.google-apps.document",
             }])

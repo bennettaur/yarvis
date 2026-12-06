@@ -160,12 +160,14 @@ fn search_issues(state: AppState) -> Arc<dyn Tool> {
                     return Ok(not_configured());
                 };
                 Ok(match jira.search_issues(&input.jql, None).await {
-                    Ok(issues) => issues
+                    Ok(issues) => {
+                        let fence = TicketTextFence::new();
+                        let issues: Vec<Value> = issues
                         .iter()
                         .map(|i| {
                             json!({
                                 "key": i.external_id,
-                                "summary": sanitize_issue_text(&i.title),
+                                "summary": fence.fence_text(&i.title),
                                 "status": i.status_name,
                                 "type": i.issue_type,
                                 "project": i.source_key,
@@ -175,7 +177,9 @@ fn search_issues(state: AppState) -> Arc<dyn Tool> {
                                 "url": i.url,
                             })
                         })
-                        .collect(),
+                        .collect();
+                        json!({ "warning": fence.warning(), "issues": issues })
+                    }
                     Err(e) => failed(e),
                 })
             }
@@ -210,7 +214,7 @@ fn get_issue(state: AppState) -> Arc<dyn Tool> {
                 let s = &d.detail.summary;
                 Ok(json!({
                     "key": s.external_id,
-                    "summary": sanitize_issue_text(&s.title),
+                    "summary": fence.fence_text(&s.title),
                     "warning": fence.warning(),
                     "description": fence.fence_text(&d.detail.body),
                     "status": s.status_name,
@@ -223,7 +227,7 @@ fn get_issue(state: AppState) -> Arc<dyn Tool> {
                     "linkedIssues": d.linked_issues.iter().map(|l| json!({
                         "key": l.key,
                         "relation": l.link_type,
-                        "summary": sanitize_issue_text(&l.summary),
+                        "summary": fence.fence_text(&l.summary),
                         "status": l.status_name,
                     })).collect::<Vec<_>>(),
                     "comments": d.detail.comments.iter().map(|c| json!({

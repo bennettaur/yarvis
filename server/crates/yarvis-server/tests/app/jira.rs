@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use yarvis_server::settings::TextField;
 
-use crate::common::features::Api;
+use crate::common::features::{Api, fenced_under};
 
 fn configure(api: &Api, base_url: &str) {
     let settings = api.state.secrets.settings();
@@ -445,10 +445,15 @@ mod tools_with_jira {
             Ok(json!({ "issues": [issue()] })),
         )])
         .await;
-        let rows = run_tool(&family, "jira_search_issues", json!({ "jql": "x" }))
+        let result = run_tool(&family, "jira_search_issues", json!({ "jql": "x" }))
             .await
             .unwrap();
-        assert_eq!(rows[0]["summary"], "Fix login", "{rows}");
+        let rows = &result["issues"];
+        assert_eq!(
+            rows[0]["summary"],
+            fenced_under(&result["warning"], "ticket-text", "Fix login"),
+            "{result}"
+        );
         assert_eq!(rows[0]["reporter"], "Jane Doe");
         assert_eq!(rows[0]["assignee"], "Bob Smith");
         assert_eq!(rows[0]["labels"], json!(["urgent"]));
@@ -502,7 +507,7 @@ mod tools_with_jira {
         assert_eq!(result["reporter"], "Rep Order");
         assert_eq!(result["assignee"], "As Signee");
         assert_eq!(result["labels"], json!(["urgent"]));
-        assert_eq!(result["linkedIssues"][0]["summary"], "Blocker sum");
+        fenced("Blocker sum", &result["linkedIssues"][0]["summary"]);
     }
 
     #[tokio::test]

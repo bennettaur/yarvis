@@ -579,6 +579,48 @@ mod upstream_calls {
         assert_eq!(body, json!([]));
         assert!(sent.lock().unwrap().is_empty());
     }
+
+    /// Whoever can file a work item writes its title, so both tools return it
+    /// fenced under the nonce their warning names.
+    #[tokio::test]
+    async fn the_tools_fence_work_item_titles_as_data() {
+        use yarvis_server::features::azure_boards::tools;
+        use yarvis_server::features::chat::tool_family::ToolDeps;
+
+        use crate::common::features::fenced_under;
+        use crate::issues::run_tool;
+
+        let mut api = configured().await;
+        let mut routes = detail_routes();
+        routes.push((
+            "POST /_apis/wit/wiql",
+            Ok(json!({ "workItems": [{ "id": 7 }] })),
+        ));
+        routes.push((
+            "POST /_apis/wit/workitemsbatch",
+            Ok(json!({ "value": [{ "id": 7, "fields": item_fields() }] })),
+        ));
+        fake_azure::install_routes(&mut api, routes);
+        let family = tools::tools(&ToolDeps::for_metadata(&api.state));
+
+        let found = run_tool(&family, "azure_boards_search", json!({ "text": "login" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            found["workItems"][0]["title"],
+            fenced_under(&found["warning"], "ticket-text", "Fix the login bug"),
+            "{found}"
+        );
+
+        let item = run_tool(&family, "azure_boards_get_work_item", json!({ "id": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(
+            item["title"],
+            fenced_under(&item["warning"], "ticket-text", "Fix the login bug"),
+            "{item}"
+        );
+    }
 }
 
 mod start_work {
