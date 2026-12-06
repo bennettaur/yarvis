@@ -172,9 +172,10 @@ impl AppState {
         // The sidecar's port and tokens are fixed for the server's life, so
         // every session can be given them from the start.
         pty.set_sidecar_env(Some(sidecar.session_env()));
+        let instance = instance::Instance::from_env();
         Self {
             account: Account::new(store.clone()),
-            approvals: Approvals::new(store.clone(), events.clone()),
+            approvals: Approvals::new(store.clone(), events.clone(), &instance.name),
             auth_limiter: RateLimiter::new(AUTH_REQUESTS_PER_MINUTE, Duration::from_secs(60)),
             vault,
             ssh_agent: SshAgent::default(),
@@ -195,7 +196,7 @@ impl AppState {
             attention: features::attention::AttentionHub::default(),
             google: features::google::Google::new(endpoints.google.clone()),
             claude_home: features::cc::default_claude_home(),
-            instance: instance::Instance::from_env(),
+            instance,
             session_tokens,
             endpoints: endpoints.clone(),
             readiness: Default::default(),

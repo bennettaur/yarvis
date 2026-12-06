@@ -87,14 +87,18 @@ pub struct Approvals {
     store: Store,
     events: EventLog,
     waiters: Waiters,
+    /// The instance this server is (`Instance::name`). Stored on each row so
+    /// the restart sweep leaves other instances' approvals alone.
+    instance: Arc<str>,
 }
 
 impl Approvals {
-    pub fn new(store: Store, events: EventLog) -> Self {
+    pub fn new(store: Store, events: EventLog, instance: &str) -> Self {
         Self {
             store,
             events,
             waiters: Arc::default(),
+            instance: instance.into(),
         }
     }
 
@@ -181,8 +185,9 @@ impl Approvals {
     async fn insert(&self, row: &Pending) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO approvals
-                 (id, kind, summary, data, created_at, expires_at, status, max_allow_for_secs)
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)",
+                 (id, kind, summary, data, created_at, expires_at, status, max_allow_for_secs,
+                  instance)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)",
         )
         .bind(&row.id)
         .bind(&row.kind)
@@ -191,6 +196,7 @@ impl Approvals {
         .bind(row.created_at)
         .bind(row.expires_at)
         .bind(row.max_allow_for_secs.map(secs_to_db))
+        .bind(&*self.instance)
         .execute(self.store.db()?)
         .await?;
         Ok(())
@@ -321,14 +327,18 @@ impl Approvals {
             .collect())
     }
 
-    /// Denies every approval a previous run left pending. Whoever asked is
-    /// gone, so an answer now would approve nothing. Run once at startup.
+    /// Denies every approval this instance's previous run left pending.
+    /// Whoever asked is gone, so an answer now would approve nothing. Another
+    /// instance on the same database may still be waiting on its own, so
+    /// those stay; a row from before the column existed has no owner and is
+    /// denied. Run once at startup.
     pub async fn deny_orphaned(&self) -> Result<usize, StoreError> {
         let ids: Vec<String> = sqlx::query_scalar(
             "UPDATE approvals SET status = 'denied', outcome = 'restart', answered_at = $1
-             WHERE status = 'pending' RETURNING id",
+             WHERE status = 'pending' AND (instance = $2 OR instance IS NULL) RETURNING id",
         )
         .bind(now_ms())
+        .bind(&*self.instance)
         .fetch_all(self.store.db()?)
         .await?;
         for id in &ids {

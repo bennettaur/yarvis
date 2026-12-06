@@ -350,7 +350,7 @@ async fn an_approval_whose_requester_stopped_waiting_is_denied() {
 async fn an_approval_abandoned_before_its_insert_returned_is_denied() {
     let schema = new_schema().await;
     let store = store_on(&schema).await;
-    let approvals = Approvals::new(store.clone(), EventLog::new(store));
+    let approvals = Approvals::new(store.clone(), EventLog::new(store), "main");
     // The test's own queries use another pool, so the request's pool keeps the
     // one connection this warm-up prepares its INSERT on. A prepared INSERT
     // waits on the lock at execute, and commits without being polled again.
@@ -359,7 +359,7 @@ async fn an_approval_abandoned_before_its_insert_returned_is_denied() {
         .await
         .unwrap();
     let observer = store_on(&schema).await;
-    let observed = Approvals::new(observer.clone(), EventLog::new(observer.clone()));
+    let observed = Approvals::new(observer.clone(), EventLog::new(observer.clone()), "main");
 
     // SHARE mode blocks the request's INSERT but not the SELECT in `pending()`.
     let locker = store_on(&schema).await;
@@ -418,7 +418,7 @@ async fn an_approval_abandoned_before_its_insert_returned_is_denied() {
 async fn approvals_left_pending_by_a_restart_are_denied() {
     let schema = new_schema().await;
     let store = store_on(&schema).await;
-    let before = Approvals::new(store.clone(), EventLog::new(store.clone()));
+    let before = Approvals::new(store.clone(), EventLog::new(store.clone()), "main");
     // A request that outlives this "run": the task is never awaited.
     let pending = tokio::spawn({
         let before = before.clone();
@@ -456,6 +456,60 @@ async fn approvals_left_pending_by_a_restart_are_denied() {
         "nothing is left to act on a late yes"
     );
     pending.abort();
+}
+
+/// Two instances share the database. One restarting must not deny an approval
+/// the other is still waiting on, though a row with no owner is fair game.
+#[tokio::test]
+async fn a_restart_denies_only_its_own_instances_approvals() {
+    let schema = new_schema().await;
+    let store = store_on(&schema).await;
+    let dev = Approvals::new(store.clone(), EventLog::new(store.clone()), "dev");
+    let waiting = tokio::spawn({
+        let dev = dev.clone();
+        async move {
+            dev.request("test", "dev's", json!({}), Duration::from_secs(600))
+                .await
+        }
+    });
+    until("dev's approval to be stored", || async {
+        (!dev.pending().await.unwrap().is_empty()).then_some(())
+    })
+    .await;
+    // A row written before approvals recorded their instance.
+    sqlx::query(
+        "INSERT INTO approvals (id, kind, summary, data, created_at, expires_at, status)
+         VALUES ('legacy', 'test', 'old', '{}', 0, 9999999999999, 'pending')",
+    )
+    .execute(store.db().unwrap())
+    .await
+    .unwrap();
+
+    let main_store = store_on(&schema).await;
+    let main = Approvals::new(main_store.clone(), EventLog::new(main_store), "main");
+    assert_eq!(
+        main.deny_orphaned().await.unwrap(),
+        1,
+        "only the legacy row"
+    );
+    let left: Vec<String> = main
+        .pending()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.summary)
+        .collect();
+    assert_eq!(left, ["dev's"]);
+    assert!(
+        !waiting.is_finished(),
+        "dev is still waiting for its answer"
+    );
+
+    // dev restarting does clear its own.
+    let dev_again = Approvals::new(store.clone(), EventLog::new(store), "dev");
+    assert_eq!(dev_again.deny_orphaned().await.unwrap(), 1);
+    assert!(main.pending().await.unwrap().is_empty());
+    waiting.abort();
 }
 
 #[tokio::test]
@@ -544,7 +598,7 @@ async fn the_requester_and_the_answer_agree_when_an_answer_races_the_timeout() {
 async fn the_restart_sweep_waits_for_another_writer() {
     let schema = new_schema().await;
     let store = store_on(&schema).await;
-    let approvals = Approvals::new(store.clone(), EventLog::new(store));
+    let approvals = Approvals::new(store.clone(), EventLog::new(store), "main");
     let _pending = tokio::spawn({
         let approvals = approvals.clone();
         async move {
@@ -566,7 +620,7 @@ async fn the_restart_sweep_waits_for_another_writer() {
         .await
         .unwrap();
     let sweep = tokio::spawn(async move {
-        Approvals::new(after.clone(), EventLog::new(after))
+        Approvals::new(after.clone(), EventLog::new(after), "main")
             .deny_orphaned()
             .await
     });
