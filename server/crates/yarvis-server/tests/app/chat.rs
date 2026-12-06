@@ -1397,7 +1397,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn reports_each_tool_call_and_its_outcome_and_persists_them_with_the_reply() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1427,7 +1426,6 @@ mod agent {
     /// A denial reaches the model as a normal result so it can move on, but
     /// for the user it must not read as a successful call.
     #[tokio::test]
-    #[ignore = "waits for the calendar (create_calendar_event) tool family"]
     async fn marks_a_denied_tool_call_as_denied_rather_than_as_a_result() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1457,7 +1455,6 @@ mod agent {
     /// A repo name can come from an issue the user just read, so a typed turn
     /// asks too. Denied proves the call reached the approval bar.
     #[tokio::test]
-    #[ignore = "waits for the repos (register_repo) tool family"]
     async fn asks_before_registering_a_repo_on_a_typed_turn() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1664,7 +1661,6 @@ mod agent {
     /// retry do all of it again. The script runs two calling steps against a
     /// two-step budget, where the sidecar's mock repeated its last step.
     #[tokio::test]
-    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn records_what_an_out_of_steps_turn_already_ran() {
         let (api, session) = setup().await;
         let model = ScriptedModel::new(vec![
@@ -1732,7 +1728,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn replays_an_earlier_turns_tool_calls_so_the_next_turn_can_reuse_them() {
         let (api, session) = setup().await;
         collect(
@@ -1767,7 +1762,6 @@ mod agent {
     /// A lookup ran, the send was denied, and the follow-up asking for
     /// another format repeated the lookup.
     #[tokio::test]
-    #[ignore = "waits for the tasks (list_tasks) and calendar (create_calendar_event) tool families"]
     async fn tells_the_next_turn_which_earlier_calls_ran_and_which_the_user_denied() {
         let (api, session) = setup().await;
         let mut first = params(
@@ -1802,7 +1796,6 @@ mod agent {
     }
 
     #[tokio::test]
-    #[ignore = "waits for the tasks (list_tasks) tool family"]
     async fn replays_the_calls_of_a_turn_that_ran_tools_but_wrote_no_reply() {
         let (api, session) = setup().await;
         let mut first = params(
