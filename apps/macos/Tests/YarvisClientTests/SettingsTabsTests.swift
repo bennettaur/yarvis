@@ -118,33 +118,6 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         try await c.setAgentHarnessSecret(harnessId: "pi", key: "KEY", value: nil)
         #expect(try sent(id).body == .object(["harnessId": .string("pi"), "key": .string("KEY"), "value": .null]))
     }
-
-    @Test func restartWaitsForANewSidecar() async throws {
-        let polls = Counter()
-        let (c, id) = scripted { path in
-            if path.hasSuffix("/restart_sidecar") { return (204, "") }
-            // The baseline, then the old process still answering, then the new one.
-            polls.bump()
-            switch polls.value {
-            case 1: return (200, #"{"uptimeMs":5000,"ready":true}"#)
-            case 2: return (200, #"{"uptimeMs":5200,"ready":true}"#)
-            case 3: return (503, "{}")
-            default: return (200, #"{"uptimeMs":40,"ready":true}"#)
-            }
-        }
-        try await c.restartSidecarAndWait(interval: .milliseconds(1))
-        let paths = StubProtocol.recorded(id).map { $0.0.url?.path ?? "" }
-        #expect(paths.first == "/api/sidecar/health")
-        #expect(paths[1] == "/api/core/restart_sidecar")
-        #expect(paths.count == 5)
-    }
-
-    @Test func restartGivesUpWhenTheSidecarNeverComesBack() async throws {
-        let (c, _) = scripted { path in path.hasSuffix("/restart_sidecar") ? (204, "") : (503, "{}") }
-        await #expect(throws: SidecarNotReady.self) {
-            try await c.restartSidecarAndWait(timeout: .milliseconds(30), interval: .milliseconds(5))
-        }
-    }
 }
 
 @Suite struct SettingsSidecarAPITests {
@@ -254,8 +227,8 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(CredentialsRules.copyNotice("unchanged", backend: "keychain") == "Already using macOS Keychain. Nothing changed.")
         #expect(CredentialsRules.copyNotice("targetAlreadyHadSecrets", backend: "onepassword")
             .hasPrefix("1Password already held secrets"))
-        #expect(!CredentialsRules.switchNeedsRestart("unchanged"))
-        #expect(CredentialsRules.switchNeedsRestart("nothingToCopy"))
+        #expect(!CredentialsRules.switchChangedSecrets("unchanged"))
+        #expect(CredentialsRules.switchChangedSecrets("nothingToCopy"))
     }
 
     @Test func aPinnedStoreCanBeEditedOnlyFor1Password() {
@@ -711,29 +684,6 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     @Test func readsTheWindowFromSettings() async throws {
         let (c, _) = client(200, #"{"telegramOtpWindowMinutes":null,"defaultTelegramOtpWindowMinutes":30}"#)
         #expect(try await c.telegramOtpWindow() == TelegramOtpWindow(minutes: nil, defaultMinutes: 30))
-    }
-
-    @Test func restartWaitsForAFreshSidecar() async throws {
-        let healthCalls = Counter()
-        let (c, id) = client { req, _ in
-            if req.url?.path == "/api/sidecar/health" {
-                // Before the restart, then the old process once more, then the new one.
-                let uptime = [5000, 6000, 10][min(healthCalls.value, 2)]
-                healthCalls.bump()
-                return (200, json(#"{"uptimeMs":\#(uptime),"ready":true}"#))
-            }
-            return (200, json("null"))
-        }
-        try await c.restartSidecarAndWait(interval: .milliseconds(1))
-        let paths = StubProtocol.recorded(id).compactMap { $0.0.url?.path }
-        #expect(paths == ["/api/sidecar/health", "/api/core/restart_sidecar", "/api/sidecar/health", "/api/sidecar/health"])
-    }
-
-    @Test func restartGivesUpWhenNoFreshSidecarAnswers() async throws {
-        let (c, _) = client(200, #"{"uptimeMs":5000,"ready":true}"#)
-        await #expect(throws: SidecarNotReady.self) {
-            try await c.restartSidecarAndWait(timeout: .milliseconds(30), interval: .milliseconds(5))
-        }
     }
 }
 

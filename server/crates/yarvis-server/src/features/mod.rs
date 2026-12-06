@@ -1,12 +1,9 @@
-//! Routes ported from the Bun sidecar, served here instead of through the
-//! proxy. Each keeps its sidecar path: the client still calls
-//! `/api/sidecar/api/<path>`, and a path registered here is answered here
-//! while every other one still reaches the sidecar. `docs/rust-port.md`
-//! has the conventions.
+//! The app's features, ported from the Bun sidecar. Each keeps the sidecar's
+//! path, so clients call `/api/sidecar/api/<path>` as they always have.
+//! `docs/rust-port.md` has the conventions.
 //!
-//! [`crate::sidecar_proxy::native_guard`] authenticates every request with
-//! the scope the proxy would have asked for and puts the device in the
-//! request's extensions.
+//! [`scopes::native_guard`] authenticates every request with the scope its
+//! path needs and puts the device in the request's extensions.
 
 pub mod activity;
 pub mod agent_runs;
@@ -50,6 +47,7 @@ pub mod revert_investigation;
 pub mod review_prep;
 pub mod review_workspaces;
 pub mod scheduled_tasks;
+pub mod scopes;
 pub mod settings;
 pub mod startup;
 pub mod tasks;
@@ -96,8 +94,6 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/tasks", tasks::router())
         .nest("/todos", todos::router())
         .nest("/voice", voice::router())
-        // Every module below registers no routes until it is ported, so its
-        // paths still reach the sidecar through the proxy.
         .merge(llm::routes::router())
         .nest("/activity", activity::router())
         .nest("/agent-runs", agent_runs::router())
@@ -133,15 +129,14 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/workspaces", workspaces::routes::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::sidecar_proxy::native_guard,
+            scopes::native_guard,
         ))
 }
 
 /// The routes agent sessions, their hooks and the browser host call, outside
 /// `/api`, each behind its own scoped token rather than a device token.
-// cutover: loopback listener. Served on its own loopback listener once the
-// sidecar is gone; until then the sidecar serves these paths and nothing
-// mounts this router.
+/// Served only on the session listener ([`crate::session_listener`]), on
+/// loopback, never on the main one.
 pub fn session_router(state: &AppState) -> Router<AppState> {
     // Every handler also checks the attention token itself. The layer keeps a
     // route that forgets to from being open, as the sidecar's prefix-wide

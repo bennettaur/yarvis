@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from "react";
-import { restartAndWait } from "../lib/restart";
 import {
   getSettings,
   type Settings,
@@ -83,7 +82,6 @@ export default function IntegrationSettingsSection() {
       try {
         const value = drafts?.[meta.key]?.trim() || null;
         adopt(await meta.set(value));
-        await restartAndWait();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
@@ -97,8 +95,8 @@ export default function IntegrationSettingsSection() {
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
       <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">Settings</h2>
       <p className="mb-4 text-xs text-zinc-500">
-        Stored in <code>~/.yarvis/settings.json</code>, not the Keychain. Saving reloads the sidecar
-        so changes take effect right away.
+        Stored in <code>~/.yarvis/settings.json</code>, not the Keychain. Changes take effect right
+        away.
       </p>
       <div className="space-y-5">
         {SETTINGS.map((meta) => (

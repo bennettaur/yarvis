@@ -4,11 +4,11 @@
  */
 
 export interface DemoConfig {
-  sidecarPort: number;
-  sidecarToken: string;
+  /** The demo server's device token, sent on the page's `/api/sidecar` requests. */
+  deviceToken: string;
   /** Secret keys the Settings screen should show as stored. */
   presentSecrets: string[];
-  /** The Google OAuth client id Settings shows; the sidecar has the same one. */
+  /** The Google OAuth client id Settings shows; the server has the same one. */
   googleClientId: string;
 }
 

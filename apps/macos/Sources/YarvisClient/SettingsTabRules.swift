@@ -110,7 +110,7 @@ public enum CredentialsRules {
     }
 
     /// A real switch restarts the sidecar; re-saving the same store moved nothing.
-    public static func switchNeedsRestart(_ copied: String) -> Bool { copied != "unchanged" }
+    public static func switchChangedSecrets(_ copied: String) -> Bool { copied != "unchanged" }
 
     public static func databaseSourceText(_ source: String) -> String {
         switch source {

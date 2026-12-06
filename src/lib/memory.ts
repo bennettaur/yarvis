@@ -105,7 +105,7 @@ function describeFetchFailure(method: string, path: string, e: unknown): Error {
     }
   }
   const detail = parts.join(" ← ") || "unknown error";
-  console.error(`[sidecar] ${method} ${path} failed`, e);
+  console.error(`[server] ${method} ${path} failed`, e);
   return new Error(`${method} ${path}: ${detail}`);
 }
 

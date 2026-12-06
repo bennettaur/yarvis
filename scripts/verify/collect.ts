@@ -6,8 +6,7 @@
  *
  *   bun run verify:collect --base origin/main --out "$TMPDIR/verify/123" [--static]
  *
- * Run it from a clean checkout of the PR's head. The sidecar suite needs the
- * test database (TEST_DATABASE_URL), the same as `bun run sidecar:test`.
+ * Run it from a clean checkout of the PR's head.
  *
  * `--mutation` also runs Stryker on the changed lines (see `mutation.ts`). It
  * is slow, so it's opt-in.
@@ -94,7 +93,6 @@ const ROOT_SUITE_PATHS = /^(src|scripts|demo)\//;
 
 /** The suite directory a changed file's tests run in, or `null` when no suite covers it. */
 function bunSuiteOf(path: string): string | null {
-  if (path.startsWith("sidecar/")) return "sidecar";
   return ROOT_SUITE_PATHS.test(path) ? "" : null;
 }
 
@@ -106,7 +104,6 @@ export function collectCoverage(root: string, out: string, paths: string[]) {
   const ran = new Set<string>();
 
   const touchesRoot = paths.some((p) => ROOT_SUITE_PATHS.test(p));
-  const touchesSidecar = paths.some((p) => p.startsWith("sidecar/"));
   const touchesRust = paths.some((p) => p.startsWith("src-tauri/") && p.endsWith(".rs"));
 
   const bunCoverage = (suite: string, name: string, args: string[]) => {
@@ -140,7 +137,6 @@ export function collectCoverage(root: string, out: string, paths: string[]) {
   };
 
   if (touchesRoot) bunCoverage("", "frontend", ["./src", "./scripts", "./demo"]);
-  if (touchesSidecar) bunCoverage("sidecar", "sidecar", []);
 
   // Only asked when Rust changed: a machine with no cargo at all throws here.
   if (touchesRust && run("cargo", ["llvm-cov", "--version"], { allowFailure: true }).status === 0) {
@@ -230,7 +226,7 @@ if (import.meta.main) {
   // Mutants are judged by whether tests fail, which means nothing while some already do.
   if (values.mutation && measuredRun && facts.baseline.failingOnHead.length === 0) {
     const changedTests = addedOrModified.filter(isTestFile);
-    const results = (["frontend", "sidecar"] as const)
+    const results = (["frontend"] as const)
       .map((suite) =>
         runMutation({ root, suite, out, added, hits: measuredRun.hits, changedTests }),
       )

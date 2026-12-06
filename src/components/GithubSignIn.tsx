@@ -8,7 +8,7 @@ import {
 } from "../lib/githubAuth";
 import { openExternal } from "../lib/url";
 
-/** GitHub asks for at least 5s between token polls; the sidecar does that part. */
+/** GitHub asks for at least 5s between token polls; the server does that part. */
 const STATUS_POLL_MS = 2000;
 
 function errorText(e: unknown): string {
@@ -99,12 +99,12 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
           return;
         case "authorized": {
           const who = status.login ? ` as ${status.login}` : "";
-          setMessage(`Signed in${who}. Restarting the sidecar with the new token…`);
+          setMessage(`Signed in${who}. Refreshing…`);
           await finish(async () => {
             try {
               await onSignedIn();
             } catch (e) {
-              return `Signed in${who}, but restarting the sidecar failed: ${errorText(e)}`;
+              return `Signed in${who}, but refreshing failed: ${errorText(e)}`;
             }
             return `Signed in to GitHub${who}.`;
           });

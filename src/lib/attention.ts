@@ -77,7 +77,7 @@ export type AttentionStreamEvent = { type: "item"; item: AttentionItem } | { typ
 
 /**
  * Session key prefix of the bell items heads-down mode raises for its questions
- * and approvals (`sessionKeyFor` in the sidecar's `headsDown/attention.ts`).
+ * and approvals (`session_key_for` in the server's `heads_down/attention.rs`).
  */
 const HEADS_DOWN_QUESTION_PREFIX = "heads-down:";
 

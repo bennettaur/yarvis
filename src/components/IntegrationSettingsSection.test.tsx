@@ -9,9 +9,7 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
  * Covers the four settings fields end to end through `invoke`, rather than
  * stubbing `lib/settings` — the command name and argument shape are the seam
  * that breaks against the Rust side, and stubbing the module would assert
- * them nowhere. `lib/api` is stubbed instead, since saving here also restarts
- * the sidecar and waits for it to come back — real network calls have no
- * place in a unit test.
+ * them nowhere. `lib/api` is stubbed so nothing reaches a real server.
  */
 
 const invoked: Array<{ command: string; args: unknown }> = [];
@@ -65,7 +63,6 @@ mock.module("@tauri-apps/api/core", () => ({
       return stored;
     }
     if (command === "get_settings") return stored;
-    if (command === "restart_sidecar") return undefined;
     return nativeInvoke(command);
   },
 }));
@@ -80,7 +77,6 @@ stubSidecarApi({
   getDbHealth: async () => ({ configured: true, reachable: true }),
   streamSSE: async function* streamSSE() {},
   getHealth: async () => ({ status: "ok", service: "sidecar", ready: true, uptimeMs: 1000 }),
-  waitForSidecarReady: async () => {},
 });
 
 const IntegrationSettingsSection = (await import("./IntegrationSettingsSection")).default;
@@ -134,7 +130,7 @@ describe("IntegrationSettingsSection", () => {
     expect(html).toContain('value="dev@acme.com"');
   });
 
-  it("sends a field to the core and restarts the sidecar", async () => {
+  it("sends a field to the core", async () => {
     const { host, cleanup } = await mount();
     type(host, 0, "https://dev.azure.com/acme");
     await clickSave(host, 0);
@@ -143,7 +139,6 @@ describe("IntegrationSettingsSection", () => {
       command: "set_azure_devops_org_url",
       args: { value: "https://dev.azure.com/acme" },
     });
-    expect(invoked.map((c) => c.command)).toContain("restart_sidecar");
     cleanup();
   });
 

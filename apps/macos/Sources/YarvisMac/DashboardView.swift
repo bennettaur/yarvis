@@ -10,7 +10,7 @@ struct DashboardView: View {
     var body: some View {
         Form {
             SwiftUI.Section("System") {
-                row("Sidecar") {
+                row("Server") {
                     StatusDot(state: system.health == .checking ? nil : system.health == .ok)
                     Text(system.health.rawValue)
                 }

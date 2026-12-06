@@ -48,7 +48,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   sidecarFetch: async (url: string, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
     calls.push({ url, method, body: init.body as string | undefined });

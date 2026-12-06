@@ -17,8 +17,7 @@ The server needs Postgres before anyone can sign in, so its URL is set where
 the server starts, not in Settings. It comes from `YARVIS_DATABASE_URL`, then
 `url` under `[database]` in the server's `server.toml`, then (on an install
 from before this) the `database_url` the Keychain or 1Password item still
-holds, and otherwise `postgres://localhost:5432/yarvis`. The server passes it
-to the sidecar as `DATABASE_URL`. **Settings → Credentials** shows it with any
+holds, and otherwise `postgres://localhost:5432/yarvis`. **Settings → Credentials** shows it with any
 password masked, and where it came from. See "Postgres" in
 `docs/client-server.md`.
 
@@ -30,24 +29,24 @@ Every secret sits in **one** Keychain item (service `com.mikebennett.yarvis`,
 account `secrets`), stored as a single JSON object. macOS asks for permission
 per item, so one item means one prompt per session instead of one per secret.
 
-The Rust core reads that item when it starts the sidecar and passes each value
-in as an environment variable. The UI can save and clear a secret, but it never
-reads one back.
+The server reads that item when it needs a value, through a short-lived cache
+that a save updates, so a change applies to the next call without a restart.
+The UI can save and clear a secret, but it never reads one back.
 
-| Setting | Used for | Passed to the sidecar as |
+| Setting | Used for | Key in the item |
 | --- | --- | --- |
-| Anthropic API key | Claude chat | `ANTHROPIC_API_KEY` |
-| Gemini API key | Gemini chat, embeddings, cloud voice | `GEMINI_API_KEY` |
-| Cerebras API key | Cerebras chat | `CEREBRAS_API_KEY` |
-| Hugging Face token | Cloud speech to text | `HUGGINGFACE_API_KEY` |
-| GitHub token | PRs, issues, stacks, review sync | `GITHUB_TOKEN` |
-| Azure DevOps token | Azure PRs, Azure Boards | `AZURE_DEVOPS_TOKEN` |
-| JIRA API token | JIRA issues | `JIRA_API_TOKEN` |
-| Google client secret | Google Calendar | `GOOGLE_CLIENT_SECRET` |
-| Merge reviewer signing key | Signing the merge reviewer's PR approvals | `VERIFY_AGENT_SIGNING_KEY` |
-| Telegram bot token | The Telegram bot | `TELEGRAM_BOT_TOKEN` |
-| Telegram allowed chat ids | Who the bot answers | `TELEGRAM_ALLOWED_CHAT_IDS` |
-| Telegram OTP secret | The bot's optional second factor | `TELEGRAM_OTP_SECRET` |
+| Anthropic API key | Claude chat | `anthropic_api_key` |
+| Gemini API key | Gemini chat, embeddings, cloud voice | `gemini_api_key` |
+| Cerebras API key | Cerebras chat | `cerebras_api_key` |
+| Hugging Face token | Cloud speech to text | `huggingface_api_key` |
+| GitHub token | PRs, issues, stacks, review sync | `github_token` |
+| Azure DevOps token | Azure PRs, Azure Boards | `azure_devops_token` |
+| JIRA API token | JIRA issues | `jira_api_token` |
+| Google client secret | Google Calendar | `google_client_secret` |
+| Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
+| Telegram bot token | The Telegram bot | `telegram_bot_token` |
+| Telegram allowed chat ids | Who the bot answers | `telegram_allowed_chat_ids` |
+| Telegram OTP secret | The bot's optional second factor | `telegram_otp_secret` |
 
 The same item also holds the credentials for custom LLM providers, MCP servers
 and the embeddings provider.
@@ -201,7 +200,7 @@ enabled = true   # the server signs git commits with a key in the vault
   passphrase decrypts `vault.json`, which anyone with a copy of the file can
   attack offline, so it is stretched harder and never stored.
 - The vault starts locked every time the server starts. Unlock it with its
-  passphrase or the recovery key. Until then the sidecar can't read its
+  passphrase or the recovery key. Until then the server can't read its
   secrets. A wrong passphrase makes the next try wait, doubling up to 5
   minutes. Settings can't change the vault passphrase yet; the API can
   (`POST /api/vault/passphrase`, see `docs/client-server.md`).
@@ -277,8 +276,8 @@ Settings' own **Secret store** switch still moves between the Keychain and
 
 A server the desktop app starts gets your login shell's `PATH`. One that
 launchd starts gets launchd's short one (`/usr/bin:/bin:/usr/sbin:/sbin`), so
-the sidecar, terminals and agent sessions can't find `claude`, `git`, `gh` or
-`bun` from Homebrew or mise. Set `path` under `[server]` in `server.toml` to
+the server's Claude Code runs, terminals and agent sessions can't find
+`claude`, `git`, `gh` or `uv` from Homebrew or mise. Set `path` under `[server]` in `server.toml` to
 the `PATH` they should have:
 
 ```toml
@@ -288,21 +287,18 @@ the `PATH` they should have:
 path = "/Users/<you>/.local/share/mise/shims:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ```
 
-The server gives it to the sidecar, which passes it on to the Claude Code runs
-it starts, and to every terminal and agent session. It is also where a bare
-`[sidecar] command` such as `bun` is looked up. Unset, they all inherit the
-server's own `PATH`. A shell's rc files can still change it after it starts.
+The server gives it to the Claude Code runs it starts, and to every terminal
+and agent session. Unset, they all inherit the server's own `PATH`. A shell's rc files can still change it after it starts.
 The server refuses to start when an entry is empty (a leading, trailing or
 doubled `:`) or not an absolute path, since either is looked up from the
 folder a process runs in, which for a session is a repo checkout.
 
 ### Where the server's sockets go
 
-The server listens on two Unix sockets: `core-control.sock`, which the
-sidecar uses, and, with `[ssh_agent] enabled`, `ssh-agent.sock`. A Unix socket
-path must fit in about 104 bytes on macOS (108 on Linux). By default the
-sockets go in the data dir, or in `~/.yarvis/run/<hash of the data dir>/` when
-a path there would be too long. Set `socket_dir` under `[server]` to put them
+With `[ssh_agent] enabled`, the server listens on a Unix socket,
+`ssh-agent.sock`. A Unix socket path must fit in about 104 bytes on macOS (108
+on Linux). By default the socket goes in the data dir, or in `~/.yarvis/run/<hash of the data dir>/` when
+a path there would be too long. Set `socket_dir` under `[server]` to put it
 somewhere else:
 
 ```toml
@@ -322,7 +318,7 @@ gives a short enough path, the server refuses to start and asks you to set
 ## `~/.yarvis/settings.json`
 
 This file holds everything you set from the Settings screen that isn't a
-secret. Both the Rust core and the sidecar read and write it.
+secret. The server reads and writes it.
 
 - A missing file, a missing key, or a malformed file all fall back to the
   built-in defaults. A fresh install needs no file at all.
@@ -369,7 +365,7 @@ has written your providers and MCP servers into it.
 
 `null` and a missing key both mean "use the default".
 
-### Keys the sidecar owns
+### Keys the server's features own
 
 | Key | Holds | Set from |
 | --- | --- | --- |
@@ -524,7 +520,7 @@ copy of the app, or for debugging.
 | Variable | Effect |
 | --- | --- |
 | `YARVIS_WORKSPACES_ROOT` | Where workspace clones and worktrees go. Default `~/dev/yarvis-workspaces`. |
-| `YARVIS_DATABASE_URL` | The Postgres database the server and the sidecar use. Wins over `[database] url` in `server.toml`. |
+| `YARVIS_DATABASE_URL` | The Postgres database the server uses. Wins over `[database] url` in `server.toml`. |
 | `YARVIS_CLAUDE_COMMAND` | Overrides `agentCommand` |
 | `YARVIS_OP_BIN` | Path to the 1Password `op` binary |
 | `YARVIS_INSTANCE` | Names this process as a secondary instance. Use `bun run dev:instance` instead of setting this by hand. |
@@ -534,27 +530,25 @@ copy of the app, or for debugging.
 | `YARVIS_DEV_PORT` | Pin the Vite dev-server port. Default 1420. |
 | `YARVIS_DEBUG_MCP` | `1` logs raw MCP server replies |
 | `YARVIS_DEBUG_MEMORY` | `1` logs memory store operations |
-| `YARVIS_SETTINGS_PATH` | A different settings file, for the server and the sidecar (which inherits the server's environment). Every save sets the file's folder to `0700`, so point it at a folder of its own, not your home folder or `/tmp`. |
+| `YARVIS_SETTINGS_PATH` | A different settings file for the server. Every save sets the file's folder to `0700`, so point it at a folder of its own, not your home folder or `/tmp`. |
 | `YARVIS_AGENTS_DIR` | A different directory for your specialist definitions. Default `~/.yarvis/agents`. |
 | `YARVIS_ROUTINES_DIR` | A different directory for your heads-down routines. Default `~/.yarvis/routines`. |
-| `YARVIS_LOG_DEV_TOKEN` | `1` makes a standalone sidecar (`bun run sidecar:dev`) print its API token instead of a fingerprint |
 | `TAURI_DEV_HOST` | Serve the Vite dev server on this host. Also turns on the HMR socket port. |
 | `CLAUDE_HOME` | Where Claude Code keeps sessions. Default `~/.claude`. |
 | `AWS_PROFILE`, `AWS_REGION`, … | The usual AWS credential chain, for Bedrock |
 | `YARVIS_GITHUB_API_URL`, `YARVIS_GITHUB_GRAPHQL_URL` | Send GitHub REST and GraphQL requests to a local stand-in, such as the demo's fake GitHub. Set both or neither. |
 | `YARVIS_GOOGLE_CALENDAR_API_URL`, `YARVIS_GOOGLE_TOKEN_URL` | Send Google Calendar API and OAuth token requests to a local stand-in. Set both or neither. The Calendar value is a base, e.g. `http://127.0.0.1:4010/calendar/v3`. |
 
-The four endpoint overrides are for a sidecar you start yourself, as the demo
-recordings do (`demo/README.md`). The app strips them before it starts its
-sidecar, since they decide where your GitHub token and Google credentials go.
-The sidecar also refuses any value that isn't a plain `http://` or `https://`
+The four endpoint overrides are for the demo recordings and the e2e suite
+(`demo/README.md`). They decide where your GitHub token and Google credentials
+go, so the server refuses any value that isn't a plain `http://` or `https://`
 URL on `localhost`, `127.0.0.1` or `[::1]`, and ignores half a pair, logging a
 warning either way.
 
-The sidecar inherits the environment of the shell that started the app. A
-provider key exported in that shell reaches the sidecar unless the Keychain
-has its own value for it. A `DATABASE_URL` there is ignored: the server sets
-the sidecar's from its own database URL. A release build opened from
+The server inherits the environment of the shell that started the app. A
+provider key exported there (`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`,
+`CEREBRAS_API_KEY`) is used when the secret store has no value for it. A
+release build opened from
 Finder has no such shell: it only takes `PATH` from your login shell, and the
 other variables above don't reach it. A server launchd starts gets neither, so
 set `[server] path` for it (see
@@ -602,4 +596,4 @@ The tabs in **Settings**, in order:
     `settings.json`. Below it, a toggle turns off the amber band that sweeps
     across the top bar and the bell's shake while the bell has something
     pending, saved as `attentionAnimation`.
-13. **Diagnostics.** The sidecar log.
+13. **Diagnostics.** The server log.

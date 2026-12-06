@@ -177,8 +177,8 @@ public struct AlarmChime: Equatable, Sendable {
 
 // MARK: - Meeting alarms
 
-/// How meeting alarms are named and timed. The sidecar's
-/// `sidecar/src/alarms/service.ts` sets them for the agents with the same lead,
+/// How meeting alarms are named and timed. The server's
+/// `server/crates/yarvis-server/src/features/alarms.rs` sets them for the agents with the same lead,
 /// label and tolerance, so the calendar shows those as already set.
 public enum MeetingAlarm {
     /// Rings a minute before the start. The takeover escalates about a minute

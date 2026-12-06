@@ -4,8 +4,10 @@
  * is signed by a key allowed for agent reviews and names the exact signed
  * report it read, so a review can't be carried over to a later report.
  *
- * The sidecar writes this format in `sidecar/src/verify/agentReview.ts`, and
- * `agentReview.test.ts` checks the two agree.
+ * yarvis-server writes this format (`features/verify/agent_review.rs`, a port
+ * of `scripts/verify/shared/agentReview.ts`). `agentReview.test.ts` checks the
+ * TypeScript writer and this parser agree; nothing checks the Rust writer
+ * against it yet.
  */
 
 import { createHash } from "node:crypto";

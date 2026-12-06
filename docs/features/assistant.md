@@ -728,7 +728,7 @@ A delegated run has limits:
 
 A specialist is a markdown file: YAML frontmatter for its settings, and the
 body as its system prompt. The shipped ones live in
-`sidecar/src/agents/definitions/`. Yours go in `~/.yarvis/agents/*.md`. A file
+`server/crates/yarvis-server/src/features/agents/definitions/`. Yours go in `~/.yarvis/agents/*.md`. A file
 with the same name as a shipped one **replaces** it. When two of your own
 files use the same name, the first by filename loads and the other is listed
 under the problems.

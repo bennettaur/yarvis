@@ -1,6 +1,6 @@
 //! The thin desktop client: the window, tray, global hotkeys, clipboard
 //! history and alarm takeovers. Everything else (settings, secrets, PTYs, the
-//! sidecar) is yarvis-server's job, which this app either starts locally or
+//! features) is yarvis-server's job, which this app either starts locally or
 //! reaches at a remote URL (`server_link.rs`).
 
 mod alarms;

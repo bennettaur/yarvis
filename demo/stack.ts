@@ -1,9 +1,9 @@
 /**
  * Starts everything a demo needs: a fresh demo database, the fake chat model,
- * GitHub and Google servers, a sidecar pointed at all of them, and the Vite
- * dev server serving `demo/index.html`.
+ * GitHub and Google servers, a yarvis-server pointed at all of them, and the
+ * Vite dev server serving `demo/index.html`, which proxies `/api` to it.
  *
- * The sidecar's home directory and settings file point into
+ * The server's data dir, home directory and settings file point into
  * `demo/output/.state/` and its workspaces root into `/tmp/yarvis-demo/`, so
  * nothing from the real Yarvis install (its memories, Claude Code sessions,
  * workspaces) can show up in a screenshot. One run at a time per machine:
@@ -11,8 +11,7 @@
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -48,7 +47,7 @@ function claimDemoTmp(): void {
 
 const DEFAULT_DATABASE_URL = "postgres://localhost:5432/yarvis_demo";
 
-/** Provider keys the sidecar may use when they're set in the runner's env. */
+/** Provider keys the server may use when they're set in the runner's env. */
 export const PASSTHROUGH_SECRETS = ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "CEREBRAS_API_KEY"];
 
 /**
@@ -63,9 +62,10 @@ export const DEMO_GOOGLE_CLIENT_ID = "123456789012-demo.apps.googleusercontent.c
 
 /**
  * Registers the fake model as a custom provider, written straight into the
- * sidecar's settings file the way its own custom-provider routes store one.
+ * server's settings file the way its own custom-provider routes store one,
+ * beside the Google client id the Calendar page needs.
  */
-function writeFakeProvider(settingsPath: string, fakeLlmUrl: string): void {
+function writeSettings(settingsPath: string, fakeLlmUrl: string): void {
   const now = new Date().toISOString();
   const provider = {
     id: FAKE_PROVIDER_ID,
@@ -80,7 +80,11 @@ function writeFakeProvider(settingsPath: string, fakeLlmUrl: string): void {
   mkdirSync(dirname(settingsPath), { recursive: true });
   writeFileSync(
     settingsPath,
-    JSON.stringify({ customProviders: { [provider.id]: provider } }, null, 2),
+    JSON.stringify(
+      { customProviders: { [provider.id]: provider }, googleClientId: DEMO_GOOGLE_CLIENT_ID },
+      null,
+      2,
+    ),
   );
 }
 
@@ -88,9 +92,10 @@ export interface Stack {
   /** The app's URL, `demo/index.html` on the Vite dev server. */
   appUrl: string;
   databaseUrl: string;
-  sidecarUrl: string;
-  sidecarPort: number;
-  sidecarToken: string;
+  /** The server's feature routes, `/api/sidecar` on its own port. */
+  apiUrl: string;
+  /** A device token with every scope, for seeding and for the page's requests. */
+  deviceToken: string;
   stop(): Promise<void>;
 }
 
@@ -140,7 +145,7 @@ export interface DemoDatabase {
 /**
  * Checks that `databaseUrl` names a local database that is safe to drop. The
  * run deletes it, so a mistyped URL would wipe real data. The same URL is
- * what the sidecar connects to, so anything that could send it to another
+ * what the server connects to, so anything that could send it to another
  * database is refused too.
  */
 export function demoDatabase(databaseUrl: string): DemoDatabase {
@@ -182,13 +187,44 @@ function recreateDatabase({ name, adminUrl }: DemoDatabase): void {
   }
 }
 
+/** The server the demo runs, built beforehand like the e2e suite's. */
+const SERVER_BIN =
+  process.env.YARVIS_SERVER_BIN ?? join(REPO_ROOT, "server", "target", "debug", "yarvis-server");
+
+/** Vite proxies `/api` to the port this far above its own (`vite.config.ts`). */
+const SERVER_PORT_OFFSET = 6000;
+
+function portIsFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.unref();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
 /**
- * The real bun binary. `bun` on PATH may be a version-manager shim (mise,
- * asdf), and a shim stops working once the sidecar's HOME is redirected.
+ * A free port for Vite whose proxy target, 6000 above it, is free too. Picked
+ * below the OS's ephemeral range, where adding 6000 would overflow.
  */
-function resolveBunPath(): string {
-  const result = spawnSync("bun", ["-e", "console.log(process.execPath)"], { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`could not run bun: ${result.stderr || result.error}`);
+async function findVitePort(): Promise<number> {
+  for (let tries = 0; tries < 50; tries++) {
+    const port = 20_000 + Math.floor(Math.random() * 20_000);
+    if ((await portIsFree(port)) && (await portIsFree(port + SERVER_PORT_OFFSET))) return port;
+  }
+  throw new Error("could not find a free pair of ports for Vite and the server");
+}
+
+/** Runs one of the server's CLI commands, returning what it printed on stdout. */
+function serverCli(configPath: string, args: string[], env: NodeJS.ProcessEnv, input?: string) {
+  const result = spawnSync(SERVER_BIN, ["--config", configPath, ...args], {
+    env,
+    input,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    throw new Error(`yarvis-server ${args.join(" ")} failed: ${result.stderr || result.error}`);
+  }
   return result.stdout.trim();
 }
 
@@ -224,7 +260,7 @@ function startProcess(
   child.stdout?.on("data", (chunk: Buffer) => {
     if (isVerbose) process.stdout.write(prefixLines(chunk));
   });
-  // Errors always show: a sidecar that fails to boot otherwise looks like a
+  // Errors always show: a server that fails to boot otherwise looks like a
   // timeout with no explanation.
   child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(prefixLines(chunk)));
   return { child, exited };
@@ -269,63 +305,85 @@ export async function startStack(): Promise<Stack> {
   mkdirSync(home, { recursive: true });
   mkdirSync(WORKSPACES_ROOT, { recursive: true });
 
-  const [sidecarPort, vitePort, fakeLlmPort, fakeGithubPort, fakeGooglePort] = await Promise.all(
-    Array.from({ length: 5 }, findFreePort),
+  const vitePort = await findVitePort();
+  const serverPort = vitePort + SERVER_PORT_OFFSET;
+  const [fakeLlmPort, fakeGithubPort, fakeGooglePort] = await Promise.all(
+    Array.from({ length: 3 }, findFreePort),
   );
-  const sidecarToken = randomBytes(24).toString("hex");
-  const sidecarUrl = `http://127.0.0.1:${sidecarPort}`;
+  const serverUrl = `http://127.0.0.1:${serverPort}`;
   const appOrigin = `http://localhost:${vitePort}`;
   const fakeLlmUrl = `http://127.0.0.1:${fakeLlmPort}`;
   const fakeGithubUrl = `http://127.0.0.1:${fakeGithubPort}`;
   const fakeGoogleUrl = `http://127.0.0.1:${fakeGooglePort}`;
 
+  if (!existsSync(SERVER_BIN)) {
+    throw new Error(
+      `build the server first: cargo build --manifest-path server/Cargo.toml (${SERVER_BIN})`,
+    );
+  }
   const settingsPath = join(home, ".yarvis", "settings.json");
-  writeFakeProvider(settingsPath, fakeLlmUrl);
-  // Resolved before anything starts: past this point a failure has to stop
-  // what's running, which only the try block below does.
-  const bunPath = resolveBunPath();
-  const fakes = await startFakes({
-    llm: fakeLlmPort,
-    github: fakeGithubPort,
-    google: fakeGooglePort,
-  });
+  writeSettings(settingsPath, fakeLlmUrl);
+  // The vault keeps the server's secrets inside the state dir, so nothing
+  // touches the Keychain or 1Password.
+  const configPath = join(STATE_DIR, "server.toml");
+  writeFileSync(
+    configPath,
+    [
+      "[server]",
+      `bind = "127.0.0.1:${serverPort}"`,
+      `data_dir = ${JSON.stringify(join(STATE_DIR, "server"))}`,
+      "[auth]",
+      `origins = [${JSON.stringify(appOrigin)}]`,
+      "[secrets]",
+      `backend = "vault"`,
+      "[database]",
+      `url = ${JSON.stringify(databaseUrl)}`,
+      "",
+    ].join("\n"),
+    // It holds the database URL, and the server warns when others can read it.
+    { mode: 0o600 },
+  );
 
   // Built from scratch rather than inheriting process.env, so a token or key
   // in the developer's shell can't leak into the demo by accident.
-  const sidecarEnv: NodeJS.ProcessEnv = {
+  const serverEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
     // Postgres falls back to the OS user when the URL names no role.
     USER: process.env.USER,
     HOME: home,
-    DATABASE_URL: databaseUrl,
-    YARVIS_SIDECAR_PORT: String(sidecarPort),
-    YARVIS_SIDECAR_TOKEN: sidecarToken,
-    YARVIS_ALLOWED_ORIGINS: appOrigin,
     // No pollers or scheduled jobs, so nothing changes the seeded data or
     // calls out to GitHub mid-recording.
     YARVIS_INSTANCE: "demo",
     YARVIS_BACKGROUND_WORKERS: "0",
     YARVIS_SETTINGS_PATH: settingsPath,
-    // The AI SDK won't send a request without a key. The fake model ignores it.
-    YARVIS_CUSTOM_PROVIDER_SECRETS: JSON.stringify({ [FAKE_PROVIDER_ID]: { apiKey: "demo" } }),
-    // GitHub and Google point at the fakes. The credentials only have to be
-    // present for the sidecar to call them; the fakes ignore their values.
-    GITHUB_TOKEN: "demo-github-token",
+    // GitHub and Google point at the fakes; their credentials are set below.
     YARVIS_GITHUB_API_URL: fakeGithubUrl,
     YARVIS_GITHUB_GRAPHQL_URL: `${fakeGithubUrl}/graphql`,
-    GOOGLE_CLIENT_ID: DEMO_GOOGLE_CLIENT_ID,
-    GOOGLE_CLIENT_SECRET: "demo-google-secret",
     YARVIS_GOOGLE_CALENDAR_API_URL: `${fakeGoogleUrl}/calendar/v3`,
     YARVIS_GOOGLE_TOKEN_URL: `${fakeGoogleUrl}/token`,
     YARVIS_AGENTS_DIR: join(home, ".yarvis", "agents"),
+    YARVIS_ROUTINES_DIR: join(home, ".yarvis", "routines"),
     YARVIS_WORKSPACES_ROOT: WORKSPACES_ROOT,
     CLAUDE_HOME: join(home, ".claude"),
+    RUST_LOG: process.env.DEMO_VERBOSE === "1" ? "info" : "warn",
   };
   for (const key of PASSTHROUGH_SECRETS) {
-    if (process.env[key]) sidecarEnv[key] = process.env[key];
+    if (process.env[key]) serverEnv[key] = process.env[key];
   }
+  const vaultPassphrase = "the demo vault's passphrase";
+  serverCli(configPath, ["vault", "init", "--passphrase-stdin"], serverEnv, `${vaultPassphrase}\n`);
+  const deviceToken = serverCli(
+    configPath,
+    ["device", "add", "--name", "demo", "--scopes", "read,chat,terminal,approve,admin"],
+    serverEnv,
+  );
 
-  const sidecar = startProcess("sidecar", bunPath, ["run", "sidecar/src/main.ts"], sidecarEnv);
+  const fakes = await startFakes({
+    llm: fakeLlmPort,
+    github: fakeGithubPort,
+    google: fakeGooglePort,
+  });
+  const server = startProcess("server", SERVER_BIN, ["--config", configPath], serverEnv);
   // Vite only hands `VITE_*` variables to the page, so it can keep the shell's
   // env. `TAURI_DEV_HOST` is dropped: it would bind the dev server to the LAN.
   const { TAURI_DEV_HOST: _, ...viteEnv } = process.env;
@@ -334,20 +392,45 @@ export async function startStack(): Promise<Stack> {
     YARVIS_DEV_PORT: String(vitePort),
   });
   const stop = async () => {
-    await Promise.all([sidecar.child, vite.child].map(stopChild));
+    await Promise.all([server.child, vite.child].map(stopChild));
     await closeServers(fakes);
+  };
+
+  const api = async (method: string, path: string, body: unknown) => {
+    const res = await fetch(`${serverUrl}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${deviceToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`${method} ${path} failed: ${res.status} ${await res.text()}`);
   };
 
   try {
     await Promise.race([
-      sidecar.exited,
-      waitFor("the sidecar to finish migrating", async () => {
-        const res = await fetch(`${sidecarUrl}/health`);
+      server.exited,
+      waitFor("the server to finish migrating", async () => {
+        const res = await fetch(`${serverUrl}/api/sidecar/health`, {
+          headers: { Authorization: `Bearer ${deviceToken}` },
+        });
         const body = (await res.json()) as { ready?: boolean; phase?: string; error?: string };
-        if (body.phase === "error") throw new Error(`sidecar migration failed: ${body.error}`);
+        if (body.phase === "error") throw new Error(`server migration failed: ${body.error}`);
         return body.ready === true;
       }),
     ]);
+    await api("POST", "/api/vault/unlock", { passphrase: vaultPassphrase });
+    // The fakes ignore these values; they only have to be present for the
+    // server to call GitHub and Google at all.
+    await api("POST", "/api/core/set_secret", { key: "github_token", value: "demo-github-token" });
+    await api("POST", "/api/core/set_secret", {
+      key: "google_client_secret",
+      value: "demo-google-secret",
+    });
+    // The fake model ignores its key, but a provider without one isn't called.
+    await api("POST", "/api/core/set_custom_provider_secret", {
+      providerId: FAKE_PROVIDER_ID,
+      slot: "apiKey",
+      value: "demo",
+    });
     await Promise.race([
       vite.exited,
       waitFor("the Vite dev server", async () => (await fetch(appOrigin)).ok),
@@ -360,9 +443,8 @@ export async function startStack(): Promise<Stack> {
   return {
     appUrl: `${appOrigin}/demo/index.html`,
     databaseUrl,
-    sidecarUrl,
-    sidecarPort,
-    sidecarToken,
+    apiUrl: `${serverUrl}/api/sidecar`,
+    deviceToken,
     stop,
   };
 }

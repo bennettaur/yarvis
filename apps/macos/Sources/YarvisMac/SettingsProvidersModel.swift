@@ -206,16 +206,11 @@ final class ProvidersTabModel {
         do {
             try await client.deleteCustomProvider(id: p.id)
             try await client.deleteAllCustomProviderSecrets(providerId: p.id)
-            try await restartSidecar()
+            settings.secretsChanged()
             await refreshCustomProviders()
         } catch {
             customError = error.localizedDescription
         }
-    }
-
-    private func restartSidecar() async throws {
-        try await client.restartSidecarAndWait()
-        settings.sidecarRestarted()
     }
 
     static func inputKey(_ providerId: String, _ slot: String) -> String { "\(providerId):\(slot)" }
@@ -234,7 +229,7 @@ final class ProvidersTabModel {
         do {
             try await client.setCustomProviderSecret(providerId: providerId, slot: slot, value: value)
             secretInputs[key] = ""
-            try await restartSidecar()
+            settings.secretsChanged()
             await refreshCustomProviders()
         } catch {
             customError = error.localizedDescription
@@ -247,7 +242,7 @@ final class ProvidersTabModel {
         defer { secretBusy.remove(key) }
         do {
             try await client.deleteCustomProviderSecret(providerId: providerId, slot: slot)
-            try await restartSidecar()
+            settings.secretsChanged()
             await refreshCustomProviders()
         } catch {
             customError = error.localizedDescription

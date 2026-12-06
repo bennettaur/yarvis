@@ -345,7 +345,7 @@ Some rules that follow from how it works:
 - The clone comes from the repo *you* registered under Settings →
   Repositories, so the branch has to live in that repo. PRs from forks are
   refused, so this works only for PRs whose branch is in that repo.
-- Provisioning runs in the sidecar, so it finishes whether or not you stay on
+- Provisioning runs in the server, so it finishes whether or not you stay on
   the screen. The workspace shows its log while it runs.
 - Pressing **Start workspace** twice reuses the first workspace instead of
   creating a second worktree on the branch.

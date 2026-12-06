@@ -147,3 +147,76 @@ fn adds_the_channel_relay_only_while_channel_messaging_is_on_and_drops_it_when_o
     let off = build_mcp_config(WORKSPACE_ID, &on, None);
     assert_eq!(server_names(&off), vec!["yarvis"]);
 }
+
+fn read(root: &std::path::Path) -> Map<String, Value> {
+    serde_json::from_str(&std::fs::read_to_string(root.join(".mcp.json")).unwrap()).unwrap()
+}
+
+/// A workspace provisioned while the Bun sidecar ran names the sidecar's
+/// binary for its relay; the next start points it at this server.
+#[test]
+fn a_relay_entry_naming_the_old_sidecar_is_repointed_at_this_server() {
+    let root = tempfile::tempdir().unwrap();
+    let old = json!({
+        "mcpServers": {
+            "yarvis-channel": {
+                "command": "/Applications/Yarvis.app/Contents/MacOS/yarvis-sidecar",
+                "args": ["channel-relay"],
+            },
+            "linear": { "type": "http", "url": "https://mcp.linear.app/mcp" },
+        },
+    });
+    std::fs::write(root.path().join(".mcp.json"), old.to_string()).unwrap();
+
+    assert!(refresh_channel_relay(
+        root.path(),
+        WORKSPACE_ID,
+        Some(&relay())
+    ));
+    let written = read(root.path());
+    assert_eq!(
+        written["mcpServers"]["yarvis-channel"]["command"],
+        "/Applications/Yarvis.app/Contents/MacOS/yarvis-server"
+    );
+    assert_eq!(
+        server_names(&written),
+        vec!["linear", "yarvis", "yarvis-channel"]
+    );
+
+    // Already current: left alone.
+    assert!(!refresh_channel_relay(
+        root.path(),
+        WORKSPACE_ID,
+        Some(&relay())
+    ));
+}
+
+#[test]
+fn a_relay_entry_is_dropped_when_channel_messaging_is_off() {
+    let root = tempfile::tempdir().unwrap();
+    write_mcp_config(root.path(), WORKSPACE_ID, Some(&relay()));
+
+    assert!(refresh_channel_relay(root.path(), WORKSPACE_ID, None));
+    assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
+}
+
+/// A workspace with no relay, or no file, isn't touched: only files an older
+/// release wrote a relay into are rewritten.
+#[test]
+fn a_file_without_a_relay_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(!refresh_channel_relay(
+        root.path(),
+        WORKSPACE_ID,
+        Some(&relay())
+    ));
+    assert!(!root.path().join(".mcp.json").exists());
+
+    write_mcp_config(root.path(), WORKSPACE_ID, None);
+    assert!(!refresh_channel_relay(
+        root.path(),
+        WORKSPACE_ID,
+        Some(&relay())
+    ));
+    assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
+}

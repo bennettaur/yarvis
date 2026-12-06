@@ -13,13 +13,13 @@ An extension can't listen on a socket, so the link is built from the extension
 outward:
 
 ```
-Yarvis sidecar  <--HTTP long poll-->  native host  <--stdio-->  extension
-(/browser/next,                       (scripts/browser/host.ts)  (background.js)
+yarvis-server   <--HTTP long poll-->  native host                  <--stdio-->  extension
+(/browser/next,                       (yarvis-server browser-host)               (background.js)
  /browser/result)
 ```
 
-- The sidecar picks a new port each launch, so on startup each running Yarvis
-  instance writes `~/.yarvis/browser/instances/<instance>-<pid>.json` (name, port, a
+- The server's loopback session listener gets a new port each launch, so on
+  startup each running Yarvis instance writes `~/.yarvis/browser/instances/<instance>-<pid>.json` (name, port, a
   scoped token and its pid, mode 0600). The host rescans that folder every few
   seconds and polls every live instance, so restarting Yarvis, or running a
   second one with `bun run dev:instance <name>`, needs nothing on your side.
@@ -107,7 +107,7 @@ the adapters before each command.
 
 ### What keeps it on the site
 
-The extension enforces this, not the sidecar:
+The extension enforces this, not the server:
 
 - **Same origin only.** A link or address on another scheme, host or port is
   refused before anything happens. While a click or navigation runs, the tab is
@@ -142,8 +142,9 @@ you turn that on for it in `chrome://extensions`; leave it off.
 
 ## Limits of this first pass
 
-- The host runs through the checkout's Bun (`scripts/browser/host.ts`), so this
-  is for a dev checkout; a packaged app would need to ship the host.
+- The host is the `yarvis-server` binary run as `yarvis-server browser-host`.
+  `bun run browser:install` points Chrome at the installed app's binary, else
+  the checkout's build, so reinstall it after moving either.
 - Every running Yarvis instance can drive the browser, and two could act in the
   same tab at once. That is on purpose, for testing branches side by side.
 - The side panel's chat uses the default model, the same one Telegram falls back

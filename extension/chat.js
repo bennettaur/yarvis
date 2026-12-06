@@ -1,7 +1,7 @@
 // The side panel's chat with the Yarvis agent.
 //
 // Requests go to the worker over a port, which hands them to the native host,
-// which calls the sidecar (see scripts/browser/chat.ts). Every message can carry
+// which calls the server (see the server's features/browser/host/chat.rs). Every message can carry
 // the tab beside the panel, so "what is this page about?" means this page.
 
 import { sessionLabel, tabContext, titleFor } from "./conversation.js";

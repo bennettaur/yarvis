@@ -1,5 +1,5 @@
 /**
- * A stand-in for the Google Calendar API and OAuth token endpoint. The sidecar
+ * A stand-in for the Google Calendar API and OAuth token endpoint. The server
  * finds it through YARVIS_GOOGLE_CALENDAR_API_URL and YARVIS_GOOGLE_TOKEN_URL.
  *
  * Events are laid out around today, in the runner's time zone, so every

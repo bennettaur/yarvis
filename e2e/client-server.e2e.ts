@@ -8,9 +8,9 @@ import { Authenticator, base32Decode, codeAt } from "./totp";
 /**
  * The client-server build end to end: a real yarvis-server serving the built
  * web UI to Chromium, signing in with a passphrase and TOTP codes computed from
- * the secret setup shows. The sidecar is off, so the panels that need it show
- * their errors; what is checked is the server's own surface: setup, sign-in,
- * fresh checks, devices, terminals, events and the vault's git signing.
+ * the secret setup shows. What is checked is the server's own surface: setup,
+ * sign-in, fresh checks, devices, terminals, events and the vault's git
+ * signing.
  */
 
 const PASSPHRASE = "correct horse battery staple";
@@ -70,8 +70,8 @@ async function api(token: string, method: string, path: string, body?: unknown) 
 }
 
 /**
- * Past the boot screen into the app. The sidecar is off, so the boot screen
- * waits for it until it offers "Continue anyway".
+ * Past the boot screen into the app, through "Continue anyway" if the boot
+ * screen is still waiting on the database.
  */
 async function enterApp() {
   const nav = page.getByRole("navigation").first();

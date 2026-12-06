@@ -1,5 +1,5 @@
 //! Drizzle's migrations, frozen at the switch to sqlx. Generated from
-//! `sidecar/drizzle/meta/_journal.json`; never edit or extend.
+//! the Bun sidecar's `drizzle/meta/_journal.json`; never edit or extend.
 
 /// `(when, tag, sql)` in journal order. `when` is what Drizzle records as
 /// `created_at` and compares to decide what is pending.

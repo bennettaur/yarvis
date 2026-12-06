@@ -27,27 +27,21 @@ export interface MutationResult {
 /** Past this many ranges a run takes longer than the review it feeds. */
 const MAX_RANGES = 40;
 
-/** The suites `bun test` runs separately, each from its own directory with its own bunfig. */
-export type Suite = "frontend" | "sidecar";
-
-export function suiteOf(path: string): Suite {
-  return path.startsWith("sidecar/") ? "sidecar" : "frontend";
-}
+/** The `bun test` suites a run can mutate; each names its own report files. */
+export type Suite = "frontend";
 
 /**
- * Stryker `mutate` entries (`path:start-end`) covering one suite's changed
- * lines that a test ran. Lines no test ran are already reported by diff
+ * Stryker `mutate` entries (`path:start-end`) covering the changed lines that
+ * a test ran. Lines no test ran are already reported by diff
  * coverage, and every mutant on them would survive, so they are left out.
  */
 export function mutationTargets(
   added: AddedLines,
   hits: LineHits,
-  suite: Suite,
 ): { targets: string[]; skipped: number } {
   const targets: string[] = [];
   for (const [path, lines] of added) {
     if (!/\.tsx?$/.test(path) || isTestFile(path) || path.endsWith(".d.ts")) continue;
-    if (suiteOf(path) !== suite) continue;
     const fileHits = hits.get(path);
     if (!fileHits) continue;
     const covered = [...lines]
@@ -76,16 +70,11 @@ export function mutationTargets(
 
 /**
  * The tests to run against each mutant, repo-relative: the PR's own changed
- * tests in this suite, plus each mutated file's sibling `*.test.ts(x)`, which
+ * tests, plus each mutated file's sibling `*.test.ts(x)`, which
  * is how this repo pairs code and tests.
  */
-export function relatedTests(
-  root: string,
-  suite: Suite,
-  targets: string[],
-  changedTests: string[],
-): string[] {
-  const tests = new Set(changedTests.filter((path) => suiteOf(path) === suite));
+export function relatedTests(root: string, targets: string[], changedTests: string[]): string[] {
+  const tests = new Set(changedTests);
   for (const target of targets) {
     const file = target.slice(0, target.lastIndexOf(":"));
     for (const sibling of [
@@ -123,17 +112,12 @@ export const TEST_RUN_CPU_LIMIT_SECONDS = 1200;
  */
 export function testCommand(
   bun: string,
-  suite: Suite,
   tests: string[],
   cpuLimitSeconds = TEST_RUN_CPU_LIMIT_SECONDS,
 ): string {
   const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
-  const relative = tests.map((test) =>
-    quote(`./${suite === "sidecar" ? test.slice("sidecar/".length) : test}`),
-  );
-  const command = `ulimit -t ${cpuLimitSeconds} && exec ${quote(bun)} test ${relative.join(" ")}`;
-  // The sidecar suite runs from sidecar/ so its own bunfig preload applies.
-  return suite === "sidecar" ? `cd sidecar && ${command}` : command;
+  const relative = tests.map((test) => quote(`./${test}`));
+  return `ulimit -t ${cpuLimitSeconds} && exec ${quote(bun)} test ${relative.join(" ")}`;
 }
 
 interface StrykerReport {
@@ -208,8 +192,8 @@ export function runMutation(input: {
   changedTests: string[];
 }): MutationResult | null {
   const { root, suite, out } = input;
-  const { targets, skipped } = mutationTargets(input.added, input.hits, suite);
-  const tests = relatedTests(root, suite, targets, input.changedTests);
+  const { targets, skipped } = mutationTargets(input.added, input.hits);
+  const tests = relatedTests(root, targets, input.changedTests);
   if (targets.length === 0 || tests.length === 0) return null;
 
   const reportPath = join(out, `mutation-${suite}.json`);
@@ -219,12 +203,9 @@ export function runMutation(input: {
     JSON.stringify({
       testRunner: "command",
       // `process.execPath` is the bun running this script, so mutants run on the same one.
-      commandRunner: { command: testCommand(process.execPath, suite, tests) },
+      commandRunner: { command: testCommand(process.execPath, tests) },
       mutate: targets,
       coverageAnalysis: "off",
-      // Sidecar tests share one test database and TRUNCATE between tests, so
-      // mutants running side by side would fail each other's tests.
-      ...(suite === "sidecar" ? { concurrency: 1 } : {}),
       // Stryker rewrites tsconfig references with an API TypeScript 7 dropped.
       // Bun doesn't read them, so a name that doesn't exist skips the rewrite.
       tsconfigFile: "no-tsconfig-for-stryker.json",
@@ -235,8 +216,8 @@ export function runMutation(input: {
       cleanTempDir: "always",
     }),
   );
-  // Always from the repo root, so the sandbox holds the hoisted node_modules
-  // both suites resolve from.
+  // Always from the repo root, so the sandbox holds the node_modules the
+  // tests resolve from.
   const result = run(join(root, "node_modules/.bin/stryker"), ["run", config], {
     cwd: root,
     allowFailure: true,

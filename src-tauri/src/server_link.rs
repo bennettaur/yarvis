@@ -49,8 +49,8 @@ const BRIDGE_PERMISSIONS: &[&str] = &[
 const LOCAL_SERVER_PERMISSIONS: &[&str] =
     &["allow-clipboard-history", "opener:allow-reveal-item-in-dir"];
 
-/// How long quitting or switching servers waits for the local server to stop
-/// its sidecar and exit.
+/// How long quitting or switching servers waits for the local server to end
+/// its sessions and exit.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the connect page shows.
@@ -363,7 +363,7 @@ async fn pair_and_store(
     Ok(token)
 }
 
-/// The `PATH` the server, and the sidecar and shells it starts, should have.
+/// The `PATH` the server, and the shells and tools it starts, should have.
 /// A release build launched from Finder has launchd's minimal one.
 #[cfg(not(debug_assertions))]
 async fn server_path() -> Option<String> {

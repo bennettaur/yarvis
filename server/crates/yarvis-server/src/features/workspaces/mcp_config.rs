@@ -105,3 +105,42 @@ pub fn write_mcp_config(root_path: &Path, workspace_id: &str, relay: ChannelRela
         tracing::error!("[workspaces] failed to write .mcp.json: {e}");
     }
 }
+
+/// Whether `config` holds a channel relay entry that doesn't start `relay`:
+/// one a release with the Bun sidecar wrote, or this server from another path.
+fn has_stale_relay(config: &Map<String, Value>, relay: &RelayCommand) -> bool {
+    let Some(entry) = config
+        .get("mcpServers")
+        .and_then(|servers| servers.get(CHANNEL_SERVER_NAME))
+    else {
+        return false;
+    };
+    let current = channel_relay_entry(relay);
+    entry.get("command") != current.get("command") || entry.get("args") != current.get("args")
+}
+
+/// Rewrites the workspace's `.mcp.json` when its relay entry is stale, so the
+/// next session starts this server's relay. The relay goes away instead when
+/// channel messaging is off. Returns whether the file was rewritten.
+pub fn refresh_channel_relay(
+    root_path: &Path,
+    workspace_id: &str,
+    relay: ChannelRelay<'_>,
+) -> bool {
+    let file = root_path.join(".mcp.json");
+    if !file.is_file() {
+        return false;
+    }
+    let existing = read_json_object(&file, ".mcp.json");
+    let stale = match relay {
+        Some(relay) => has_stale_relay(&existing, relay),
+        None => existing
+            .get("mcpServers")
+            .and_then(|servers| servers.get(CHANNEL_SERVER_NAME))
+            .is_some(),
+    };
+    if stale {
+        write_mcp_config(root_path, workspace_id, relay);
+    }
+    stale
+}

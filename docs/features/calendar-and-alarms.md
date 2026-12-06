@@ -18,7 +18,7 @@ You need your own Google Cloud OAuth client. This is a one-time setup.
 4. In Yarvis, open **Settings → Credentials**:
    - Enter the client ID in **Google client id** and save.
    - Enter the client secret in **Google client secret** and save. It goes to
-     your secret store (the Keychain by default), and the sidecar restarts.
+     your secret store (the Keychain by default).
 5. Open the **Calendar** tab and press **Connect Google Calendar**. Your browser
    opens Google's consent screen.
 6. Approve it. The browser shows "Calendar connected. You can close this tab."

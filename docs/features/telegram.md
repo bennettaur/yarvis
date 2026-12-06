@@ -1,6 +1,6 @@
 # Telegram
 
-The Telegram bot lets you chat with Yarvis from your phone. The sidecar runs a
+The Telegram bot lets you chat with Yarvis from your phone. The server runs a
 bot that drives the same chat agent as the app, with the same tools and
 memory. You can ask where things stand, plan, or start work in a workspace
 while you're away from the laptop.
@@ -13,7 +13,7 @@ The bot needs a configured database and at least one LLM provider. See
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its HTTP API
    token. It looks like `123456:ABC-DEF...`.
 2. Paste it into **Settings → Telegram** and save. It is stored in the
-   Keychain, and saving reloads the sidecar to pick it up.
+   Keychain, and the bot picks up the new token within a minute.
 3. Message your bot `/whoami`. It replies with your chat id. Until at least one
    id is on the allowlist, the bot does nothing else: any other message gets a
    reply saying it isn't paired yet, with your chat id.
@@ -85,7 +85,7 @@ How it behaves:
 - Your `/unlock` message is deleted so the code doesn't linger in the chat.
 - The app raises a desktop notification on each unlock, failed attempt and
   lockout, so you see access you didn't start.
-- The code is checked in the sidecar. The TOTP secret stays on your laptop and
+- The code is checked in the server. The TOTP secret stays on your laptop and
   in your authenticator. Only the six-digit code passes through Telegram, and
   the bot deletes that message.
 

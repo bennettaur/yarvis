@@ -17,7 +17,7 @@ asks for 6.2).
 
 - `Sources/YarvisClient`: networking, API models and the state rules a
   client keeps, with no UI. Sign-in, the `/api/events` socket, the PTY
-  attach protocol, chat and attention over the sidecar proxy, a streaming
+  attach protocol, chat and attention over the feature routes, a streaming
   chat turn (`LiveTurn`) and the bell (`AttentionInbox`). An iOS app or the
   Android client can mirror this module.
 - `Sources/YarvisMac`: the app. Views, the Keychain store, notifications.
@@ -58,7 +58,7 @@ With Xcode installed, plain `swift test` works too. HTTP is tested with
 fake sockets, so no test waits on a timer.
 
 The `LiveServer` suites run only against a real server. Start one with a
-temp data dir and the sidecar off, then pass it in:
+temp data dir, then pass it in:
 
 ```sh
 yarvis-server device add --name e2e --scopes read,chat,terminal,approve,admin
@@ -70,8 +70,8 @@ check), and `YARVIS_E2E_PASSPHRASE` with `YARVIS_E2E_TOTP_SECRET` (the
 base32 secret setup showed) to test signing in. They cover sign-in,
 `/api/devices/me`, signing out with `DELETE /api/devices/me`, the events
 socket, a shell over `/api/pty/{id}` and its row in `GET /api/pty`, and the
-4401 and 4403 closes. Chat, workspaces and attention need the sidecar and
-Postgres, so they're tested only against stubs.
+4401 and 4403 closes. Chat, workspaces and attention need Postgres, so
+they're tested only against stubs.
 
 ## Signing in
 
@@ -322,7 +322,7 @@ Native:
   the HUD and F makes the window full screen. Leaving the page stops the
   field and the music. macOS's Reduce motion drops the flashes, glitches
   and inverted frames.
-- **Dashboard.** The sidecar's health, whether the database is reachable,
+- **Dashboard.** The server's health, whether the database is reachable,
   and which provider keys are set, read every 5 seconds while it shows.
 - **Settings.** Connection (this device, Sign Out), then the web's tabs
   in its order and with its labels, with approvals and the account
@@ -364,11 +364,11 @@ Native:
     rest of the app follows macOS's appearance, and the animation bounces
     the toolbar bell every few seconds rather than drawing the web's
     amber band.
-  - Diagnostics: the sidecar's log tail with its filters, Follow, and Copy.
+  - Diagnostics: the server's log tail with its filters, Follow, and Copy.
 
   Secret fields are write-only, as on the web: the server reports only
-  whether a value is set. A secret change restarts the sidecar and waits
-  for it, then chat, workspaces and the bell reload. While the server's
+  whether a value is set. The server uses a changed secret from its next
+  call, and chat, workspaces and the bell reload. While the server's
   vault is locked or not set up, an unlock screen replaces the app.
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from

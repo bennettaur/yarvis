@@ -45,22 +45,22 @@ Before the first run:
 
 ## What's real and what isn't
 
-The React frontend and the sidecar are real. Data goes through the sidecar's
+The React frontend and yarvis-server are real. Data goes through the server's
 HTTP API into Postgres, exactly as in the app. These are faked:
 
-- **The Rust core** is replaced by `tauriMock.ts`, because Tauri's macOS
+- **The desktop app's Tauri layer** is replaced by `tauriMock.ts`, because Tauri's macOS
   webview (WKWebView) can't be driven by Playwright or WebDriver. Native things
   don't appear: the window frame, the tray, OS notifications, global hotkeys. A
   flow can fire the events they would send (`demo.fireAlarm`,
   `demo.emit("omni-chat-summon")`).
 - **The chat model** is `fakeLlm/`, a local server that speaks the OpenAI
-  chat-completions API. It's registered with the sidecar as an ordinary custom
+  chat-completions API. It's registered with the server as an ordinary custom
   provider ("Demo model"), and every chat surface is set to use it. It answers
   from the canned replies in `fakeLlm/script.ts`, streamed so the reply is seen
-  being written. A reply can call one of the sidecar's tools, which then runs
+  being written. A reply can call one of the server's tools, which then runs
   for real: the chat flow's `create_task` call puts a real task on the list.
 - **GitHub and Google Calendar** are `fakeGithub/` and `fakeGoogle/`, local
-  servers the sidecar reaches through its `YARVIS_GITHUB_*` and
+  servers the server reaches through its `YARVIS_GITHUB_*` and
   `YARVIS_GOOGLE_*` endpoint overrides (see `docs/configuration.md`). The PRs
   tab, PR review, Issues and the Calendar views all show their data, which
   lives in `fakeGithub/data.ts` and `fakeGoogle/server.ts`. Calendar events are
@@ -86,8 +86,8 @@ is empty unless the flow fires one with `demo.fireAlarm`.
 
 A message no reply matches gets a placeholder answer, which is easy to spot in
 a screenshot. A reply may only call tools listed in `SAFE_TOOLS`, ones that
-touch nothing but the demo database, since the sidecar runs the call for real.
-If the tool isn't listed, or the sidecar didn't offer it that turn, the server
+touch nothing but the demo database, since the server runs the call for real.
+If the tool isn't listed, or the server didn't offer it that turn, the fake model
 logs `[fake-llm]` and answers in text.
 
 ## The demo stack
@@ -97,11 +97,14 @@ logs `[fake-llm]` and answers in text.
 1. Drops and recreates the `yarvis_demo` database. Override it with
    `YARVIS_DEMO_DATABASE_URL`. Since this step deletes the database, the
    runner only accepts a local one with "demo" in its name, and refuses query
-   parameters such as `?dbname=` that would point the sidecar elsewhere.
-2. Starts the fake model, GitHub and Google, the sidecar against that
-   database, and Vite. The
-   sidecar's `HOME`, `settings.json`, agents directory and `CLAUDE_HOME` point
-   into `demo/output/.state/`, so your real memories, sessions and workspaces
+   parameters such as `?dbname=` that would point the server elsewhere.
+2. Starts the fake model, GitHub and Google, a yarvis-server against that
+   database, and Vite, which proxies `/api` to the server. Build the server
+   first (`cargo build --manifest-path server/Cargo.toml`), or point
+   `YARVIS_SERVER_BIN` at a binary. The server's data dir, `HOME`,
+   `settings.json`, agents directory and `CLAUDE_HOME` point into
+   `demo/output/.state/`, and its secrets go in a vault there, so nothing
+   touches your Keychain. Your real memories, sessions and workspaces
    never show up in a screenshot. Workspaces go in `/tmp/yarvis-demo/`, since
    the app shows a workspace's full path. Background workers are off.
 3. Seeds the database with made-up data from `seed.ts`: tasks, memories, a
@@ -114,7 +117,7 @@ Run one demo at a time per machine: runs share the demo database and
 Each flow then opens `demo/index.html`, which installs the Tauri mock and then
 loads the normal app. A flow fails if the app calls a Tauri command the mock
 doesn't answer, so a new command shows up as a failure instead of a broken
-screenshot. Set `DEMO_VERBOSE=1` to see the sidecar and Vite logs.
+screenshot. Set `DEMO_VERBOSE=1` to see the server and Vite logs.
 
 ## Writing a flow
 

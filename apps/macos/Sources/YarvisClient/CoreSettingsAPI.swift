@@ -235,32 +235,9 @@ extension YarvisClient {
         _ = try await core("delete_mcp_all_secrets", ["serverId": .string(serverId)])
     }
 
-    // MARK: Sidecar restarts
+    // MARK: Health
 
     public func sidecarHealth() async throws -> SidecarHealth {
         try await get(SidecarHealth.self, Self.sidecar("/health"))
     }
-
-    /// Restarts the sidecar and waits for a new one to answer ready, as the
-    /// web's `restartAndWait`. Secrets reach the sidecar only when it starts,
-    /// so every secret change calls this. The uptime taken first keeps the old
-    /// process, still answering for a moment, from counting as the new one.
-    public func restartSidecarAndWait(timeout: Duration = .seconds(10),
-                                      interval: Duration = .milliseconds(200)) async throws {
-        let prior = try? await sidecarHealth().uptimeMs
-        _ = try await core("restart_sidecar")
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if let health = try? await sidecarHealth(), health.ready == true,
-               prior.map({ health.uptimeMs < $0 }) ?? true {
-                return
-            }
-            try await Task.sleep(for: interval)
-        }
-        throw SidecarNotReady()
-    }
-}
-
-public struct SidecarNotReady: Error, LocalizedError {
-    public var errorDescription: String? { "sidecar did not become ready in time" }
 }

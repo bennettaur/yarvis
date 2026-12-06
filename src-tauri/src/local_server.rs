@@ -1,7 +1,7 @@
 //! Starts and supervises the bundled `yarvis-server` in local mode.
 //!
 //! The app owns three things about that server: the port it listens on, where
-//! it finds the bundled sidecar, migrations and web UI, and the device token
+//! it finds the bundled web UI, and the device token
 //! the app signs in with. Everything else in its `server.toml` (the secrets
 //! backend, the ssh-agent, the origins) is the user's, so a start merges the
 //! app's keys into the file rather than rewriting it.
@@ -30,8 +30,8 @@ use tokio::time::{sleep, timeout};
 /// are the scope names `yarvis-server device add --scopes` takes.
 pub const DEVICE_SCOPES: &str = "read,chat,terminal,approve,admin";
 
-/// A first start creates the database and starts the sidecar, which can take a
-/// while on a cold disk.
+/// A first start creates and migrates the database, which can take a while on
+/// a cold disk.
 pub const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
@@ -52,9 +52,6 @@ pub struct BundledPaths {
     pub server_bin: PathBuf,
     /// The built UI. Unset in a dev build, where Vite serves it.
     pub web_dir: Option<PathBuf>,
-    /// Unset in a dev build, where the server runs the sidecar from source.
-    pub sidecar_bin: Option<PathBuf>,
-    pub migrations_dir: Option<PathBuf>,
 }
 
 impl BundledPaths {
@@ -64,13 +61,11 @@ impl BundledPaths {
         Ok(Self {
             server_bin: root.join("server/target/debug/yarvis-server"),
             web_dir: None,
-            sidecar_bin: None,
-            migrations_dir: None,
         })
     }
 
-    /// `externalBin` puts the binaries beside the app's own executable and
-    /// `resources` puts `dist/` and `drizzle/` in the resource dir (see
+    /// `externalBin` puts the server beside the app's own executable and
+    /// `resources` puts `dist/` in the resource dir (see
     /// `tauri.release.conf.json`). Never a `PATH` lookup: whatever answered to
     /// the name would get the user's secrets.
     #[cfg(not(debug_assertions))]
@@ -86,8 +81,6 @@ impl BundledPaths {
         Ok(Self {
             server_bin: exe.with_file_name(format!("yarvis-server{suffix}")),
             web_dir: Some(resources.join("dist")),
-            sidecar_bin: Some(exe.with_file_name(format!("yarvis-sidecar{suffix}"))),
-            migrations_dir: Some(resources.join("drizzle")),
         })
     }
 }
@@ -197,16 +190,9 @@ pub fn render_server_config(existing: &str, inputs: &ServerConfigInputs) -> Resu
         }
     }
 
-    let sidecar = section(&mut doc, "sidecar")?;
-    if let Some(bin) = &paths.sidecar_bin {
-        sidecar.insert("command".into(), Value::Array(vec![path_value(bin)]));
-    }
-    if let Some(dir) = &paths.migrations_dir {
-        sidecar.insert("migrations_dir".into(), path_value(dir));
-    }
-    if sidecar.is_empty() {
-        doc.remove("sidecar");
-    }
+    // Written by releases that bundled the Bun sidecar. The server ignores
+    // it; dropping it keeps the file from pointing at a binary that's gone.
+    doc.remove("sidecar");
 
     if let Some(schema) = database_schema {
         section(&mut doc, "database")?
@@ -506,8 +492,8 @@ where
     let status = tokio::select! {
         status = child.wait() => status,
         _ = wake.notified() => {
-            // SIGINT rather than SIGKILL, so the server stops its own sidecar
-            // on the way out.
+            // SIGINT rather than SIGKILL, so the server ends its sessions and
+            // agent runs on the way out.
             if let Some(pid) = child.id() {
                 // SAFETY: kill only sends a signal, and the child hasn't been
                 // waited on yet, so its pid can't have been reused.
@@ -581,8 +567,6 @@ mod tests {
         BundledPaths {
             server_bin: "/App/Contents/MacOS/yarvis-server".into(),
             web_dir: release.then(|| "/App/Contents/Resources/dist".into()),
-            sidecar_bin: release.then(|| "/App/Contents/MacOS/yarvis-sidecar".into()),
-            migrations_dir: release.then(|| "/App/Contents/Resources/drizzle".into()),
         }
     }
 
@@ -620,14 +604,7 @@ mod tests {
             doc["server"]["web_dir"].as_str(),
             Some("/App/Contents/Resources/dist")
         );
-        assert_eq!(
-            doc["sidecar"]["command"].as_array().unwrap()[0].as_str(),
-            Some("/App/Contents/MacOS/yarvis-sidecar")
-        );
-        assert_eq!(
-            doc["sidecar"]["migrations_dir"].as_str(),
-            Some("/App/Contents/Resources/drizzle")
-        );
+        assert!(!doc.contains_key("sidecar"));
         let origins: Vec<_> = doc["auth"]["origins"]
             .as_array()
             .unwrap()
@@ -749,8 +726,9 @@ mod tests {
     }
 
     #[test]
-    fn a_dev_build_leaves_the_sidecar_to_the_servers_default() {
-        let text = render_server_config("", &inputs(&paths(false))).unwrap();
+    fn the_sidecar_section_an_older_release_wrote_is_dropped() {
+        let old = "[sidecar]\ncommand = [\"/App/Contents/MacOS/yarvis-sidecar\"]\nmigrations_dir = \"/App/Contents/Resources/drizzle\"\n";
+        let text = render_server_config(old, &inputs(&paths(true))).unwrap();
         assert!(!parse(&text).contains_key("sidecar"));
     }
 
@@ -1114,7 +1092,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exited = dir.path().join("exited");
         let started = dir.path().join("started");
-        // Takes a moment to shut down on SIGINT, like a server stopping its sidecar.
+        // Takes a moment to shut down on SIGINT, like a server ending its sessions.
         let bin = fake_server(
             dir.path(),
             &format!(

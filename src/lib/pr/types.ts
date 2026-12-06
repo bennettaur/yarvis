@@ -310,7 +310,7 @@ export interface StackEntry {
  * GitHub exposes no stack API — stacks are a `gh stack` CLI feature — so one is
  * reconstructed by walking base/head branch names through the ordinary
  * pull-request API, which needs no checkout and also finds hand-built stacks.
- * A workspace additionally runs the CLI; see `sidecar/src/workspaces/stack.ts`.
+ * A workspace additionally runs the CLI; see `server/crates/yarvis-server/src/features/workspaces/stack.rs`.
  */
 export interface PrStack {
   trunk: string;

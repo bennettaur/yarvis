@@ -1,7 +1,7 @@
 //! The Claude Code plugins Yarvis ships to its headless runs. Ported from
 //! `agentRuns/plugins.ts`.
 //!
-//! Each plugin's source is a folder under `sidecar/claude-plugins/`, laid out
+//! Each plugin's source is a folder under this crate's `claude-plugins/`, laid out
 //! the way Claude Code expects, so it can be reviewed in git and loaded by
 //! hand with `claude --plugin-dir`. Its files are embedded with
 //! `include_str!`, since a release build has no source tree to point Claude
@@ -19,7 +19,7 @@ macro_rules! review_file {
     ($path:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../sidecar/claude-plugins/yarvis-review/",
+            "/claude-plugins/yarvis-review/",
             $path
         ))
     };
@@ -248,8 +248,7 @@ pub fn write_plugin_copy(
 mod tests {
     use super::*;
 
-    /// `SECTION_AGENTS` in the sidecar's `reviewWorkspaces/verification.ts`,
-    /// until that module is ported and can be read from here.
+    /// The review agents whose output becomes a section of the review.
     const SECTION_AGENTS: [&str; 17] = [
         "yarvis-review:change-summary",
         "yarvis-review:change-mapper",
@@ -271,7 +270,7 @@ mod tests {
     ];
 
     fn source() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sidecar/claude-plugins/yarvis-review")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("claude-plugins/yarvis-review")
     }
 
     fn read(path: &Path) -> String {

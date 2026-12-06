@@ -29,7 +29,7 @@ const STATUS_STYLE: Record<WorkStream["status"], string> = {
   dropped: "bg-zinc-800 text-zinc-500",
 };
 
-/** Mirrors `SHIP_STAGE_LABEL` in sidecar/src/workStreams/ship.ts, which titles its attention items. */
+/** Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items. */
 const SHIP_STAGE_LABEL: Record<ShipStage, string> = {
   ci: "CI",
   reviewer: "Reviewer",

@@ -75,7 +75,7 @@ AVAILABLE COMPONENTS (25):
 - PrFileDiffs: { owner: string, repo: string, number: number, title?: string, height?: number } - A pull request's changed files rendered as expandable unified diffs, for the PR named by owner/repo/number.
 - Sessions: { title?: string, height?: number } - Claude Code session and plan browser for local projects. Self-contained.
 - Alarms: { title?: string, height?: number } - Scheduled alarms with create/cancel. Self-contained.
-- Settings: { title?: string, height?: number } - System status and API-key settings (sidecar/database health, provider keys). Self-contained.
+- Settings: { title?: string, height?: number } - System status and API-key settings (server/database health, provider keys). Self-contained.
 - Chat: { title?: string, height?: number } - An interactive assistant chat window with its own session. Can be placed multiple times.
 - Terminal: { title?: string, sessionId?: string } - A live shell terminal backed by a real PTY. Self-contained; can be placed multiple times. Give each one a unique, stable sessionId so its shell survives layout changes.
 - WorkspaceList: { title?: string, height?: number } - All workspaces (repo worktrees grouped for a task) with their status and repos. Read-only; self-contained.

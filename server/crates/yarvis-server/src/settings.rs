@@ -1587,9 +1587,15 @@ mod tests {
         let doc = read_document(&store);
         assert_eq!(doc["jiraBaseUrl"], "https://acme.atlassian.net");
         assert_eq!(doc["googleClientId"], "123.apps.googleusercontent.com");
-        let env = crate::sidecar::sidecar_env(&json!({}), &store.snapshot());
-        assert!(env.contains(&("JIRA_BASE_URL", "https://acme.atlassian.net".into())));
-        assert!(env.contains(&("GOOGLE_CLIENT_ID", "123.apps.googleusercontent.com".into())));
+        let settings = store.snapshot();
+        assert_eq!(
+            settings.jira_base_url.as_deref(),
+            Some("https://acme.atlassian.net")
+        );
+        assert_eq!(
+            settings.google_client_id.as_deref(),
+            Some("123.apps.googleusercontent.com")
+        );
 
         store.set_text_field(TextField::JiraBaseUrl, None).unwrap();
         store
