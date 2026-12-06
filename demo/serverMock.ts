@@ -103,7 +103,8 @@ export function installServerMock({ handleCommand, terminals, deviceToken }: Opt
           ? new Response(null, { status: 204 })
           : json(result);
       } catch (e) {
-        return json({ error: e instanceof Error ? e.message : String(e) }, 400);
+        // The message only: the page never gets a stack or a raw thrown value.
+        return json({ error: e instanceof Error ? e.message : "command failed" }, 400);
       }
     }
     switch (path) {
