@@ -2,7 +2,7 @@ import Foundation
 
 /// The Telegram bot's secret keys and OTP enrollment, matching the web's
 /// `TelegramSection` and `lib/otp.ts`. The secret is made here so it can be
-/// shown for enrollment; only the sidecar ever checks a code against it.
+/// shown for enrollment; only the server ever checks a code against it.
 public enum TelegramSettings {
     public static let botTokenKey = "telegram_bot_token"
     public static let allowedChatIdsKey = "telegram_allowed_chat_ids"
@@ -34,7 +34,7 @@ public enum TelegramSettings {
         }.joined(separator: " ")
     }
 
-    /// The window to save: nil for blank, which tracks the sidecar's default
+    /// The window to save: nil for blank, which tracks the server's default
     /// rather than pinning today's.
     public static func otpWindow(_ raw: String) -> Result<Int?, OtpWindowProblem> {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)

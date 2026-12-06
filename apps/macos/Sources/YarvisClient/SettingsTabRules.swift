@@ -109,7 +109,7 @@ public enum CredentialsRules {
         }
     }
 
-    /// A real switch restarts the sidecar; re-saving the same store moved nothing.
+    /// A real switch changes the secrets; re-saving the same store moved nothing.
     public static func switchChangedSecrets(_ copied: String) -> Bool { copied != "unchanged" }
 
     public static func databaseSourceText(_ source: String) -> String {
@@ -151,7 +151,7 @@ public enum ProvidersRules {
         "decision": "Can answer a yes/no judgement, such as whether a tool call is safe to run unasked.",
     ]
 
-    /// Every provider worth showing: the ones the sidecar knows, plus any that
+    /// Every provider worth showing: the ones the server knows, plus any that
     /// only exist in the catalogue. Hiding a provider whose key was removed
     /// would leave its rows uneditable.
     public static func providerIds(providers: [ProviderInfo], catalog: ModelCatalog) -> [String] {
@@ -179,12 +179,12 @@ public enum ProvidersRules {
         return next.isEmpty ? nil : next
     }
 
-    /// The sidecar's bounds on a model's compaction threshold, in tokens.
+    /// The server's bounds on a model's compaction threshold, in tokens.
     public static let thresholdRange: ClosedRange<Double> = 10_000...2_000_000
 
     /// The compaction threshold typed into a row. `.some(nil)` clears it back
     /// to the global setting; nil means there's nothing to save, either
-    /// because it's unchanged or because the sidecar would refuse it.
+    /// because it's unchanged or because the server would refuse it.
     public static func threshold(_ raw: String, saved: Double?) -> Double?? {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         let value: Double?
@@ -231,7 +231,7 @@ public enum ProvidersRules {
     }
 
     /// True when the saved decision model lost its `decision` tag or its key.
-    /// The sidecar ignores it then, which a picker showing "None" would hide.
+    /// The server ignores it then, which a picker showing "None" would hide.
     public static func decisionModelIsStale(_ selection: ModelSelection?, providers: [ProviderInfo]) -> Bool {
         guard let selection else { return false }
         guard let provider = providers.first(where: { $0.id == selection.provider }), provider.available else { return true }
@@ -382,7 +382,7 @@ public struct PlaybookField: Sendable, Equatable, Identifiable {
 }
 
 public enum ReposRules {
-    /// Mirrors the sidecar's `MAX_PLAYBOOK_CHARS`.
+    /// Mirrors the server's `MAX_PLAYBOOK_CHARS`.
     public static let playbookMaxChars = 4000
 
     public static let playbookFields: [PlaybookField] = [
@@ -512,7 +512,7 @@ public enum ReposRules {
         if d.verificationChecks?.isEmpty == true {
             return .failure(SettingsFormError("Pick at least one verification check, or use Yarvis's defaults"))
         }
-        // Every field is sent, blank included, as the web does: the sidecar
+        // Every field is sent, blank included, as the web does: the server
         // stores only playbooks with text.
         let playbooks = Dictionary(uniqueKeysWithValues: playbookFields.map { ($0.key, d.playbooks[$0.key] ?? "") })
         return .success(RepoInput(

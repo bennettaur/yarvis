@@ -1,8 +1,8 @@
 import Foundation
 
-// The Review page's JSON shapes, from the sidecar's `reviewWorkspaces/`
+// The Review page's JSON shapes, from the server's `review_workspaces/`
 // routes and the web client's `src/lib/reviewWorkspaces/*.ts`. Statuses stay
-// strings where the sidecar may add a value this build hasn't seen.
+// strings where the server may add a value this build hasn't seen.
 
 /// A PR in a review workspace: its checkout and setup state.
 public struct ReviewWorkspacePr: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -471,7 +471,7 @@ public struct RereviewRun: Codable, Sendable, Equatable {
     public var finishedAt: String?
     public var fromHeadSha: String?
     public var toHeadSha: String?
-    /// Only on `LatestRereview.run`: this sidecar is running it, so it can be followed.
+    /// Only on `LatestRereview.run`: this server is running it, so it can be followed.
     public var live: Bool?
 }
 

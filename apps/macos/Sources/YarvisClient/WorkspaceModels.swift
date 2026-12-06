@@ -1,6 +1,6 @@
 import Foundation
 
-// The Workspaces page's JSON shapes, from the sidecar's `workspaces/routes.ts`
+// The Workspaces page's JSON shapes, from the server's `workspaces/routes.rs`
 // and the web client's `src/lib/workspaces.ts`. Provider-reported values
 // (PR state, mergeable, check rollups) stay free-form strings, since a
 // provider can report a value this build has never seen.
@@ -33,7 +33,7 @@ public struct PrCheckCounts: Codable, Sendable, Equatable, Hashable {
     public var pending: Int
 }
 
-/// A PR linked to one of a workspace's repos, as the sidecar's poller last saw it.
+/// A PR linked to one of a workspace's repos, as the server's poller last saw it.
 public struct WorkspaceRepoPr: Codable, Sendable, Equatable, Hashable {
     public var prNumber: Int?
     public var prUrl: String?
@@ -145,7 +145,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         self.issues = issues
     }
 
-    // The arrays are read leniently so a sidecar that leaves one out still loads.
+    // The arrays are read leniently so a server that leaves one out still loads.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)

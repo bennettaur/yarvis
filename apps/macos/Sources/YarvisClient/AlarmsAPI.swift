@@ -30,7 +30,7 @@ extension YarvisClient {
                        body: .object(["minutes": .number(Double(minutes))]))
     }
 
-    /// Says when the list changed on the sidecar. Forward only: read the list
+    /// Says when the list changed on the server. Forward only: read the list
     /// again after it drops.
     public func alarmStream() throws -> AsyncThrowingStream<AlarmStreamEvent, Error> {
         decodedEventStream(try request("GET", Self.alarmPath("/stream")), AlarmStreamEvent.decode)

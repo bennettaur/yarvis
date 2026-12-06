@@ -134,7 +134,7 @@ private struct ModelRow: View {
                         .onSubmit { thresholdFocused = false }
                         .onChange(of: thresholdFocused) { _, focused in
                             guard !focused else { return }
-                            // A value the sidecar would refuse goes back to the saved one.
+                            // A value the server would refuse goes back to the saved one.
                             if ProvidersRules.threshold(threshold, saved: row.compactAtTokens) == nil {
                                 threshold = ProvidersRules.thresholdText(row.compactAtTokens)
                             }

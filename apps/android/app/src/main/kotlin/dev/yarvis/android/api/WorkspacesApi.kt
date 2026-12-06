@@ -4,10 +4,10 @@ import kotlinx.coroutines.flow.Flow
 
 /** The sidecar's workspace routes behind `/api/sidecar`, and the core commands that start an agent. */
 interface WorkspacesApi {
-    /** `badges` tells the sidecar the user is looking, so it polls PR badges sooner. */
+    /** `badges` tells the server the user is looking, so it polls PR badges sooner. */
     suspend fun workspaces(badges: Boolean): List<WorkspaceSummary>
 
-    /** `viewing` keeps the workspace's PRs fresh on the sidecar. */
+    /** `viewing` keeps the workspace's PRs fresh on the server. */
     suspend fun workspace(id: String, viewing: Boolean): WorkspaceDetail
     suspend fun createWorkspace(new: NewWorkspace): WorkspaceSummary
 
@@ -29,7 +29,7 @@ interface WorkspacesApi {
     /** Starts `ws-claude:<id>` in the workspace's root. A null [harness] uses the default. */
     suspend fun startAgent(workspace: WorkspaceDetail, harness: String?)
 
-    /** Tells the sidecar the user ended the agent, so a restart doesn't resume it. */
+    /** Tells the server the user ended the agent, so a restart doesn't resume it. */
     suspend fun stopAgent(workspaceId: String)
 }
 

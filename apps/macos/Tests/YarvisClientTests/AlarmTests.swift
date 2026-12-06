@@ -81,7 +81,7 @@ private func alarm(_ id: String, _ status: String, at ms: Int64, label: String =
         #expect(!MeetingAlarm.isArmable(meeting(startingIn: 600, allDay: true), now: now))
     }
 
-    @Test func ringsAMinuteEarlyUnderTheSidecarsLabel() {
+    @Test func ringsAMinuteEarlyUnderTheServersLabel() {
         let event = meeting(startingIn: 600)
         #expect(MeetingAlarm.label(event) == "Meeting: Standup")
         #expect(MeetingAlarm.fireAt(event) == now.addingTimeInterval(540))

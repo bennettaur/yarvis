@@ -1,6 +1,6 @@
 import Foundation
 
-/// A document the assistant wrote for the user (sidecar `artifacts/`).
+/// A document the assistant wrote for the user (server `artifacts/`).
 public struct Artifact: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var title: String

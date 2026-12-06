@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// Reasoning kept for a turn that has just been saved. The sidecar doesn't
+/// Reasoning kept for a turn that has just been saved. The server doesn't
 /// store it, so it only lasts until the tab opens another thread.
 struct FinishedReasoning: Equatable {
     var text: String
@@ -251,7 +251,7 @@ final class ChatThread: Identifiable {
         let finished = streaming
         let id = turnId
         Task {
-            // A failed rewind may have left the screen and the sidecar
+            // A failed rewind may have left the screen and the server
             // disagreeing about what was dropped, and a clean turn needs the
             // saved reply. A failure otherwise keeps the screen as it is.
             if !failed || rewound { await loadMessages(sessionId) }

@@ -1,6 +1,6 @@
 import Foundation
 
-/// What a chat turn sends (`POST /api/chat` on the sidecar).
+/// What a chat turn sends (`POST /api/chat` on the server).
 public struct ChatTurn: Sendable {
     public var sessionId: String
     public var message: String
@@ -43,7 +43,7 @@ extension YarvisClient {
     }
 
     /// Runs one turn and streams it. Cancel the consuming task to stop the
-    /// turn: the sidecar sees the request end and saves nothing for it.
+    /// turn: the server sees the request end and saves nothing for it.
     public func sendChat(_ turn: ChatTurn) throws -> AsyncThrowingStream<ChatStreamEvent, Error> {
         var body: [String: JSONValue] = [
             "sessionId": .string(turn.sessionId),

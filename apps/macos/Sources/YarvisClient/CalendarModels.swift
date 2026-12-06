@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Calendar (sidecar `google/routes.ts`)
+// MARK: - Calendar (the server's Google routes)
 
 /// Whether Google Calendar is set up (`GET /api/calendar/status`).
 public struct CalendarStatus: Decodable, Sendable, Equatable {
@@ -66,9 +66,9 @@ func parseEventTime(_ s: String) -> Date? {
     return formatter.date(from: s)
 }
 
-// MARK: - Alarms (sidecar `alarms/routes.ts`)
+// MARK: - Alarms (the server's alarms routes)
 
-/// An alarm the sidecar keeps. It decides when one is due; the server then
+/// An alarm the server keeps. It decides when one is due, then
 /// sends `alarm.fire` on the event stream for each client to ring.
 public struct Alarm: Codable, Sendable, Identifiable, Equatable, Hashable {
     public var id: String

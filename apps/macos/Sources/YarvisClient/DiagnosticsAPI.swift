@@ -1,6 +1,6 @@
 import Foundation
 
-/// One line of the sidecar's in-memory log tail.
+/// One line of the server's in-memory log tail.
 public struct LogEntry: Codable, Sendable, Equatable, Identifiable {
     public var seq: Int
     /// An ISO timestamp.
@@ -36,7 +36,7 @@ public enum LogLevels {
 }
 
 extension YarvisClient {
-    /// The sidecar's recent log lines, newest last. Blank filters are left out.
+    /// The server's recent log lines, newest last. Blank filters are left out.
     public func logs(minLevel: String, scope: String = "", contains: String = "") async throws -> LogPage {
         let items = [("minLevel", minLevel), ("scope", scope), ("contains", contains)].filter { !$0.1.isEmpty }
         let query = items.map { "\($0.0)=\(encodeQueryValue($0.1))" }.joined(separator: "&")

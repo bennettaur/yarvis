@@ -24,7 +24,7 @@ extension WorkspaceDetailModel {
 
     /// Reads the agent's liveness, then starts it on a first visit with none
     /// running. The start waits for that first answer, or it would start a
-    /// second session over one the sidecar launched (an issue's Start work).
+    /// second session over one the server launched (an issue's Start work).
     func refreshAgent() async {
         guard let active = try? await client.ptyExists(agentSessionId), !stopped else { return }
         let changed = active != agent.active || !agent.probed
@@ -78,7 +78,7 @@ extension WorkspaceDetailModel {
     }
 
     /// The user closed the agent's tab: end the session, and tell the
-    /// sidecar so a restart doesn't resume it.
+    /// server so a restart doesn't resume it.
     func closeAgent() {
         guard !stopped else { return }
         agent.dismiss()

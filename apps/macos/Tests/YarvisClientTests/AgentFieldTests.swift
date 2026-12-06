@@ -17,7 +17,7 @@ import Testing
         #expect(try ActivityStreamEvent.decode(json(#"{"type":"event"}"#)) == .ping)
     }
 
-    @Test func theStreamReadsTheSidecarRoute() async throws {
+    @Test func theStreamReadsTheServerRoute() async throws {
         let body = """
         data: {"type":"ping"}
 

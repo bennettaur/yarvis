@@ -2,7 +2,7 @@ import Foundation
 
 // Story mode: the PR read theme by theme rather than file by file, the work
 // that matters first. The chapters are the change map's themes, which the
-// sidecar already orders core, then supporting, then outliers, riskiest first
+// server already orders core, then supporting, then outliers, riskiest first
 // within each; files no theme names close the story so nothing is skipped.
 
 public struct StoryChapter: Sendable, Equatable, Identifiable {

@@ -85,7 +85,7 @@ public let maxClipSeconds: Double = 15
 /// Largest file accepted for upload, before it is converted to 16 kHz WAV.
 public let maxClipUploadBytes = 20 * 1024 * 1024
 
-/// The sidecar's `MAX_CLIP_BYTES`: it refuses a bigger stored clip.
+/// The server's `MAX_CLIP_BYTES`: it refuses a bigger stored clip.
 public let maxStoredClipBytes = 3 * 1024 * 1024
 
 /// The longest file that still fits under `maxStoredClipBytes` once it is
@@ -116,8 +116,8 @@ public func ttsModelSuggestions(_ providers: [VoiceProviderInfo], provider: Stri
 /// Studio id for the text-to-speech setup in Settings → Voice.
 public let defaultStudioVoice = "default"
 
-/// Matches the sidecar's cap on one synthesis call. Both caps count UTF-16
-/// code units, as the sidecar's `length` and the web's `maxLength` do.
+/// Matches the server's cap on one synthesis call. Both caps count UTF-16
+/// code units, as the server's limit and the web's `maxLength` do.
 public let maxStudioTextChars = 2000
 public let maxStudioLanguageChars = 40
 

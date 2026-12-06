@@ -27,6 +27,12 @@ sealed interface EventsSignal {
     /** Events were missed. Reload what's on screen; the socket reconnects without `since`. */
     data object Lagged : EventsSignal
 
+    /**
+     * The socket is back after a drop. Missed events are replayed, but a server
+     * restart also loses state no event records, so reload what's on screen.
+     */
+    data object Reconnected : EventsSignal
+
     /** 4401: the token is no good. Sign in again. The flow ends. */
     data object SignedOut : EventsSignal
 
@@ -52,11 +58,20 @@ class ServerEventsSocket(
     fun signals(): Flow<EventsSignal> = flow {
         var lastSeq: Long? = null
         var attempt = 0
+        var dropped = false
         while (true) {
             var closed: Frame.Closed? = null
+            var lagged = false
             connectOnce(lastSeq).collect { frame ->
                 if (frame is Frame.Closed) {
                     closed = frame
+                    return@collect
+                }
+                if (frame is Frame.Opened) {
+                    if (dropped) {
+                        dropped = false
+                        emit(EventsSignal.Reconnected)
+                    }
                     return@collect
                 }
                 when (val signal = parse((frame as Frame.Text).text)) {
@@ -73,6 +88,7 @@ class ServerEventsSocket(
                     }
                     EventsSignal.Lagged -> {
                         lastSeq = null
+                        lagged = true
                         emit(signal)
                     }
                     else -> Unit
@@ -88,6 +104,8 @@ class ServerEventsSocket(
                     return@flow
                 }
             }
+            // `lagged` already asked for a reload, so its reconnect doesn't ask again.
+            dropped = !lagged
             attempt++
             delay(backoffMs(attempt))
         }
@@ -107,6 +125,9 @@ class ServerEventsSocket(
     private sealed interface Frame {
         data class Text(val text: String) : Frame
 
+        /** The upgrade succeeded and the auth message went out. */
+        data object Opened : Frame
+
         /** [code] is null for a dropped connection. */
         data class Closed(val code: Int?) : Frame
     }
@@ -122,6 +143,7 @@ class ServerEventsSocket(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(hello.toString())
+                    trySend(Frame.Opened)
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {

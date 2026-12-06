@@ -45,7 +45,7 @@ data class ThreadState(
 
     /**
      * The turn's message, shown until the saved thread has it. A retry is
-     * collapsed onto the user row the sidecar already saved, so it isn't shown twice.
+     * collapsed onto the user row the server already saved, so it isn't shown twice.
      */
     val pendingMessage: String?
         get() = turn?.text?.takeUnless(messages::endsWithUser)
@@ -111,7 +111,7 @@ class ChatThreadViewModel(
         when {
             turn == null && stopping -> {
                 stopping = false
-                // The sidecar saves nothing for a stopped turn, so the partial reply goes too.
+                // The server saves nothing for a stopped turn, so the partial reply goes too.
                 keepMessage(previous, reply = false)
                 _state.update { it.copy(notice = "Turn stopped. Nothing was saved for it.") }
             }
@@ -120,7 +120,7 @@ class ChatThreadViewModel(
                 keepMessage(previous, reply = true)
                 reload()
             }
-            // The sidecar saved the user's message before the turn failed.
+            // The server saved the user's message before the turn failed.
             !turn.running -> reload()
         }
     }
@@ -160,7 +160,7 @@ class ChatThreadViewModel(
     }
 
     /**
-     * Sends a failed turn's message again. The sidecar collapses it onto the
+     * Sends a failed turn's message again. The server collapses it onto the
      * user row it already saved, so the thread doesn't get the message twice.
      */
     fun retry() {

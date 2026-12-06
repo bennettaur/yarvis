@@ -1,7 +1,7 @@
 import Foundation
 
 // The Issues page's routes: the shared issue routes (`/api/issues/:provider`,
-// sidecar `issues/routes.ts`), JIRA (`/api/jira`) and Azure Boards
+// server `issues/routes.rs`), JIRA (`/api/jira`) and Azure Boards
 // (`/api/azure-boards`), as the web's `src/lib/issues/api.ts`,
 // `src/lib/jira/api.ts` and `src/lib/azureBoards/api.ts` call them.
 
@@ -114,7 +114,7 @@ extension YarvisClient {
         try await get([IssueLink].self, Self.issues(provider, "/links"))
     }
 
-    /// Creates a workspace for a GitHub issue and links it. The sidecar starts
+    /// Creates a workspace for a GitHub issue and links it. The server starts
     /// Claude on the issue once the workspace is provisioned.
     public func startWork(_ issue: IssueSummary, title: String, body: String) async throws -> StartWorkResult {
         try await post(StartWorkResult.self, Self.issues(.github, "/start-work"), body: .object([

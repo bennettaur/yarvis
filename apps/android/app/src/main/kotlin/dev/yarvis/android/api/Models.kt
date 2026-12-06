@@ -11,12 +11,12 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
 // Shapes match the server's Rust structs (server/crates/yarvis-server/src) and
-// the sidecar's rows as the web types in src/lib describe them. Server times are
-// ms since the epoch; sidecar times are ISO-8601 strings.
+// the server's rows as the web types in src/lib describe them. Core times are
+// ms since the epoch; feature times are ISO-8601 strings.
 
 @Serializable
 data class ErrorBody(val error: JsonElement? = null, val detail: String? = null) {
-    /** `error` is a string, except a sidecar validation failure, which sends zod's flatten object. */
+    /** `error` is a string, except a server validation failure, which sends an error object. */
     val message: String?
         get() = (error as? JsonPrimitive)?.contentOrNull ?: error?.toString()
 }
@@ -52,7 +52,7 @@ data class ReverifyRequest(val code: String)
 @Serializable
 data class Verified(val verifiedAt: Long)
 
-// ---- chat (sidecar /api/chat) ----
+// ---- chat (server /api/chat) ----
 
 @Serializable
 data class ModelInfo(val id: String, val capabilities: List<String> = emptyList())
@@ -129,10 +129,10 @@ data class ChatEvent(
 @Serializable
 data class ToolApprovalAnswer(val approved: Boolean)
 
-// ---- attention (sidecar /api/attention) ----
+// ---- attention (server /api/attention) ----
 
 /**
- * Where an attention item leads, from the sidecar's `AttentionNavTarget` union.
+ * Where an attention item leads, from the server's `AttentionNavTarget` union.
  * Only the targets this app can open are named; the rest are [Other].
  */
 sealed interface AttentionNavTarget {
@@ -228,11 +228,11 @@ data class AttentionStreamEvent(val type: String, val item: AttentionItem? = nul
 @Serializable
 data class AttentionPatch(val status: String)
 
-/** `POST /api/attention/clear`. The sidecar wants exactly one scope field; a null one is left out. */
+/** `POST /api/attention/clear`. The server wants exactly one scope field; a null one is left out. */
 @Serializable
 data class AttentionClear(val workspaceId: String? = null, val sessionKey: String? = null, val status: String)
 
-/** A Claude Code permission prompt held by the sidecar while its hook waits. */
+/** A Claude Code permission prompt held by the server while its hook waits. */
 @Serializable
 data class PermissionRequest(
     val id: String,

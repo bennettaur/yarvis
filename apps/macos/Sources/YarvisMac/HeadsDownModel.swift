@@ -69,12 +69,8 @@ final class HeadsDownModel {
         closeQuestions()
     }
 
-    /// The sidecar restarted. The page reads again only while it's on screen;
-    /// coming back to it reads everything anyway.
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started", following { reload() }
-    }
-
+    /// The page reads again only while it's on screen; coming back to it reads
+    /// everything anyway.
     func resync() {
         if following { reload() }
         if questionFlow != nil { loadDialog() }

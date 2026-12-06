@@ -144,7 +144,7 @@ class WorkspaceDetailViewModel(
     }
 
     /**
-     * Ends the agent session, then tells the sidecar, since killing the PTY
+     * Ends the agent session, then tells the server, since killing the PTY
      * alone would let a restart resume it.
      */
     fun stopAgent() {
@@ -238,7 +238,7 @@ class WorkspaceDetailViewModel(
     }
 
     /**
-     * Starts the archive. The dialog closes once the sidecar accepts it, as the
+     * Starts the archive. The dialog closes once the server accepts it, as the
      * web's does; the screen's poll speeds up while the teardown runs.
      */
     fun archive(request: ArchiveRequest) {

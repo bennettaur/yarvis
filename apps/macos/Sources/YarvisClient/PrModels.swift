@@ -1,12 +1,12 @@
 import Foundation
 
 // Provider-neutral pull-request shapes, from the web's `src/lib/pr/types.ts`
-// and the sidecar's GitHub and Azure DevOps routes. Provider-reported values
+// and the server's GitHub and Azure DevOps routes. Provider-reported values
 // (state, mergeable, check status) stay free-form strings, since a provider
 // can report a value this build has never seen.
 
 /// A pull request's identity. The Azure org is implicit (server config) in
-/// the sidecar's routes, but travels in the ref.
+/// the server's routes, but travels in the ref.
 public enum PrRef: Sendable, Equatable, Hashable {
     case github(owner: String, repo: String, number: Int)
     case azure(org: String, project: String, repo: String, prId: Int)
@@ -40,7 +40,7 @@ public enum PrRef: Sendable, Equatable, Hashable {
         }
     }
 
-    /// The identity the sidecar stores and compares (`ReviewWorkspacePr.refKey`).
+    /// The identity the server stores and compares (`ReviewWorkspacePr.refKey`).
     public var key: String {
         switch self {
         case .github(let owner, let repo, let n): return "gh:\(owner)/\(repo)/\(n)"
@@ -67,7 +67,7 @@ public enum PrRef: Sendable, Equatable, Hashable {
         }
     }
 
-    /// The ref as the sidecar takes it in a request body.
+    /// The ref as the server takes it in a request body.
     public var json: JSONValue {
         switch self {
         case .github(let owner, let repo, let n):
@@ -136,7 +136,7 @@ public func isFullSha(_ s: String?) -> Bool {
 }
 
 /// The commits the page showed when the user commented or reviewed. The
-/// sidecar records the review there, which is where "Since last review" starts.
+/// server records the review there, which is where "Since last review" starts.
 public struct SeenCommits: Sendable, Equatable {
     public var headSha: String?
     public var baseSha: String?

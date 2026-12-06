@@ -35,7 +35,7 @@ final class ProvidersTabModel {
     var draft: ProviderDraft?
     /// Typed secret values, keyed `<provider>:apiKey` or `<provider>:header:<name>`.
     var secretInputs: [String: String] = [:]
-    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    /// Secrets with a save or clear running, so a second press can't save twice.
     private(set) var secretBusy: Set<String> = []
     private(set) var customError: String?
     var deleting: CustomProvider?

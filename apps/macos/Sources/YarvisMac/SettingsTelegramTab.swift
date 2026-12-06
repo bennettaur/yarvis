@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Telegram: the bot token, the chat-id allowlist and the OTP gate.
-/// The token and allowlist are write-only secrets; saving any of them restarts
-/// the sidecar so the bot picks the change up.
+/// The token and allowlist are write-only secrets; saving any of them is stored
+/// and the bot notices a changed token on its own.
 struct SettingsTelegramTab: View {
     let settings: SettingsModel
     private var client: YarvisClient { settings.client }
@@ -98,8 +98,7 @@ struct SettingsTelegramTab: View {
         }
     }
 
-    /// Runs one change, restarts the sidecar so the bot sees it, and reloads.
-    /// Answers whether the change was stored and the sidecar restarted.
+    /// Runs one change and reloads. Answers whether the change was stored.
     @discardableResult
     private func change(_ action: () async throws -> Void) async -> Bool {
         busy = true

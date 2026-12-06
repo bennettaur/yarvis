@@ -52,10 +52,6 @@ final class JobsModel {
         runsError = nil
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     func resync() {
         guard loaded else { return }
         Task { await reload() }

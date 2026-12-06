@@ -48,7 +48,7 @@ public func idleDays(_ ws: WorkspaceSummary, now: Date = Date()) -> Int? {
     return days >= idleAfterDays ? days : nil
 }
 
-/// Parses the sidecar's ISO-8601 dates, with or without fractional seconds.
+/// Parses the server's ISO-8601 dates, with or without fractional seconds.
 public func parseISODate(_ s: String) -> Date? {
     let f = ISO8601DateFormatter()
     f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -246,7 +246,7 @@ public func provisionLogText(_ event: ProvisionEvent) -> String? {
 
 /// Whether to start the agent on opening a workspace. Waits for the first
 /// liveness answer, or it would start a second session over one the
-/// sidecar already launched (an issue's "Start work").
+/// server already launched (an issue's "Start work").
 public func shouldAutoStartAgent(dismissed: Bool, workspaceStatus: String, probed: Bool, agentActive: Bool,
                                  alreadyStarted: Bool) -> Bool {
     !dismissed && workspaceStatus == "active" && probed && !agentActive && !alreadyStarted
@@ -332,7 +332,7 @@ public func formatReviewComments(_ comments: [ReviewComment], repoName: (String)
     var lines: [String] = []
     var n = 0
     func entry(_ c: ReviewComment, _ body: [String]) {
-        // The sha comes from the sidecar's git, but it lands in a prompt, so it is cleaned like the path.
+        // The sha comes from the server's git, but it lands in a prompt, so it is cleaned like the path.
         let at = c.commitSha.map { " (at \(clipboardSafeText(String($0.prefix(7)))))" } ?? ""
         n += 1
         lines.append("\(n). \(formatCommentLocation(c, repoName: repoName))\(at)")

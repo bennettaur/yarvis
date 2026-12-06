@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 data class AttentionState(
-    /** Pending sidecar items, newest first. */
+    /** Pending attention items, newest first. */
     val items: List<AttentionItem> = emptyList(),
     /** Pending server approvals, oldest first. */
     val approvals: List<ServerApproval> = emptyList(),
@@ -37,11 +37,12 @@ data class Arrival(val key: String, val title: String, val body: String?)
 /**
  * The attention stream the app shows and notifies about, kept live from two
  * sources:
- * - The sidecar's `/api/attention/stream` SSE carries the bell's items
- *   (permission prompts, questions, assistant and system items). It is
- *   forward-only, so every (re)connect reloads the pending list first.
- * - The server's `/api/events` socket carries `approval.*` for server
- *   approvals, and `sidecar.started`, after which the sidecar's data is reloaded.
+ * - The `/api/attention/stream` SSE carries the bell's items (permission
+ *   prompts, questions, assistant and system items). It is forward-only, so
+ *   every (re)connect reloads the pending list first.
+ * - The `/api/events` socket carries `approval.*` for server approvals. After
+ *   `lagged`, or a reconnect that may follow a server restart, both lists are
+ *   reloaded.
  */
 class AttentionRepository(
     private val api: AttentionApi,
@@ -141,9 +142,8 @@ class AttentionRepository(
             when (signal) {
                 is EventsSignal.Event -> when (signal.event.kind) {
                     "approval.requested", "approval.answered" -> reportingErrors { reloadApprovals() }
-                    "sidecar.started" -> reportingErrors { reloadAttention() }
                 }
-                EventsSignal.Lagged -> {
+                EventsSignal.Lagged, EventsSignal.Reconnected -> {
                     reportingErrors { reloadApprovals() }
                     reportingErrors { reloadAttention() }
                 }

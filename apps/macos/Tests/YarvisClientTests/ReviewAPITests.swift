@@ -44,7 +44,7 @@ private let workspaceJSON = #"""
         #expect(pr.setupHeadSha == nil)
     }
 
-    @Test func refsRoundTripAndKeyLikeTheSidecar() throws {
+    @Test func refsRoundTripAndKeyLikeTheServer() throws {
         for ref in [gh, az] {
             let back = try JSONDecoder().decode(PrRef.self, from: JSONEncoder().encode(ref))
             #expect(back == ref)

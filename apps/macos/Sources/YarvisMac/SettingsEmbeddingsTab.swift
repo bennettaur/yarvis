@@ -2,8 +2,8 @@ import SwiftUI
 import YarvisClient
 
 /// Settings → Embeddings: the OpenAI-compatible endpoint memory embeddings
-/// come from. The structure is saved by the sidecar; the API key and header
-/// values go to the server's secret store, which the sidecar reads at start.
+/// come from. The structure is saved by the server; the API key and header
+/// values go to the server's secret store, which it reads per call.
 struct SettingsEmbeddingsTab: View {
     let settings: SettingsModel
     private var client: YarvisClient { settings.client }
@@ -12,8 +12,8 @@ struct SettingsEmbeddingsTab: View {
     @State private var secrets: EmbeddingsSecretStatus?
     @State private var draft = EmbeddingsRules.Draft(nil)
     /// Values for headers not saved to the config yet, so a new header ships
-    /// with its value on the same Save rather than restarting the sidecar
-    /// with a name and nothing to send.
+    /// with its value on the same Save rather than storing a name with nothing
+    /// to send.
     @State private var pendingValues: [String: String] = [:]
     @State private var pendingName = ""
     @State private var pendingValue = ""

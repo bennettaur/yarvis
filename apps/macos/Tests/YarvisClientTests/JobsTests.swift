@@ -180,7 +180,7 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
     }
 
     @Test func offersOnlyEnabledTaskSpecialists() async throws {
-        // Each entry in the sidecar's full shape, as the web's `Specialist`.
+        // Each entry in the server's full shape, as the web's `Specialist`.
         func specialist(_ name: String, kind: String, enabled: Bool) -> String {
             """
             {"name":"\(name)","description":"","kind":"\(kind)","prompt":"p","choices":[],"tools":[],\
@@ -218,7 +218,7 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
     @Test func aFailedReadShowsDownAndUnknown() async {
         let (c, _) = stub { req, _ in
             req.url?.path == "/api/sidecar/api/status" ? (200, json(#"{"databaseConfigured":false,"providers":{"anthropic":true,"gemini":true,"cerebras":true,"huggingface":true}}"#))
-                : (502, json(#"{"error":"sidecar not running"}"#))
+                : (502, json(#"{"error":"server not ready"}"#))
         }
         let system = await c.systemStatus()
         #expect(system.health == .down)

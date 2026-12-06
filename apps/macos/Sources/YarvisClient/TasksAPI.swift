@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Tasks (sidecar `tasks/routes.ts`)
+// MARK: - Tasks (the server's tasks routes)
 
 /// One of the user's own tasks, as the Tasks page shows it. Named apart from
 /// Swift's `Task`; `WorkspaceTask` is the smaller shape a workspace links.

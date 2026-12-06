@@ -115,7 +115,7 @@ final class AlarmsModel {
         syncRinger()
     }
 
-    /// The sidecar's change stream. It replays nothing, so each reconnect
+    /// The server's change stream. It replays nothing, so each reconnect
     /// reads the list again.
     private func followChanges() async {
         while !Task.isCancelled {
@@ -174,7 +174,7 @@ final class AlarmsModel {
     }
 
     /// The takeover's actions. The sound and the takeover stop at once, even
-    /// when the sidecar can't be reached. The alarm then stays under Ringing,
+    /// when the server can't be reached. The alarm then stays under Ringing,
     /// and the Alarms page says the choice wasn't recorded.
     func answerTakeover(_ alarm: Alarm, snooze: Bool) async {
         ringer.answer(alarm.id)
