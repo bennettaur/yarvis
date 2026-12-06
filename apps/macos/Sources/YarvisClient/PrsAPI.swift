@@ -52,7 +52,7 @@ extension YarvisClient {
     }
 
     /// Whether a failed probe is an answer about the provider's credentials:
-    /// any 4xx, or the 502 the server sends when the provider rejected its token.
+    /// any 4xx, or a 5xx whose reason says the provider rejected its token.
     private static func isRefusal(_ status: Int, _ refusal: ProviderRefusal?) -> Bool {
         (400..<500).contains(status) || (status >= 500 && refusal?.reason == "unauthorized")
     }

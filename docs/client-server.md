@@ -230,9 +230,10 @@ authenticator app (TOTP), or one of its backup codes.
   whoever runs that can already read the database and open a shell.
 - `401` means no token, or a token that's unknown, revoked or expired, and
   clients sign out on it. It is never about anything downstream: a
-  sidecar or ported route that answers `401` (GitHub refusing its token,
-  say) reaches the client as a `502` with the body unchanged. `403` means the device lacks the route's scope,
-  isn't fresh, or sent a wrong code, passphrase or vault secret.
+  sidecar route, or one ported into the server, that answers `401` (GitHub
+  refusing its token, say) reaches the client as a `502` with the body
+  unchanged. `403` means the device lacks the route's scope, isn't fresh,
+  or sent a wrong code, passphrase or vault secret.
 - Revoking a device takes effect on its next request and closes its open
   WebSockets, including proxied sidecar streams.
 - Every event has a `deviceId`, `null` for the server's own work. Proxied

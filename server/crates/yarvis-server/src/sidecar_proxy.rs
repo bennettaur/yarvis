@@ -261,7 +261,7 @@ async fn forward(state: AppState, request: Request) -> Result<Response, ApiError
 /// Turns a 401 from behind the device check into a 502, keeping the body and
 /// its explanation. The device was already accepted by then, so the 401 is
 /// about something downstream (GitHub rejecting its token, say). Clients sign
-/// out on any 401, so passing it through locked the user out of everything.
+/// out on any 401, so passing it through would lock the user out of everything.
 fn demote_downstream_unauthorized(status: &mut StatusCode, path: &str) {
     if *status == StatusCode::UNAUTHORIZED {
         tracing::warn!("sidecar route {path} answered 401; sent to the client as 502");
@@ -745,6 +745,18 @@ fn to_axum(message: tungstenite::Message) -> Option<ws::Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_downstream_401_becomes_a_502() {
+        let demoted = |mut status: StatusCode| {
+            demote_downstream_unauthorized(&mut status, "/api/github/viewer");
+            status
+        };
+        assert_eq!(demoted(StatusCode::UNAUTHORIZED), StatusCode::BAD_GATEWAY);
+        for kept in [StatusCode::OK, StatusCode::FORBIDDEN, StatusCode::NOT_FOUND] {
+            assert_eq!(demoted(kept), kept);
+        }
+    }
 
     fn path(uri: &str) -> Option<String> {
         upstream_path(&uri.parse().unwrap())

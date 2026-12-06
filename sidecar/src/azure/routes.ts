@@ -147,8 +147,8 @@ export function createAzureRoutes(config: Config): Hono {
   /**
    * Logs an upstream Azure failure in full and returns a sanitized response. A
    * 401/403 means Azure rejected the PAT itself (expired or missing the Code
-   * (Read) scope), which the PRs page reports distinctly from an unconfigured
-   * token by its reason. The status is 502 either way, never a 401: every Yarvis
+   * (Read) scope), which the PRs page tells apart from an unconfigured token by
+   * the `reason` field. The status is 502 in both cases, never a 401: every Yarvis
    * client reads a 401 as its own device token being rejected and signs out.
    * The route path is used as the log context so every call site is covered
    * without threading a label through each handler.
