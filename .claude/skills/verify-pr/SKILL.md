@@ -84,9 +84,7 @@ For a trusted PR:
 bun run verify:collect --base origin/<baseRefName> --out "$TMPDIR/verify/<N>"
 ```
 
-Run it with the sandbox disabled: the sidecar suite needs the local test
-database, set up as in `docs/development.md` ("Test database"), with
-`TEST_DATABASE_URL` exported. It writes `facts.json` with the risk tier, diff
+Run it with the sandbox disabled. It writes `facts.json` with the risk tier, diff
 coverage, and the baseline run: the tests this PR adds or edits, run against
 the base branch's code. A test counts only when the diff touches its own
 `it(...)` or `test(...)` call; older tests in the same file, and edits to
@@ -132,9 +130,10 @@ Launch these in parallel, one message, as subagents:
 - `code-review-team-core:code-best-practices-reviewer`
 - `code-review-team-core:dead-code-cleaner`
 - `code-review-team-core:performance-optimizer`, only when the PR changes
-  sidecar, Rust or data-loading code
+  Rust or data-loading code
 - `code-review-team-core:llm-usage-security-reviewer`, only when the PR changes
-  prompts, agent tools or anything under `sidecar/src/{chat,llm,agents,pr,memory}`
+  prompts, agent tools, `server/crates/yarvis-llm` or anything under
+  `server/crates/yarvis-server/src/features/{chat,agents,pr,memory}`
 
 Give each one the goal, the base commit from `facts.json`, the uncovered lines
 and the tests that pass without the change. Generate a tag suffix with
@@ -283,11 +282,6 @@ listed here.
   it's safe (the column was never written, say), and then say so in the
   reason. A constraint or unique index on a table the same migration creates
   is standard.
-- **The migration journal** (`sidecar/drizzle/meta/_journal.json`): it
-  decides which migrations run, and an old entry given a later `when` runs
-  again. Standard only when the diff is one block at the end of `entries`
-  that appends a whole entry per new migration in this PR, each `tag`
-  naming one of them, and touches no earlier entry. Anything else is high.
 - **The yarvis-db migration list** (`MIGRATIONS` in
   `server/crates/yarvis-db/src/lib.rs`): sqlx checks each applied migration's
   checksum and runs them in list order. Standard only when the diff adds a new
@@ -349,7 +343,7 @@ with the risk as its reason.
 
 The risk tier asks whether a safeguard needs checking. The impact asks how
 likely the PR is to break something, and how much. You classify each change;
-`sidecar/src/verify/impact.ts` turns that into a band from 1 to 5, so the same
+`server/crates/yarvis-server/src/features/verify/impact.rs` turns that into a band from 1 to 5, so the same
 classification always scores the same. The band is a floor under the verdict:
 4 needs at least the agent reviewer and 5 a person, while a lower band leaves
 your own verdict from step 8 standing. The report lists every change at 4 or
@@ -360,7 +354,7 @@ List the PR's independent changes in `changes`. A change is one function,
 type, config key, route or migration that changed, together with whatever it
 made the PR update: an interface change and the twelve callers it updated are
 one change, not thirteen. Fold alike changes of band 1 or 2 in one file into
-one entry with `count` (12 passive edits in `agent.ts`). List every change
+one entry with `count` (12 passive edits in `agent.rs`). List every change
 that could score 3 or more on its own. Keep each `title` under 100
 characters and each `check` under 200.
 
@@ -407,14 +401,14 @@ reach or evidence.
   resource cache.
 
 A feature folder is what `facts.reach` counts as an area:
-`sidecar/src/<folder>`, `src/<folder>/<folder>`, `scripts/<folder>`,
+`src/<folder>/<folder>`, `scripts/<folder>`,
 `demo/<folder>` or `video/<folder>`.
 
 `facts.reach` gives each changed source file's importers and a `suggested`
 reach from the import graph. That is the file's reach, roughly: it doesn't
 follow re-exports, so a file reached through a barrel has more reach than it
 shows. Use it for a change to something the file exports, and rate lower
-when the change is to something only the file uses. A rename of a local variable in `db/client.ts` is `leaf`.
+when the change is to something only the file uses. A rename of a local variable in `src/lib/resourceCache.ts` is `leaf`.
 For Rust and anything else `facts.reach` doesn't list, Grep for users.
 
 **evidence**, whether the PR shows the change does what it should:
@@ -423,8 +417,7 @@ For Rust and anything else `facts.reach` doesn't list, Grep for users.
   the base and the head; anything less and it scores as `logic`.
 - `interface`: `proven` when you found every caller and each is updated and
   tested. `tsc` passing proves this for TypeScript calling TypeScript, not
-  across the sidecar's HTTP API, the control socket, `settings.json` or the
-  database.
+  across the server's HTTP API, `settings.json` or the database.
 - `logic`, `addition`: `proven` when a test fails without the change (it
   isn't in `baseline.notDetecting`) and no mutant survives on the lines that
   matter. `unproven` when no test runs the changed lines.
@@ -513,8 +506,8 @@ Write `$TMPDIR/verify/<N>/review.json`:
   "verdictReason": "one sentence",
   "risk": { "tier": "low | standard | high", "reasons": ["what sets the tier, in under 140 characters"] },
   "changes": [
-    { "title": "Retry a send the provider rejected", "location": "sidecar/src/chat/agent.ts:120", "kind": "logic", "reach": "core", "evidence": "partial", "sensitive": false, "count": 1, "check": "A retried turn can't save the user's message twice" },
-    { "title": "Comment and naming cleanups", "location": "sidecar/src/chat/agent.ts", "kind": "passive", "reach": "leaf", "evidence": "proven", "count": 6 }
+    { "title": "Retry a send the provider rejected", "location": "server/crates/yarvis-server/src/features/chat/agent.rs:120", "kind": "logic", "reach": "core", "evidence": "partial", "sensitive": false, "count": 1, "check": "A retried turn can't save the user's message twice" },
+    { "title": "Comment and naming cleanups", "location": "server/crates/yarvis-server/src/features/chat/agent.rs", "kind": "passive", "reach": "leaf", "evidence": "proven", "count": 6 }
   ],
   "assessed": [{ "path": ".github/workflows/ci.yml", "tier": "standard", "reason": "Adds a typecheck step with the same pinned setup action" }],
   "dimensions": {
@@ -667,8 +660,7 @@ R11; a bare "step N" means the full run's step.
   - goal: `scope-drift-reviewer`
   - tests: `test-quality-enforcer`
   - reliability: `code-best-practices-reviewer`, plus
-    `performance-optimizer` if the fix diff changes sidecar, Rust or
-    data-loading code
+    `performance-optimizer` if the fix diff changes Rust or data-loading code
   - security: no extra agent
   - supplyChain: none; redo step 6c for packages the fix diff changes
   - complexity: `dead-code-cleaner` and `code-clarity-reviewer`
