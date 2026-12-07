@@ -190,7 +190,7 @@
 <section class="slide">
   <div class="kicker">What Yarvis is</div>
   <h2>One desktop app, three layers</h2>
-  <p class="sub">A macOS app (Tauri, React, a Bun sidecar, Postgres with pgvector). Your data stays in a local Postgres. LLM and integration calls go out to those services.</p>
+  <p class="sub">A macOS app (Tauri, React, a Rust server, Postgres with pgvector). Your data stays in a local Postgres. LLM and integration calls go out to those services.</p>
   <div class="grid3 grow">
     <div class="card">
       <h3>The assistant</h3>
@@ -315,7 +315,7 @@
     </div>
   </div>
   <aside class="notes">
-    Provisioning runs in the sidecar, so I can navigate away and it still finishes. If it fails, the workspace opens on the failed setup log with Retry, or "Ignore and use anyway". The session connects to Yarvis's memory over MCP with no setup, which matters later.
+    Provisioning runs in the server, so I can navigate away and it still finishes. If it fails, the workspace opens on the failed setup log with Retry, or "Ignore and use anyway". The session connects to Yarvis's memory over MCP with no setup, which matters later.
   </aside>
 </section>
 
