@@ -7,6 +7,9 @@ test("artifacts beside the chat", async ({ demo, page }) => {
   await demo.type(composer, "Can you sketch the checkout architecture?");
   await demo.press("Enter");
   const diagramLink = page.getByRole("link", { name: "Checkout architecture" }).last();
+  // Each streamed chunk re-renders the reply, so a click on the link before
+  // its last words arrive can land on a node that's about to be replaced.
+  await expect(page.getByText("writes orders to the database")).toBeVisible();
   await expect(diagramLink).toBeVisible();
   await demo.shot("diagram link in the reply");
 
@@ -25,6 +28,7 @@ test("artifacts beside the chat", async ({ demo, page }) => {
   await demo.type(composer, "Write a launch plan for the payment step");
   await demo.press("Enter");
   const planLink = page.getByRole("link", { name: "Payment step launch plan" });
+  await expect(page.getByText("a three-step rollout")).toBeVisible();
   await expect(planLink).toBeVisible();
   await planLink.click();
   await expect(

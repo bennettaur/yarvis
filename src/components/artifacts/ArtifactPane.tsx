@@ -42,7 +42,7 @@ class DiagramBoundary extends Component<
 }
 
 /**
- * Follows one artifact: reads it, then re-reads it on each change the sidecar
+ * Follows one artifact: reads it, then re-reads it on each change the server
  * signals. A signal that lands while a read is in flight queues one more read
  * rather than one per signal, so a burst of agent writes costs two fetches.
  * A read that finds the artifact gone counts as its delete, since the delete's
