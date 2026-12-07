@@ -17,7 +17,7 @@ interface SettingMeta {
 }
 
 /** Non-secret configuration that rides alongside the Keychain credentials in
- * `KeychainSection` but is injected into the sidecar from `settings.rs`'s
+ * `KeychainSection` but is read from `settings.rs`'s
  * `~/.yarvis/settings.json` instead — plain values, unlike a secret they can
  * be shown and edited in place rather than only reporting presence. */
 const SETTINGS: SettingMeta[] = [

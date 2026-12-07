@@ -2,11 +2,11 @@ import { withFreshCode } from "./auth";
 import { core } from "./core";
 
 /**
- * Client for the settings the Rust core owns (`src-tauri/src/settings.rs`),
- * persisted as `~/.yarvis/settings.json`, shared across `dev:instance` copies
- * the same way the Keychain is. Preferences the sidecar owns (repos,
- * embeddings) go through `lib/api` instead; these are the ones the core
- * itself reads or injects into the sidecar's environment.
+ * Client for the settings the server's core owns
+ * (`server/crates/yarvis-server/src/settings.rs`), persisted as
+ * `~/.yarvis/settings.json`, shared across `dev:instance` copies the same way
+ * the Keychain is. Preferences a feature owns (repos, embeddings) go through
+ * `lib/api` instead.
  */
 
 export interface Settings {
