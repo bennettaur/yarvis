@@ -100,6 +100,8 @@ pub(crate) struct FakeReview {
     remote_url: String,
     /// What `git status` answers in a checkout; `None` runs the real one.
     pub(crate) git_status: Arc<Mutex<Option<String>>>,
+    /// While true, every checkout waits before it fetches.
+    checkouts_held: tokio::sync::watch::Sender<bool>,
 }
 
 /// Real git, except `status` when the test set what it answers.
@@ -139,6 +141,12 @@ impl ReviewDeps for FakeReview {
     }
 
     async fn remote_url_for(&self, _pr_ref: &PrRef) -> ReviewResult<String> {
+        // Only a closed channel errors, and the sender lives as long as `self`.
+        let _ = self
+            .checkouts_held
+            .subscribe()
+            .wait_for(|held| !*held)
+            .await;
         Ok(self.remote_url.clone())
     }
 
@@ -251,6 +259,8 @@ pub(crate) struct FakeHooks {
     pub(crate) unregistered: AtomicBool,
     /// A PR whose registration lookup fails.
     pub(crate) lookup_fails_for: Mutex<Option<i64>>,
+    /// The PRs whose prep is waiting on its checks.
+    pub(crate) joined: Mutex<Vec<PrRef>>,
 }
 
 impl Default for FakeHooks {
@@ -266,6 +276,7 @@ impl Default for FakeHooks {
             done_asked: Mutex::default(),
             unregistered: AtomicBool::new(false),
             lookup_fails_for: Mutex::default(),
+            joined: Mutex::default(),
         }
     }
 }
@@ -322,6 +333,10 @@ impl PrepHooks for FakeHooks {
         }
         Ok(!self.unregistered.load(Ordering::SeqCst))
     }
+
+    fn checks_joined(&self, pr: &PrRef, _run_ids: &[Uuid]) {
+        self.joined.lock().unwrap().push(pr.clone());
+    }
 }
 
 pub(crate) struct PrepEnv {
@@ -369,6 +384,7 @@ impl PrepEnv {
         let review = Arc::new(FakeReview {
             remote_url: remote.url.clone(),
             git_status: Arc::default(),
+            checkouts_held: tokio::sync::watch::Sender::new(false),
         });
         api.state.workspaces = WorkspacesState::with_root(root.path());
         api.state.review_workspaces = ReviewState::default()
@@ -411,9 +427,35 @@ impl PrepEnv {
         self.api.db()
     }
 
+    /// Resolves once `pr`'s prep is waiting on the checks, so a release can't end them before it joins.
+    pub(crate) async fn until_checks_joined(&self, pr: &PrRef) {
+        self.until(
+            &format!("{}'s prep to join its checks", pr.key()),
+            || async {
+                self.hooks
+                    .joined
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.key() == pr.key())
+            },
+        )
+        .await;
+    }
+
     /// Lets every held fake run answer.
     pub(crate) fn release(&self) {
         std::fs::write(self.fake.path().join("release"), "").unwrap();
+    }
+
+    /// Holds every checkout from here until [`Self::release_checkouts`], so
+    /// what a test reads can't change under it while one fails in the background.
+    pub(crate) fn hold_checkouts(&self) {
+        self.review.checkouts_held.send_replace(true);
+    }
+
+    pub(crate) fn release_checkouts(&self) {
+        self.review.checkouts_held.send_replace(false);
     }
 
     /// Every prep, alert and kickoff this process started has ended.

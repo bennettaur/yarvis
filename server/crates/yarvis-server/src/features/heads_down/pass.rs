@@ -230,8 +230,16 @@ fn stored_error(error: &str) -> String {
 struct PassStop {
     cancel: CancellationToken,
     stopped_by: Arc<Mutex<Option<StoppedBy>>>,
-    stop_timer: Arc<Mutex<Option<JoinHandle<()>>>>,
+    stop_timer: Arc<Mutex<StopTimer>>,
     timeout: Duration,
+}
+
+#[derive(Default)]
+struct StopTimer {
+    task: Option<JoinHandle<()>>,
+    /// Set once a stop-time change reached the pass, so the pass's own read
+    /// of the run, which may be older, can't undo it.
+    moved: bool,
 }
 
 impl PassStop {
@@ -252,9 +260,22 @@ impl PassStop {
     }
 
     /// The run's stop time ends the pass, and moves with it while the pass runs.
-    fn arm_stop_timer(&self, stop_at: Option<DateTime<Utc>>) {
+    fn move_stop_time(&self, stop_at: Option<DateTime<Utc>>) {
         let mut timer = self.stop_timer.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(old) = timer.take() {
+        timer.moved = true;
+        self.arm(&mut timer, stop_at);
+    }
+
+    /// Arms the stop time the pass read for its run, unless a change has already moved it.
+    fn arm_read_stop_time(&self, stop_at: Option<DateTime<Utc>>) {
+        let mut timer = self.stop_timer.lock().unwrap_or_else(|e| e.into_inner());
+        if !timer.moved {
+            self.arm(&mut timer, stop_at);
+        }
+    }
+
+    fn arm(&self, timer: &mut StopTimer, stop_at: Option<DateTime<Utc>>) {
+        if let Some(old) = timer.task.take() {
             old.abort();
         }
         let Some(stop_at) = stop_at else { return };
@@ -262,7 +283,7 @@ impl PassStop {
         // Past the pass timeout it can't matter.
         if until_stop < self.timeout {
             let stop = self.clone();
-            *timer = Some(tokio::spawn(async move {
+            timer.task = Some(tokio::spawn(async move {
                 tokio::time::sleep(until_stop).await;
                 stop.stop(StoppedBy::StopTime);
             }));
@@ -270,13 +291,14 @@ impl PassStop {
     }
 
     fn disarm(&self) {
-        if let Some(timer) = self
+        if let Some(task) = self
             .stop_timer
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .task
             .take()
         {
-            timer.abort();
+            task.abort();
         }
     }
 
@@ -449,11 +471,19 @@ pub async fn run_pass(
         let stop = stop.clone();
         handles.set_pass_abort(Some(Arc::new(move || stop.stop(StoppedBy::User))));
     }
-    stop.arm_stop_timer(run.stop_at.map(|t| t.0));
     {
         let stop = stop.clone();
-        handles.set_pass_stop_time_handler(Some(Arc::new(move |at| stop.arm_stop_timer(at))));
+        handles.set_pass_stop_time_handler(Some(Arc::new(move |at| stop.move_stop_time(at))));
     }
+    // Read again now the handler is set: `run` is from before the pass got
+    // ready, and a stop time changed since then reached no handler.
+    let stop_at = get_active_run(db)
+        .await
+        .ok()
+        .flatten()
+        .filter(|active| active.id == run.id)
+        .map_or(run.stop_at, |active| active.stop_at);
+    stop.arm_read_stop_time(stop_at.map(|t| t.0));
     let announced_merges = AnnouncedMerges::default();
     let pass_started_at = Utc::now();
     let merge_feedback = options

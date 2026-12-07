@@ -84,6 +84,14 @@ impl PassModel {
             .unwrap_or_default()
     }
 
+    /// Resolves once the pass has made its first model call, so the pass is running.
+    async fn until_called(&self) {
+        crate::common::until("the pass's first model call", || async {
+            (!self.calls().is_empty()).then_some(())
+        })
+        .await;
+    }
+
     fn tool_names(&self, i: usize) -> Vec<String> {
         self.calls()
             .get(i)
@@ -596,16 +604,17 @@ mod a_heads_down_pass {
         stream(&api, "ship billing").await;
         let model = PassModel::new(vec![overloaded()]);
         let state = api.state.clone();
+        let failed = model.clone();
         let stopper = tokio::spawn(async move {
-            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            failed.until_called().await;
             state.heads_down.abort_pass();
+            std::time::Instant::now()
         });
 
-        let started = std::time::Instant::now();
         let result = pass_with(&api, &run, with_retries(&model, &[60_000])).await;
-        stopper.abort();
+        let stopped_at = stopper.await.unwrap();
 
-        assert!(started.elapsed() < StdDuration::from_secs(5));
+        assert!(stopped_at.elapsed() < StdDuration::from_secs(5));
         assert_eq!(model.calls().len(), 1);
         assert_eq!(result.sleep_reason, STOPPED_BY_USER);
         let pass = latest(&api).await;
@@ -859,8 +868,9 @@ mod a_heads_down_pass {
         let model = PassModel::new(vec![hanging()]);
         let state = api.state.clone();
         let db = api.db().clone();
+        let running = model.clone();
         let setter = tokio::spawn(async move {
-            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            running.until_called().await;
             set_heads_down_stop_time(
                 &state,
                 &db,
@@ -879,12 +889,21 @@ mod a_heads_down_pass {
     #[tokio::test]
     async fn lets_a_pass_run_on_when_its_stop_time_is_cleared_while_it_runs() {
         let api = configured(base_config()).await;
-        let run = run_stopping_in(&api, 1_500).await;
+        let run = run(&api, None).await;
         let model = PassModel::new(vec![Turn::Hang(Some(StdDuration::from_millis(2_500)))]);
         let state = api.state.clone();
         let db = api.db().clone();
+        let running = model.clone();
+        // Set once the pass runs, so the pass can't spend it getting ready.
         let clearer = tokio::spawn(async move {
-            tokio::time::sleep(StdDuration::from_millis(200)).await;
+            running.until_called().await;
+            set_heads_down_stop_time(
+                &state,
+                &db,
+                Some(Utc::now() + Duration::milliseconds(1_200)),
+            )
+            .await
+            .unwrap();
             set_heads_down_stop_time(&state, &db, None).await.unwrap();
         });
 
@@ -892,6 +911,34 @@ mod a_heads_down_pass {
         clearer.await.unwrap();
 
         // It went on until the model ended the turn, past the old stop time.
+        assert_ne!(result.sleep_reason, REACHED_STOP_TIME);
+        assert!(latest(&api).await.error.is_some());
+    }
+
+    /// The run the loop handed the pass is from before the pass got ready, and
+    /// a stop time changed meanwhile reaches no handler.
+    #[tokio::test]
+    async fn ends_a_pass_at_a_stop_time_set_while_it_got_ready() {
+        let api = configured(base_config()).await;
+        let read_earlier = run(&api, None).await;
+        run_stopping_in(&api, 1_200).await;
+
+        let result = pass(&api, &read_earlier, &PassModel::new(vec![hanging()])).await;
+
+        assert_eq!(result.sleep_reason, REACHED_STOP_TIME);
+    }
+
+    #[tokio::test]
+    async fn lets_a_pass_run_on_when_its_stop_time_was_cleared_while_it_got_ready() {
+        let api = configured(base_config()).await;
+        let read_earlier = run_stopping_in(&api, 1_500).await;
+        start_run(api.db(), None, StopAtChange::Set(None))
+            .await
+            .unwrap();
+        let model = PassModel::new(vec![Turn::Hang(Some(StdDuration::from_millis(2_500)))]);
+
+        let result = pass(&api, &read_earlier, &model).await;
+
         assert_ne!(result.sleep_reason, REACHED_STOP_TIME);
         assert!(latest(&api).await.error.is_some());
     }

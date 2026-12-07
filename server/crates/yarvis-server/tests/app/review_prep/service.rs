@@ -81,7 +81,7 @@ async fn waits_for_the_checks_to_end_then_raises_the_verdict_must_reads_and_revi
     let result = json_of(&prep(&env, &github(1)).await);
     assert_eq!(result["status"], "queued");
     assert_eq!(result["createdWorkspace"], false);
-    until_state(&env, &github(1), "verifying").await;
+    env.until_checks_joined(&github(1)).await;
     assert!(env.attention().await.is_empty());
 
     env.release();
@@ -115,7 +115,7 @@ async fn raises_a_failed_item_with_the_reason_when_the_checks_fail() {
     *env.verification.program.lock().unwrap() = env.failing_program.clone();
     env.held_checks(None).await;
     prep(&env, &github(1)).await;
-    until_state(&env, &github(1), "verifying").await;
+    env.until_checks_joined(&github(1)).await;
     env.release();
     env.settled().await;
 
@@ -200,7 +200,7 @@ async fn verifies_only_as_many_prs_at_once_as_the_setting_allows() {
     env.held_checks(None).await;
     prep(&env, &github(1)).await;
     prep(&env, &github(2)).await;
-    until_state(&env, &github(1), "verifying").await;
+    env.until_checks_joined(&github(1)).await;
     assert_eq!(env.state_of(&github(2)).await.as_deref(), Some("queued"));
 
     env.release();
@@ -255,7 +255,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     ]))
     .await;
     prep(&env, &github(1)).await;
-    until_state(&env, &github(1), "verifying").await;
+    env.until_checks_joined(&github(1)).await;
     env.release();
     env.settled().await;
 
@@ -287,7 +287,7 @@ async fn adds_the_flow_diagram_and_starts_the_story_walkthrough_on_a_big_pr() {
     sections.push(ReportSection::Flow);
     env.held_checks(Some(sections)).await;
     prep(&env, &github(1)).await;
-    until_state(&env, &github(1), "verifying").await;
+    env.until_checks_joined(&github(1)).await;
     env.release();
     env.settled().await;
 
@@ -512,6 +512,7 @@ async fn lets_a_stack_go_past_the_limit_and_starts_nothing_else_until_usage_drop
     let env = PrepEnv::new().await;
     env.hooks.max_ready.store(2, Ordering::SeqCst);
     *env.hooks.stack.lock().unwrap() = vec![github(1), github(2), github(3)];
+    env.hold_checkouts();
     let result = json_of(&prep(&env, &github(1)).await);
     assert_eq!(result["status"], "queued");
     assert_eq!(result["stack"], json!(["r#2", "r#3"]));
@@ -533,6 +534,7 @@ async fn lets_a_stack_go_past_the_limit_and_starts_nothing_else_until_usage_drop
             .is_none()
     );
     // Layers 2 and 3 fail their checkout, which brings usage to 1 of 2.
+    env.release_checkouts();
     env.settled().await;
     assert_eq!(
         env.state_of(&github(1)).await.as_deref(),
