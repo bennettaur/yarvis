@@ -86,6 +86,25 @@ struct Reply {
 }
 
 impl Reply {
+    fn parse(status: StatusCode, content_type: String, bytes: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(bytes);
+        let messages = if content_type.contains("text/event-stream") {
+            text.lines()
+                .filter_map(|line| line.strip_prefix("data:"))
+                .map(str::trim)
+                .filter(|data| !data.is_empty())
+                .filter_map(|data| serde_json::from_str(data).ok())
+                .collect()
+        } else {
+            serde_json::from_str(&text).into_iter().collect()
+        };
+        Self {
+            status,
+            content_type,
+            messages,
+        }
+    }
+
     /// The response to the request, not a notification sent before it.
     fn response(&self) -> &Value {
         self.messages
@@ -133,6 +152,38 @@ impl Reply {
         names.sort();
         names
     }
+}
+
+/// The first pending question's id, once one appears.
+async fn first_pending(state: &AppState) -> Uuid {
+    let db = state.db.pool().unwrap();
+    loop {
+        let pending: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM agent_questions WHERE status = 'pending' LIMIT 1")
+                .fetch_optional(db)
+                .await
+                .unwrap();
+        if let Some(id) = pending {
+            return id;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Answers the first pending question with option A.
+async fn answer_first_pending(state: &AppState) {
+    let id = first_pending(state).await;
+    reply_to_question(
+        state.db.pool().unwrap(),
+        &state.questions,
+        id,
+        QuestionReply::Answered(vec![QuestionAnswer {
+            selected: vec!["A".into()],
+            text: None,
+        }]),
+    )
+    .await
+    .unwrap();
 }
 
 fn session_token(state: &AppState, key: &str) -> String {
@@ -197,22 +248,60 @@ impl Mcp {
             .unwrap_or_default()
             .to_string();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
-        let text = String::from_utf8_lossy(&bytes);
-        let messages = if content_type.contains("text/event-stream") {
-            text.lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(str::trim)
-                .filter(|data| !data.is_empty())
-                .filter_map(|data| serde_json::from_str(data).ok())
-                .collect()
-        } else {
-            serde_json::from_str(&text).into_iter().collect()
+        Reply::parse(status, content_type, &bytes)
+    }
+
+    /// A call with a progress token that answers the pending question once
+    /// the first progress notification arrives, so the answer lands while
+    /// the call is waiting however slow the machine is.
+    async fn call_answering_on_progress(&self, name: &str, args: Value) -> Reply {
+        let token = self.token();
+        let request = self.request(
+            "POST",
+            Some(&token),
+            HOST,
+            &[],
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args, "_meta": { "progressToken": "p1" } },
+            })),
+        );
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let mut body = response.into_body();
+        let mut bytes = Vec::new();
+        let mut answered = false;
+        // Without a progress notification nothing answers, so the call would
+        // wait out the server's long-wait cap instead of failing.
+        let read = async {
+            while let Some(frame) = body.frame().await {
+                if let Ok(data) = frame.unwrap().into_data() {
+                    bytes.extend_from_slice(&data);
+                }
+                if !answered && String::from_utf8_lossy(&bytes).contains("notifications/progress") {
+                    answer_first_pending(&self.api.state).await;
+                    answered = true;
+                }
+            }
         };
-        Reply {
-            status,
-            content_type,
-            messages,
+        if tokio::time::timeout(Duration::from_secs(30), read)
+            .await
+            .is_err()
+        {
+            panic!(
+                "no progress notification arrived: {}",
+                String::from_utf8_lossy(&bytes)
+            );
         }
+        Reply::parse(status, content_type, &bytes)
     }
 
     fn request(
@@ -276,20 +365,6 @@ impl Mcp {
         let reply = self.call(name, args, headers).await;
         assert!(!reply.is_error(), "{name} failed: {}", reply.text());
         reply.payload()
-    }
-
-    /// A call with a progress token, as a client that wants progress sends.
-    async fn call_with_progress(&self, name: &str, args: Value) -> Reply {
-        self.rpc(
-            json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": { "name": name, "arguments": args, "_meta": { "progressToken": "p1" } },
-            }),
-            &[],
-        )
-        .await
     }
 
     /// A workspace with one repo and one open review comment, inserted directly.
@@ -1318,40 +1393,16 @@ mod ask_user {
     fn answer_after(mcp: &Mcp, delay: Duration) -> tokio::task::JoinHandle<()> {
         let state = mcp.api.state.clone();
         tokio::spawn(async move {
-            let db = state.db.pool().unwrap().clone();
-            let id: Uuid = loop {
-                let pending: Option<Uuid> = sqlx::query_scalar(
-                    "SELECT id FROM agent_questions WHERE status = 'pending' LIMIT 1",
-                )
-                .fetch_optional(&db)
-                .await
-                .unwrap();
-                if let Some(id) = pending {
-                    break id;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            };
+            first_pending(&state).await;
             tokio::time::sleep(delay).await;
-            reply_to_question(
-                &db,
-                &state.questions,
-                id,
-                QuestionReply::Answered(vec![QuestionAnswer {
-                    selected: vec!["A".into()],
-                    text: None,
-                }]),
-            )
-            .await
-            .unwrap();
+            answer_first_pending(&state).await;
         })
     }
 
     #[tokio::test]
     async fn sends_progress_while_it_waits_for_a_client_that_asked_for_it() {
         let mcp = Mcp::new().await;
-        let answering = answer_after(&mcp, Duration::from_millis(150));
-        let reply = mcp.call_with_progress("ask_user", ask_args()).await;
-        answering.await.unwrap();
+        let reply = mcp.call_answering_on_progress("ask_user", ask_args()).await;
         assert_eq!(reply.payload()["status"], "answered");
         let progress = reply.progress();
         assert!(!progress.is_empty());
@@ -1372,7 +1423,6 @@ mod ask_user {
     async fn keeps_waiting_the_same_way_through_wait_for_answer() {
         let mcp = Mcp::new().await;
         // Asked from the in-app side, so the call below only waits.
-        let state = &mcp.api.state;
         let row = yarvis_server::features::questions::service::ask_questions(
             mcp.api.db(),
             yarvis_server::features::questions::service::AskQuestions {
@@ -1385,12 +1435,9 @@ mod ask_user {
         )
         .await
         .unwrap();
-        let _ = state;
-        let answering = answer_after(&mcp, Duration::from_millis(100));
         let reply = mcp
-            .call_with_progress("wait_for_answer", json!({ "questionId": row.id }))
+            .call_answering_on_progress("wait_for_answer", json!({ "questionId": row.id }))
             .await;
-        answering.await.unwrap();
         assert_eq!(reply.payload()["status"], "answered");
         assert!(!reply.progress().is_empty());
     }
