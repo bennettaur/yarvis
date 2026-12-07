@@ -259,6 +259,8 @@ pub(crate) struct FakeHooks {
     pub(crate) unregistered: AtomicBool,
     /// A PR whose registration lookup fails.
     pub(crate) lookup_fails_for: Mutex<Option<i64>>,
+    /// The PRs whose prep is waiting on its checks.
+    pub(crate) joined: Mutex<Vec<PrRef>>,
 }
 
 impl Default for FakeHooks {
@@ -274,6 +276,7 @@ impl Default for FakeHooks {
             done_asked: Mutex::default(),
             unregistered: AtomicBool::new(false),
             lookup_fails_for: Mutex::default(),
+            joined: Mutex::default(),
         }
     }
 }
@@ -329,6 +332,10 @@ impl PrepHooks for FakeHooks {
             return Err("lookup failed".into());
         }
         Ok(!self.unregistered.load(Ordering::SeqCst))
+    }
+
+    fn checks_joined(&self, pr: &PrRef, _run_ids: &[Uuid]) {
+        self.joined.lock().unwrap().push(pr.clone());
     }
 }
 
@@ -418,6 +425,22 @@ impl PrepEnv {
 
     pub(crate) fn db(&self) -> &sqlx::PgPool {
         self.api.db()
+    }
+
+    /// Resolves once `pr`'s prep is waiting on the checks, so a release can't end them before it joins.
+    pub(crate) async fn until_checks_joined(&self, pr: &PrRef) {
+        self.until(
+            &format!("{}'s prep to join its checks", pr.key()),
+            || async {
+                self.hooks
+                    .joined
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.key() == pr.key())
+            },
+        )
+        .await;
     }
 
     /// Lets every held fake run answer.

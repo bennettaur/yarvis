@@ -941,7 +941,7 @@ async fn verify_prep(
             ..VerifyAndWaitOptions::default()
         },
         &|| false,
-        &|_| {},
+        &|runs| deps.hooks.checks_joined(&row.pr_ref, runs),
     )
     .await?;
     finish_prep(state, row, outcome, deps, &tier, story.as_ref()).await

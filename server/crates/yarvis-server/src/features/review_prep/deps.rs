@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use uuid::Uuid;
 
 use super::config::{ReviewPrepConfig, get_review_prep_config};
 use super::service::needs_no_review;
@@ -39,6 +40,8 @@ pub trait PrepHooks: Send + Sync {
     async fn done_prs(&self, refs: &[PrRef]) -> Result<Option<HashSet<String>>, String>;
     /// Whether the PR's repo is one the user registered.
     async fn is_registered(&self, pr: &PrRef) -> Result<bool, String>;
+    /// Called once a prep's checks are running and it starts waiting for `run_ids` to end.
+    fn checks_joined(&self, _pr: &PrRef, _run_ids: &[Uuid]) {}
 }
 
 /// The real provider and settings.
