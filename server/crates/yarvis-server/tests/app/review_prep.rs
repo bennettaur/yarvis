@@ -100,6 +100,8 @@ pub(crate) struct FakeReview {
     remote_url: String,
     /// What `git status` answers in a checkout; `None` runs the real one.
     pub(crate) git_status: Arc<Mutex<Option<String>>>,
+    /// While true, every checkout waits before it fetches.
+    checkouts_held: tokio::sync::watch::Sender<bool>,
 }
 
 /// Real git, except `status` when the test set what it answers.
@@ -139,6 +141,12 @@ impl ReviewDeps for FakeReview {
     }
 
     async fn remote_url_for(&self, _pr_ref: &PrRef) -> ReviewResult<String> {
+        // Only a closed channel errors, and the sender lives as long as `self`.
+        let _ = self
+            .checkouts_held
+            .subscribe()
+            .wait_for(|held| !*held)
+            .await;
         Ok(self.remote_url.clone())
     }
 
@@ -369,6 +377,7 @@ impl PrepEnv {
         let review = Arc::new(FakeReview {
             remote_url: remote.url.clone(),
             git_status: Arc::default(),
+            checkouts_held: tokio::sync::watch::Sender::new(false),
         });
         api.state.workspaces = WorkspacesState::with_root(root.path());
         api.state.review_workspaces = ReviewState::default()
@@ -414,6 +423,16 @@ impl PrepEnv {
     /// Lets every held fake run answer.
     pub(crate) fn release(&self) {
         std::fs::write(self.fake.path().join("release"), "").unwrap();
+    }
+
+    /// Holds every checkout from here until [`Self::release_checkouts`], so
+    /// what a test reads can't change under it while one fails in the background.
+    pub(crate) fn hold_checkouts(&self) {
+        self.review.checkouts_held.send_replace(true);
+    }
+
+    pub(crate) fn release_checkouts(&self) {
+        self.review.checkouts_held.send_replace(false);
     }
 
     /// Every prep, alert and kickoff this process started has ended.

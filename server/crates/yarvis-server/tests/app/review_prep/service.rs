@@ -512,6 +512,7 @@ async fn lets_a_stack_go_past_the_limit_and_starts_nothing_else_until_usage_drop
     let env = PrepEnv::new().await;
     env.hooks.max_ready.store(2, Ordering::SeqCst);
     *env.hooks.stack.lock().unwrap() = vec![github(1), github(2), github(3)];
+    env.hold_checkouts();
     let result = json_of(&prep(&env, &github(1)).await);
     assert_eq!(result["status"], "queued");
     assert_eq!(result["stack"], json!(["r#2", "r#3"]));
@@ -533,6 +534,7 @@ async fn lets_a_stack_go_past_the_limit_and_starts_nothing_else_until_usage_drop
             .is_none()
     );
     // Layers 2 and 3 fail their checkout, which brings usage to 1 of 2.
+    env.release_checkouts();
     env.settled().await;
     assert_eq!(
         env.state_of(&github(1)).await.as_deref(),
