@@ -73,7 +73,7 @@ async fn rejects_an_unknown_level_rather_than_silently_ignoring_it() {
 }
 
 #[tokio::test]
-async fn rejects_values_past_the_sidecars_limits() {
+async fn rejects_values_past_the_limits() {
     let (api, _) = api().await;
     for query in [
         "limit=0",

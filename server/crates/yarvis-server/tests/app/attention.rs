@@ -605,7 +605,7 @@ impl Stream {
 }
 
 #[tokio::test]
-async fn a_row_the_sidecar_inserts_reaches_an_open_stream() {
+async fn a_row_inserted_in_the_database_reaches_an_open_stream() {
     let api = Api::new().await;
     let mut stream = Stream::open(&api).await;
     let id = insert_item(&api, "s1", "idle").await;
