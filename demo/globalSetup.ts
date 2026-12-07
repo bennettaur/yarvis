@@ -14,8 +14,7 @@ export default async function globalSetup() {
     throw e;
   }
   process.env.DEMO_APP_URL = stack.appUrl;
-  process.env.DEMO_SIDECAR_PORT = String(stack.sidecarPort);
-  process.env.DEMO_SIDECAR_TOKEN = stack.sidecarToken;
+  process.env.DEMO_DEVICE_TOKEN = stack.deviceToken;
   process.env.DEMO_DATABASE_URL = stack.databaseUrl;
   return stack.stop;
 }

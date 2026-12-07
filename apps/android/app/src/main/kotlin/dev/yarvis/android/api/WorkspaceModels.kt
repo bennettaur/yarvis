@@ -2,7 +2,7 @@ package dev.yarvis.android.api
 
 import kotlinx.serialization.Serializable
 
-// The Workspaces page's JSON, from the sidecar's `workspaces/routes.ts` and the
+// The Workspaces page's JSON, from the server's `workspaces/routes.rs` and the
 // web's `src/lib/workspaces.ts`, and the server's PTY list. Provider-reported
 // values (PR state, mergeable, check rollups) stay free-form strings, since a
 // provider can report a value this build has never seen.
@@ -59,7 +59,7 @@ data class WorkspaceSummary(
 @Serializable
 data class PrCheckCounts(val total: Int = 0, val success: Int = 0, val failure: Int = 0, val pending: Int = 0)
 
-/** A PR linked to one of a workspace's repos, as the sidecar's poller last saw it. */
+/** A PR linked to one of a workspace's repos, as the server's poller last saw it. */
 @Serializable
 data class WorkspaceRepoPr(
     val prNumber: Int? = null,
@@ -91,7 +91,7 @@ data class WorkspaceRepoDetail(
     val error: String? = null,
     val repo: Repo,
     val prs: List<WorkspaceRepoPr> = emptyList(),
-    /** Null until the sidecar's poller has looked at this repo's PRs once. */
+    /** Null until the server's poller has looked at this repo's PRs once. */
     val prsPolledAt: String? = null,
     val prsPollError: String? = null,
 )
@@ -119,7 +119,7 @@ data class IssueLink(
     val localStatus: String? = null,
 )
 
-/** `GET /api/workspaces/{id}`. The lists default to empty so a sidecar that leaves one out still loads. */
+/** `GET /api/workspaces/{id}`. The lists default to empty so a server that leaves one out still loads. */
 @Serializable
 data class WorkspaceDetail(
     val id: String,
@@ -218,7 +218,7 @@ object PtyIds {
     /** A pane's id: `<surface>/<tabId>/<paneId>`. */
     fun pane(surface: String, tabId: String, paneId: String) = "$surface/$tabId/$paneId"
 
-    /** True for ids only the server or sidecar may start; attaching to a dead one must not spawn a shell. */
+    /** True for ids only the server may start; attaching to a dead one must not spawn a shell. */
     fun isAgentOrReview(id: String) = id.startsWith(AGENT_PREFIX) || id.startsWith(REVIEW_PREFIX)
 
     /**

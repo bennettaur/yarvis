@@ -509,7 +509,7 @@ const NO_ITEMS: ChecklistItem[] = [];
  *
  * While a check runs, the checklist is re-read every few seconds rather than
  * each run's event stream followed: one long stream per check would take up
- * the webview's few connections to the sidecar, and every other request
+ * the webview's few connections to the server, and every other request
  * would wait behind them.
  */
 export default function VerificationTab({ ctx }: { ctx: TabContext }) {

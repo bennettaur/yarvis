@@ -2,11 +2,11 @@ import { withFreshCode } from "./auth";
 import { core } from "./core";
 
 /**
- * Client for the settings the Rust core owns (`src-tauri/src/settings.rs`),
- * persisted as `~/.yarvis/settings.json`, shared across `dev:instance` copies
- * the same way the Keychain is. Preferences the sidecar owns (repos,
- * embeddings) go through `lib/api` instead; these are the ones the core
- * itself reads or injects into the sidecar's environment.
+ * Client for the settings the server's core owns
+ * (`server/crates/yarvis-server/src/settings.rs`), persisted as
+ * `~/.yarvis/settings.json`, shared across `dev:instance` copies the same way
+ * the Keychain is. Preferences a feature owns (repos, embeddings) go through
+ * `lib/api` instead.
  */
 
 export interface Settings {
@@ -168,7 +168,7 @@ export const setAgent = (name: string | null, command: string | null) =>
 export const setAllowedSlashCommands = (commands: string[]) =>
   core<Settings>("set_allowed_slash_commands", { commands });
 
-/** Turns channel messaging to workspace sessions on or off. The sidecar reads it
+/** Turns channel messaging to workspace sessions on or off. The server reads it
  * on each send, each relay start and each workspace provision, so no restart is
  * needed. */
 export const setChannelMessaging = (enabled: boolean) =>
@@ -189,12 +189,7 @@ export const saveTerminalFontSize = (value: number | null) =>
 export const saveAttentionAnimation = (value: boolean | null) =>
   core<Settings>("set_attention_animation", { value });
 
-/**
- * The settings below are injected into the sidecar's environment at spawn
- * time, so a saved change only takes effect once the sidecar restarts — call
- * `restartSidecar` from `lib/keychain` after saving, the same as a Keychain
- * secret change.
- */
+/** The server reads the settings below on each call, so a save applies at once. */
 
 export const setAzureDevopsOrgUrl = (value: string | null) =>
   core<Settings>("set_azure_devops_org_url", { value });

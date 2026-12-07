@@ -102,7 +102,7 @@ const ARCHIVE_STOPPED = {
   error: "one or more worktrees could not be removed",
 };
 
-/** Every path the panel asked the sidecar for, in order. */
+/** Every path the panel asked the server for, in order. */
 let requested: string[] = [];
 
 const json = (body: unknown, status = 200) =>
@@ -116,7 +116,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -144,9 +143,9 @@ stubSidecarApi({
   streamSSE: async function* () {},
 });
 
-/** Sidecar calls other than reads, which is what a user action sends. */
+/** Server calls other than reads, which is what a user action sends. */
 let writes: { path: string; method: string }[] = [];
-/** Makes the sidecar refuse the agent-tab stop, as when its database write fails. */
+/** Makes the server refuse the agent-tab stop, as when its database write fails. */
 let stopFails = false;
 
 /** Harnesses the core reports beyond the built-in one; empty for most tests. */
@@ -281,10 +280,10 @@ describe("WorkspacesPanel agent tab", () => {
     return mounted.host;
   }
 
-  it("ends the agent's registration in the sidecar when the user closes its tab", async () => {
+  it("ends the agent's registration in the server when the user closes its tab", async () => {
     await closeAgentTab();
 
-    // Without this the sidecar resumes the closed session on the next start.
+    // Without this the server resumes the closed session on the next start.
     expect(writes).toContainEqual({
       path: `/api/workspaces/${JUST_CREATED.id}/agent/stop`,
       method: "POST",
@@ -335,7 +334,7 @@ describe("WorkspacesPanel agent tab", () => {
     }
   });
 
-  it("says so when the sidecar couldn't record the close", async () => {
+  it("says so when the server couldn't record the close", async () => {
     stopFails = true;
     try {
       const host = await closeAgentTab();

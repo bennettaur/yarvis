@@ -6,8 +6,8 @@
 //!
 //! History is **never persisted**: a clipboard carries whatever the user copied
 //! last, credentials included, so it lives for as long as the app runs and no
-//! longer. Screening for credentials happens in the sidecar
-//! (`clipboard/screening.ts`) when the frontend renders history, so the pattern
+//! longer. Screening for credentials happens in the server
+//! (`features/clipboard`) when the frontend renders history, so the pattern
 //! list has one implementation rather than one per process.
 
 use std::collections::VecDeque;

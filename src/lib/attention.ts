@@ -2,7 +2,7 @@ import { ensureOk, sidecarFetch, streamSSE } from "./api";
 import type { QuestionItem } from "./questions";
 
 /**
- * Client for the sidecar's attention stream (`/api/attention`). The store in
+ * Client for the server's attention stream (`/api/attention`). The store in
  * `attentionStore.ts` drives this — hydrating the pending list, opening the live
  * SSE stream, and patching an item's status as the user reads / dismisses it.
  */
@@ -19,17 +19,17 @@ export type AttentionKind =
   | "message";
 
 /**
- * The kind of work an item is about, mirroring the sidecar. Listed in the order
+ * The kind of work an item is about, mirroring the server. Listed in the order
  * the stream shows them: review work comes first.
  */
 export const ATTENTION_CATEGORIES = ["review", "build", "slack", "general"] as const;
 export type AttentionCategory = (typeof ATTENTION_CATEGORIES)[number];
 export type AttentionStatus = "pending" | "read" | "resolved" | "dismissed";
 
-/** A verification report's risk level, mirroring the sidecar's `RISK_LEVELS`. */
+/** A verification report's risk level, mirroring the server's `RiskLevel`. */
 export type RiskLevel = "low" | "medium" | "high";
 
-/** Where clicking an item should take the user; mirrors the sidecar union. */
+/** Where clicking an item should take the user; mirrors the server union. */
 export type AttentionNavTarget =
   | { type: "workspace-claude"; workspaceId: string }
   | { type: "workspace"; workspaceId: string }
@@ -77,7 +77,7 @@ export type AttentionStreamEvent = { type: "item"; item: AttentionItem } | { typ
 
 /**
  * Session key prefix of the bell items heads-down mode raises for its questions
- * and approvals (`sessionKeyFor` in the sidecar's `headsDown/attention.ts`).
+ * and approvals (`session_key_for` in the server's `heads_down/attention.rs`).
  */
 const HEADS_DOWN_QUESTION_PREFIX = "heads-down:";
 
@@ -171,7 +171,7 @@ export async function* streamAttention(signal: AbortSignal): AsyncGenerator<Atte
 }
 
 /**
- * A Claude Code permission prompt waiting on the user, mirroring the sidecar's
+ * A Claude Code permission prompt waiting on the user, mirroring the server's
  * `PermissionRequestInfo`. Only answerable while the session's hook is still
  * connected, so it is listed live rather than kept in the attention table.
  */

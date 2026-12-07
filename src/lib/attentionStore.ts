@@ -14,7 +14,7 @@ import { notify } from "./notify";
 
 /**
  * A shared, app-wide store of the *pending* attention items — the things asking
- * for the user right now. It hydrates once, then stays live over the sidecar's
+ * for the user right now. It hydrates once, then stays live over the server's
  * SSE stream, so the persistent indicator and the slide-out panel read the same
  * snapshot without prop-drilling. Modeled on `calendarAlarms.ts`: the connection
  * starts on the first React subscriber and stops on the last.
@@ -137,7 +137,7 @@ async function hydrate(): Promise<void> {
   try {
     hydrateFrom(await getAttention("pending"));
   } catch (e) {
-    // Sidecar not ready yet; the stream loop re-hydrates on the next attempt.
+    // Server not ready yet; the stream loop re-hydrates on the next attempt.
     console.warn("[attention] hydrate failed (will retry):", e);
   }
 }
@@ -158,7 +158,7 @@ function start(): void {
           if (event.type === "item") applyItem(event.item);
         }
       } catch (e) {
-        // Stream dropped (sidecar restart, network blip) — fall through to reconnect.
+        // Stream dropped (server restart, network blip) — fall through to reconnect.
         if (!signal.aborted) console.warn("[attention] stream dropped, reconnecting:", e);
       }
       if (signal.aborted) break;

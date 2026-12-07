@@ -1,0 +1,182 @@
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 86395 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/permission\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H 'X-Yarvis-Workspace-Id: 11111111-1111-1111-1111-111111111111' -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- 2>/dev/null || true",
+            "timeout": 86400
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "idle_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat >/dev/null 2>&1; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/attention\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -d '{\"workspaceId\":\"11111111-1111-1111-1111-111111111111\",\"sessionKey\":\"'\"${YARVIS_SESSION_KEY:-ws-claude:11111111-1111-1111-1111-111111111111}\"'\",\"kind\":\"idle\"}' >/dev/null 2>&1 || true"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cat >/dev/null 2>&1; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/attention\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -d '{\"workspaceId\":\"11111111-1111-1111-1111-111111111111\",\"sessionKey\":\"'\"${YARVIS_SESSION_KEY:-ws-claude:11111111-1111-1111-1111-111111111111}\"'\",\"kind\":\"completed\"}' >/dev/null 2>&1 || true"
+          },
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/permission/settled\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H 'X-Yarvis-Workspace-Id: 11111111-1111-1111-1111-111111111111' -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/permission/settled\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H 'X-Yarvis-Workspace-Id: 11111111-1111-1111-1111-111111111111' -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/permission/settled\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H 'X-Yarvis-Workspace-Id: 11111111-1111-1111-1111-111111111111' -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          },
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; then curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/agent-session?workspaceId=11111111-1111-1111-1111-111111111111&pid=${PPID}&harness=${YARVIS_AGENT_HARNESS}\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" -H \"X-Yarvis-Harness-Token: ${YARVIS_AGENT_HARNESS_TOKEN}\" -H \"Content-Type: application/json\" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"
+          },
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; then curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/agent-session?workspaceId=11111111-1111-1111-1111-111111111111&pid=${PPID}&harness=${YARVIS_AGENT_HARNESS}\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" -H \"X-Yarvis-Harness-Token: ${YARVIS_AGENT_HARNESS_TOKEN}\" -H \"Content-Type: application/json\" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "{ [ -n \"${YARVIS_SIDECAR_PORT}\" ] && [ -n \"${YARVIS_ATTENTION_TOKEN}\" ] && [ -n \"${YARVIS_SESSION_KEY}\" ] && [ -n \"${YARVIS_SESSION_TOKEN}\" ]; } || { cat >/dev/null; exit 0; }; curl -sf -m 5 -X POST \"http://127.0.0.1:${YARVIS_SIDECAR_PORT}/ingest/activity?workspaceId=11111111-1111-1111-1111-111111111111\" -H \"Authorization: Bearer ${YARVIS_ATTENTION_TOKEN}\" -H \"Content-Type: application/json\" -H \"X-Yarvis-Session-Key: ${YARVIS_SESSION_KEY}\" -H \"X-Yarvis-Session-Token: ${YARVIS_SESSION_TOKEN}\" --data-binary @- >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ]
+  },
+  "sandbox": {
+    "filesystem": {
+      "allowWrite": [
+        "/ws/.repos/acme-api/.git/objects",
+        "/ws/.repos/acme-api/.git/refs/heads/yarvis/fix-it",
+        "/ws/.repos/acme-api/.git/refs/heads/yarvis/fix-it.lock",
+        "/ws/.repos/acme-api/.git/logs/refs/heads/yarvis/fix-it",
+        "/ws/.repos/acme-api/.git/refs/remotes/origin/yarvis/fix-it",
+        "/ws/.repos/acme-api/.git/refs/remotes/origin/yarvis/fix-it.lock",
+        "/ws/.repos/acme-api/.git/logs/refs/remotes/origin/yarvis/fix-it",
+        "/ws/.repos/acme-api/.git/worktrees/api"
+      ],
+      "denyWrite": [
+        "/ws/.repos/acme-api/.git/config",
+        "/ws/.repos/acme-api/.git/config.lock",
+        "/ws/.repos/acme-api/.git/hooks",
+        "/ws/.repos/acme-api/.git/commondir",
+        "/ws/.repos/acme-api/.git/modules",
+        "/ws/.repos/acme-api/.git/info",
+        "/ws/.repos/acme-api/.git/refs/replace",
+        "/ws/.repos/acme-api/.git/refs/tags",
+        "/ws/.repos/acme-api/.git/objects/info",
+        "/ws/.repos/acme-api/.git/packed-refs",
+        "/ws/.repos/acme-api/.git/packed-refs.lock",
+        "/ws/.repos/acme-api/.git/worktrees/api/commondir",
+        "/ws/.repos/acme-api/.git/worktrees/api/gitdir",
+        "/ws/.repos/acme-api/.git/worktrees/api/config.worktree",
+        "/ws/.repos/acme-api/.git/worktrees/api/modules"
+      ]
+    }
+  }
+}

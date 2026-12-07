@@ -1,5 +1,5 @@
-//! LLM provider clients for Yarvis: the parts of the Vercel AI SDK and
-//! `sidecar/src/llm/` the app uses, and nothing more.
+//! LLM provider clients for Yarvis: the parts of the Vercel AI SDK the app
+//! uses, and nothing more.
 //!
 //! # API
 //!
@@ -23,6 +23,11 @@
 //!   [`generate::Tool`]s, with [`generate::StopCondition`]s, per-step active
 //!   tools, retries of transient failures, and cancellation through a
 //!   `CancellationToken`. Dropping a [`generate::TextStream`] cancels its turn.
+//!   `on_step` reports each step, with the tools it offered, as it ends.
+//! - **Tool schemas.** [`schema::input_schema`] and [`schema::typed_tool`]
+//!   build a tool's input schema from a Rust type, shaped like zod's output.
+//!   A tool whose schema is someone else's JSON (an MCP
+//!   server's) uses [`generate::tool`] with that `Value`.
 //! - **Decisions.** [`decision::decide`] asks the decision model for a typed
 //!   answer, through System One ([`system_one`]), Ollama's native chat
 //!   ([`ollama`]) or a model's structured output. [`complexity`] maps
@@ -31,7 +36,8 @@
 //!   clients.
 //! - **Errors.** [`error::LlmError`] covers every failure.
 //!   [`error::describe_error`], [`error::redact_secrets`] and
-//!   [`error::is_transient_error`] are for logging and retries.
+//!   [`error::is_transient_error`] are for logging and retries;
+//!   [`error::is_context_window_error`] says a conversation outgrew the model.
 //! - **URLs.** [`url_safety::validate_outbound_url`] is the static SSRF check
 //!   a user-supplied base URL gets. [`guarded::get_same_origin`] is a GET to
 //!   such a URL that follows only same-origin redirects, checking each hop.
@@ -48,11 +54,9 @@
 //!   a PR) in one: send it as user content, fenced as data.
 //! - [`http::HttpClient`] never follows redirects. Ollama and System One
 //!   calls follow same-origin ones by hand, checking each hop with
-//!   [`url_safety::validate_outbound_url`]. That check is static: unlike the
-//!   sidecar's `createSafeLookup`, nothing here pins the address a host name
-//!   resolves to, so a DNS-rebinding host isn't caught. Memory ingest, web
-//!   fetch and the voice clients need that pinning when they are ported; this
-//!   crate doesn't provide it.
+//!   [`url_safety::validate_outbound_url`]. That check is static: it doesn't
+//!   pin the address a host name resolves to, so a DNS-rebinding host isn't
+//!   caught. [`untrusted`] pins it, for fetches of URLs nobody vetted.
 
 pub mod aws;
 pub mod catalog;
@@ -68,7 +72,9 @@ pub mod model;
 pub mod ollama;
 pub mod providers;
 pub mod registry;
+pub mod schema;
 pub mod system_one;
+pub mod testing;
 pub mod types;
 pub mod untrusted;
 pub mod url_safety;

@@ -8,7 +8,7 @@ type Health = "checking" | "ok" | "down";
 
 /**
  * Thin top bar: current view title on the left; a persistent attention indicator
- * and live sidecar status on the right. The indicator shows the pending count and
+ * and live server status on the right. The indicator shows the pending count and
  * opens the attention panel. While anything is pending, an amber band sweeps
  * across the bar and the bell rings every few seconds (see `index.css`). Both
  * can be turned off in Settings → Appearance; the count badge shows regardless.
@@ -52,12 +52,12 @@ export default function TopBar({
     };
   }, []);
 
-  const sidecarHint =
+  const serverHint =
     health === "checking"
-      ? "Checking whether the sidecar is running"
+      ? "Checking whether the server is running"
       : health === "ok"
-        ? "The sidecar (the local backend service) is running"
-        : "The sidecar (the local backend service) is not responding";
+        ? "The Yarvis server is running"
+        : "The Yarvis server is not responding";
 
   const dotColor =
     health === "checking" ? "bg-zinc-500" : health === "ok" ? "bg-emerald-500" : "bg-red-500";
@@ -93,9 +93,9 @@ export default function TopBar({
             </span>
           )}
         </button>
-        <div className="flex items-center gap-2 text-xs text-zinc-500" title={sidecarHint}>
+        <div className="flex items-center gap-2 text-xs text-zinc-500" title={serverHint}>
           <span className={`inline-block h-2 w-2 rounded-full ${dotColor}`} />
-          sidecar
+          server
         </div>
       </div>
     </header>

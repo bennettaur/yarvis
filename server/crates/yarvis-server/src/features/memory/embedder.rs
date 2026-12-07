@@ -196,8 +196,8 @@ fn first_summary(vectors: &[Vec<f32>]) -> String {
 }
 
 /// The hash embedder's vector: FNV-1a over each lowercase ASCII word, counted
-/// into [`EMBED_DIM`] buckets and L2-normalized. It reproduces the sidecar's
-/// 32-bit JavaScript arithmetic exactly, so vectors either side stored stay
+/// into [`EMBED_DIM`] buckets and L2-normalized. It reproduces 32-bit
+/// JavaScript arithmetic exactly, so vectors stored by an earlier release stay
 /// comparable.
 pub fn hash_embed(text: &str) -> Vec<f32> {
     let mut counts = vec![0f64; EMBED_DIM];
@@ -281,10 +281,9 @@ impl From<EmbedderError> for ApiError {
 /// mismatch is a configuration error reported here rather than left to fail
 /// deep in an insert.
 ///
-/// Reads the secrets blob through the server's short-lived cache, where the
-/// sidecar had it in memory from its start. A blob that can't be read is an
-/// error rather than a fall back to the hash embedder, which would store
-/// vectors no search could compare.
+/// Reads the secrets blob through the server's short-lived cache. A blob that
+/// can't be read is an error rather than a fall back to the hash embedder,
+/// which would store vectors no search could compare.
 pub async fn choose_embedder(state: &AppState) -> Result<Embedder, EmbedderError> {
     Ok(choose_embedder_and_config(state).await?.0)
 }
@@ -313,8 +312,8 @@ pub const EMBEDDINGS_URL_OPTIONS: OutboundUrlOptions = OutboundUrlOptions {
 };
 
 /// [`choose_embedder`]'s choice, from the config and an already-read secrets
-/// blob. The Gemini key falls back to `GEMINI_API_KEY` read through `env`, as
-/// the sidecar's did, so a test needn't depend on its shell.
+/// blob. The Gemini key falls back to `GEMINI_API_KEY` read through `env`, so a
+/// test needn't depend on its shell.
 pub fn select_embedder(
     config: Option<&EmbeddingsConfig>,
     secrets: &Value,

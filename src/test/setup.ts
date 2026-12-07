@@ -14,12 +14,12 @@ import { nativeInvoke } from "./nativeInvoke";
  * into a real DOM, and stubs the Tauri runtime APIs — which only exist inside
  * the desktop shell — with inert defaults. Calls to the server's core commands
  * (`lib/core`) are answered by the same `invoke` stub; see `./coreApi`. Tests
- * that need specific sidecar data stub `src/lib/api` through `stubSidecarApi`
+ * that need specific server data stub `src/lib/api` through `stubSidecarApi`
  * in `./sidecarApi`.
  */
 
 // `lib/resourceCache` outlives the components reading it on purpose, which in a
-// test run means one case's sidecar responses would be served to the next.
+// test run means one case's server responses would be served to the next.
 beforeEach(() => {
   clearResourceCache();
 });

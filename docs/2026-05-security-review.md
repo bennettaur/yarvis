@@ -2,7 +2,7 @@
 
 Scope: Tauri v2 desktop app at `/Users/mbennett/dev/bennettaur/yarvis/.worktrees/maintenance_ci_security` — Rust core (`src-tauri/`), React frontend (`src/`), Bun/Hono sidecar (`sidecar/`).
 
-Findings are categorized by severity and include file:line citations.
+Findings are categorized by severity and include file:line citations. They cite the tree as it was at review time; the Bun sidecar (`sidecar/`) has since been replaced by `yarvis-server` ([rust-port.md](rust-port.md) maps each old file to its replacement).
 
 ---
 

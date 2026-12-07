@@ -4,6 +4,8 @@
 //! is. The narrative (what was decided, what changed) lives in memory with a
 //! `project` source ref, because that is prose to recall, not rows to filter.
 
+pub mod tools;
+
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;

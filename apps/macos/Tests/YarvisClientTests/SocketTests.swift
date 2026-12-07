@@ -41,6 +41,53 @@ import Testing
         #expect(opener.urls.count == 2)
     }
 
+    @Test func reconnectingAfterADropAsksForAResync() async throws {
+        let first = FakeSocket([.message(eventText(seq: 5)), .close(1011)])
+        let second = FakeSocket([.message(eventText(seq: 6)), .close(4401)])
+        let stream = EventStream(baseURL: base, token: "tok", opener: FakeOpener([first, second]),
+                                 sleep: RecordingSleeper().sleeper)
+        await stream.start()
+        let updates = await collect(stream.updates)
+
+        // The server may have restarted while the socket was down, so the
+        // resync comes once, before the replayed events.
+        #expect(updates == [
+            .event(ServerEvent(seq: 5, at: 1_763_600_000_000, deviceId: nil, kind: "approval.requested", data: .object([:]))),
+            .disconnected(retryIn: .seconds(1)),
+            .reconnected,
+            .event(ServerEvent(seq: 6, at: 1_763_600_000_000, deviceId: nil, kind: "approval.requested", data: .object([:]))),
+            .signedOut,
+        ])
+    }
+
+    @Test func theFirstConnectAndALaggedReconnectDontAskForAResync() async throws {
+        let first = FakeSocket([.message(.text(#"{"type":"lagged"}"#))])
+        let second = FakeSocket([.close(4403)])
+        let stream = EventStream(baseURL: base, token: "tok", opener: FakeOpener([first, second]),
+                                 sleep: RecordingSleeper().sleeper)
+        await stream.start()
+        let updates = await collect(stream.updates)
+
+        // `lagged` already asks for one.
+        #expect(updates == [.lagged, .refused(code: 4403)])
+    }
+
+    @Test func aFirstConnectThatFailsDoesntAskForAResync() async throws {
+        let first = FakeSocket([], unreachable: true)
+        let second = FakeSocket([.message(eventText(seq: 1)), .close(4401)])
+        let stream = EventStream(baseURL: base, token: "tok", opener: FakeOpener([first, second]),
+                                 sleep: RecordingSleeper().sleeper)
+        await stream.start()
+        let updates = await collect(stream.updates)
+
+        // A stream that never opened had no events to miss.
+        #expect(updates == [
+            .disconnected(retryIn: .seconds(1)),
+            .event(ServerEvent(seq: 1, at: 1_763_600_000_000, deviceId: nil, kind: "approval.requested", data: .object([:]))),
+            .signedOut,
+        ])
+    }
+
     @Test func startsFromAGivenSeq() async throws {
         let socket = FakeSocket([.close(4401)])
         let stream = EventStream(baseURL: base, token: "t", since: 41, opener: FakeOpener([socket]),

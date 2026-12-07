@@ -133,9 +133,9 @@ public func chatMessageLabel(role: String, metadata: ChatMessageMetadata?) -> St
 }
 
 /// The thread as it should look the moment a turn is sent. A rewind drops
-/// the chosen message and everything after it, as the sidecar does. A resend,
+/// the chosen message and everything after it, as the server does. A resend,
 /// or the same text as the last user message, adds no second bubble, since
-/// the sidecar counts it as the same turn.
+/// the server counts it as the same turn.
 public func messagesForTurn(_ messages: [ChatMessage], text: String, sessionId: String,
                             rewindTo: String? = nil, resend: Bool = false, now: Date = Date()) -> [ChatMessage] {
     let bubble = ChatMessage(id: "local-\(UUID().uuidString)", sessionId: sessionId, role: "user", content: text,
@@ -149,7 +149,7 @@ public func messagesForTurn(_ messages: [ChatMessage], text: String, sessionId: 
     return messages + [bubble]
 }
 
-/// True for a message the sidecar saved, as opposed to one shown locally
+/// True for a message the server saved, as opposed to one shown locally
 /// while its turn runs. Only saved messages can be rewound to.
 public func isSavedMessage(_ m: ChatMessage) -> Bool { !m.id.hasPrefix("local-") }
 

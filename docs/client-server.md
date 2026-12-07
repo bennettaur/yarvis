@@ -1,11 +1,13 @@
 # Yarvis as a client-server app
 
-Yarvis today is one desktop app. A Tauri core (Rust) owns settings, secrets,
-PTYs and the window, and it spawns a Bun sidecar that owns everything else. The
-webview talks to the core through `invoke` and to the sidecar over HTTP on
-127.0.0.1.
+Yarvis began as one desktop app. A Tauri core (Rust) owned settings, secrets,
+PTYs and the window, and it spawned a Bun sidecar that owned everything else.
+The webview talked to the core through `invoke` and to the sidecar over HTTP
+on 127.0.0.1.
 
 This document describes splitting that into one server and several clients.
+The sidecar is gone: its features run inside the server
+([rust-port.md](rust-port.md)).
 The server can run on the same Mac or on another machine (an
 always-on Intel Mac mini, for example). Clients are the web UI in a browser, a
 thin Tauri app, and later a native macOS app and a phone app.
@@ -26,11 +28,10 @@ Built:
   approvals, and Host and CSP checks.
 - Settings and the secrets blob, in the Keychain, 1Password or the server's
   own vault. The vault opens with its own passphrase or the recovery key.
-- The sidecar's supervisor and the `/api/sidecar` proxy. The sidecar runs only
-  while the secrets can be read, so with the vault it starts on unlock and
-  stops on lock.
-- PTY sessions over `/api/pty/{id}` with resume, the sidecar's control socket,
-  and alarms as events.
+- The app's features (chat, memory, workspaces, PR review, jobs and the rest),
+  in `src/features/` and served at `/api/sidecar/api/<path>`.
+- PTY sessions over `/api/pty/{id}` with resume, the core methods the
+  features drive them through, and alarms as events.
 - The optional ssh-agent, which signs git commits after an approval. Workspace
   shells point `SSH_AUTH_SOCK` at it.
 - The web UI as a server client: sign-in, a vault unlock screen, Settings →
@@ -45,8 +46,6 @@ Built:
 Not yet:
 
 - A phone app.
-- Porting the rest of the sidecar to Rust. It has started (events, todos, alarms and the calendar); see
-  [rust-port.md](rust-port.md).
 - Passkeys, as an optional second way to sign in beside the passphrase.
 - An OpenAPI description.
 
@@ -67,17 +66,14 @@ Not yet:
 - The existing UI keeps working, in a browser and in the Tauri app, with no
   feature lost.
 
-Out of scope: finishing the port of the sidecar's TypeScript to Rust (it is
-under way, one module at a time, see [rust-port.md](rust-port.md)), the
-native macOS app itself, and the phone app.
+Out of scope: the native macOS app itself, and the phone app.
 
-## The sidecar stays, behind the server
+## The features live in the server
 
-The sidecar is about 83,000 lines of TypeScript. Porting it is the long tail of
-this project, not the first step. So the server supervises the sidecar the way
-the Tauri core does today, and puts it behind a reverse proxy. Modules that
-have been ported are answered by the server itself (events, todos, alarms and the calendar so far),
-and the proxy carries the rest:
+The sidecar's modules were ported to Rust one at a time, then the sidecar was
+removed (see [rust-port.md](rust-port.md)). Each module is now a feature in
+`src/features/`, answered by the server itself at the path clients already
+used:
 
 ```
 browser / Tauri / native app
@@ -91,30 +87,40 @@ yarvis-server (Rust, axum)
   ├─ /api/core/*                       what `invoke` did: settings, secrets, PTY control
   ├─ /api/pty/{id} (WS)                PTY attach with resume
   ├─ /api/vault/*                      lock, unlock, wrappers (optional)
-  ├─ /api/sidecar/api/<ported path>    served natively (src/features/)
-  ├─ /api/sidecar/*  ──proxy──►  Bun sidecar on 127.0.0.1 (its own bearer token)
+  ├─ /api/sidecar/api/<path>           the app's features (src/features/)
   └─ /*                                the built web UI (static files)
+
+127.0.0.1, a port the OS picks (src/session_listener.rs)
+  └─ /ingest/*, /mcp, /browser/*       what sessions, hooks and the browser
+                                       host call, each with its own scoped token
 ```
 
-The sidecar only listens on loopback and never sees a device token. The server
-checks the device, strips the client's `Authorization` header, adds the
-sidecar's own token, and adds `X-Yarvis-Device-Id` so the sidecar can record
-who asked. SSE and WebSocket routes on the sidecar are proxied as streams.
+The `/api/sidecar/api` prefix is kept so every client keeps working. Every
+route under it goes through `features::scopes::native_guard`
+(`server/crates/yarvis-server/src/features/scopes.rs`), which checks the path,
+asks the device for the scope `SCOPE_RULES` names, puts the device in the
+request so a feature can record who asked, and ends a stream when its device
+is revoked. `/api/sidecar/health`, `/api/sidecar/api/status`,
+`/api/sidecar/api/db/health` and `POST /api/sidecar/api/startup/retry` are
+served by `features/startup.rs`. The retry runs the app's migrations again
+after they failed (the boot screen's Retry), and answers `409` otherwise.
 
-The sidecar calls back into the server over a Unix-socket control channel
-(`server/crates/yarvis-server/src/control.rs`), with the same methods as the
-desktop app's core. Anything the sidecar would trigger in the window, such as ringing an alarm, becomes an event on
-`/api/events`. Each client decides how to show it.
+The routes that agent sessions, their hooks, the channel relay and the browser
+host call take scoped tokens rather than a device token, so none of them is
+served on the main listener, which may face the network. They are on a second
+listener on 127.0.0.1, which refuses a `Host` that isn't `127.0.0.1` or
+`localhost`. Sessions find it through `YARVIS_SIDECAR_PORT`, the name existing
+hooks and `.mcp.json` files already use. The tokens come from
+`src/session_tokens.rs`, one random set per server process.
 
-Porting a sidecar module means mounting a native route in
-`features::router` (`server/crates/yarvis-server/src/features/`) at the same
-`/api/sidecar/api/<path>`. `native_guard` applies the proxy's `SCOPE_RULES`
-first. Clients don't change, because they only see `/api/...` on one origin.
-The plan is in [rust-port.md](rust-port.md).
+The features act on PTY sessions only through `Core`
+(`src/features/core/mod.rs`), a fixed list of narrow in-process methods that
+keep the checks the desktop app's core made. Anything a feature would trigger
+in the window, such as ringing an alarm, becomes an event on `/api/events`.
+Each client decides how to show it.
 
-The server also owns the database schema. Before it starts the sidecar it
-migrates the `public` schema with sqlx, and it starts the sidecar with
-`YARVIS_SKIP_MIGRATIONS=1`.
+The server also owns the database schema. It migrates the `public` schema
+with sqlx before the features start.
 
 ## Crates
 
@@ -122,19 +128,23 @@ migrates the `public` schema with sqlx, and it starts the sidecar with
 
 - `server/crates/yarvis-server`: the binary and the axum app. It reads
   `~/.yarvis/server.toml`, or the file given with `--config`.
-- `server/crates/yarvis-db`: the app schema, which is the sidecar's `public`
-  schema. It holds the sqlx baseline (`migrations/0001_baseline.sql`, dumped
-  from Drizzle's schema) and `legacy_drizzle/`, the frozen Drizzle migrations
-  that catch up a database Drizzle built before it is handed to sqlx
-  (`src/legacy.rs`). New migrations are appended to `MIGRATIONS` in
-  `src/lib.rs`. Its tests create databases, so the test role needs `CREATEDB`.
+- `server/crates/yarvis-db`: the app schema, in Postgres's `public` schema.
+  It holds the sqlx migrations (`migrations/`, starting from
+  `0001_baseline.sql`, dumped from Drizzle's schema) and `legacy_drizzle/`,
+  the frozen Drizzle migrations that catch up a database Drizzle built before
+  it is handed to sqlx (`src/legacy.rs`). A schema change is a new file in
+  `migrations/`. Its tests create databases, so the test role needs `CREATEDB`.
+- `server/crates/yarvis-llm`, `yarvis-forge`, `yarvis-git` and
+  `yarvis-agent-cli`: model providers and outbound fetches, the GitHub, Azure
+  DevOps and JIRA clients, hardened git, and the headless Claude Code,
+  OpenCode and Pi runs.
 - Modules inside it, each owned by one area:
   - `config`: the server config file and command-line flags.
   - `store`: server state (the account, devices, events, approvals) in the
-    `yarvis_server` schema of the Postgres database the sidecar also uses, through
+    `yarvis_server` schema of the Postgres database the app data also uses, through
     `sqlx` with runtime queries. The server runs its own migrations
-    (`migrations/`, tracked in `yarvis_server._sqlx_migrations`), and Drizzle's
-    config filters to `public`, so neither sees the other's tables. With Postgres
+    (`migrations/`, tracked in `yarvis_server._sqlx_migrations`), apart from
+    the app schema's. With Postgres
     down nobody can sign in or unlock the vault; see "Postgres" below.
   - `database_url`: where the database URL comes from (see "Postgres").
   - `auth`: the account (passphrase, TOTP, backup codes), devices, tokens,
@@ -146,10 +156,10 @@ migrates the `public` schema with sqlx, and it starts the sidecar with
   - `vault`: the encrypted vault and its passphrase and recovery wrappers.
   - `ssh_agent`: the optional ssh-agent, which signs only `git` namespace
     signatures, after an approval.
-  - `sidecar`: spawning, supervising and proxying the Bun sidecar.
-  - `features`: sidecar modules ported to Rust, mounted under
-    `/api/sidecar/api` (events, todos, alarms and the calendar so far).
-  - `control`: the sidecar's Unix-socket control channel.
+  - `features`: the app's features, mounted under `/api/sidecar/api`, and
+    `features::core`, the methods they act on PTY sessions through.
+  - `session_listener` and `session_tokens`: the loopback listener for
+    sessions and the browser host, and the scoped tokens it checks.
   - `pty`: PTY sessions and the attach WebSocket.
   - `core_api`: HTTP versions of the Tauri commands.
   - `web`: serving the built UI.
@@ -230,14 +240,14 @@ authenticator app (TOTP), or one of its backup codes.
   whoever runs that can already read the database and open a shell.
 - `401` means no token, or a token that's unknown, revoked or expired, and
   clients sign out on it. It is never about anything downstream: a
-  sidecar route, or one ported into the server, that answers `401` (GitHub
-  refusing its token, say) reaches the client as a `502` with the body
-  unchanged. `403` means the device lacks the route's scope, isn't fresh,
-  or sent a wrong code, passphrase or vault secret.
+  feature route that answers `401` (GitHub refusing its token, say)
+  reaches the client as a `502` with the body unchanged. `403` means the
+  device lacks the route's scope, isn't fresh, or sent a wrong code,
+  passphrase or vault secret.
 - Revoking a device takes effect on its next request and closes its open
-  WebSockets, including proxied sidecar streams.
-- Every event has a `deviceId`, `null` for the server's own work. Proxied
-  sidecar requests carry it in `X-Yarvis-Device-Id`.
+  WebSockets and feature streams.
+- Every event has a `deviceId`, `null` for the server's own work. Feature
+  routes read it from the request, where `native_guard` puts it.
 
 **Browser tokens and XSS.** The web UI keeps its token in localStorage, which
 script on the page can read. An HttpOnly cookie would hide the token from an
@@ -268,8 +278,8 @@ bind = "127.0.0.1:7878"
 data_dir = "~/.yarvis/server"   # written out in full; ~ isn't expanded
 # web_dir = "/path/to/dist"     # the built web UI; unset serves only /api
 allow_plain_http = false        # needed for any bind that isn't loopback
-# path = "/opt/homebrew/bin:/usr/bin:/bin"  # PATH for the sidecar and sessions;
-                                # unset, they get the server's own
+# path = "/opt/homebrew/bin:/usr/bin:/bin"  # PATH for sessions and the server's
+                                # Claude Code runs; unset, they get the server's own
 
 [auth]
 origins = ["http://localhost:7878"]
@@ -281,15 +291,12 @@ origins = ["http://localhost:7878"]
 enabled = false                 # the server's own ssh-agent; its key is in the vault
 # upstream_socket = "..."       # the agent workspace shells use when it's off
 
-[sidecar]
-enabled = true
-# command = ["bun", "run", "..."]
-# migrations_dir = "..."       # no longer used in production: the server migrates the schema
-
 [database]
 # url = "postgres://localhost:5432/yarvis"   # YARVIS_DATABASE_URL wins over it
 schema = "yarvis_server"        # where the server's own tables live
 ```
+
+An older file's `[sidecar]` section is accepted and ignored.
 
 With `secrets.backend` unset, the server follows `secretBackend` in
 `~/.yarvis/settings.json`, as the desktop app does: 1Password when it says
@@ -311,7 +318,8 @@ learns signing needs an unlock.
 
 **Home server (the Intel Mac mini).** `backend = "vault"`, `ssh_agent.enabled =
 true`. The server starts locked. The vault passphrase or the recovery key
-opens the vault, starts the sidecar with its secrets, and starts the ssh-agent.
+opens the vault, which lets the features read their secrets, and starts the
+ssh-agent.
 Git in a workspace uses `SSH_AUTH_SOCK` pointing at that agent, and every
 signature waits for an approval from any device with the `approve` scope.
 Setting it up:
@@ -355,11 +363,11 @@ at boot, before anyone logs in, has no keychain. That setup needs `vault`. See
 
 ## Postgres
 
-The server and the sidecar share one Postgres database (with pgvector, for the
-sidecar), as the desktop app does (`docs/getting-started.md`). The server keeps
-its tables in the `yarvis_server` schema; the app's are in `public`. The
-server migrates `public` too, with sqlx (`yarvis-db`), before it starts the
-sidecar, so the sidecar doesn't run Drizzle then. A database Drizzle built is
+The server keeps everything in one Postgres database (with pgvector, for
+memory), as the desktop app does (`docs/getting-started.md`). The server keeps
+its own tables in the `yarvis_server` schema; the app's are in `public`. The
+server migrates `public` too, with sqlx (`yarvis-db`), before the features
+start. A database Drizzle built is
 caught up from the frozen `legacy_drizzle/` files and then handed to sqlx. The
 server's role needs `CREATEDB` in tests.
 
@@ -375,7 +383,7 @@ server's role needs `CREATEDB` in tests.
 4. `postgres://localhost:5432/yarvis`, the database the getting-started guide
    creates.
 
-The server hands the URL to the sidecar as `DATABASE_URL`. Settings shows it,
+Settings shows it,
 with any password masked, and where it came from; it can't be changed there,
 since the server needs it before anyone signs in. A server on the Keychain or
 1Password backend, the bundled one the Tauri app starts included, still finds
@@ -383,15 +391,16 @@ an older install's URL there (3), and uses the default (4) otherwise.
 
 **Two servers on one database** (a `dev:instance` beside the main app, or the
 tests) need different `[database] schema` values, or they share one account
-and devices, and each start denies the other's pending approvals. The Tauri app
-writes `yarvis_server_<instance>` for a named instance.
+and devices. A start denies only the pending approvals its own instance left
+behind, plus any with no owner (rows from before approvals recorded one); another
+instance's stay pending. The Tauri app writes `yarvis_server_<instance>` for a named instance.
 
 **When Postgres isn't up**, as for a moment when launchd starts the server at
 boot, the server listens anyway and retries the connection with backoff (1s,
 doubling, at most 30s apart) until it gets one. Until then `/api/health` and
 every route that reads the database answer `503` with
 `database_unavailable`, and the sign-in screen says it is waiting and retries.
-The sidecar starts once the database is ready. A Postgres that goes away later
+The features' startup work runs once the database is ready. A Postgres that goes away later
 gives `503`s per request, not `401`s, so no client is signed out. CLI commands
 wait 10 seconds and then fail.
 
@@ -429,8 +438,8 @@ The three deployments differ in where secrets and the signing key live:
 - **A home server with the vault and ssh-agent.** The server runs under
   launchd on an always-on Mac, with `backend = "vault"` and the agent on, and
   is reached through `tailscale serve`. Every signature waits for an approval
-  from any device with `approve`. Locking the vault stops the sidecar and the
-  agent until the next unlock.
+  from any device with `approve`. Locking the vault stops the agent, and
+  leaves the features without their secrets, until the next unlock.
 - **A Mac with 1Password and no server agent.** Secrets and the
   signing key stay in 1Password, and the server never holds a key. Commits
   are signed by 1Password's agent, which asks on that Mac. While you're
@@ -444,8 +453,9 @@ to a browser. Cookies are not used for auth (see "Browser tokens and XSS").
 
 **Web UI.** The React app in `src/`, built by Vite and served by the server.
 
-1. `src/lib/server.ts` talks to the page's own origin. `sidecarFetch` sends
-   the device token to `/api/sidecar/...`.
+1. `src/lib/server.ts` talks to the page's own origin. `sidecarFetch`
+   (`src/lib/api`) sends the device token to the feature routes under
+   `/api/sidecar/api/...`.
 2. Every core command goes through one function, `core(cmd, args)`, which
    calls `/api/core/...` on the server. A few commands only make sense on the
    machine you sit at (clipboard history, focusing a window). For those, `core`
@@ -457,14 +467,14 @@ Tauri window alike, so every request is same-origin and needs no CORS.
 
 In front of the app are three screens, in this order: sign-in (passphrase
 and code, or first-run setup), the vault unlock screen while the vault is locked, and the boot
-screen while the sidecar starts. There's also a devices page in Settings and
+screen while the server's startup work runs (`/api/sidecar/health`). There's also a devices page in Settings and
 an approvals list.
 
 **Thin Tauri app.** A window, a tray icon, global shortcuts, the clipboard
 history, alarm takeovers and notifications. It either starts a local
 `yarvis-server` (the default, so a single Mac still works with one app) or
 connects to a server URL. It keeps its device token in the Keychain. It doesn't
-spawn the sidecar or own any PTYs.
+own any PTYs.
 
 **Native macOS app.** A SwiftUI app over the same API, in `apps/macos/`.
 See [native-macos.md](native-macos.md) for what it builds natively, each API
@@ -480,7 +490,7 @@ permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, and attaching to their agent sessions and
 shells over `/api/pty/{id}`. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
-Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the sidecar's attention
+Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
 no push, so it notifies only while open or shortly after. See
 [apps/android/README.md](../apps/android/README.md).
@@ -592,8 +602,6 @@ Events and approvals:
     `account.backup_code_used` (`{ left }`) and `account.reset`
     (`{ signOutAll, revokedDevices }`, preceded by a `device.revoked` for each
     device it signed out).
-  - `sidecar.started` and `sidecar.stopped`: the sidecar restarted, so cached
-    data may be stale.
   - `vault.locked` and `vault.unlocked`. `vault.unlocked` has `via`
     (`"passphrase"` or `"recovery"`). `vault.passphrase_changed` and
     `vault.recovery_key_rotated` follow those changes.
@@ -612,6 +620,8 @@ Events and approvals:
   `hashAlgorithm`), and times are milliseconds since the epoch.
   `maxAllowForSecs` is set when approving may also cover later requests, and
   is the longest it may.
+  Each row records the instance that asked, and a start denies only its own
+  and unowned ones, so two instances on one database don't deny each other's.
 - `POST /api/approvals/{id}` `{ approve: bool, allowForSecs? }` (`approve`).
   The first answer wins. Later answers get `409`, and so does an answer after
   the approval timed out. No answer in time, a restart, or a requester that
@@ -633,7 +643,7 @@ response = its return value, `204` for none):
 PTY (`terminal` to drive a session, `read` to look at one):
 
 `terminal` lets a device run a shell as the user the server runs as. From
-there it can reach everything that user can, the control socket and the
+there it can reach everything that user can, the session listener and the
 secrets store included, so treat `terminal` as full trust. Only signed-in
 devices and `yarvis-server device add` get it; a token minted over the API
 can't.
@@ -690,8 +700,8 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   `cols` and `rows` are the client's viewport (default 80×24). `offset` is
   where to resume, from an earlier connection. `cwd` is where a shell spawned
   by this attach opens. Attaching to an id with no running shell spawns a
-  plain one there, except under `review-claude:`, which only the sidecar can
-  start. A malformed field closes with `4400`. A refusal the client can't fix
+  plain one there, except under `review-claude:`, which only the review
+  workspaces feature can start. A malformed field closes with `4400`. A refusal the client can't fix
   by retrying (the session cap, an ended review session) sends
   `{"type": "error", "error": "…"}`, then closes with `4400`.
 
@@ -743,28 +753,32 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   slowing the others down, and one whose send blocks for 10 seconds is
   dropped. Revoking the device closes its terminals with `4401`.
 
-  While the sidecar types an instruction into an agent session
-  (`claude.send`, `claude.slash`), other input to that session waits, from
-  the text to its Enter.
+  While the server types an instruction into an agent session
+  (`Core::send_instruction`, `Core::send_slash_command`), other input to that
+  session waits, from the text to its Enter.
 
   When a session's shell exits, the event log gets `pty.exited` with
   `{ id, code }`.
 
-The sidecar's control socket is `core-control.sock` in the server's data dir
-(mode 0600, in a 0700 folder). The sidecar gets its path as
-`YARVIS_CORE_SOCK`. A Unix socket path must fit in about 104 bytes on macOS
-(108 on Linux), so when the data dir is too deep for that, the server's
-sockets go in `~/.yarvis/run/<hash of the data dir>/` instead, and
-`[server] socket_dir` puts them anywhere else (`socket_dir.rs`). Either
-folder must be a real folder owned by the server's user with mode 0700. The
-server refuses to start if the control socket can't be bound.
+The features act on sessions through `Core` (`src/features/core/mod.rs`),
+which keeps the desktop core's control methods and their checks as
+in-process calls: `spawn_agent_session` (`claude.spawn`),
+`resume_agent_session`, `kill_agent_session`, `spawn_review_session`,
+`kill_review_session`, `send_instruction` (`claude.send`),
+`send_slash_command` (`claude.slash`), `save_mcp_oauth` (`mcp.saveOAuth`),
+`save_github_token` (`github.saveToken`) and `harness_run_env`
+(`harness.runEnv`). A resume needs a `ResumeGrant`, which only the startup
+sweep can build. Three things differ from the desktop app: `alarm.fire` is
+gone, since the server's own scheduler rings alarms; releasing an alarm
+appends an `alarm.release` event instead of handing a window back; and the
+two token savers write the secrets blob in whichever backend the server uses.
 
-The control socket keeps `control.rs`'s method list and checks. Three things
-differ from the desktop app: `alarm.fire` is gone, since the server's own
-scheduler rings alarms; `alarm.release` appends an `alarm.release` event
-instead of handing a window back; and `mcp.saveOAuth`
-and `github.saveToken` write the secrets blob in whichever backend the server
-uses.
+With `[ssh_agent] enabled`, the server's one Unix socket is
+`ssh-agent.sock`. A Unix socket path must fit in about 104 bytes on macOS
+(108 on Linux), so when the data dir is too deep for that, it goes in
+`~/.yarvis/run/<hash of the data dir>/` instead, and `[server] socket_dir`
+puts it anywhere else (`socket_dir.rs`). Either folder must be a real folder
+owned by the server's user with mode 0700.
 
 Each PTY gets `SSH_AUTH_SOCK` from the `[ssh_agent]` config: with
 `enabled = false`, `upstream_socket` when set, else the server's own value;
@@ -852,12 +866,11 @@ Pairing a device that can't sign in itself:
 
 OAuth redirects (no token: a browser arriving from an authorization server):
 
-- `GET /api/oauth/mcp/callback?code&state`, forwarded to the sidecar's own
-  callback with the query only, none of the browser's headers. The sidecar
-  accepts only a `state` its own flow issued, once. Nothing else on the
-  sidecar is reachable this way. The sidecar registers this URL as the
-  redirect when `auth.origins` has an `https` origin off loopback (passed to it
-  as `YARVIS_PUBLIC_ORIGIN`), and its loopback callback otherwise.
+- `GET /api/oauth/mcp/callback?code&state`, answered by the server itself
+  (`features/mcp/routes.rs:callback_route`). It accepts only a `state` its own flow issued,
+  once. The redirect a flow registers is this URL on the public origin when
+  `auth.origins` has an `https` origin off loopback, and
+  `http://127.0.0.1:<port>/api/oauth/mcp/callback` otherwise.
 - `GET /api/oauth/google/callback?code&state`, answered by the server itself
   (`features/google.rs`). It accepts only a `state` the server issued, once,
   then exchanges the code and stores the token. The redirect it registers is
@@ -867,48 +880,37 @@ OAuth redirects (no token: a browser arriving from an authorization server):
 Voice:
 
 - `GET /api/voice/turn-detector/socket` (WebSocket, `chat`): continuous voice
-  mode's audio. After the auth message, frames are relayed both ways to the
-  sidecar's turn detector, which listens only on loopback. The server gets the
-  detector's address and token from the sidecar's
-  `/api/voice/turn-detector/upstream`, which the proxy never serves to a
-  client; `/api/sidecar/api/voice/turn-detector` reports only its state.
+  mode's audio. After the auth message, frames are relayed both ways, in
+  process (`features/voice/socket.rs`), to the turn detector the server
+  started, which listens only on loopback. The detector's address and token
+  never leave the server; `/api/sidecar/api/voice/turn-detector` reports only
+  its state.
 
-Sidecar:
+Features:
 
-- `ANY /api/sidecar/{*path}` → the sidecar's `/{path}`, with `read` for `GET`
-  and `chat` for everything else. Routes that change what the sidecar may do
-  (MCP servers, custom providers, model choices, the sidecar's settings
-  sections, the GitHub sign-in, standing tool consent, job and specialist
-  definitions, registered repos) need `admin`, and so does reading the MCP
-  endpoint's connection info, which carries its token. Answers to tool
+- `ANY /api/sidecar/api/{*path}` → the feature mounted there, with `read` for
+  `GET` and `chat` for everything else. Routes that change what the server or
+  its agents may do (MCP servers, custom providers, model choices, the
+  features' settings sections, the GitHub sign-in, standing tool consent, job
+  and specialist definitions, registered repos) need `admin`, and so does
+  `GET /api/sidecar/api/mcp-server/connection`, which hands the frontend the
+  MCP endpoint and token for outside clients. Answers to tool
   approvals, permission prompts and agent questions need `approve`.
   Saving a file into a worktree needs `terminal`; every other workspace
   route, starting a workspace or an agent run included, is `chat`. Rules are
-  matched on the percent-decoded path, as the sidecar's router decodes it
-  before routing. The proxy keeps that list (`SCOPE_RULES` in
-  `sidecar_proxy.rs`). A path with `..`, an encoded slash or backslash, or an
-  empty segment is refused. The client's own
-  `Authorization` and `X-Yarvis-Device-Id` headers are dropped before the
-  server adds its own. `sidecarFetch("/api/status")` becomes
+  matched on the percent-decoded path, as the router decodes it before
+  routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
+  `native_guard`). A path with `..`, an encoded slash or backslash, or an
+  empty segment is refused. `sidecarFetch("/api/status")` becomes
   `/api/sidecar/api/status`: only `/health` and paths under `/api/` are
-  served.
-- Paths the server has ported (events, todos, alarms and the calendar so far, under
-  `/api/sidecar/api/<path>`) are answered by the server itself, behind
-  `native_guard`, which applies the same `SCOPE_RULES`. A path mounted
-  natively takes every method on it: a method that isn't ported answers `405`
-  and never reaches the sidecar. Native routes answer while the sidecar is
-  down. They return `503` only when the database is.
-- While no sidecar process is up (the supervisor is waiting for the secrets,
-  restarting it, or has stopped it because the vault locked), the proxy
-  answers `503` for the paths it still carries and sends nothing to the
-  sidecar's port, which another local process could have taken.
+  served. Feature routes return `503` when the database is down.
 - A response still streaming when its device is revoked ends there.
-- Routes that local processes call on the sidecar with their own scoped
-  tokens (Claude Code hooks posting to `/ingest/*`, the browser extension's
-  host, the MCP endpoint) are not proxied. They stay on loopback.
-- A WebSocket on the proxy authenticates with its first message like every
-  other socket, and needs what a write to its path needs (at least `chat`),
-  since a socket can send as well as read.
+- Routes that local processes call with their own scoped tokens (Claude Code
+  hooks posting to `/ingest/*`, the browser extension's host, the MCP
+  endpoint, the channel relay) are served only on the session listener on
+  loopback, never on the main listener.
+- No feature route serves a WebSocket. One that does needs the first-message
+  authentication every other socket uses.
 
 Core commands that changed on the way from `invoke`:
 
@@ -916,9 +918,10 @@ Core commands that changed on the way from `invoke`:
   When it names one, a request for another kind gets `409`, and on a
   1Password server it switches the item, copying the secrets into it as
   before. The first item such a server is given is filled from the Keychain.
-- `get_sidecar_info` and `get_sidecar_log_path` are gone. Clients reach the
-  sidecar through the proxy, and the log is on the server's disk (the sidecar's
-  `/api/logs` serves its recent lines).
+- `get_sidecar_info`, `get_sidecar_log_path` and `restart_sidecar` are gone.
+  Clients reach the features at `/api/sidecar/api/...`, a saved secret
+  applies to the next call with no restart, and
+  `/api/sidecar/api/logs` serves the server's recent log lines.
 
 ## Known gaps
 
@@ -945,14 +948,13 @@ core did to where it lives now, with the test that covers each piece.
 - **The database holds the TOTP secret.** Whoever reads the `yarvis_server`
   schema can make codes; the passphrase's Argon2id hash is what still protects
   sign-in.
-- **The sidecar's database role can read the server's tables.** The sidecar
-  connects with the same URL, so a SQL injection in the sidecar, or anyone with
-  that URL, can read the TOTP secret, the passphrase hash and the devices'
-  token hashes (not the tokens), and write them. On one Mac that adds little,
-  since the sidecar runs as the same user as the server and can read its
-  files. A separate Postgres role for the server isn't practical on a default local
-  Postgres, where the sidecar also needs to create tables and the `vector`
-  extension. This holds until the sidecar's queries move into the server.
+- **The app's data and the server's tables share one database role.** The
+  features connect with the same URL, so a SQL injection in a feature, or
+  anyone with that URL, can read the TOTP secret, the passphrase hash and the
+  devices' token hashes (not the tokens), and write them. A separate Postgres
+  role for the server's tables isn't practical on a default local Postgres,
+  where the app schema's migrations also need to create tables and the
+  `vector` extension.
   With the default URL and Homebrew's Postgres, which trusts every local
   connection, "anyone with that URL" is any process on the Mac that opens a
   socket to it, terminal and agent sessions included: one could add itself a
@@ -965,19 +967,18 @@ core did to where it lives now, with the test that covers each piece.
 - **Some `read` routes run git.** Listing a repo's branches and a
   workspace's sync, stack and since-review views fetch or clone. They act
   only on repos an admin registered, with nothing the caller chooses.
-- **A lock doesn't reach running PTY sessions.** Stopping the sidecar (on
-  lock, restart or shutdown) kills it and every process it started, but PTY
-  sessions keep the environment they started with. A sidecar that crashes on
-  its own leaves its detached children (agent runs, the voice servers)
-  reparented; its startup sweep ends the agent runs.
+- **A lock doesn't reach running PTY sessions.** Locking the vault stops new
+  secret reads, but PTY sessions keep the environment they started with. A
+  server that crashes leaves its detached children (agent runs, the voice
+  servers) reparented; the next start's sweep ends the agent runs.
 - **Monaco under the CSP is untested.** Monaco's TypeScript worker contains
-  a `new Function(`. The end-to-end test doesn't open an editor, since that
-  needs the sidecar, so whether it trips `script-src 'self'` is unchecked.
+  a `new Function(`. The end-to-end test doesn't open an editor, so whether
+  it trips `script-src 'self'` is unchecked.
 
 ## Open questions
 
 - FileVault on the home server. Off means it comes back after a power cut with
   no one there. On means someone has to unlock it at the machine after a
   reboot.
-- MCP OAuth address rules. The plan is to keep the sidecar's current rule,
+- MCP OAuth address rules. The plan is to keep the current rule,
   which allows authorization servers reached over a VPN.

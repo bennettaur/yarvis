@@ -10,7 +10,7 @@ let lastCall: { path: string; init?: RequestInit } | null = null;
 let writes = 0;
 let nextResponse: () => Response = () => new Response("{}", { status: 200 });
 
-// Stub the sidecar transport so we don't hit Tauri's `invoke` for the bearer
+// Stub the server transport so we don't hit Tauri's `invoke` for the bearer
 // token / port; tests assert against the path the lib chose to call. A spy
 // rather than `mock.module`, which would replace the `../api` namespace for
 // every file loaded after this one with no way to put it back — and these
@@ -82,7 +82,7 @@ describe("viewed (github fetch path)", () => {
     nextResponse = () => new Response("{}", { status: 200 });
   });
 
-  it("fetches the list of viewed paths from the sidecar", async () => {
+  it("fetches the list of viewed paths from the server", async () => {
     nextResponse = () => new Response(JSON.stringify(["src/a.ts", "src/b.ts"]), { status: 200 });
     const set = await listViewed(githubRef);
     expect(lastCall?.path).toContain("/api/github/pr/octo/repo/7/viewed");
@@ -104,7 +104,7 @@ describe("viewed (github fetch path)", () => {
     expect(parsed.viewed).toBe(true);
   });
 
-  it("throws when the sidecar rejects the write — surfaces the failure for the caller to roll back", async () => {
+  it("throws when the server rejects the write — surfaces the failure for the caller to roll back", async () => {
     nextResponse = () => new Response("nope", { status: 502 });
     await expect(setViewed(githubRef, "src/app.ts", true)).rejects.toThrow(/502/);
   });

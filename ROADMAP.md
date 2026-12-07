@@ -293,7 +293,7 @@ Status of the build against the original vision. The full V1 plan lives at
   already offers the usual suspects. The Rust core samples the clipboard on a
   timer to build a history of the last 100 clips, in memory and never persisted,
   which the palette also searches and can promote into permanent entries. A
-  credential screen in the sidecar (`clipboard/screening.ts`) refuses to store
+  credential screen in the server (`features/clipboard/screening.rs`) refuses to store
   anything credential-shaped and withholds flagged clips from history, so the
   feature can't become an accidental secret store — those stay in the Keychain.
 - **Event log (Phase 2)** — a local, on-device trail of meaningful actions
@@ -363,7 +363,7 @@ The core is shipped; optional extensions remain.
 ### 4. Event reconciliation follow-ups
 The reconciliation pass itself is shipped — four-hourly window summaries, an
 overnight day rollup, the nightly transcript digest, and the GitHub review
-sync, all under `sidecar/src/jobs/`. What remains is around the edges:
+sync, all under `server/crates/yarvis-server/src/features/jobs/`. What remains is around the edges:
 - **More activity from outside the app.** Approvals and change requests given
   on github.com are synced into the activity log every hour
   (`github-review-sync`, deduped on `events.external_id`). Still missing:

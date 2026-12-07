@@ -2,7 +2,7 @@ import { encodeWav, SPEECH_SAMPLE_RATE } from "./audioEncoding";
 import { deviceToken, serverSocketUrl } from "./server";
 
 /**
- * Streams the microphone to the sidecar's turn detector for continuous voice
+ * Streams the microphone to the server's turn detector for continuous voice
  * mode, and hands back each finished turn as 16 kHz WAV ready to transcribe.
  *
  * The detector does the listening: Silero VAD hears speech start and pause,

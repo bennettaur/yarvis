@@ -47,7 +47,7 @@ type GithubProbeResult = true | false | string;
 /**
  * Whether GitHub's credentials work. A refusal is a definite answer, worth
  * caching for as long as the credentials themselves last. Anything else — a
- * sidecar still starting up, a network blip, a rate limit — is rethrown so it
+ * server still starting up, a network blip, a rate limit — is rethrown so it
  * is not cached at all: a transient failure must not take GitHub off the toggle
  * until the probe's long TTL expires.
  */
@@ -65,7 +65,7 @@ async function probeGithub(): Promise<GithubProbeResult> {
 }
 
 /**
- * The sidecar's `{ error, reason }` for a GitHub route that failed. Any error
+ * The server's `{ error, reason }` for a GitHub route that failed. Any error
  * status counts: GitHub rejecting the token comes back as a 502, so it isn't
  * mistaken for this device being signed out.
  */
@@ -78,12 +78,12 @@ function githubRefusal(e: unknown): { error: string; reason: string } | null {
       return { error: body.error, reason: body.reason };
     }
   } catch {
-    // Not the sidecar's JSON; treat it as unexplained.
+    // Not the server's JSON; treat it as unexplained.
   }
   return null;
 }
 
-/** `true` when Azure's credentials work, otherwise the sidecar's reason they don't. */
+/** `true` when Azure's credentials work, otherwise the server's reason they don't. */
 type AzureProbeResult = true | AzureViewerReason;
 
 /**

@@ -8,9 +8,9 @@ import { Authenticator, base32Decode, codeAt } from "./totp";
 /**
  * The client-server build end to end: a real yarvis-server serving the built
  * web UI to Chromium, signing in with a passphrase and TOTP codes computed from
- * the secret setup shows. The sidecar is off, so the panels that need it show
- * their errors; what is checked is the server's own surface: setup, sign-in,
- * fresh checks, devices, terminals, events and the vault's git signing.
+ * the secret setup shows. What is checked is the server's own surface: setup,
+ * sign-in, fresh checks, devices, terminals, events and the vault's git
+ * signing.
  */
 
 const PASSPHRASE = "correct horse battery staple";
@@ -70,8 +70,8 @@ async function api(token: string, method: string, path: string, body?: unknown) 
 }
 
 /**
- * Past the boot screen into the app. The sidecar is off, so the boot screen
- * waits for it until it offers "Continue anyway".
+ * Past the boot screen into the app, through "Continue anyway" if the boot
+ * screen is still waiting on the database.
  */
 async function enterApp() {
   const nav = page.getByRole("navigation").first();
@@ -137,6 +137,13 @@ test("setup, the vault passphrase, and sign-in with a code", async () => {
     expect((await answer).status()).toBe(200);
   }).toPass({ timeout: 15_000 });
   await enterApp();
+
+  // A fresh install has no chat provider, so the setup guide opens over the
+  // app. Skipping it marks it seen, so it stays closed for the rest of the run.
+  const guide = page.getByRole("dialog", { name: "Set up Yarvis" });
+  await expect(guide).toBeVisible();
+  await guide.getByRole("button", { name: "Skip setup" }).click();
+  await expect(guide).toBeHidden();
 
   // Sign out by dropping the token, then sign in: a wrong code first.
   await page.evaluate((key) => localStorage.removeItem(key), TOKEN_KEY);

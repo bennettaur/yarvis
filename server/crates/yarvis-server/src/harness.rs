@@ -7,8 +7,8 @@
 //! picks which one a launch gets when it names none.
 //!
 //! Harnesses are written only through the admin core API, like the agent command, because
-//! a harness's command is typed into a shell. A caller on the control channel
-//! can pick a harness by id but never supply a command of its own.
+//! a harness's command is typed into a shell. Feature code can pick a harness
+//! by id but never supply a command of its own.
 //!
 //! A harness's environment comes in two halves. Plain variables sit in the
 //! settings file. Variables named in `secretEnv` hold credentials (a second
@@ -189,7 +189,7 @@ impl ResolvedHarness {
 }
 
 /// The program a headless run, such as a verification check, starts for
-/// `harness`. The sidecar drives those runs with flags of its own, which only
+/// `harness`. Those runs are driven with flags of their own, which only
 /// Claude Code, OpenCode and Pi take, so any other kind is refused. Only the
 /// program is used: the command's flags and any `VAR=value` words before it
 /// were written for an interactive session, so a variable the run needs
@@ -215,8 +215,8 @@ pub fn headless_program(harness: &ResolvedHarness) -> Result<String, String> {
 /// is kept from reading credentials by rules written against the home folder
 /// (`Read(~/.ssh)`) and the CLI's own config, so moving either one, or
 /// loading code into the CLI itself, would quietly undo them. An OpenCode or
-/// Pi run gets folders of its own through the `XDG_*` variables. The sidecar sets its
-/// own values over a harness's anyway; refusing them says so on save rather
+/// Pi run gets folders of its own through the `XDG_*` variables. The run sets
+/// its own values over a harness's anyway; refusing them says so on save rather
 /// than letting a setting silently not apply.
 const HEADLESS_REFUSED_ENV: [&str; 8] = [
     "HOME",
@@ -383,8 +383,9 @@ fn resolve_stored(harness: &AgentHarness) -> Option<ResolvedHarness> {
 /// started with `--resume`.
 ///
 /// The server can't tell a real resume from a spawn that merely carries a
-/// resume id, so the exemption relies on the sidecar. Only its restart sweep
-/// (`resumeAgentSession` in `workspaces/claudeSession.ts`) sets one, with the
+/// resume id, so the exemption relies on the caller. Only the startup sweep
+/// sets one, through `Core::resume_agent_session` and a `ResumeGrant` built by
+/// `find_resumable` (`features/workspaces/agent_sessions.rs`), with the
 /// harness from a session row that the session's own hook wrote using the
 /// harness token, and no assistant tool can pass a resume id. The token can't
 /// be re-checked here: its signing key changes every time the app starts, and

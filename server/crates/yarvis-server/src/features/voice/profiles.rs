@@ -1,4 +1,4 @@
-//! Saved voices (`sidecar/src/voice/profiles.ts`): a named text-to-speech
+//! Saved voices: a named text-to-speech
 //! setup the user can switch replies to, or pick several of in the Voice
 //! Studio.
 //!

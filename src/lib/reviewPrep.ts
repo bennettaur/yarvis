@@ -1,10 +1,10 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { RiskLevel } from "./attention";
 
-/** The review-prep states that hold a slot, mirroring the sidecar's `SLOT_STATES`. */
+/** The review-prep states that hold a slot, mirroring the server's `SLOT_STATES`. */
 export type SlotState = "queued" | "verifying" | "ready" | "needs-go-ahead";
 
-/** Review prep's stream of PRs for the user to review (`/api/review-prep/stream`), mirroring the sidecar. */
+/** Review prep's stream of PRs for the user to review (`/api/review-prep/stream`), mirroring the server. */
 export interface ReviewStream {
   /** How many PRs may be prepared or being prepared at once. */
   maxReady: number;

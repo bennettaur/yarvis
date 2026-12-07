@@ -51,7 +51,7 @@ final class ToolsTabModel {
     var envNameInputs: [String: String] = [:]
     var draft: ServerDraft?
     var secretInputs: [String: String] = [:]
-    /// Secrets with a save or clear running, so a second press can't restart the sidecar twice.
+    /// Secrets with a save or clear running, so a second press can't save twice.
     private(set) var secretBusy: Set<String> = []
     private(set) var serversError: String?
     var deleting: McpServer?
@@ -88,11 +88,6 @@ final class ToolsTabModel {
         authorizeTasks = [:]
         secretInputs = [:]
         tokenRevealed = false
-    }
-
-    private func restartSidecar() async throws {
-        try await client.restartSidecarAndWait()
-        settings.sidecarRestarted()
     }
 
     // MARK: Decision model
@@ -223,7 +218,6 @@ final class ToolsTabModel {
         do {
             try await client.deleteMcpServer(id: s.id)
             try await client.deleteAllMcpSecrets(serverId: s.id)
-            try await restartSidecar()
             await refreshServers()
             await refreshTools()
         } catch {
@@ -250,7 +244,7 @@ final class ToolsTabModel {
         }
     }
 
-    /// Opens the browser to sign in, then watches for the sidecar's callback
+    /// Opens the browser to sign in, then watches for the server's callback
     /// to land rather than asking the user to come back and press Connect.
     func authorize(_ s: McpServer) {
         authorizeTasks[s.id]?.cancel()
@@ -325,7 +319,8 @@ final class ToolsTabModel {
         do {
             try await client.setMcpSecret(serverId: serverId, slot: slot, value: value)
             secretInputs[key] = ""
-            try await restartSidecar()
+            // An open connection still holds the old credentials.
+            _ = try await client.refreshMcpServer(id: serverId)
             await refreshServers()
         } catch {
             serversError = error.localizedDescription
@@ -338,7 +333,7 @@ final class ToolsTabModel {
         defer { secretBusy.remove(key) }
         do {
             try await client.deleteMcpSecret(serverId: serverId, slot: slot)
-            try await restartSidecar()
+            _ = try await client.refreshMcpServer(id: serverId)
             await refreshServers()
         } catch {
             serversError = error.localizedDescription

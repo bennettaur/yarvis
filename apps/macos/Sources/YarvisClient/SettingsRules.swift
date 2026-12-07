@@ -51,8 +51,8 @@ public enum SettingsRules {
         return false
     }
 
-    /// The sidecar starts only once the vault opens, so chat, workspaces
-    /// and attention had nothing to load until then.
+    /// The server's features can't load until the vault opens, so chat,
+    /// workspaces and attention had nothing to show until then.
     public static func pagesNeedReload(wasBlocked: Bool, vault: String?) -> Bool {
         wasBlocked && !vaultBlocksApp(vault)
     }

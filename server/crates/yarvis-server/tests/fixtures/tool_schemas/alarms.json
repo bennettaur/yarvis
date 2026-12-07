@@ -1,0 +1,68 @@
+{
+  "cancel_alarm": {
+    "description": "Cancel one of the user's alarms, by id from list_alarms. Only when they asked.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "list_alarms": {
+    "description": "The user's alarms that haven't rung yet, and any ringing now, soonest first. An alarm takes over the screen and rings until the user deals with it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "set_alarm": {
+    "description": "Set an alarm that takes over the user's screen and rings at a time. For a calendar meeting, use set_meeting_alarm instead.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "What the alarm is for, shown when it rings"
+        },
+        "at": {
+          "type": "string",
+          "description": "ISO timestamp for when it rings"
+        },
+        "sound": {
+          "description": "Ring with sound (default true)",
+          "type": "boolean"
+        }
+      },
+      "required": ["label", "at"],
+      "additionalProperties": false
+    }
+  },
+  "set_meeting_alarm": {
+    "description": "Set an alarm a minute before a meeting on the user's calendar, with a Join button when it has a video link. Takes the event id from list_calendar_events. Does nothing if that meeting already has an alarm.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": ["eventId"],
+      "additionalProperties": false
+    }
+  }
+}

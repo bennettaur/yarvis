@@ -11,7 +11,6 @@ use yarvis_server::events::EventLog;
 use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_migration::{self, Migrated, OnConflict};
 use yarvis_server::settings::SettingsStore;
-use yarvis_server::sidecar::SupervisorDeps;
 use yarvis_server::store::Store;
 use yarvis_server::vault::Vault;
 use yarvis_server::{AppState, app};
@@ -22,7 +21,11 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server vault init [--passphrase-stdin] [--config PATH]
        yarvis-server secrets migrate --from STORE --to STORE [--force-source | --force-dest]
                      [--passphrase-stdin] [--config PATH]
-         (STORE is keychain, onepassword or vault)";
+         (STORE is keychain, onepassword or vault)
+       yarvis-server browser-host
+         (the Chrome extension's native-messaging host; Chrome starts it)
+       yarvis-server channel-relay
+         (a workspace session's channel relay; Claude Code starts it)";
 
 #[derive(Debug)]
 enum Command {
@@ -58,6 +61,21 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    // Before anything can build an HTTP client: reqwest brings no TLS provider.
+    yarvis_llm::http::ensure_crypto_provider();
+    // Chrome starts the native-messaging host with arguments of its own (the
+    // extension's origin) and reads its stdout as the message channel, so it
+    // runs before argument parsing, logging and config.
+    if std::env::args().nth(1).as_deref() == Some("browser-host") {
+        std::process::exit(yarvis_server::features::browser::host::run().await);
+    }
+    // Claude Code starts the channel relay as a stdio MCP server, so stdout
+    // is its protocol: it too runs before logging and config.
+    if std::env::args().nth(1).as_deref()
+        == Some(yarvis_server::features::channel::protocol::CHANNEL_RELAY_ARG)
+    {
+        std::process::exit(yarvis_server::features::channel::relay::run().await);
+    }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -67,13 +85,22 @@ async fn main() {
     };
     // sqlx logs every Postgres notice ("schema already exists") at info.
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
-    let logs = tracing_subscriber::fmt().with_env_filter(filter);
+    use tracing_subscriber::prelude::*;
+    let registry = tracing_subscriber::registry().with(filter);
     // A CLI command's stdout is its result (a token, a code), so its logs go
-    // to stderr.
+    // to stderr. Only the server feeds the tail /api/logs serves, and its
+    // console copy is redacted too, since that copy reaches the log file.
     if let Command::Serve = command {
-        logs.init();
+        registry
+            .with(tracing_subscriber::fmt::layer().with_writer(
+                yarvis_server::features::logs::RedactingWriter::new(std::io::stdout),
+            ))
+            .with(yarvis_server::features::logs::LogTail::global().layer())
+            .init();
     } else {
-        logs.with_writer(std::io::stderr).init();
+        registry
+            .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+            .init();
     }
     let config = Config::load(&config_path).unwrap_or_else(|e| fail(e));
     create_private_dir(&config.server.data_dir).unwrap_or_else(|e| {
@@ -200,16 +227,33 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
     }
     let bind = config.server.bind;
     let mut state = AppState::new(config, store);
+    // Before binding, so a run a crashed process left behind started earlier.
+    let booted_at = chrono::Utc::now();
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .unwrap_or_else(|e| fail(format!("couldn't listen on {bind}: {e}")));
-    yarvis_server::hand_off_to_sidecar(&mut state, database)
+    yarvis_server::connect_database(&mut state, database).unwrap_or_else(|e| fail(e));
+    // Before any session can spawn, since each is given its port, and before
+    // startup, since the browser discovery file names it.
+    let session_listener = yarvis_server::session_listener::bind(&state)
         .await
-        .unwrap_or_else(|e| fail(e));
+        .unwrap_or_else(|e| fail(format!("couldn't open the session listener: {e}")));
+    let session_port = session_listener
+        .local_addr()
+        .unwrap_or_else(|e| fail(format!("couldn't read the session listener's port: {e}")))
+        .port();
+    // Held until the server exits, which removes the file.
+    let _discovery = yarvis_server::features::browser::discovery::write(&state, session_port);
+    let session_app = yarvis_server::session_listener::app(state.clone());
+    let session_server = tokio::spawn(async move {
+        if let Err(e) = axum::serve(session_listener, session_app).await {
+            tracing::error!("the session listener stopped: {e}");
+        }
+    });
     let pty = state.pty.clone();
     // Listening first, so `/api/health` answers 503 while Postgres comes up
     // rather than the port refusing connections.
-    let startup = tokio::spawn(start_when_database_ready(state.clone()));
+    let startup = tokio::spawn(start_when_database_ready(state.clone(), booted_at));
     tracing::info!("listening on http://{bind}");
     // The peer address feeds the per-IP limit on the sign-in routes.
     let server = axum::serve(
@@ -227,26 +271,27 @@ async fn serve(config: Config, store: Store, database: DatabaseUrl) {
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         } => tracing::info!("open connections didn't close in time; exiting"),
     }
-    // Dropping the supervisor kills the sidecar (`kill_on_drop`), so it never
-    // outlives the server.
     startup.abort();
-    if let Ok(Some(supervisor)) = startup.await {
-        supervisor.abort();
-        let _ = supervisor.await;
-    }
+    session_server.abort();
     pty.kill_all();
+    // Agent runs' process groups, so a run's tools don't outlive the server.
+    yarvis_agent_cli::process::kill_live_groups();
 }
 
-/// Waits for Postgres, then does the startup work that needs it and starts
-/// the sidecar, which uses the same database. Returns the sidecar
-/// supervisor's task, if the sidecar runs.
-async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinHandle<()>> {
+/// Waits for Postgres, then does the startup work that needs it.
+async fn start_when_database_ready(state: AppState, booted_at: chrono::DateTime<chrono::Utc>) {
+    yarvis_server::features::startup::before_migrations();
     if let Err(e) = state.store.migrate_with_retry(None).await {
         fail(format!("couldn't set up the database: {e}"));
     }
-    // Before the sidecar starts: it no longer migrates its own tables.
-    if let Err(e) = state.db.migrate_with_retry(None).await {
-        fail(format!("couldn't set up the app's tables: {e}"));
+    // Keep serving: /health reports the error, and the app's loading screen
+    // shows it until the user asks for another try.
+    while let Err(e) = state.db.migrate_with_retry(None).await {
+        let message = format!("couldn't set up the app's tables: {e}");
+        tracing::error!("{message}");
+        state.readiness.fail(&message);
+        state.readiness.retry_requested().await;
+        tracing::info!("retrying the app's migrations");
     }
     tracing::info!("connected to the database");
     match state.approvals.deny_orphaned().await {
@@ -277,12 +322,7 @@ async fn start_when_database_ready(state: AppState) -> Option<tokio::task::JoinH
     });
     // Every instance listens, so each one's streams hear the others' changes.
     state.db_notify.spawn(state.db.clone());
-    // Work on a schedule against the shared database runs on one instance
-    // only; a second one would race it for each alarm.
-    if yarvis_server::sidecar::background_workers_enabled() {
-        yarvis_server::features::alarms::start_scheduler(&state);
-    }
-    start_core(&state).await
+    start_core(&state, booted_at).await
 }
 
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -775,9 +815,8 @@ fn default_config_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("server.toml"))
 }
 
-/// Settings and secrets housekeeping, then the sidecar. Returns the
-/// supervisor's task, if the sidecar runs.
-async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
+/// Settings and secrets housekeeping, then the features' startup work.
+async fn start_core(state: &AppState, booted_at: chrono::DateTime<chrono::Utc>) {
     state.settings.ensure_dir();
     // Both migrations move values a past desktop build wrote to the Keychain,
     // so they run unless server.toml picked another store for this server.
@@ -797,30 +836,17 @@ async fn start_core(state: &AppState) -> Option<tokio::task::JoinHandle<()>> {
         }
     }
     // Only the instance running the background workers, since two instances
-    // racing to write the same settings file is worse than one. Before the
-    // sidecar starts, so none of its modules reads a section mid-copy.
-    if yarvis_server::sidecar::background_workers_enabled() {
+    // racing to write the same settings file is worse than one. Before
+    // startup runs, so no feature reads a section mid-copy.
+    if state.instance.background_workers {
         yarvis_server::features::settings::migrate_structural_config_at_startup(
             &state.db,
             &state.settings,
         )
         .await;
     }
-    if !state.config.sidecar.enabled {
-        tracing::info!("sidecar.enabled is false; not starting the sidecar");
-        return None;
-    }
-    let deps = SupervisorDeps {
-        config: state.config.clone(),
-        settings: state.settings.clone(),
-        secrets: state.secrets.clone(),
-        events: state.events.clone(),
-        vault_unlocked: state
-            .config
-            .secrets_in_vault()
-            .then(|| state.vault.subscribe()),
-    };
-    Some(tokio::spawn(state.sidecar.clone().supervise(deps)))
+    // After the structural config is copied, since the feature modules read it.
+    yarvis_server::features::startup::run(state.clone(), booted_at).await;
 }
 
 #[cfg(test)]

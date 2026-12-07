@@ -92,7 +92,7 @@ export default function WorkspaceStackView({
 
   const stack = data?.stack ?? null;
   const target = currentLayer(stack);
-  // What the confirm button promises, and what the sidecar recomputes before it
+  // What the confirm button promises, and what the server recomputes before it
   // merges anything.
   const plan = stack && target ? mergePlan(stack, target.number) : [];
   const staleCount = needsUpdateCount(stack);

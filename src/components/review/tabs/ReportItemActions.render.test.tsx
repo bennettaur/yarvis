@@ -44,7 +44,7 @@ const report: VerificationReport = {
 
 interface HostOptions {
   extra?: Partial<ReportActions>;
-  /** Rows the store starts with, as if loaded from the sidecar. */
+  /** Rows the store starts with, as if loaded from the server. */
   initial?: ReportFeedback[];
   currentSections?: ReadonlySet<string>;
   /** Makes every save fail. */
@@ -53,7 +53,7 @@ interface HostOptions {
 
 /**
  * The report with a feedback store in memory that re-renders on a save, as
- * the tab's cache does, and is keyed like the sidecar's table.
+ * the tab's cache does, and is keyed like the server's table.
  */
 function mountReport(options: HostOptions = {}) {
   const saved: FeedbackInput[] = [];

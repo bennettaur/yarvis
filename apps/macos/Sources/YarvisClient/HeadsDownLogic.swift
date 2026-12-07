@@ -13,7 +13,7 @@ public struct LivePass: Sendable, Equatable {
     public var text = ""
     /// The error the turn just ended on.
     public var error: String?
-    /// The sidecar said it will try the pass again after `error`.
+    /// The server said it will try the pass again after `error`.
     public var retrying = false
 
     public init(passId: String) {
@@ -32,7 +32,7 @@ public struct LivePass: Sendable, Equatable {
             thought = isThinking ? thought + s : s
             isThinking = true
         case .error(let message, _):
-            // Whether it tries again is the sidecar's call; it says so with pass-retrying.
+            // Whether it tries again is the server's call; it says so with pass-retrying.
             isThinking = false
             error = message
             retrying = false
@@ -138,7 +138,7 @@ public enum NextPass: Sendable, Equatable {
         } else if let next = state.nextPassAt.flatMap(parseISODate) {
             self = .sleepingUntil(next)
         } else if state.lastPass != nil, run.stopAt != nil {
-            // The sidecar leaves out a next pass that would come after the stop time.
+            // The server leaves out a next pass that would come after the stop time.
             self = .noneBeforeStop
         } else {
             self = .starting
@@ -194,7 +194,7 @@ public func dateForHHMM(_ value: String, on reference: Date = Date(), calendar: 
 
 // MARK: - Passes
 
-/// The sleep reasons the sidecar records for a pass cut short on purpose (`headsDown/pass.ts`).
+/// The sleep reasons the server records for a pass cut short on purpose (`heads_down/pass.rs`).
 private let stoppedByUser = "stopped by you"
 private let reachedStopTime = "reached the stop time"
 
@@ -498,7 +498,7 @@ extension MergeReview {
 }
 
 /// A GitHub PR's page. Merge feedback is only read for GitHub PRs
-/// (`headsDown/mergeFeedback.ts`), so a PR it names lives there.
+/// (`heads_down/merge_feedback.rs`), so a PR it names lives there.
 public func gitHubPullRequestURL(repo: String, number: Int) -> URL? {
     let parts = repo.split(separator: "/", omittingEmptySubsequences: false)
     guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),

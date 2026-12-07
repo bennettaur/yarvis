@@ -9,8 +9,8 @@ extension YarvisClient {
         reviewPath("/\(encodePathSegment(workspaceId))/prs/\(encodePathSegment(prId))\(rest)")
     }
 
-    /// The sidecar route for one PR on its provider. Azure's org comes from
-    /// the sidecar's config, so it isn't in the path.
+    /// The server route for one PR on its provider. Azure's org comes from
+    /// the server's config, so it isn't in the path.
     static func prPath(_ ref: PrRef, _ rest: String = "") -> String {
         switch ref {
         case .github(let owner, let repo, let n):
@@ -264,7 +264,7 @@ extension YarvisClient {
     }
 
     /// Replays the pass from its start and follows it; ends at once when
-    /// none is running on this sidecar.
+    /// none is running on this server.
     public func mutationProgress(workspaceId: String, prId: String) throws
         -> AsyncThrowingStream<MutationProgressEvent, Error> {
         decodedEventStream(try request("GET", Self.reviewPrPath(workspaceId, prId, "/mutation-testing/progress")),
@@ -327,7 +327,7 @@ extension YarvisClient {
     }
 
     /// Azure threads a reply under the thread's first comment when its id is
-    /// a number, and leaves the parent to the sidecar otherwise.
+    /// a number, and leaves the parent to the server otherwise.
     public func replyToPrThread(_ ref: PrRef, _ thread: PrThread, body: String) async throws {
         var payload: [String: JSONValue] = ["body": .string(body)]
         if case .azure = ref, let first = thread.comments.first?.id, let parent = Int(first) {
@@ -343,7 +343,7 @@ extension YarvisClient {
 
     /// A review verdict in the provider's own terms: GitHub reviews, Azure
     /// votes (10 approves, -10 rejects). `body` is required for
-    /// `.requestChanges`; the sidecar refuses one without it.
+    /// `.requestChanges`; the server refuses one without it.
     public func applyReviewAction(_ ref: PrRef, _ action: PrReviewAction, body: String? = nil,
                                   seen: SeenCommits = .init()) async throws {
         if action == .publish {
@@ -364,7 +364,7 @@ extension YarvisClient {
 
     /// GitHub only: Azure's detail lists no merge methods, so the UI never offers it.
     /// `headSha` is the commit the user reviewed; GitHub refuses the merge once
-    /// the branch has moved past it, and the sidecar refuses one without it.
+    /// the branch has moved past it, and the server refuses one without it.
     public func mergePr(_ ref: PrRef, method: MergeMethod, headSha: String) async throws {
         try await send("POST", Self.prPath(ref, "/merge"), body: Self.mergeBody(method, headSha))
     }

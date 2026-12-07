@@ -2,7 +2,7 @@
 //! or a stream decoded as it arrives.
 
 use std::collections::VecDeque;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Once};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -42,10 +42,24 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone, Debug)]
 pub struct HttpClient(reqwest::Client);
 
+/// Installs ring as the process's rustls crypto provider, once.
+///
+/// reqwest is built without a provider of its own, which keeps aws-lc-rs out
+/// of the build, and building a client before one is installed fails. Test
+/// binaries never run `main`, so every client constructor calls this too.
+pub fn ensure_crypto_provider() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // An error means a provider is already installed, which is fine.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 impl HttpClient {
     /// Builds a client from `builder` with redirects turned off, whatever
     /// the builder said.
     pub fn from_builder(builder: reqwest::ClientBuilder) -> Result<Self, LlmError> {
+        ensure_crypto_provider();
         builder
             .redirect(reqwest::redirect::Policy::none())
             .build()

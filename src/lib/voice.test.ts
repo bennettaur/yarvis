@@ -69,7 +69,7 @@ describe("transcribe", () => {
     expect(requests[0]!.path).not.toContain("language");
   });
 
-  it("surfaces the sidecar's reason when it refuses", async () => {
+  it("surfaces the server's reason when it refuses", async () => {
     nextResponse = () =>
       new Response(JSON.stringify({ error: "Hugging Face API key not configured" }), {
         status: 400,
@@ -107,7 +107,7 @@ describe("speak", () => {
     });
   });
 
-  it("sends only the text for a saved voice, whose clip stays in the sidecar", async () => {
+  it("sends only the text for a saved voice, whose clip stays on the server", async () => {
     nextResponse = () =>
       new Response(new Uint8Array([1]), { headers: { "content-type": "audio/wav" } });
 

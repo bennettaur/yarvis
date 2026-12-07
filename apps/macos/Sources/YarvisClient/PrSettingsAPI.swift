@@ -48,7 +48,7 @@ public enum PrSettingsRules {
             }
         }
 
-        /// The sidecar's limits (`mutationTestingConfigSchema`). The budgets
+        /// The server's limits. The budgets
         /// have no upper limit because nothing stops a pass that goes over them.
         public var limits: (min: Double, max: Double?) {
             switch self {
@@ -110,7 +110,7 @@ public enum PrSettingsRules {
         ("ask", "Line questions", "Answers a question about the lines you selected."),
     ]
 
-    /// Mirrors `VERIFICATION_BUDGET_MIN_USD` in `sidecar/src/pr/models.ts`.
+    /// Mirrors `VERIFICATION_BUDGET_MIN_USD` in `server/crates/yarvis-server/src/features/pr/models.rs`.
     public static let verificationBudgetMinUsd = 0.25
 
     public static let verificationModels = ["sonnet", "opus", "haiku"]
@@ -152,7 +152,7 @@ public enum PrSettingsRules {
         return budget == saved ? nil : .success(budget)
     }
 
-    /// Mirrors `harnessModelSchema` in `sidecar/src/pr/models.ts`.
+    /// Mirrors `valid_harness_model` in `server/crates/yarvis-server/src/features/pr/models.rs`.
     nonisolated(unsafe) private static let harnessModelPattern =
         /^[A-Za-z0-9][\w.-]*\/[^\s#]+(#[\w.-]+)?$/
 

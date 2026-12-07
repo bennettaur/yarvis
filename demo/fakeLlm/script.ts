@@ -22,7 +22,7 @@ export type Reply = ReplyBase &
         text: string;
       }
     | {
-        /** A tool the model calls instead of answering straight away. The sidecar runs it for real. */
+        /** A tool the model calls instead of answering straight away. The server runs it for real. */
         toolCall: { name: string; args: Record<string, unknown> };
         /** What the model says once the tool has run. */
         after: string;
@@ -30,7 +30,7 @@ export type Reply = ReplyBase &
   );
 
 /**
- * Tools a canned reply may call. The sidecar runs whatever the model asks for,
+ * Tools a canned reply may call. The server runs whatever the model asks for,
  * and some built-ins reach outside the demo (shell commands, git, delegating
  * to a real provider), so only ones that touch the demo database are allowed.
  */
@@ -84,7 +84,7 @@ function box(id: string, text: string, x: number, y: number, backgroundColor: st
   };
 }
 
-/** An arrow bound to two shapes; the sidecar draws it between them. */
+/** An arrow bound to two shapes; the server draws it between them. */
 function arrow(id: string, from: string, to: string, text: string) {
   return { id, type: "arrow", start: { id: from }, end: { id: to }, label: { text, fontSize: 14 } };
 }

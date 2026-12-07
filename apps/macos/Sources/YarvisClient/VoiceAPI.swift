@@ -1,6 +1,6 @@
 import Foundation
 
-/// The Voice page's routes, under the sidecar's `/api/voice`.
+/// The Voice page's routes, under the server's `/api/voice`.
 extension YarvisClient {
     private static func voicePath(_ rest: String) -> String { sidecar("/api/voice\(rest)") }
 

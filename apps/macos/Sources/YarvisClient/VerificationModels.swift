@@ -1,7 +1,7 @@
 import Foundation
 
 // The verification report and mutation testing shapes, from the web's
-// `src/lib/reviewWorkspaces/{verification,mutation}.ts` and the sidecar's
+// `src/lib/reviewWorkspaces/{verification,mutation}.ts` and the server's
 // `reviewWorkspaces/checklist.ts`. All of the report's text is model-written
 // from the PR's code, so it is shown as plain text, never Markdown.
 
@@ -20,7 +20,7 @@ public struct VerificationCheck: Codable, Sendable, Equatable {
     public var findings: [VerificationFinding]
 }
 
-/// The malicious-intent check, plus what the sidecar's fixed rules found.
+/// The malicious-intent check, plus what the server's fixed rules found.
 public struct MaliceCheck: Codable, Sendable, Equatable {
     public var status: String
     public var findings: [VerificationFinding]
@@ -43,7 +43,7 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var line: Int?
 }
 
-/// A scored change from the sidecar's `verify/impact.ts`. `band` is 1–5.
+/// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
 public struct VerificationChange: Codable, Sendable, Equatable, Hashable {
     /// "passive", "reorganization", "addition", "removal", "interface" or "logic".
     public var kind: String
@@ -95,8 +95,8 @@ public struct VerificationMustRead: Codable, Sendable, Equatable, Hashable {
     public var flags: [Flag]?
 }
 
-/// Which changed files the run's agents read, counted by the sidecar. When
-/// counting failed the sidecar sends only `{unknown: true}`.
+/// Which changed files the run's agents read, counted by the server. When
+/// counting failed the server sends only `{unknown: true}`.
 public struct ReportCoverage: Codable, Sendable, Equatable {
     public struct Skimmed: Codable, Sendable, Equatable, Hashable {
         public var path: String
@@ -194,7 +194,7 @@ public struct VerificationClaims: Codable, Sendable, Equatable {
 /// Each section's newest result put together. A section with no result is absent.
 public struct VerificationReport: Codable, Sendable, Equatable {
     public var summary: String?
-    /// The sidecar leaves it out when there is no summary result.
+    /// The server leaves it out when there is no summary result.
     public var mustRead: [VerificationMustRead]?
     public var changeMap: VerificationChangeMap?
     public var claims: VerificationClaims?
@@ -238,7 +238,7 @@ public struct VerificationSize: Codable, Sendable, Equatable {
 public struct ChecklistRun: Codable, Sendable, Equatable {
     public var id: String
     public var status: String
-    /// This sidecar is running it, so its events can be followed.
+    /// this server is running it, so its events can be followed.
     public var live: Bool
     public var headSha: String?
     /// True when `headSha` is the PR's head now.
@@ -279,13 +279,13 @@ public struct VerificationChecklist: Codable, Sendable, Equatable {
     public var namedTickets: [String]
 }
 
-/// The report's sections, in report order, as the sidecar's `REPORT_SECTIONS` lists them.
+/// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
     public static let checks = ["malice", "tests", "complexity", "performance", "comments", "observability", "quality"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
     /// What runs when none are picked: everything but the diagram.
     public static let defaults = all.filter { $0 != "flow" }
-    /// Mirrors the sidecar's `MAX_NAMED_TICKETS`.
+    /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
 

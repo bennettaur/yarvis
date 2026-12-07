@@ -8,7 +8,7 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import ChatTabs from "./ChatTabs";
 
 /**
- * The Chat tab's tabs over a stubbed sidecar, each tab a real `ChatPanel`.
+ * The Chat tab's tabs over a stubbed server, each tab a real `ChatPanel`.
  * What matters is that every tab keeps its own chat running while hidden, and
  * that a hidden tab can't be acted on from the keyboard.
  */
@@ -36,11 +36,11 @@ let sessions: Session[] = [];
 let loaded: string[] = [];
 /** Tool call ids answered through the approval route. */
 let answered: string[] = [];
-/** Events the next turn streams after the sidecar names the chat. */
+/** Events the next turn streams after the server names the chat. */
 let scripted: unknown[] = [];
 /** Lets a turn scripted with `{ type: "wait" }` go on. */
 let release: () => void = () => {};
-/** While set, creating a session waits on it, as a slow sidecar would. */
+/** While set, creating a session waits on it, as a slow server would. */
 let holdCreate: Promise<void> | null = null;
 let createRequested = false;
 /** How many more times listing the chats fails. */
@@ -98,7 +98,7 @@ stubChatApi({
     req: { sessionId: string; message: string },
     init: { signal?: AbortSignal } = {},
   ) {
-    // The sidecar names a chat after its first prompt while the turn runs.
+    // The server names a chat after its first prompt while the turn runs.
     sessions = sessions.map((s) =>
       s.id === req.sessionId && s.title === null ? { ...s, title: req.message } : s,
     );

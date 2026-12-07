@@ -5,7 +5,7 @@ import { streamOmni } from "./omni";
 afterAll(() => resetSidecarApi());
 
 describe("streamOmni", () => {
-  it("sends only the conversation and model choice, leaving the system prompt to the sidecar", async () => {
+  it("sends only the conversation and model choice, leaving the system prompt to the server", async () => {
     let sentBody: unknown;
     stubSidecarApi({
       streamSSE: async function* (_path: string, init?: RequestInit) {

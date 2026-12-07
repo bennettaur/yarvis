@@ -21,10 +21,39 @@ async fn get(state: &AppState, path: &str, token: Option<&str>) -> (StatusCode, 
 }
 
 async fn state() -> AppState {
-    AppState::new(
+    yarvis_server::testing::state(
         Config::default(),
         yarvis_server::store::testing::store().await,
     )
+}
+
+/// A test that writes a secret or a setting must never reach the user's own
+/// `~/.yarvis` or Keychain item, whichever part of the app does the writing.
+#[tokio::test]
+async fn a_test_state_keeps_settings_and_secrets_off_the_real_ones() {
+    let state = state().await;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    for path in [
+        state.settings.path(),
+        state.secrets.settings().path(),
+        state.pty.secrets().settings().path(),
+        state.config.server.data_dir.as_path(),
+    ] {
+        assert!(
+            path.starts_with(std::env::temp_dir()),
+            "{} isn't in the temp folder",
+            path.display()
+        );
+        if let Some(home) = &home {
+            assert!(
+                !path.starts_with(home.join(".yarvis")),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    assert_eq!(state.secrets.active().unwrap().label, "memory");
+    assert_eq!(state.pty.secrets().active().unwrap().label, "memory");
 }
 
 #[tokio::test]
@@ -44,7 +73,7 @@ async fn before_the_database_is_ready_health_and_auth_status_answer_503() {
         "yarvis_never_migrated",
     )
     .unwrap();
-    let state = AppState::new(Config::default(), store);
+    let state = yarvis_server::testing::state(Config::default(), store);
     let (status, body) = get(&state, "/api/health", None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["database"], "unavailable");
@@ -186,4 +215,79 @@ async fn the_device_view_has_no_token_material() {
     let (_, body) = get(&state, "/api/devices/me", Some(&token)).await;
     let keys: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys, ["deviceId", "name", "scopes", "verifiedAt"]);
+}
+
+/// `path`'s status and body as text, for routes that may answer with HTML.
+async fn get_text(state: &AppState, path: &str) -> (StatusCode, String) {
+    let request = Request::get(path).header("Host", "localhost:7878");
+    let response = app(state.clone())
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A reload on a client route loads the app, but an unknown API route stays a
+/// JSON 404 a client can parse.
+#[tokio::test]
+async fn serves_the_ui_with_a_fallback_to_index_but_not_under_api() {
+    let web = tempfile::tempdir().unwrap();
+    std::fs::write(web.path().join("index.html"), "<p>the app</p>").unwrap();
+    std::fs::create_dir(web.path().join("assets")).unwrap();
+    std::fs::write(web.path().join("assets/app.js"), "run()").unwrap();
+    let mut config = Config::default();
+    config.server.web_dir = Some(web.path().to_path_buf());
+    let state = yarvis_server::testing::state(config, yarvis_server::store::testing::store().await);
+
+    assert_eq!(
+        get_text(&state, "/assets/app.js").await,
+        (StatusCode::OK, "run()".to_string())
+    );
+    assert_eq!(
+        get_text(&state, "/settings").await,
+        (StatusCode::OK, "<p>the app</p>".to_string())
+    );
+    for path in ["/api", "/api/nothing-here"] {
+        let (status, body) = get(&state, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body["error"].is_string(), "{path}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn with_no_web_dir_every_other_path_is_a_json_404() {
+    let state = state().await;
+    for path in ["/", "/settings", "/assets/app.js"] {
+        let (status, body) = get(&state, path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body["error"].is_string(), "{path}: {body}");
+    }
+}
+
+/// The webview writes secrets and never reads one back, so the status list
+/// says which are set and nothing more.
+#[tokio::test]
+async fn the_secret_status_list_never_echoes_a_value() {
+    let state = state().await;
+    state
+        .secrets
+        .set_secret("github_token", "ghp_a-secret-value".into())
+        .unwrap();
+    let (_, token) = create_device(&state.store, "laptop", "token", &[Scope::Read], None)
+        .await
+        .unwrap();
+    let request = Request::post("/api/core/list_secret_status")
+        .header("Host", "localhost:7878")
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = app(state.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("github_token"), "{text}");
+    assert!(!text.contains("ghp_a-secret-value"), "{text}");
 }

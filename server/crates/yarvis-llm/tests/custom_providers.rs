@@ -1,6 +1,5 @@
 //! Custom providers against a fake gateway: what an effort level sends, and
-//! the LiteLLM Responses quirks. Ports `effort.test.ts` and
-//! `responsesCompat.test.ts`.
+//! the LiteLLM Responses quirks.
 
 mod common;
 

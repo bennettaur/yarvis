@@ -80,7 +80,7 @@ describe("subscribeArtifact", () => {
     expect(server.calls()).toBe(1);
   });
 
-  it("counts a stream the sidecar refuses as the artifact gone, and stops", async () => {
+  it("counts a stream the server refuses as the artifact gone, and stops", async () => {
     let calls = 0;
     stubSidecarApi({
       streamSSE: async function* () {

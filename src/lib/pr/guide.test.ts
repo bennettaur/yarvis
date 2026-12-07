@@ -11,7 +11,7 @@ import type { PrRef } from "./types";
 
 /**
  * The guide routes take a ref in the query for GET and DELETE, which can carry
- * no body. These assert the shape the sidecar's `parseRefQuery` reassembles —
+ * no body. These assert the shape the server's `ref_from_query` reassembles —
  * the two have to agree field for field or a read silently 400s.
  */
 const calls: { path: string; init?: RequestInit }[] = [];
@@ -48,7 +48,7 @@ describe("guide ref query", () => {
   });
 
   // The organization travels even though the other Azure routes bind it from
-  // configuration: the sidecar checks it against the configured org and refuses
+  // configuration: the server checks it against the configured org and refuses
   // a ref from anywhere else.
   it("carries every field of an azure ref, organization included", async () => {
     await fetchPrGuide(azRef);

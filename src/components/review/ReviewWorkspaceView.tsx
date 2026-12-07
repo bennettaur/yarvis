@@ -181,7 +181,7 @@ export default function ReviewWorkspaceView({
   }, [missing, onBack]);
   const progress = useCloneProgress(workspaceId, prs, () => void refresh());
 
-  // Ordering the list by last opened is the sidecar's; a failure only costs that.
+  // Ordering the list by last opened is the server's; a failure only costs that.
   useEffect(() => {
     openReviewWorkspace(workspaceId).catch(() => undefined);
   }, [workspaceId]);

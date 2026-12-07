@@ -31,7 +31,7 @@ pub async fn get_embeddings_config(
 }
 
 /// Replaces whatever config is stored, keys this build doesn't model
-/// included, as the sidecar's parsed body did.
+/// included.
 pub async fn upsert_embeddings_config(
     settings: &SettingsStore,
     input: EmbeddingsConfig,

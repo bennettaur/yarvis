@@ -110,7 +110,7 @@ function azureCommentId(id: string | undefined): number | undefined {
 /**
  * Replies to a review thread. Azure threads a reply under a parent comment: the
  * thread's first one, named when its id is known and otherwise left to the
- * sidecar's default.
+ * server's default.
  */
 export const replyToPrThread = (
   ref: PrRef,
@@ -144,7 +144,7 @@ export type ReviewAction = "publish" | "approve" | "request_changes";
 
 /**
  * Apply a review action to a PR. The optional `body` is shown to the PR author
- * — required on `request_changes` for both providers (the sidecar enforces it,
+ * — required on `request_changes` for both providers (the server enforces it,
  * but the UI should also gate the button).
  */
 export async function applyReviewAction(

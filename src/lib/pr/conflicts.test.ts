@@ -6,7 +6,7 @@ const detail = (over: Partial<PrDetail>) =>
   ({ state: "OPEN", mergeable: "MERGEABLE", hasConflicts: false, ...over }) as PrDetail;
 
 describe("prConflictState", () => {
-  it("reports a PR the sidecar says conflicts", () => {
+  it("reports a PR the server says conflicts", () => {
     expect(prConflictState(detail({ mergeable: "CONFLICTING", hasConflicts: true }))).toBe(
       "conflicts",
     );

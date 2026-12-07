@@ -4,7 +4,7 @@ import type { AttentionItem } from "./attention";
 /**
  * Client for the questions a coding agent asks through Yarvis's MCP `ask_user`
  * tool (`/api/questions`). The answer dialog reads what was asked and posts the
- * user's reply, which the sidecar hands back to the waiting agent.
+ * user's reply, which the server hands back to the waiting agent.
  */
 
 export interface QuestionOption {

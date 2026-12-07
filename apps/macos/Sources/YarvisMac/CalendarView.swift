@@ -72,7 +72,7 @@ private struct CalendarNotConfigured: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Google Calendar isn't configured. Add a Google Cloud OAuth client (Desktop app) under "
                 + "Settings → Google client id / secret in the web UI to connect your calendar.")
-            Text("The redirect URI to register is http://127.0.0.1:<sidecar-port>/oauth/google/callback "
+            Text("The redirect URI to register is http://127.0.0.1:<server-port>/api/oauth/google/callback "
                 + "(loopback; any port is accepted for Desktop clients).")
                 .font(.caption)
                 .foregroundStyle(.secondary)

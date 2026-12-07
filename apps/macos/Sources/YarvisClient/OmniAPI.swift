@@ -37,7 +37,7 @@ public struct OmniLayoutDetail: Decodable, Sendable, Equatable {
 extension YarvisClient {
     /// Streams the model's raw answer: prose with spec patch lines mixed in,
     /// which `OmniBuild` splits. Cancelling the consuming task ends the call.
-    /// The sidecar adds the system prompt from its component catalog, and
+    /// The server adds the system prompt from its component catalog, and
     /// refuses `messages` that don't end on the user's turn, which
     /// `omniRequestMessages` guarantees.
     public func generateOmni(messages: [OmniMessage], provider: String, model: String)
@@ -53,7 +53,7 @@ extension YarvisClient {
         return decodedEventStream(req) { try JSONDecoder().decode(OmniEvent.self, from: $0) }
     }
 
-    /// Needs the database: without one the sidecar answers 503.
+    /// Needs the database: without one the server answers 503.
     public func omniLayouts() async throws -> [OmniLayoutSummary] {
         try await get([OmniLayoutSummary].self, Self.sidecar("/api/omni/layouts"))
     }
@@ -78,7 +78,7 @@ extension YarvisClient {
 /// request-and-reply pairs start on the user's turn.
 public let omniMaxHistoryMessages = 12
 
-/// The sidecar refuses a turn longer than this, counted in UTF-16 code units
+/// The server refuses a turn longer than this, counted in UTF-16 code units
 /// as JavaScript measures a string.
 public let omniMaxMessageLength = 32 * 1024
 
@@ -96,7 +96,7 @@ public enum OmniRequestError: Error, Equatable, LocalizedError {
 /// the new request with the current layout in it. Earlier turns alternate
 /// starting from the user's, as some providers require: a request the
 /// model answered with no prose (patches only, or a failure) has no reply
-/// to pair with and is left out, and so is a pair with a turn the sidecar
+/// to pair with and is left out, and so is a pair with a turn the server
 /// would refuse as too long. The layout carries what those requests changed.
 public func omniRequestMessages(history: [OmniMessage], prompt: String,
                                 currentSpec: JSONValue?) throws -> [OmniMessage] {
@@ -122,7 +122,7 @@ public struct OmniBuild: Sendable {
     private var failure: String?
 
     public static let noOutputMessage =
-        "The model returned no usable output. Check the selected model name and provider key (see console/sidecar logs)."
+        "The model returned no usable output. Check the selected model name and provider key (see the server log)."
 
     public init(current: JSONValue?) {
         spec = current.flatMap { $0.isOmniSpecWithContent ? $0 : nil } ?? .emptyOmniSpec
@@ -183,7 +183,7 @@ public struct OmniBuild: Sendable {
     }
 }
 
-/// The feature widgets in the sidecar's component catalog (`sidecar/src/omni/catalog.ts`).
+/// The feature widgets in the server's component catalog (`server/crates/yarvis-server/src/features/omni.rs`).
 public let omniWidgetTypes: Set<String> = [
     "Tasks", "Calendar", "CalendarWeek", "CalendarMonth", "CalendarDay", "Memory", "PullRequests",
     "PrDescription", "PrChecks", "PrFileList", "PrFileDiffs", "Sessions", "Alarms", "Settings", "Chat",

@@ -87,9 +87,9 @@ public struct LiveTurn: Equatable, Sendable {
     public enum Outcome: Equatable, Sendable {
         /// The reply was saved; reload the thread to show it.
         case saved
-        /// The sidecar saved nothing; show the reason as an error.
+        /// The server saved nothing; show the reason as an error.
         case failed(TurnFailure)
-        /// The user stopped it, and the sidecar saved nothing. A notice, not an error.
+        /// The user stopped it, and the server saved nothing. A notice, not an error.
         case stopped
     }
 

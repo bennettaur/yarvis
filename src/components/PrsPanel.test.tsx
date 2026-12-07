@@ -40,7 +40,7 @@ const json = (body: unknown, status = 200) =>
 let recordedEvents: string[] = [];
 
 /**
- * When set, every sidecar call blocks on it. A remount can then be inspected
+ * When set, every server call blocks on it. A remount can then be inspected
  * knowing nothing it shows came off the wire — the whole point of the cache is
  * that it doesn't have to wait for one.
  */
@@ -49,7 +49,7 @@ let holdResponses: Promise<void> | null = null;
 /** What GitHub's viewer probe answers with; null is a working token. */
 let githubViewerReply: { status: number; body: Record<string, string> } | null = null;
 
-/** The body Azure's viewer probe answers with, at the status the sidecar gives it. */
+/** The body Azure's viewer probe answers with, at the status the server gives it. */
 let azureViewerBody: Record<string, string> = { error: "no pat" };
 
 // GitHub is the configured provider throughout; Azure is not, which is what
@@ -62,7 +62,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -169,7 +168,7 @@ describe("PrsPanel place", () => {
   });
 
   it("paints the lists from the cache when the tab is revisited", async () => {
-    // Issue #275: a revisit must not blank the list and reload it. Every sidecar
+    // Issue #275: a revisit must not blank the list and reload it. Every server
     // call is held open for the second visit, and the assertion is on the very
     // first frame — so the list it shows can only have come from the cache.
     await renderToHtml(<PrsPanel />);

@@ -30,7 +30,7 @@ export default function PrWorkspaceAction({
   prRef: PrRef;
   /**
    * Whether the PR's branch lives in a fork, from the loaded detail. A fork's
-   * branch isn't on the registered repo's remote, so the sidecar refuses it —
+   * branch isn't on the registered repo's remote, so the server refuses it —
    * knowing here turns that into a disabled button rather than a round trip.
    * False while the detail is still loading, which only costs that round trip.
    */
@@ -59,7 +59,7 @@ export default function PrWorkspaceAction({
     };
   }, [refKey(prRef)]);
 
-  // The sidecar provisions in the background, so opening the workspace right
+  // The server provisions in the background, so opening the workspace right
   // away is the point: the workspace view joins the run already going and puts
   // its log on screen. Adopting what came back also flips this control to the
   // backlink now rather than when the poller next runs, so coming back to the

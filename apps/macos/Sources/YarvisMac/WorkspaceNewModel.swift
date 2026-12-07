@@ -14,7 +14,7 @@ final class NewWorkspaceModel {
     private unowned let app: AppModel
     private let client: YarvisClient
     private let onCreated: @MainActor (String) async -> Void
-    /// From another page's "Start work": the sidecar writes the brief and
+    /// From another page's "Start work": the server writes the brief and
     /// starts the agent itself.
     let startWork: Bool?
 

@@ -48,7 +48,7 @@ export default function SetupGuide({
   const [stepIndex, setStepIndex] = useState(0);
 
   // Reset on close rather than on open, so a reopened guide never paints (and
-  // mounts, with its sidecar calls) the step it was last closed on.
+  // mounts, with its server calls) the step it was last closed on.
   const close = useCallback(() => {
     markSetupGuideSeen();
     setStepIndex(0);

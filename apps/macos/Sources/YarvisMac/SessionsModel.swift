@@ -44,10 +44,6 @@ final class SessionsModel {
         latestProject += 1
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     /// Reads the lists again. The selected project, and a transcript open in
     /// it, stay up when the project is still there.
     func resync() {

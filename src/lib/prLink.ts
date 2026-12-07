@@ -36,7 +36,7 @@ export function parsePrLink(href: string | undefined, title = ""): PrSummary | n
 
   // dev.azure.com carries the org as a path segment; a legacy account instead
   // carries it in the `{org}.visualstudio.com` subdomain (see
-  // sidecar/src/azure/client.ts's orgFromOrgUrl) — both are real URLs Azure
+  // server/crates/yarvis-forge/src/azure.rs's org_from_org_url) — both are real URLs Azure
   // still hands out today.
   if (url.hostname === "dev.azure.com") {
     // /{org}/{project}/_git/{repo}/pullrequest/{id}

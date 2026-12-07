@@ -1,6 +1,6 @@
-//! The app's data: chat, memory, workspaces, PR caches and the rest that the
-//! Bun sidecar used to own. It lives in the `public` schema of the shared
-//! Postgres, beside the server's own `yarvis_server` schema.
+//! The app's data: chat, memory, workspaces, PR caches and the rest. It lives
+//! in the `public` schema of the shared Postgres, beside the server's own
+//! `yarvis_server` schema.
 //!
 //! The schema is managed by sqlx migrations in `migrations/`. `0001_baseline`
 //! is the schema Drizzle's 71 migrations had built, dumped once. A database
@@ -17,13 +17,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use sqlx::migrate::{Migration, MigrationType, Migrator};
+use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{Connection, Executor, SqlSafeStr};
+use sqlx::{Connection, Executor};
 
-/// The sidecar opened 10 by default; every route and background job shares
-/// these, and most queries are short. 16 of them, plus the one yarvis-server's
-/// `db_notify` holds for as long as it LISTENs.
+/// Every route and background job shares these, and most queries are short.
+/// 16 of them, plus the one yarvis-server's `db_notify` holds for as long as
+/// it LISTENs.
 const MAX_CONNECTIONS: u32 = 17;
 
 /// A connection idle longer than this is pinged before it is handed out, in
@@ -37,27 +37,6 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The cap on `migrate_with_retry`'s doubling delay between tries.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
-
-/// Each entry is `(version, description, sql)`. Append only: an applied
-/// migration's text is checksummed, so editing one fails every database that
-/// ran it.
-const MIGRATIONS: &[(i64, &str, &str)] = &[
-    (
-        1,
-        "baseline from the Drizzle schema",
-        include_str!("../migrations/0001_baseline.sql"),
-    ),
-    (
-        2,
-        "notify listeners when alarms change",
-        include_str!("../migrations/0002_notify_changes.sql"),
-    ),
-    (
-        3,
-        "notify listeners which attention item changed",
-        include_str!("../migrations/0003_attention_notify.sql"),
-    ),
-];
 
 /// The migration a schema Drizzle built is marked as having applied.
 const BASELINE_VERSION: i64 = 1;
@@ -231,21 +210,11 @@ impl Db {
     }
 }
 
+/// Every file in `migrations/`, embedded at build time. The number before the
+/// first `_` is the version. Append only: an applied migration's text is
+/// checksummed, so editing one fails every database that ran it.
 fn migrator() -> Migrator {
-    Migrator::with_migrations(
-        MIGRATIONS
-            .iter()
-            .map(|(version, description, sql)| {
-                Migration::new(
-                    *version,
-                    (*description).into(),
-                    MigrationType::Simple,
-                    sqlx::AssertSqlSafe(*sql).into_sql_str(),
-                    false,
-                )
-            })
-            .collect(),
-    )
+    sqlx::migrate!("./migrations")
 }
 
 /// The schema name goes into SQL unescaped, so only plain names are allowed.

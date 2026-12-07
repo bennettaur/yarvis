@@ -16,7 +16,7 @@ import type {
   StarredPr,
 } from "./types";
 
-/** Flat PR summary as the GitHub sidecar routes return it (identity inline). */
+/** Flat PR summary as the server's GitHub routes return it (identity inline). */
 interface GhRawSummary {
   number: number;
   title: string;

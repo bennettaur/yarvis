@@ -6,6 +6,8 @@
 //! throttled background webview can't be trusted to time one.
 //! [`release_alarm`] puts `alarm.release` there to stop it.
 
+pub mod tools;
+
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -159,8 +161,8 @@ pub async fn release_alarm(events: &EventLog, id: Uuid) -> Result<(), String> {
 }
 
 /// The [`crate::db_notify`] channel changes to the `alarms` table arrive on.
-/// Every write to the table, from this server, the sidecar's chat tools or another
-/// instance, reaches the stream and the scheduler that way, and only that way.
+/// Every write to the table, from this server or another instance, reaches the
+/// stream and the scheduler that way, and only that way.
 pub const CHANNEL: &str = "yarvis_alarms";
 
 /// What the alarm stream sends. The app re-reads the list on `changed`.
@@ -554,7 +556,7 @@ async fn list_route(State(state): State<AppState>) -> ApiResult<Json<Vec<Alarm>>
     Ok(Json(rows.into_iter().map(Alarm::from).collect()))
 }
 
-/// zod's limits from the sidecar's schemas, in code points.
+/// Limits on an alarm's fields, in code points.
 const MAX_LABEL_LEN: usize = 300;
 const MAX_MEET_LINK_LEN: usize = 2000;
 const MAX_SNOOZE_MINUTES: f64 = 24.0 * 60.0;

@@ -41,7 +41,7 @@ const detail = {
 
 const fetched: string[] = [];
 const sent: { path: string; body: Record<string, unknown> | null }[] = [];
-/** Routes the fake sidecar answers with a failure instead of a body. */
+/** Routes the fake server answers with a failure instead of a body. */
 let failing: string | null = null;
 /** When set, the detail fetch hangs until this resolves, so the window between
  *  clicking a row's Start work and the picker opening can be acted on. */
@@ -49,7 +49,7 @@ let holdDetail: Promise<void> | null = null;
 /** Detail fetches parked on `holdDetail` right now. */
 let detailsHeld = 0;
 
-/** What the fake sidecar answers each route with. */
+/** What the fake server answers each route with. */
 function responseFor(path: string): unknown {
   if (path.startsWith("/api/jira/viewer")) return { login: "alice", accountId: "a1" };
   if (path.startsWith("/api/jira/assigned")) return [issue];
@@ -69,7 +69,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,

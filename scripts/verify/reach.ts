@@ -1,7 +1,7 @@
 /**
  * How much of the codebase depends on each changed TypeScript file, from the
  * import graph at the PR's head. The `/verify-pr` skill uses it to rate each
- * change's reach (`sidecar/src/verify/impact.ts`). It reads files and runs
+ * change's reach (`scripts/verify/shared/impact.ts`). It reads files and runs
  * nothing, so it can run on a PR whose code isn't trusted; `fileReader` keeps
  * that PR's symlinks and oversized files from being read.
  *
@@ -13,7 +13,7 @@
 
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, normalize, sep } from "node:path";
-import type { Reach } from "../../sidecar/src/verify/impact.ts";
+import type { Reach } from "./shared/impact.ts";
 import { isTestFile } from "./tier.ts";
 
 export interface FileReach {
@@ -29,10 +29,9 @@ export interface FileReach {
 /**
  * Source roots and how many directory levels below each make a feature area.
  * The frontend nests one level deeper (`src/components/review`) than the
- * sidecar (`sidecar/src/chat`).
+ * scripts (`scripts/verify`).
  */
 const AREA_DEPTH: [root: string, depth: number][] = [
-  ["sidecar/src/", 1],
   ["src/", 2],
   ["scripts/", 1],
   ["demo/", 1],

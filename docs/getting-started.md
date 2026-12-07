@@ -23,13 +23,12 @@ Yarvis is a Tauri desktop app made of four pieces:
 
 - a **Tauri app** (`src-tauri/`) that owns the window, the tray and the global
   hotkeys,
-- a **server** (`server/`) that owns the terminals and your secrets, and serves
-  the UI,
-- a **React frontend** (`src/`) that draws the UI,
-- a **Bun sidecar** (`sidecar/`) that talks to Postgres and the LLM providers.
+- a **server** (`server/`) that owns the terminals, your secrets and your data,
+  talks to Postgres and the LLM providers, and serves the UI,
+- a **React frontend** (`src/`) that draws the UI.
 
 `bun run tauri dev` builds the server and starts the Vite dev server, then the
-app starts the server, which starts the sidecar. Data lives in a local PostgreSQL database
+app starts the server. Data lives in a local PostgreSQL database
 with the `pgvector` extension. Secrets live in the macOS Keychain. Everything
 else lives in `~/.yarvis/settings.json`. See [Configuration](configuration.md)
 for the details.
@@ -43,7 +42,7 @@ Required:
 | macOS | Yarvis is a macOS app. Apple Silicon is needed only for local voice. | — |
 | Xcode Command Line Tools | Compilers for the Rust build | `xcode-select -p` |
 | [Homebrew](https://brew.sh) | Installs Postgres and the other tools | `brew --version` |
-| [Bun](https://bun.com) | Runs the frontend build and the sidecar | `bun --version` |
+| [Bun](https://bun.com) | Runs the frontend build and its tests | `bun --version` |
 | [Rust](https://rustup.rs) | Builds the Tauri core | `cargo --version` |
 | PostgreSQL 16 or later (17 recommended) + pgvector | Stores chat, memory, workspaces and more | `psql --version` |
 | An LLM provider | An Anthropic, Gemini or Cerebras API key, AWS credentials for Bedrock, or an OpenAI-compatible endpoint | — |
@@ -155,7 +154,7 @@ mise install   # skip if you installed Bun and Rust directly
 bun install
 ```
 
-`bun install` installs the frontend and sidecar packages. It also installs the
+`bun install` installs the frontend packages. It also installs the
 repo's git hooks through lefthook. The pre-commit hook runs Biome, `cargo fmt`
 and `cargo clippy` on staged files.
 
@@ -258,9 +257,8 @@ rest of the app is built around.
 | Your own heads-down routines | `~/.yarvis/routines/*.md` |
 | Chat, memory, tasks, workspaces, PR notes | The Postgres database |
 | Workspace clones and worktrees | `~/dev/yarvis-workspaces` (set `YARVIS_WORKSPACES_ROOT` to change it) |
-| Sidecar log | `logs/sidecar.log` in the local server's data folder (`~/Library/Application Support/com.mikebennett.yarvis/server/`), and **Settings → Diagnostics** |
 | Which server the app uses | `~/Library/Application Support/com.mikebennett.yarvis/connection.json`; change it from the tray's **Server connection…** |
-| The local server's config, data and log | `server.toml` and `server/` in that same folder; `~/Library/Logs/com.mikebennett.yarvis/server.log` |
+| The local server's config, data and log | `server.toml` and `server/` in that same folder; `~/Library/Logs/com.mikebennett.yarvis/server.log`, also shown in **Settings → Diagnostics** |
 
 ## Troubleshooting
 
@@ -269,8 +267,8 @@ server can't reach Postgres, or the database doesn't exist yet. It keeps
 trying, and the screen moves on by itself once it gets through. The causes
 are the ones below; the server's log names the one it hit.
 
-**"Couldn't start the local service."** The sidecar failed to start, usually on
-the database. The screen shows the error. Common causes:
+**"Couldn't start the local service."** The server couldn't set up the
+database. The screen shows the error. Common causes:
 
 - `connection refused`. Postgres isn't running. Run
   `brew services start postgresql@17`.
@@ -279,9 +277,10 @@ the database. The screen shows the error. Common causes:
   Postgres you're running. Run `brew install pgvector` and check that
   `psql --version` reports 17.
 
-Fix the cause, then press **Retry**. **Continue anyway** opens the app without
-the sidecar. To use a different database, set its URL as in step 2 and restart
-the app.
+Fix the cause, then restart the app. **Retry** only checks again, and a failed
+setup stays failed until the server restarts. **Continue anyway** opens the app
+without its data. To use a different database, set its URL as in step 2 and
+restart the app.
 
 **The provider picker says "(no key)".** That provider has no key saved. Save
 one in Settings → Credentials.
@@ -289,10 +288,6 @@ one in Settings → Credentials.
 **The build fails on the Rust step.** Check that `cargo --version` works in the
 same terminal. If you use mise, run `mise install` in the repo and open a new
 terminal.
-
-**`bun: command not found` in the log.** The Rust core starts the sidecar with
-the `bun` on your `PATH`. Start the app from a terminal where `bun --version`
-works.
 
 **The window stays on "Couldn't connect".** The local server didn't start. Its
 log is `~/Library/Logs/com.mikebennett.yarvis/server.log`. In a dev build,
@@ -303,7 +298,7 @@ check that `server/target/debug/yarvis-server` was built.
 1Password store is the way to get a Touch ID prompt today (see
 [Configuration](configuration.md#1password-instead-of-the-keychain)).
 
-**Something else.** Open **Settings → Diagnostics**. It shows the sidecar log
+**Something else.** Open **Settings → Diagnostics**. It shows the server log
 with filters by level and scope, and a button to copy it.
 
 ## Nightly builds

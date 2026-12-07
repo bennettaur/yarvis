@@ -1,4 +1,4 @@
-//! Provider listing, defaults and model resolution. Ports `providers.test.ts`.
+//! Provider listing, defaults and model resolution.
 
 mod common;
 

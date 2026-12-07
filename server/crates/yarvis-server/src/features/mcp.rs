@@ -1,6 +1,17 @@
-//! The parts of `sidecar/src/mcp/callbackRoutes.ts` other ported modules
-//! use: the page an OAuth redirect lands on. The MCP callback itself still
-//! runs in the sidecar.
+//! The MCP client: servers Yarvis connects out to, their OAuth, the tools they
+//! offer a chat turn, and the approvals those tools go through. Also the page
+//! an OAuth redirect lands on, which the Google callback shares.
+
+pub mod approvals;
+pub mod call_reason;
+pub mod chat_tools;
+pub mod connection_manager;
+pub mod mounted_tools;
+pub mod oauth;
+pub mod routes;
+pub mod service;
+
+pub use connection_manager::McpManager;
 
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};

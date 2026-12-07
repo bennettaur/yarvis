@@ -1,7 +1,6 @@
 //! Where the server finds its Postgres database. The URL is needed at boot,
 //! before anyone can sign in or unlock the vault, so it comes from the
-//! environment or `server.toml` rather than the secret store. The server hands
-//! it to the sidecar, which uses the same database.
+//! environment or `server.toml` rather than the secret store.
 //!
 //! With the Keychain or 1Password backend, a `database_url` saved in the
 //! secrets blob is the fallback when neither names a database. The vault is

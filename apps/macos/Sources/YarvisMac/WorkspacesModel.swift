@@ -98,7 +98,7 @@ final class WorkspacesModel {
         return window.occlusionState.contains(.visible)
     }
 
-    /// Sent as `badges=1` and `viewing=1`, which ask the sidecar to keep PRs
+    /// Sent as `badges=1` and `viewing=1`, which ask the server to keep PRs
     /// fresher while the user is looking.
     var userIsLooking: Bool { pageVisible }
 

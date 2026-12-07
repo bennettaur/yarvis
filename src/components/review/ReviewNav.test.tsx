@@ -82,7 +82,7 @@ describe("cloneStatusText", () => {
 
 describe("ReviewNav", () => {
   // What the nav reads comes from the cache, primed here, so nothing in it
-  // depends on what the sidecar client answers in this process.
+  // depends on what the server client answers in this process.
   const render = (prs: ReviewWorkspacePr[]) => {
     for (const p of prs) {
       primeCache(prDetailKey(p.ref), { title: p.title, reviewThreads: [] } as unknown as PrDetail);

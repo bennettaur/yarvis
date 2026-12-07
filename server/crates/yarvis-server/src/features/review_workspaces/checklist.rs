@@ -1,0 +1,906 @@
+//! The verification checklist: every section of the report as an item the
+//! reviewer runs when they choose, grouped by theme, with each one's latest run
+//! and newest result. The report shown under it is put together from those
+//! results, so a section re-run alone replaces only its own part.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+use yarvis_db::Timestamp;
+
+use super::coverage::{Coverage, NotExamined, SkimmedFile, StoredCoverage};
+use super::patch_files::PATCH_LIMITS;
+use super::service::{
+    PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr, review_diff_facts,
+    safe_message,
+};
+use super::verification::report::{Report, ReportAudit, cross_check};
+use super::verification::run::VerificationDeps;
+use super::verification::{
+    CHECK_SECTIONS, PatchSizing, REPORT_SECTIONS, ReportSection, SizedFile, VERIFICATION_RUN_KIND,
+    VerificationSize, run_sections, verification_size,
+};
+use crate::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChecklistTheme {
+    Understand,
+    Correctness,
+    Risk,
+    Maintainability,
+    Repo,
+}
+
+pub const CHECKLIST_THEMES: [(ChecklistTheme, &str); 5] = [
+    (ChecklistTheme::Understand, "Understand the change"),
+    (ChecklistTheme::Correctness, "Correctness and tests"),
+    (ChecklistTheme::Risk, "Risk and impact"),
+    (ChecklistTheme::Maintainability, "Maintainability"),
+    (ChecklistTheme::Repo, "This repo's own checks"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ChecklistEntry {
+    pub theme: ChecklistTheme,
+    pub label: &'static str,
+    pub description: &'static str,
+}
+
+/// What each section is called on the checklist and what it checks.
+pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
+    use ChecklistTheme as T;
+    use ReportSection as S;
+    let (theme, label, description) = match section {
+        S::Summary => (
+            T::Understand,
+            "Summary and must-read files",
+            "What the change does, and which files to read first and why.",
+        ),
+        S::Flow => (
+            T::Understand,
+            "Flow diagram",
+            "The whole flow the change sits in, from what starts it to where it ends.",
+        ),
+        S::ChangeMap => (
+            T::Understand,
+            "Change map",
+            "The change grouped into themes, each with its risk and how it fits the PR's goal; outliers come with a question for the author.",
+        ),
+        S::Claims => (
+            T::Correctness,
+            "Claims",
+            "What the title, description and linked tickets say the PR does, each checked against the code, and unfinished work.",
+        ),
+        S::Tests => (
+            T::Correctness,
+            "Test quality",
+            "Whether the tests cover the change and would catch it breaking.",
+        ),
+        S::Bugs => (
+            T::Correctness,
+            "Bugs",
+            "Inputs or timing that make the changed code do the wrong thing, traps it sets for the next likely change, and existing bugs it now reaches.",
+        ),
+        S::Performance => (
+            T::Correctness,
+            "Performance",
+            "Slow paths, repeated queries and wasted work in the changed code.",
+        ),
+        S::Observability => (
+            T::Correctness,
+            "Observability",
+            "Swallowed errors, wrong log levels, sensitive data in logs, missing metrics.",
+        ),
+        S::Risk => (
+            T::Risk,
+            "Risk",
+            "How likely the change is to break something, and how far that would spread.",
+        ),
+        S::Malice => (
+            T::Risk,
+            "Malicious intent",
+            "Backdoors, data sent somewhere new, hidden text, tampered tests, and changes to CI, build or install scripts, judged without the PR's description.",
+        ),
+        S::Complexity => (
+            T::Maintainability,
+            "Complexity",
+            "Code more complex than the problem needs.",
+        ),
+        S::Quality => (
+            T::Maintainability,
+            "Code quality",
+            "The language's and the codebase's own practice, error handling and naming.",
+        ),
+        S::Comments => (
+            T::Maintainability,
+            "Comment quality",
+            "Comments that are wrong, out of date or only restate the code.",
+        ),
+        S::Improvements => (
+            T::Maintainability,
+            "Improvements",
+            "Refactors and design changes the PR points to, such as a root cause it works around, as follow-ups that never block.",
+        ),
+        S::Approach => (
+            T::Maintainability,
+            "Simpler approach",
+            "Whether there is a simpler way to do what the PR does.",
+        ),
+        S::RepoVerify => (
+            T::Repo,
+            "Repo verification",
+            "The PR verification the repo's own AGENTS.md and skills describe, read from its default branch. Off until turned on for the repo.",
+        ),
+        S::PlaybookVerify => (
+            T::Repo,
+            "Playbook verification",
+            "Your Verify a PR playbook for this repo, from Settings → Repositories.",
+        ),
+    };
+    ChecklistEntry {
+        theme,
+        label,
+        description,
+    }
+}
+
+/// A run on the checklist: enough to show its state, without its answer or events.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistRun {
+    pub id: Uuid,
+    pub status: String,
+    /// Whether this server is running it, so its events can be followed live.
+    pub live: bool,
+    /// The commit it ran against.
+    pub head_sha: Option<String>,
+    /// True when that is the PR's head now.
+    pub current: bool,
+    pub error: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChecklistItem {
+    pub section: ReportSection,
+    #[serde(flatten)]
+    pub entry: ChecklistEntry,
+    /// The newest run that wrote this section, whatever its outcome.
+    pub latest: Option<ChecklistRun>,
+    /// The newest run that answered for this section, which the report shows.
+    pub result: Option<ChecklistRun>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ChecklistThemeInfo {
+    pub id: ChecklistTheme,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationChecklist {
+    /// The PR's head now.
+    pub head_sha: Option<String>,
+    pub themes: Vec<ChecklistThemeInfo>,
+    /// In report order.
+    pub items: Vec<ChecklistItem>,
+    /// `None` until some section has a result.
+    pub report: Option<Report>,
+    /// The PR's size, for saying what the agents won't read whole. `None`
+    /// until the PR is ready to read.
+    pub size: Option<VerificationSize>,
+    /// The tickets the reviewer named for the newest run that read tickets, to offer again.
+    pub named_tickets: Vec<String>,
+    /// The sections the PR's repo runs when none are picked.
+    pub default_sections: Vec<ReportSection>,
+}
+
+/// More runs than any PR's checklist needs, so a PR re-run for months can't make the read unbounded.
+const MAX_RUNS_READ: i64 = 300;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct RunRow {
+    id: Uuid,
+    status: String,
+    error: Option<String>,
+    cost_usd: Option<f64>,
+    started_at: Timestamp,
+    finished_at: Option<Timestamp>,
+    meta: Value,
+}
+
+impl RunRow {
+    fn head_sha(&self) -> Option<String> {
+        self.meta
+            .get("headSha")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+}
+
+/// The PR's verification runs, newest first.
+async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as(
+        "SELECT id, status, error, cost_usd, started_at, finished_at, meta FROM agent_runs \
+         WHERE kind = $1 AND meta->>'refKey' = $2 ORDER BY started_at DESC LIMIT $3",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(ref_key)
+    .bind(MAX_RUNS_READ)
+    .fetch_all(db)
+    .await
+}
+
+/// One section's newest answer, with the run that made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionAnswer {
+    pub section: ReportSection,
+    pub head_sha: Option<String>,
+    pub run_id: String,
+    pub started_at: Timestamp,
+    /// The run's stored report, which has an answer for `section`.
+    pub report: Report,
+}
+
+impl SectionAnswer {
+    fn of(section: ReportSection, row: &RunRow, report: &Report) -> Self {
+        Self {
+            section,
+            head_sha: row.head_sha(),
+            run_id: row.id.to_string(),
+            started_at: row.started_at,
+            report: report.clone(),
+        }
+    }
+}
+
+/// The report a PR's newest results make, read by ref alone: no workspace is
+/// needed, so it works for a PR whose review workspace is long gone. `None`
+/// when no section ever answered.
+pub async fn stored_report_for(db: &PgPool, ref_key: &str) -> sqlx::Result<Option<Report>> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    let results = newest_answers(db, &rows).await?;
+    let answers: Vec<SectionAnswer> = REPORT_SECTIONS
+        .into_iter()
+        .filter_map(|section| {
+            let (row, report) = results.get(&section)?;
+            Some(SectionAnswer::of(section, row, report))
+        })
+        .collect();
+    let head = newest(&answers).and_then(|a| a.head_sha.clone());
+    Ok(assemble_report(&answers, head.as_deref()))
+}
+
+/// The answer from the run that started last; the first of them on a tie.
+fn newest(answers: &[SectionAnswer]) -> Option<&SectionAnswer> {
+    answers
+        .iter()
+        .reduce(|a, b| if b.started_at > a.started_at { b } else { a })
+}
+
+/// The PR's checklist: each section's latest run and newest result, and the
+/// report those results make. `is_live` says whether this server is running a run.
+pub async fn verification_checklist(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    review: &dyn ReviewDeps,
+    verification: &dyn VerificationDeps,
+    is_live: impl Fn(Uuid) -> bool,
+) -> ReviewResult<VerificationChecklist> {
+    let db = state.db.pool()?;
+    let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    let default_sections = verification
+        .repo_settings(db, &pr.pr_ref)
+        .await?
+        .default_sections;
+    let rows = verification_run_rows(db, &pr.ref_key).await?;
+
+    let to_run = |row: &RunRow| {
+        let head_sha = row.head_sha();
+        ChecklistRun {
+            id: row.id,
+            status: row.status.clone(),
+            live: is_live(row.id),
+            current: head_sha.is_some() && head_sha == pr.head_sha,
+            head_sha,
+            error: row.error.clone(),
+            cost_usd: row.cost_usd,
+            started_at: row.started_at,
+            finished_at: row.finished_at,
+        }
+    };
+
+    let results = newest_answers(db, &rows).await?;
+    let mut items = Vec::with_capacity(REPORT_SECTIONS.len());
+    let mut answers = Vec::new();
+    for section in REPORT_SECTIONS {
+        let latest = rows
+            .iter()
+            .find(|r| run_sections(&r.meta).contains(&section));
+        let result = results.get(&section).map(|(row, report)| {
+            answers.push(SectionAnswer::of(section, row, report));
+            to_run(row)
+        });
+        items.push(ChecklistItem {
+            section,
+            entry: checklist_entry(section),
+            latest: latest.map(to_run),
+            result,
+        });
+    }
+
+    let size = if pr.status == PR_READY {
+        // A cached read once the PR has been opened. A failure only costs the notices.
+        match pr_size(state, workspace_id, pr_id, review, verification).await {
+            Ok(size) => Some(size),
+            Err(e) => {
+                tracing::error!("[verification] could not size the PR: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    Ok(VerificationChecklist {
+        report: assemble_report(&answers, pr.head_sha.as_deref()),
+        head_sha: pr.head_sha,
+        themes: CHECKLIST_THEMES
+            .into_iter()
+            .map(|(id, label)| ChecklistThemeInfo { id, label })
+            .collect(),
+        items,
+        size,
+        named_tickets: last_named_tickets(&rows),
+        default_sections,
+    })
+}
+
+/// The PR's size and cost, from its diff and the run settings.
+async fn pr_size(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    review: &dyn ReviewDeps,
+    verification: &dyn VerificationDeps,
+) -> Result<VerificationSize, String> {
+    let (facts, config) = tokio::join!(
+        review_diff_facts(
+            state,
+            workspace_id,
+            pr_id,
+            review,
+            PATCH_LIMITS.max_patch_bytes
+        ),
+        verification.settings()
+    );
+    let facts = facts.map_err(|e| safe_message(&e))?;
+    let config = config?;
+    let files: Vec<SizedFile> = facts
+        .files
+        .iter()
+        .map(|f| SizedFile {
+            path: f.path.clone(),
+            binary: f.binary,
+            additions: f.additions,
+            deletions: f.deletions,
+        })
+        .collect();
+    let skimmed: HashSet<String> = facts
+        .bulk
+        .iter()
+        .filter(|(_, class)| class.skim.is_some())
+        .map(|(path, _)| path.clone())
+        .collect();
+    Ok(verification_size(
+        &files,
+        facts.truncated,
+        &skimmed,
+        &config,
+        PatchSizing::DEFAULT,
+    ))
+}
+
+/// The report from the sections whose newest answer was made at the PR's
+/// current head: what still holds for the code as it is now. `None` when no
+/// section has answered at that head.
+pub async fn report_at_head(db: &PgPool, pr: &ReviewWorkspacePr) -> sqlx::Result<Option<Report>> {
+    let Some(head_sha) = pr.head_sha.as_deref() else {
+        return Ok(None);
+    };
+    let rows = verification_run_rows(db, &pr.ref_key).await?;
+    let answers = newest_answers(db, &rows).await?;
+    let current: Vec<SectionAnswer> = REPORT_SECTIONS
+        .into_iter()
+        .filter_map(|section| {
+            let (row, report) = answers.get(&section)?;
+            (row.head_sha().as_deref() == Some(head_sha))
+                .then(|| SectionAnswer::of(section, row, report))
+        })
+        .collect();
+    Ok(assemble_report(&current, Some(head_sha)))
+}
+
+/// The tickets named for the newest run that recorded any, as the reviewer typed them.
+fn last_named_tickets(rows: &[RunRow]) -> Vec<String> {
+    rows.iter()
+        .find_map(|r| r.meta.get("namedTickets").and_then(Value::as_array))
+        .map(|named| {
+            named
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a stored report has an answer for `section` in the shape the report
+/// view reads. A run that succeeded without one (an older run, or an answer
+/// cut short) is passed over, and so is one stored under an older shape.
+fn has_answer(report: &Report, section: ReportSection) -> bool {
+    let value = report.get(section.as_str());
+    if section == ReportSection::Summary {
+        return value.is_some_and(Value::is_string);
+    }
+    let Some(value) = value.filter(|v| v.is_object()) else {
+        return false;
+    };
+    !CHECK_SECTIONS.contains(&section) || value.get("findings").is_some_and(Value::is_array)
+}
+
+/// Each section's newest succeeded run with an answer for it. Stored reports
+/// are big, so they are loaded a round at a time: each section's next
+/// candidate, newest first, until every section has an answer or runs out.
+async fn newest_answers<'a>(
+    db: &PgPool,
+    rows: &'a [RunRow],
+) -> sqlx::Result<HashMap<ReportSection, (&'a RunRow, Report)>> {
+    let mut candidates: Vec<(ReportSection, Vec<&RunRow>, usize)> = REPORT_SECTIONS
+        .into_iter()
+        .map(|section| {
+            let runs = rows
+                .iter()
+                .filter(|r| r.status == "succeeded" && run_sections(&r.meta).contains(&section))
+                .collect();
+            (section, runs, 0)
+        })
+        .collect();
+    let mut loaded: HashMap<Uuid, Option<Report>> = HashMap::new();
+    let mut found: HashMap<ReportSection, (&RunRow, Report)> = HashMap::new();
+    loop {
+        let mut wanted: HashSet<Uuid> = HashSet::new();
+        for (section, runs, next) in &mut candidates {
+            while !found.contains_key(section) && *next < runs.len() {
+                let row = runs[*next];
+                let Some(report) = loaded.get(&row.id) else {
+                    wanted.insert(row.id);
+                    break;
+                };
+                match report {
+                    Some(report) if has_answer(report, *section) => {
+                        found.insert(*section, (row, report.clone()));
+                    }
+                    _ => *next += 1,
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(found);
+        }
+        let ids: Vec<Uuid> = wanted.into_iter().collect();
+        let fetched: Vec<(Uuid, Option<Value>)> =
+            sqlx::query_as("SELECT id, result FROM agent_runs WHERE id = ANY($1)")
+                .bind(&ids)
+                .fetch_all(db)
+                .await?;
+        let mut fetched: HashMap<Uuid, Option<Value>> = fetched.into_iter().collect();
+        for id in ids {
+            let report = match fetched.remove(&id).flatten() {
+                Some(Value::Object(map)) => Some(map),
+                _ => None,
+            };
+            loaded.insert(id, report);
+        }
+    }
+}
+
+/// A stored report's answer for one section, as the report's fields.
+fn section_of(stored: &Report, section: ReportSection) -> Report {
+    let mut part = Report::new();
+    if section == ReportSection::Summary {
+        part.insert(
+            "summary".into(),
+            stored.get("summary").cloned().unwrap_or(Value::Null),
+        );
+        part.insert(
+            "mustRead".into(),
+            stored
+                .get("mustRead")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| Value::Array(vec![])),
+        );
+    } else if let Some(value) = stored.get(section.as_str()) {
+        part.insert(section.as_str().into(), value.clone());
+    }
+    part
+}
+
+/// The report from each section's newest answer. Answers made at the same
+/// commit are checked against each other, so a problem two sections reported
+/// shows once; answers from different commits are left alone, since their
+/// line numbers may not match. Coverage is counted over the answers at the
+/// PR's head, or, when none are, at the newest answer's commit.
+pub fn assemble_report(answers: &[SectionAnswer], head_sha: Option<&str>) -> Option<Report> {
+    if answers.is_empty() {
+        return None;
+    }
+    let mut by_head: Vec<(Option<&str>, Report)> = Vec::new();
+    for answer in answers {
+        let at = answer.head_sha.as_deref();
+        let part = section_of(&answer.report, answer.section);
+        match by_head.iter_mut().find(|(h, _)| *h == at) {
+            Some((_, report)) => report.extend(part),
+            None => by_head.push((at, part)),
+        }
+    }
+    let mut report = Report::new();
+    for (_, part) in &by_head {
+        report.extend(cross_check(part, &mut ReportAudit::default()));
+    }
+
+    let counted_at = if answers.iter().any(|a| a.head_sha.as_deref() == head_sha) {
+        head_sha
+    } else {
+        newest(answers).and_then(|a| a.head_sha.as_deref())
+    };
+    // One coverage per run: an old run can answer for several sections.
+    let mut by_run: Vec<(&str, Option<StoredCoverage>)> = Vec::new();
+    for a in answers
+        .iter()
+        .filter(|a| a.head_sha.as_deref() == counted_at)
+    {
+        let coverage = a
+            .report
+            .get("coverage")
+            .and_then(|c| serde_json::from_value(c.clone()).ok());
+        match by_run.iter_mut().find(|(id, _)| *id == a.run_id) {
+            Some(entry) => entry.1 = coverage,
+            None => by_run.push((&a.run_id, coverage)),
+        }
+    }
+    let coverages: Vec<Option<StoredCoverage>> = by_run.into_iter().map(|(_, c)| c).collect();
+    if let Some(coverage) = merge_coverage(&coverages) {
+        report.insert(
+            "coverage".into(),
+            serde_json::to_value(coverage).expect("coverage serializes"),
+        );
+    }
+    Some(report)
+}
+
+/// What a set of runs at one commit read between them. A file counts as
+/// examined when any run examined it, skimmed when any skimmed it and none
+/// examined it, and not examined only when no run did either. A run whose
+/// count is unknown is left out, so its reads count for nothing.
+pub fn merge_coverage(coverages: &[Option<StoredCoverage>]) -> Option<StoredCoverage> {
+    let present: Vec<&StoredCoverage> = coverages.iter().flatten().collect();
+    if present.is_empty() {
+        return None;
+    }
+    let known: Vec<&Coverage> = present
+        .iter()
+        .filter_map(|c| match c {
+            StoredCoverage::Counted(c) => Some(c),
+            StoredCoverage::Unknown { .. } => None,
+        })
+        .collect();
+    if known.is_empty() {
+        return Some(StoredCoverage::Unknown { unknown: true });
+    }
+    let total = known.iter().map(|c| c.total).max().unwrap_or(0);
+    let examined_by = |c: &Coverage, path: &str| {
+        !c.not_examined.iter().any(|n| n.path == path) && !c.skimmed.iter().any(|s| s.path == path)
+    };
+    let mut listed: Vec<&str> = Vec::new();
+    for c in &known {
+        let paths = c
+            .not_examined
+            .iter()
+            .map(|n| n.path.as_str())
+            .chain(c.skimmed.iter().map(|s| s.path.as_str()));
+        for path in paths {
+            if !listed.contains(&path) {
+                listed.push(path);
+            }
+        }
+    }
+    let mut skimmed: Vec<SkimmedFile> = Vec::new();
+    let mut not_examined: Vec<NotExamined> = Vec::new();
+    for path in listed {
+        if known.iter().any(|c| examined_by(c, path)) {
+            continue;
+        }
+        let skim = known
+            .iter()
+            .flat_map(|c| &c.skimmed)
+            .find(|s| s.path == path);
+        let first = known
+            .iter()
+            .flat_map(|c| &c.not_examined)
+            .find(|n| n.path == path);
+        match (skim, first) {
+            (Some(skim), _) => skimmed.push(skim.clone()),
+            (None, Some(first)) => not_examined.push(first.clone()),
+            (None, None) => {}
+        }
+    }
+    Some(StoredCoverage::Counted(Coverage {
+        examined: total.saturating_sub(skimmed.len() + not_examined.len()),
+        total,
+        skimmed,
+        not_examined,
+        lane_gaps: known
+            .iter()
+            .flat_map(|c| c.lane_gaps.iter().cloned())
+            .collect(),
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::review_workspaces::verification::REPORT_SECTIONS;
+
+    #[test]
+    fn every_section_has_its_own_label() {
+        let mut labels: Vec<&str> = REPORT_SECTIONS
+            .iter()
+            .map(|s| checklist_entry(*s).label)
+            .collect();
+        labels.sort_unstable();
+        labels.dedup();
+        assert_eq!(labels.len(), REPORT_SECTIONS.len());
+        assert_eq!(
+            checklist_entry(ReportSection::Malice).label,
+            "Malicious intent"
+        );
+        assert!(
+            REPORT_SECTIONS
+                .iter()
+                .filter(|s| s.is_repo_section())
+                .all(|s| checklist_entry(*s).theme == ChecklistTheme::Repo)
+        );
+    }
+
+    use serde_json::json;
+
+    use crate::features::review_workspaces::coverage::LaneGap;
+
+    fn coverage(edit: impl FnOnce(&mut Coverage)) -> Coverage {
+        let mut c = Coverage {
+            examined: 0,
+            total: 3,
+            skimmed: vec![],
+            not_examined: vec![],
+            lane_gaps: vec![],
+        };
+        edit(&mut c);
+        c
+    }
+
+    fn gap(path: &str, reason: &str) -> NotExamined {
+        NotExamined {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+
+    fn lockfile() -> SkimmedFile {
+        SkimmedFile {
+            path: "bun.lock".into(),
+            kind: "lockfile".into(),
+        }
+    }
+
+    fn counted(c: Coverage) -> Option<StoredCoverage> {
+        Some(StoredCoverage::Counted(c))
+    }
+
+    #[test]
+    fn merging_counts_a_file_examined_when_any_run_examined_it() {
+        let merged = merge_coverage(&[
+            counted(coverage(|c| {
+                c.not_examined = vec![gap("a.ts", "not opened"), gap("b.ts", "not opened")];
+                c.skimmed = vec![lockfile()];
+            })),
+            counted(coverage(|c| {
+                c.not_examined = vec![gap("b.ts", "read in part"), gap("bun.lock", "not opened")];
+                c.lane_gaps = vec![LaneGap {
+                    check: "Test quality".into(),
+                    paths: vec!["b.ts".into()],
+                }];
+            })),
+        ]);
+        assert_eq!(
+            merged,
+            counted(Coverage {
+                examined: 1,
+                total: 3,
+                skimmed: vec![lockfile()],
+                not_examined: vec![gap("b.ts", "not opened")],
+                lane_gaps: vec![LaneGap {
+                    check: "Test quality".into(),
+                    paths: vec!["b.ts".into()],
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn merging_leaves_out_a_run_whose_count_is_unknown_and_is_unknown_only_when_every_runs_is() {
+        let unknown = Some(StoredCoverage::Unknown { unknown: true });
+        let one = coverage(|c| c.not_examined = vec![gap("a.ts", "not opened")]);
+        assert_eq!(
+            merge_coverage(&[unknown.clone(), counted(one.clone())]),
+            counted(Coverage { examined: 2, ..one })
+        );
+        assert_eq!(merge_coverage(std::slice::from_ref(&unknown)), unknown);
+        assert_eq!(merge_coverage(&[None]), None);
+    }
+
+    fn finding() -> Value {
+        json!({ "title": "b is never read", "detail": "d", "severity": "medium", "path": "src/a.ts", "line": 2 })
+    }
+
+    fn answer(
+        section: ReportSection,
+        head: &str,
+        report: Value,
+        minutes_ago: i64,
+    ) -> SectionAnswer {
+        SectionAnswer {
+            section,
+            head_sha: Some(head.into()),
+            run_id: format!("{}@{head}", section.as_str()),
+            started_at: Timestamp(chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)),
+            report: report.as_object().unwrap().clone(),
+        }
+    }
+
+    fn with_coverage(mut report: Value, c: Coverage) -> Value {
+        report["coverage"] = serde_json::to_value(c).unwrap();
+        report
+    }
+
+    fn findings(report: &Report, section: &str) -> usize {
+        report[section]["findings"].as_array().unwrap().len()
+    }
+
+    #[test]
+    fn assembling_shows_a_problem_once_when_both_answers_are_from_the_same_commit() {
+        let report = assemble_report(
+            &[
+                answer(
+                    ReportSection::Tests,
+                    "h1",
+                    with_coverage(
+                        json!({ "tests": { "status": "issues", "findings": [finding()] } }),
+                        coverage(|_| {}),
+                    ),
+                    0,
+                ),
+                answer(
+                    ReportSection::Quality,
+                    "h1",
+                    with_coverage(
+                        json!({ "quality": { "status": "issues", "findings": [finding()] } }),
+                        coverage(|_| {}),
+                    ),
+                    0,
+                ),
+            ],
+            Some("h1"),
+        )
+        .unwrap();
+        assert_eq!(findings(&report, "tests"), 1);
+        assert_eq!(
+            report["quality"],
+            json!({ "status": "pass", "findings": [] })
+        );
+    }
+
+    #[test]
+    fn assembling_keeps_both_when_the_answers_are_from_different_commits_whose_lines_may_differ() {
+        let report = assemble_report(
+            &[
+                answer(
+                    ReportSection::Tests,
+                    "h2",
+                    with_coverage(
+                        json!({ "tests": { "status": "issues", "findings": [finding()] } }),
+                        coverage(|_| {}),
+                    ),
+                    0,
+                ),
+                answer(
+                    ReportSection::Quality,
+                    "h1",
+                    with_coverage(
+                        json!({ "quality": { "status": "issues", "findings": [finding()] } }),
+                        coverage(|_| {}),
+                    ),
+                    0,
+                ),
+            ],
+            Some("h2"),
+        )
+        .unwrap();
+        assert_eq!(findings(&report, "tests"), 1);
+        assert_eq!(findings(&report, "quality"), 1);
+    }
+
+    #[test]
+    fn assembling_counts_coverage_at_the_prs_head_or_at_the_newest_answers_commit_when_none_is() {
+        let old = coverage(|c| c.not_examined = vec![gap("a.ts", "not opened")]);
+        let answers = [
+            answer(
+                ReportSection::Summary,
+                "h1",
+                with_coverage(json!({ "summary": "s", "mustRead": [] }), old),
+                30,
+            ),
+            answer(
+                ReportSection::Tests,
+                "h2",
+                with_coverage(
+                    json!({ "tests": { "status": "pass", "findings": [] } }),
+                    coverage(|_| {}),
+                ),
+                5,
+            ),
+        ];
+        let examined = |head: &str| {
+            assemble_report(&answers, Some(head)).unwrap()["coverage"]["examined"].clone()
+        };
+        assert_eq!(examined("h1"), 2);
+        assert_eq!(examined("h2"), 3);
+        assert_eq!(examined("h3"), 3);
+    }
+
+    #[test]
+    fn assembling_has_nothing_to_show_before_any_section_has_an_answer() {
+        assert_eq!(assemble_report(&[], Some("h1")), None);
+    }
+
+    #[test]
+    fn reads_which_sections_a_run_wrote_from_its_meta_adding_the_summary_every_older_run_wrote() {
+        use ReportSection as S;
+        assert_eq!(
+            run_sections(&json!({ "sections": ["tests"], "format": 2 })),
+            [S::Tests]
+        );
+        assert_eq!(
+            run_sections(&json!({ "sections": ["flow", "tests"] })),
+            [S::Summary, S::Tests, S::Flow]
+        );
+        // Before sections could be picked, a run wrote the summary, risk and the checks.
+        let mut legacy = vec![S::Summary, S::Risk];
+        legacy.extend(CHECK_SECTIONS);
+        assert_eq!(run_sections(&json!({})), legacy);
+        assert_eq!(
+            run_sections(&json!({ "sections": ["tests"] })),
+            [S::Summary, S::Tests]
+        );
+    }
+}

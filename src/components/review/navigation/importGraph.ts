@@ -28,7 +28,7 @@ export const DEFAULT_IMPORT_BUDGET: ImportBudget = {
   maxFileBytes: 512_000,
 };
 
-/** File reads in flight at once, so a wide import list doesn't flood the sidecar. */
+/** File reads in flight at once, so a wide import list doesn't flood the server. */
 export const READ_CONCURRENCY = 8;
 
 export interface LoadedFile {

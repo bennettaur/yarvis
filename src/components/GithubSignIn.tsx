@@ -8,7 +8,7 @@ import {
 } from "../lib/githubAuth";
 import { openExternal } from "../lib/url";
 
-/** GitHub asks for at least 5s between token polls; the sidecar does that part. */
+/** GitHub asks for at least 5s between token polls; the server does that part. */
 const STATUS_POLL_MS = 2000;
 
 function errorText(e: unknown): string {
@@ -17,7 +17,7 @@ function errorText(e: unknown): string {
 
 /**
  * "Sign in with GitHub" through the device flow: shows the code to enter and
- * opens GitHub's page for it. The sidecar polls GitHub and saves the token, so
+ * opens GitHub's page for it. The server polls GitHub and saves the token, so
  * this only watches for the outcome.
  */
 export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
@@ -67,7 +67,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
   }, []);
 
   // One status request at a time: the next is scheduled only after the last
-  // answers, so a slow sidecar can't run the outcome (and its restart) twice.
+  // answers, so a slow server can't run the outcome twice.
   useEffect(() => {
     if (!flow) return;
     let active = true;
@@ -99,12 +99,12 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
           return;
         case "authorized": {
           const who = status.login ? ` as ${status.login}` : "";
-          setMessage(`Signed in${who}. Restarting the sidecar with the new token…`);
+          setMessage(`Signed in${who}. Refreshing…`);
           await finish(async () => {
             try {
               await onSignedIn();
             } catch (e) {
-              return `Signed in${who}, but restarting the sidecar failed: ${errorText(e)}`;
+              return `Signed in${who}, but refreshing failed: ${errorText(e)}`;
             }
             return `Signed in to GitHub${who}.`;
           });
@@ -129,7 +129,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
     };
   }, [flow, onSignedIn]);
 
-  // Leaving Settings mid-sign-in stops the sidecar polling GitHub for nothing.
+  // Leaving Settings mid-sign-in stops the server polling GitHub for nothing.
   useEffect(() => () => cancel(), [cancel]);
 
   if (!configured) return null;

@@ -1,7 +1,6 @@
-//! For tests of the routes ported from the sidecar: an app with the app data
-//! on a fresh schema and a device holding every scope, and requests by the
-//! path the sidecar used (`/api/events`), sent where clients send them
-//! (`/api/sidecar/api/events`).
+//! For tests of the routes: an app with the app data on a fresh schema and a
+//! device holding every scope, and requests by the route's own path
+//! (`/api/events`), sent where clients send them (`/api/sidecar/api/events`).
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -32,7 +31,7 @@ impl Api {
     }
 
     async fn on(store: yarvis_server::store::Store, db: Db) -> Self {
-        let mut state = AppState::new(Config::default(), store);
+        let mut state = yarvis_server::testing::state(Config::default(), store);
         state.db = db;
         // As `main` does once the database is up. Waited for, so a change a
         // test makes right away is heard.
@@ -65,7 +64,7 @@ impl Api {
             .1
     }
 
-    /// `path` is the sidecar's own, starting `/api/`.
+    /// `path` is the route's own, starting `/api/`.
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
         self.call_as(Some(&self.token), method, path, body).await
     }
@@ -122,4 +121,15 @@ impl Api {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
+}
+
+/// `text` as a tool fences it under `tag`, with the nonce `warning` names.
+pub fn fenced_under(warning: &Value, tag: &str, text: &str) -> String {
+    let warning = warning.as_str().expect("the warning is a string");
+    let nonce = warning
+        .split(&format!("<{tag}-"))
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .unwrap_or_else(|| panic!("the warning names no <{tag}-…> nonce: {warning}"));
+    format!("<{tag}-{nonce}>\n{text}\n</{tag}-{nonce}>")
 }

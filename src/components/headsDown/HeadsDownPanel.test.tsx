@@ -916,7 +916,7 @@ describe("HeadsDownPanel live", () => {
     expect(host.textContent).toContain("Check the billing PR first.");
   });
 
-  it("says it will try again only when the sidecar says it is retrying", async () => {
+  it("says it will try again only when the server says it is retrying", async () => {
     streamFrames = [
       { type: "pass-started", passId: "p2" },
       {

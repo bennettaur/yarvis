@@ -1,5 +1,4 @@
-//! Where the server puts its Unix sockets (the control socket and the
-//! ssh-agent socket).
+//! Where the server puts its Unix socket (the ssh-agent's).
 //!
 //! A socket's path has to fit in `sun_path`, which is 104 bytes on macOS and
 //! 108 on Linux, so a socket in a deeply nested data dir can't be bound. In
@@ -40,7 +39,7 @@ pub fn prepare(server: &ServerConfig, socket: &Path) -> Result<(), String> {
 }
 
 /// `HOME`, when it is absolute. A relative one would resolve differently in
-/// the sidecar and in shells, which start in other folders.
+/// the server and in shells, which start in other folders.
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)

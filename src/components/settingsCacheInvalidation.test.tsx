@@ -31,7 +31,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -169,9 +168,8 @@ describe("settings that change what a cached panel may show", () => {
     button(section.host, "Save")?.click();
     await settle(120);
 
-    // The sidecar was restarted under new credentials, so every answer in the
-    // cache came from a process that no longer exists. Remounting is what picks
-    // the new ones up — a cleared subscriber is not notified.
+    // Every cached answer was fetched under the old credentials. Remounting is
+    // what picks up new ones — a cleared subscriber is not notified.
     await mount(watch(github));
     await mount(watch(probe));
     expect(loadsOf(github)).toBe(1);

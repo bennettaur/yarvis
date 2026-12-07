@@ -16,13 +16,13 @@ extension YarvisClient {
 
     // MARK: Workspaces
 
-    /// The list. `badges` tells the sidecar the user is looking at it, so it
+    /// The list. `badges` tells the server the user is looking at it, so it
     /// polls PR badges sooner; send it only while the window is in front.
     public func workspaceList(badges: Bool) async throws -> [WorkspaceSummary] {
         try await get([WorkspaceSummary].self, Self.sidecar("/api/workspaces\(badges ? "?badges=1" : "")"))
     }
 
-    /// One workspace. `viewing` keeps its PRs fresh on the sidecar; send it
+    /// One workspace. `viewing` keeps its PRs fresh on the server; send it
     /// only while the window is in front.
     public func workspace(id: String, viewing: Bool) async throws -> WorkspaceDetail {
         try await get(WorkspaceDetail.self, Self.workspacePath(id, viewing ? "?viewing=1" : ""))
@@ -65,7 +65,7 @@ extension YarvisClient {
         ]))
     }
 
-    /// Tells the sidecar the user ended the agent, so a restart doesn't resume it.
+    /// Tells the server the user ended the agent, so a restart doesn't resume it.
     public func stopWorkspaceAgent(id: String) async throws {
         try await send("POST", Self.workspacePath(id, "/agent/stop"))
     }

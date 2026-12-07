@@ -12,6 +12,8 @@
 //! consolidation and GitHub review sync jobs. They moved with the rest of the
 //! service so those modules find them here.
 
+pub mod tools;
+
 use std::collections::HashMap;
 
 use axum::body::Bytes;

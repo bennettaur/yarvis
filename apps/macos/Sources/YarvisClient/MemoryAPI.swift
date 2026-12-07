@@ -45,7 +45,7 @@ extension YarvisClient {
 
     // MARK: Activity
 
-    /// The event types the sidecar records, for the filter.
+    /// The event types the server records, for the filter.
     public func eventTypes() async throws -> [String] {
         struct Answer: Decodable { var types: [String] }
         return try await get(Answer.self, Self.sidecar("/api/events/types")).types

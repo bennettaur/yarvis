@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Memories (sidecar `memory/routes.ts`)
+// MARK: - Memories (server `memory/routes.rs`)
 
 /// One stored memory. Search hits also carry `score`, split into
 /// `similarity` (how well the text matched) and `strength` (how fresh it is).
@@ -98,7 +98,7 @@ public enum RecapRange: String, Sendable {
     case day, week
 }
 
-// MARK: - Agent todos (sidecar `todos/routes.ts`)
+// MARK: - Agent todos (the server's todos routes)
 
 /// The statuses an agent todo can have, with the web's labels.
 public enum TodoStatus: String, Decodable, Sendable, CaseIterable {
@@ -144,7 +144,7 @@ public struct AgentTodo: Decodable, Sendable, Identifiable, Equatable {
     public var recentNotes: [TodoNote] { Array(notes.suffix(3)) }
 }
 
-// MARK: - Projects (sidecar `projects/routes.ts`)
+// MARK: - Projects (the server's projects routes)
 
 public enum ProjectStatus: String, Codable, Sendable, CaseIterable, Identifiable {
     case active, paused, shipped, abandoned
@@ -197,7 +197,7 @@ public struct ProjectOverview: Decodable, Sendable, Equatable {
     public var openTasks: [ProjectTask]
 }
 
-// MARK: - Activity (sidecar `events/routes.ts`)
+// MARK: - Activity (the server's events routes)
 
 /// One row of the append-only activity log.
 public struct EventRecord: Decodable, Sendable, Identifiable, Equatable {
@@ -259,7 +259,7 @@ public func eventRangeLabel(offset: Int, pageSize: Int, total: Int) -> String {
     total == 0 ? "no events" : "\(offset + 1)–\(min(offset + pageSize, total)) of \(total)"
 }
 
-// MARK: - Artifacts (sidecar `artifacts/routes.ts`)
+// MARK: - Artifacts (the server's artifacts routes)
 
 /// An artifact in the list, without its content.
 public struct ArtifactSummary: Decodable, Sendable, Identifiable, Equatable {

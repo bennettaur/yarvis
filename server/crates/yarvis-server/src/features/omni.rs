@@ -1,4 +1,4 @@
-//! The Omni view (`sidecar/src/omni/`): UI generation, and the named layouts
+//! The Omni view: UI generation, and the named layouts
 //! the user saves to `omni_layouts`.
 //!
 //! The server owns the system prompt, so every client gets the same one and
@@ -32,8 +32,8 @@ use super::{is_uuid, json_body, llm};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 
-/// The component catalog's prompt. `sidecar/src/omni/catalog.ts` is the source
-/// (the web UI types its renderers against it); `prompt.test.ts` beside it
+/// The component catalog's prompt. `src/omni/catalog.ts` in the web UI is the
+/// source (the UI types its renderers against it); `prompt.test.ts` beside it
 /// fails when this copy falls behind.
 const SYSTEM_PROMPT: &str = include_str!("omni_prompt.md");
 

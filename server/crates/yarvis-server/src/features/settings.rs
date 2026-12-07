@@ -29,14 +29,11 @@ const MIGRATED_FLAG: &str = "structuralSettingsMigrated";
 /// Every section and the flag land in one atomic save. A section that is
 /// already in the file is never replaced, even when the flag is missing (a
 /// hand edit, a restored backup): the file is the newer copy, and replacing
-/// it could bring back MCP servers or providers the user deleted. The sidecar
-/// replaced each section whole.
+/// it could bring back MCP servers or providers the user deleted.
 ///
 /// The Postgres tables are left in place, untouched and unused after this
 /// runs, so the migration can be verified against real data before a
-/// follow-up drops them. A table with no rows writes no section. The JSON is
-/// exactly what the sidecar's copy wrote, since sidecar modules still read
-/// these sections.
+/// follow-up drops them. A table with no rows writes no section.
 pub async fn migrate_structural_config(
     pool: &PgPool,
     settings: &SettingsStore,
@@ -155,7 +152,7 @@ pub async fn migrate_structural_config_at_startup(db: &yarvis_db::Db, settings: 
     }
 }
 
-/// JavaScript truthiness, which is how the sidecar read the flag.
+/// JavaScript truthiness, which is how the flag is read.
 fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,

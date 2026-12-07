@@ -1,7 +1,7 @@
 // Bridges Yarvis's requests to the tabs of this Chrome profile.
 //
-// The native host (scripts/browser/host.ts) forwards commands from the Yarvis
-// sidecar over a native-messaging port; this worker answers each one. Yarvis can
+// The native host (`yarvis-server browser-host`) forwards commands from the
+// Yarvis server over a native-messaging port; this worker answers each one. Yarvis can
 // read, scroll, click links and buttons, and navigate — but only within the
 // origin the tab is already on (see site.js), and it can never type, so it
 // cannot compose or send anything.

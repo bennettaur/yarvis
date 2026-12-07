@@ -35,7 +35,7 @@ export interface PageContext {
 type ContextBuilder = () => PageContext | null;
 
 /**
- * Cap on the rendered context string. Kept below the sidecar's 8000-char schema
+ * Cap on the rendered context string. Kept below the server's 8000-char schema
  * limit so an unusually large snapshot degrades gracefully here instead of the
  * server rejecting the whole turn.
  */

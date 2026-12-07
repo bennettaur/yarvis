@@ -191,7 +191,7 @@
 <!-- ───────────────────────────────────────────── -->
 <section id="risk">
   <h2>The risk section and the impact band</h2>
-  <p>The agent lists each independent change with a <b>kind</b>, a <b>reach</b> and <b>evidence</b> (proven, partial or unproven), whether it is <b>sensitive</b> (auth and permissions, what an agent may do, secrets, personal data, money, or deleting or migrating data), and whether it is <b>internal</b> (a mistake can only reach the team's own staff: a read-only internal dashboard, a dev script, no writes and nothing clients or other systems read). <code>sidecar/src/verify/impact.ts</code> turns that into a band from 1 (minimal) to 5 (very high).</p>
+  <p>The agent lists each independent change with a <b>kind</b>, a <b>reach</b> and <b>evidence</b> (proven, partial or unproven), whether it is <b>sensitive</b> (auth and permissions, what an agent may do, secrets, personal data, money, or deleting or migrating data), and whether it is <b>internal</b> (a mistake can only reach the team's own staff: a read-only internal dashboard, a dev script, no writes and nothing clients or other systems read). <code>server/crates/yarvis-server/src/features/verify/impact.rs</code> turns that into a band from 1 (minimal) to 5 (very high).</p>
   <p><b>Evidence</b> is the agent's call on whether tests show the change works: <code>proven</code> (tests cover it), <code>partial</code> (some of it), <code>unproven</code> (none).</p>
   <p><b>Kinds</b>: <code>passive</code> changes no behaviour (comments, formatting, docs, tests only). <code>reorganization</code> moves or splits code with the same behaviour. <code>addition</code> is new code that only runs through other new code in this PR, so nothing that exists today reaches it. <code>removal</code> deletes code something might still reach (if nothing can, it's passive; if something outside the repo can, it's interface). <code>interface</code> changes a signature, exported type, schema, payload or setting key. <code>logic</code> means an input that already exists now gets a different result.</p>
   <p><b>Reach</b> is of the changed thing, not its file: <code>leaf</code> is private to its file, or a test, a script, or a view nothing else uses, <code>local</code> is used in its own feature folder and at most one other, <code>shared</code> is used from two to four other feature folders, <code>core</code> from five or more, or something many features go through (shared libraries, base classes, middleware, the database layer, config).</p>
@@ -287,10 +287,10 @@
   <table>
     <thead><tr><th>What</th><th>Where</th></tr></thead>
     <tbody>
-      <tr><td>The report's runner</td><td><code>sidecar/src/reviewWorkspaces/verification.ts</code></td></tr>
-      <tr><td>The agents and their briefs</td><td><code>sidecar/claude-plugins/yarvis-review/</code></td></tr>
-      <tr><td>Impact band table</td><td><code>sidecar/src/verify/impact.ts</code></td></tr>
-      <tr><td>How Claude Code runs are locked down</td><td><code>sidecar/src/agentRuns/</code></td></tr>
+      <tr><td>The report's runner</td><td><code>server/crates/yarvis-server/src/features/review_workspaces/verification/</code></td></tr>
+      <tr><td>The agents and their briefs</td><td><code>server/crates/yarvis-agent-cli/claude-plugins/yarvis-review/</code></td></tr>
+      <tr><td>Impact band table</td><td><code>server/crates/yarvis-server/src/features/verify/impact.rs</code></td></tr>
+      <tr><td>How Claude Code runs are locked down</td><td><code>server/crates/yarvis-agent-cli/</code></td></tr>
       <tr><td>The report and guided review, for users</td><td><code>docs/features/review-workspaces.md</code>, <code>docs/features/pr-review.md</code></td></tr>
     </tbody>
   </table>

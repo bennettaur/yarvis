@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { areaOf, fileReader, importsOf, measureReach } from "./reach.ts";
 
 describe("areaOf", () => {
-  it("groups the sidecar by its first folder and the frontend by its first two", () => {
-    expect(areaOf("sidecar/src/chat/agent.ts")).toBe("sidecar/src/chat");
+  it("groups scripts by their first folder and the frontend by its first two", () => {
+    expect(areaOf("scripts/chat/agent.ts")).toBe("scripts/chat");
     expect(areaOf("src/components/review/tabs/View.tsx")).toBe("src/components/review");
     expect(areaOf("src/App.tsx")).toBe("src/");
     expect(areaOf("scripts/verify/report.ts")).toBe("scripts/verify");
@@ -65,29 +65,29 @@ describe("measureReach", () => {
 
   it("counts importers and the other areas they sit in, ignoring tests", () => {
     const sources: Record<string, string> = {
-      "sidecar/src/lib/util.ts": "",
-      "sidecar/src/lib/other.ts": imports("./util.ts"),
-      "sidecar/src/chat/a.ts": imports("../lib/util.ts"),
-      "sidecar/src/jobs/b.ts": imports("../lib/util.ts"),
-      "sidecar/src/lib/util.test.ts": imports("./util.ts"),
-      "sidecar/src/chat/lonely.ts": "",
+      "scripts/lib/util.ts": "",
+      "scripts/lib/other.ts": imports("./util.ts"),
+      "scripts/chat/a.ts": imports("../lib/util.ts"),
+      "scripts/jobs/b.ts": imports("../lib/util.ts"),
+      "scripts/lib/util.test.ts": imports("./util.ts"),
+      "scripts/chat/lonely.ts": "",
     };
     const reach = measureReach(
-      ["sidecar/src/lib/util.ts", "sidecar/src/chat/lonely.ts", "sidecar/src/lib/util.test.ts"],
+      ["scripts/lib/util.ts", "scripts/chat/lonely.ts", "scripts/lib/util.test.ts"],
       Object.keys(sources),
       (path) => sources[path] ?? null,
     );
     expect(reach).toEqual([
-      { path: "sidecar/src/lib/util.ts", importers: 3, otherAreas: 2, suggested: "shared" },
-      { path: "sidecar/src/chat/lonely.ts", importers: 0, otherAreas: 0, suggested: "leaf" },
+      { path: "scripts/lib/util.ts", importers: 3, otherAreas: 2, suggested: "shared" },
+      { path: "scripts/chat/lonely.ts", importers: 0, otherAreas: 0, suggested: "leaf" },
     ]);
   });
 
   it("suggests local up to one other area and shared up to four", () => {
     const suggestedWith = (areas: string[]) => {
-      const sources: Record<string, string> = { "sidecar/src/db/client.ts": "" };
-      for (const area of areas) sources[`sidecar/src/${area}/x.ts`] = imports("../db/client.ts");
-      return measureReach(["sidecar/src/db/client.ts"], Object.keys(sources), (p) =>
+      const sources: Record<string, string> = { "scripts/db/client.ts": "" };
+      for (const area of areas) sources[`scripts/${area}/x.ts`] = imports("../db/client.ts");
+      return measureReach(["scripts/db/client.ts"], Object.keys(sources), (p) =>
         p in sources ? sources[p] : null,
       )[0].suggested;
     };
@@ -98,58 +98,54 @@ describe("measureReach", () => {
 
   it("counts only TypeScript sources, as changed files and as importers", () => {
     const sources: Record<string, string> = {
-      "sidecar/src/lib/util.ts": "",
-      "sidecar/src/chat/notes.md": imports("../lib/util.ts"),
+      "scripts/lib/util.ts": "",
+      "scripts/chat/notes.md": imports("../lib/util.ts"),
       "docs/x.md": "",
     };
     const reach = measureReach(
-      ["sidecar/src/lib/util.ts", "docs/x.md", "src-tauri/src/a.rs"],
+      ["scripts/lib/util.ts", "docs/x.md", "src-tauri/src/a.rs"],
       Object.keys(sources),
       (path) => sources[path] ?? null,
     );
     expect(reach).toEqual([
-      { path: "sidecar/src/lib/util.ts", importers: 0, otherAreas: 0, suggested: "leaf" },
+      { path: "scripts/lib/util.ts", importers: 0, otherAreas: 0, suggested: "leaf" },
     ]);
   });
 
   it("skips a source file it can't read", () => {
     const sources: Record<string, string | null> = {
-      "sidecar/src/lib/util.ts": "",
-      "sidecar/src/chat/link.ts": null,
-      "sidecar/src/chat/a.ts": imports("../lib/util.ts"),
+      "scripts/lib/util.ts": "",
+      "scripts/chat/link.ts": null,
+      "scripts/chat/a.ts": imports("../lib/util.ts"),
     };
     expect(
-      measureReach(["sidecar/src/lib/util.ts"], Object.keys(sources), (p) => sources[p] ?? null),
-    ).toEqual([
-      { path: "sidecar/src/lib/util.ts", importers: 1, otherAreas: 1, suggested: "local" },
-    ]);
+      measureReach(["scripts/lib/util.ts"], Object.keys(sources), (p) => sources[p] ?? null),
+    ).toEqual([{ path: "scripts/lib/util.ts", importers: 1, otherAreas: 1, suggested: "local" }]);
   });
 
   it("ignores TypeScript outside the source roots and a file importing itself", () => {
     const sources: Record<string, string> = {
-      "sidecar/src/lib/util.ts": imports("./util.ts"),
-      "vite.config.ts": imports("./sidecar/src/lib/util.ts"),
+      "scripts/lib/util.ts": imports("./util.ts"),
+      "vite.config.ts": imports("./scripts/lib/util.ts"),
     };
     expect(
       measureReach(
-        ["sidecar/src/lib/util.ts", "vite.config.ts"],
+        ["scripts/lib/util.ts", "vite.config.ts"],
         Object.keys(sources),
         (p) => sources[p] ?? null,
       ),
-    ).toEqual([
-      { path: "sidecar/src/lib/util.ts", importers: 0, otherAreas: 0, suggested: "leaf" },
-    ]);
+    ).toEqual([{ path: "scripts/lib/util.ts", importers: 0, otherAreas: 0, suggested: "leaf" }]);
   });
 
   it("leaves out changed files that no longer exist", () => {
-    expect(measureReach(["sidecar/src/gone.ts"], [], () => null)).toEqual([]);
+    expect(measureReach(["scripts/gone.ts"], [], () => null)).toEqual([]);
   });
 
   it("suggests core for a file imported from five other areas", () => {
     const areas = ["a", "b", "c", "d", "e"];
-    const sources: Record<string, string> = { "sidecar/src/db/client.ts": "" };
-    for (const area of areas) sources[`sidecar/src/${area}/x.ts`] = imports("../db/client.ts");
-    const [reach] = measureReach(["sidecar/src/db/client.ts"], Object.keys(sources), (p) =>
+    const sources: Record<string, string> = { "scripts/db/client.ts": "" };
+    for (const area of areas) sources[`scripts/${area}/x.ts`] = imports("../db/client.ts");
+    const [reach] = measureReach(["scripts/db/client.ts"], Object.keys(sources), (p) =>
       p in sources ? sources[p] : null,
     );
     expect(reach.suggested).toBe("core");

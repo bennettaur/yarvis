@@ -95,7 +95,7 @@ nonisolated func monoSamples(_ buffer: AVAudioPCMBuffer) -> [Float] {
 }
 
 /// Reads any audio file the system can decode and converts it to 16 kHz mono
-/// WAV, as the web does for an uploaded clip. A file longer than the sidecar
+/// WAV, as the web does for an uploaded clip. A file longer than the server
 /// would store is refused before it is read.
 nonisolated func speechWav(fromFile url: URL) throws -> Data {
     let file = try AVAudioFile(forReading: url)

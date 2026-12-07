@@ -1,0 +1,27 @@
+{
+  "list_alarms": {
+    "description": "The user's alarms that haven't rung yet, and any ringing now, soonest first. An alarm takes over the screen and rings until the user deals with it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    }
+  },
+  "set_meeting_alarm": {
+    "description": "Set an alarm a minute before a meeting on the user's calendar, with a Join button when it has a video link. Takes the event id from list_calendar_events. Does nothing if that meeting already has an alarm.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": ["eventId"],
+      "additionalProperties": false
+    }
+  }
+}

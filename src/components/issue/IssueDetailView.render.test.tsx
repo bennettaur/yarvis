@@ -50,7 +50,7 @@ function lastIssueRequest(): SentRequest | undefined {
   return ours[ours.length - 1];
 }
 
-/** Issue state the fake sidecar serves, mutated by the writes it receives. */
+/** Issue state the fake server serves, mutated by the writes it receives. */
 let stored: IssueDetail = detail();
 /** The label and assignee sets the fake repo offers its pickers. */
 let repoMeta: IssueRepoMeta = {
@@ -115,7 +115,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,

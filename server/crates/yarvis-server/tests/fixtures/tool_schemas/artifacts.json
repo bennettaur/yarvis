@@ -1,0 +1,951 @@
+{
+  "create_artifact": {
+    "description": "Write a document you or the user will come back to: a morning brief, a report, a plan, or a scratchpad of your own notes. Content is markdown. Returns the id to read or update it later. Returns a link: put it in your reply as a markdown link, e.g. [Morning brief](yarvis://artifact/<id>), so the user can open it beside the chat.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short and specific, e.g. 'Morning brief 2026-10-30'"
+        },
+        "content": {
+          "description": "Markdown. Leave out to start an empty scratchpad",
+          "type": "string",
+          "maxLength": 100000
+        }
+      },
+      "required": ["title"],
+      "additionalProperties": false
+    }
+  },
+  "create_diagram": {
+    "description": "Draw a diagram the user can watch and come back to: an architecture sketch, a flow, a plan of how pieces connect. It is an Excalidraw scene, written as Excalidraw element skeletons (what convertToExcalidrawElements takes). Every element needs an id you pick, e.g. \"api\" or \"api-db\", which update_diagram uses to change it. Types:\n- rectangle, ellipse, diamond: x, y, width, height; label {text, fontSize, textAlign, verticalAlign, strokeColor} draws text inside, and the shape grows downward to fit it.\n- text: x, y, text, fontSize, textAlign.\n- arrow: start {id} and end {id} bind it to two different shapes, and it is drawn straight between their outlines, following them when they move. Unbound, give x, y and points ([[0, 0], [dx, dy], ...], relative to x and y). startArrowhead/endArrowhead: arrow (the default end), bar, dot, circle, triangle, diamond, or null for none. label {text, fontSize}.\n- line: x, y and points; it can't bind, carry a label or have arrowheads.\n- frame: children (ids), name. Each of x, y, width and height you leave out is fitted to the children, and arrows bound to a child are put in the frame too, so an arrow out of a frame stretches it.\nStyle on every type but frame: strokeColor, backgroundColor (hex like \"#a5d8ff\", or \"transparent\"), fillStyle (solid, hachure, cross-hatch, zigzag), strokeWidth, strokeStyle (solid, dashed, dotted), roughness (0 is clean, 1 the default sketchy look), opacity (0-100), angle (radians), groupIds, and roundness: {type: 3} rounds a shape's corners, {type: 2} curves an arrow or line through its points. Text is always drawn in Helvetica, and other Excalidraw properties are dropped.\nCoordinates are pixels and y grows downward. Later elements are drawn on top of earlier ones. The pane shows the diagram in dark mode by inverting its colours, so pick colours for a white background. Up to 600 elements. The result describes where every element ended up (text sizes are estimates) and lists problems: overlaps, labels that don't fit, arrows that cross a shape. Check it, and fix what you didn't mean with update_diagram. Returns a link: put it in your reply as a markdown link, e.g. [Morning brief](yarvis://artifact/<id>), so the user can open it beside the chat.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Short and specific, e.g. 'Checkout service architecture'"
+        },
+        "elements": {
+          "maxItems": 600,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["rectangle", "ellipse", "diamond", "text", "arrow", "line", "frame"]
+              },
+              "x": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "y": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "width": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 5000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "height": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 5000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "points": {
+                "anyOf": [
+                  {
+                    "minItems": 2,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": -100000,
+                        "maximum": 100000
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                      }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                      }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startArrowhead": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["arrow", "bar", "dot", "circle", "triangle", "diamond"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "endArrowhead": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["arrow", "bar", "dot", "circle", "triangle", "diamond"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "fontSize": {
+                        "type": "number",
+                        "minimum": 8,
+                        "maximum": 200
+                      },
+                      "textAlign": {
+                        "type": "string",
+                        "enum": ["left", "center", "right"]
+                      },
+                      "verticalAlign": {
+                        "type": "string",
+                        "enum": ["top", "middle", "bottom"]
+                      },
+                      "strokeColor": {
+                        "type": "string",
+                        "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                      }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fontSize": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 8,
+                    "maximum": 200
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "textAlign": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["left", "center", "right"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "verticalAlign": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["top", "middle", "bottom"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "roundness": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3
+                          }
+                        },
+                        "required": ["type"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "anyOf": [
+                  {
+                    "maxItems": 600,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeColor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "backgroundColor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fillStyle": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["hachure", "cross-hatch", "solid", "zigzag"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeWidth": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 16
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeStyle": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["solid", "dashed", "dotted"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "roughness": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "opacity": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "angle": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -7,
+                    "maximum": 7
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "groupIds": {
+                "anyOf": [
+                  {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["id", "type"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["title", "elements"],
+      "additionalProperties": false
+    }
+  },
+  "delete_artifact": {
+    "description": "Permanently delete one of your artifacts.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "get_artifact": {
+    "description": "Read one of your artifacts in full. A diagram's content is its JSON elements, and the result also describes where each one is drawn and what looks wrong; read it before update_diagram so you use the ids already there.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "list_artifacts": {
+    "description": "Your artifacts, most recently changed first, without their content (the latest 100; use titleContains to find an older one). Check here before creating one, so you add to an existing scratchpad rather than starting a second.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "titleContains": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "update_artifact": {
+    "description": "Change one of your artifacts. Use append to add to the end (a new note, today's entry) without resending what is there; use content to rewrite it whole. Read it with get_artifact first if you are rewriting.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "content": {
+          "description": "Replaces the whole content",
+          "type": "string",
+          "maxLength": 100000
+        },
+        "append": {
+          "description": "Added to the end as-is; start it with a newline to begin a new line",
+          "type": "string",
+          "maxLength": 100000
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "update_diagram": {
+    "description": "Change one of your diagrams in place; the user sees each change as it lands if they have it open. upsert takes elements by id: for an id that exists, the properties you send replace those on the element and the rest are kept (null clears one, except an arrowhead or roundness, where null means none); a new id adds an element, which needs a type and what that type requires. remove deletes elements by id; removing a shape also removes the arrows bound to it. Removals run first, then upserts in order. The format is the one create_diagram describes, and get_artifact shows the current elements. The result describes where every element ended up (text sizes are estimates) and lists problems: overlaps, labels that don't fit, arrows that cross a shape. Check it, and fix what you didn't mean with update_diagram. Set addOnly when every id you upsert is new and you remove nothing: such a change doesn't need the user's approval, and it is refused if it would touch an existing element.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "upsert": {
+          "maxItems": 600,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+              },
+              "type": {
+                "type": "string",
+                "enum": ["rectangle", "ellipse", "diamond", "text", "arrow", "line", "frame"]
+              },
+              "x": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "y": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -100000,
+                    "maximum": 100000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "width": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 5000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "height": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 5000
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "points": {
+                "anyOf": [
+                  {
+                    "minItems": 2,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "minimum": -100000,
+                        "maximum": 100000
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                      }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                      }
+                    },
+                    "required": ["id"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "startArrowhead": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["arrow", "bar", "dot", "circle", "triangle", "diamond"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "endArrowhead": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": ["arrow", "bar", "dot", "circle", "triangle", "diamond"]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      "fontSize": {
+                        "type": "number",
+                        "minimum": 8,
+                        "maximum": 200
+                      },
+                      "textAlign": {
+                        "type": "string",
+                        "enum": ["left", "center", "right"]
+                      },
+                      "verticalAlign": {
+                        "type": "string",
+                        "enum": ["top", "middle", "bottom"]
+                      },
+                      "strokeColor": {
+                        "type": "string",
+                        "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                      }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "text": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 500
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fontSize": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 8,
+                    "maximum": 200
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "textAlign": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["left", "center", "right"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "verticalAlign": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["top", "middle", "bottom"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "roundness": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 3
+                          }
+                        },
+                        "required": ["type"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "anyOf": [
+                  {
+                    "maxItems": 600,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeColor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "backgroundColor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(transparent|#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8})$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "fillStyle": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["hachure", "cross-hatch", "solid", "zigzag"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeWidth": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0.5,
+                    "maximum": 16
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "strokeStyle": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": ["solid", "dashed", "dotted"]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "roughness": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 2
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "opacity": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "angle": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": -7,
+                    "maximum": 7
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "groupIds": {
+                "anyOf": [
+                  {
+                    "maxItems": 8,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["id"],
+            "additionalProperties": false
+          }
+        },
+        "remove": {
+          "maxItems": 600,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+          }
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "addOnly": {
+          "description": "True when every id you upsert is new and you remove nothing",
+          "type": "boolean"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  }
+}

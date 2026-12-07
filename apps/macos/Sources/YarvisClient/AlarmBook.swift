@@ -8,7 +8,7 @@ import Foundation
 /// launch. The derived lists are worked out once per change, since every page
 /// and the bell read them.
 public struct AlarmBook: Sendable, Equatable {
-    /// In the sidecar's order, which is creation order.
+    /// In the server's order, which is creation order.
     public private(set) var alarms: [Alarm] = []
     /// Ids whose `alarm.fire` arrived during this run.
     public private(set) var firedThisRun: Set<String> = []
@@ -25,7 +25,7 @@ public struct AlarmBook: Sendable, Equatable {
 
     public init() {}
 
-    /// Takes a fresh list from the sidecar. True when anything changed.
+    /// Takes a fresh list from the server. True when anything changed.
     @discardableResult
     public mutating func load(_ list: [Alarm]) -> Bool {
         let before = self
@@ -58,7 +58,7 @@ public struct AlarmBook: Sendable, Equatable {
 
     /// An `alarm.fire` whose alarm couldn't be read, but whose id could. A
     /// listed alarm takes over at once; any other does once the list is read
-    /// again, since the sidecar marks it fired before the event is sent.
+    /// again, since the server marks it fired before the event is sent.
     @discardableResult
     public mutating func fired(id: String) -> Bool {
         let before = self
@@ -177,8 +177,8 @@ public struct AlarmChime: Equatable, Sendable {
 
 // MARK: - Meeting alarms
 
-/// How meeting alarms are named and timed. The sidecar's
-/// `sidecar/src/alarms/service.ts` sets them for the agents with the same lead,
+/// How meeting alarms are named and timed. The server's
+/// `server/crates/yarvis-server/src/features/alarms.rs` sets them for the agents with the same lead,
 /// label and tolerance, so the calendar shows those as already set.
 public enum MeetingAlarm {
     /// Rings a minute before the start. The takeover escalates about a minute

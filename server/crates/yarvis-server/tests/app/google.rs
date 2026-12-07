@@ -1,7 +1,5 @@
-//! Ported from `sidecar/src/google/calendarRoutes.test.ts`,
-//! `sidecar/src/google/service.test.ts` and the parts of
-//! `sidecar/src/google/client.test.ts` the routes use. Google is a local
-//! server that records each request and answers what the test set.
+//! Google is a local server that records each request and answers what the
+//! test set.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -772,6 +770,39 @@ async fn the_callback_exchanges_the_code_and_stores_the_token_once_per_state() {
 }
 
 #[tokio::test]
+async fn keeps_the_calendar_tokens_in_postgres_and_out_of_the_secret_store() {
+    let s = setup(true).await;
+    s.google.reply(
+        "POST",
+        "/token",
+        Reply::Json(json!({
+            "access_token": "fresh-at",
+            "refresh_token": "fresh-rt",
+            "expires_in": 0,
+            "scope": CALENDAR_SCOPE,
+        })),
+    );
+    s.google
+        .reply("GET", EVENTS_PATH, Reply::Json(json!({ "items": [] })));
+    let state = issued_state(&s).await;
+
+    assert_eq!(
+        callback(&s, &format!("code=the-code&state={state}"))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    // The stored token has already expired, so listing refreshes it.
+    assert_eq!(s.api.get("/api/calendar/events").await.0, StatusCode::OK);
+
+    assert_eq!(token_rows(&s.api).await.len(), 1);
+    assert_eq!(
+        s.api.state.secrets.read_root().unwrap(),
+        json!({ "google_client_secret": "csecret" })
+    );
+}
+
+#[tokio::test]
 async fn the_callback_answers_502_when_the_exchange_fails() {
     let s = setup(true).await;
     s.google.reply("POST", "/token", Reply::Status(400));
@@ -1110,8 +1141,8 @@ async fn creating_an_event_needs_more_than_read() {
     assert!(s.google.seen().is_empty());
 }
 
-/// The sidecar saves a token by deleting the row and inserting a new one, so
-/// a reconnect during a refresh leaves the refresh nothing to update.
+/// A reconnect saves a token by deleting the row and inserting a new one, so
+/// one during a refresh leaves the refresh nothing to update.
 async fn reconnect_during_refresh(s: &Setup, expires_in_ms: i64) {
     *s.google.meanwhile.lock().unwrap() = Some((
         s.api.db().clone(),

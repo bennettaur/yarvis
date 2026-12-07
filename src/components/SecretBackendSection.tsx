@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import { clearResourceCache } from "../lib/resourceCache";
-import { restartAndWait } from "../lib/restart";
 import {
   activeSecretBackend,
   type Copied,
@@ -35,8 +34,8 @@ function copyNotice(copied: Copied, backend: SecretBackend): string {
 /**
  * Chooses where the secrets in `KeychainSection` and its siblings are stored:
  * the macOS Keychain, or a 1Password item reached through the `op` CLI. Saving
- * copies the current secrets into the new store and reloads the sidecar, so
- * what the app is running with is what the newly selected store holds.
+ * copies the current secrets into the new store, and the server reads from
+ * the new one from then on.
  *
  * When server.toml pins the store, the server refuses any switch, so the
  * section only names it. A pinned 1Password item can still be changed.
@@ -81,17 +80,10 @@ export default function SecretBackendSection() {
       );
       applySettings(result.settings);
       setNotice(copyNotice(result.copied, selectedBackend));
-      // Secrets reach the sidecar only at spawn, so a real switch has to
-      // restart it. Re-saving the same selection moved nothing, and restarting
-      // for that would drop a running turn for no reason — nor is there a new
-      // sidecar underneath to have answered anything differently.
-      if (result.copied !== "unchanged") {
-        await restartAndWait();
-        // Every cached answer was given by the sidecar that just went away,
-        // under whichever secrets it had then — including which providers are
-        // configured at all, which the PR tab holds for ten minutes.
-        clearResourceCache();
-      }
+      // Every cached answer was given under the old store's secrets,
+      // including which providers are configured at all, which the PR tab
+      // holds for ten minutes. Re-saving the same selection changed nothing.
+      if (result.copied !== "unchanged") clearResourceCache();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

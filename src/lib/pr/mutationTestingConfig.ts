@@ -3,7 +3,7 @@ import { ensureOk, sidecarFetch } from "../api";
 /**
  * How a mutation-testing pass is sized: the Claude Code model and budget of
  * its planning run and of its explanation run, how many mutants it makes, and
- * how long one test command may run. Kept by the sidecar, which reads it when
+ * how long one test command may run. Kept by the server, which reads it when
  * a pass starts.
  */
 export interface MutationTestingConfig {
@@ -26,9 +26,9 @@ export const DEFAULT_MUTATION_TESTING_CONFIG: MutationTestingConfig = {
 };
 
 /**
- * The limits the sidecar enforces, so the inputs can say so before a save is
- * refused. Keep in sync with `mutationTestingConfigSchema` in
- * `sidecar/src/reviewWorkspaces/mutationConfig.ts`. The budgets have no upper
+ * The limits the server enforces, so the inputs can say so before a save is
+ * refused. Keep in sync with `MutationTestingConfig` in
+ * `server/crates/yarvis-server/src/features/review_workspaces/mutation_config.rs`. The budgets have no upper
  * limit because nothing stops a pass that goes over them.
  */
 export const MUTATION_LIMITS: Record<

@@ -97,7 +97,7 @@ enum ReviewCodeReads {
 }
 
 /// Go to definition and find references for one file of a PR, by the
-/// sidecar's text search over the checkout. A result opens as the diff
+/// server's text search over the checkout. A result opens as the diff
 /// when the PR changes the file, the plain file otherwise; a path the PR
 /// doesn't have is dropped, since results come from PR code.
 @MainActor

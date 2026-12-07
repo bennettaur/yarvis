@@ -9,7 +9,7 @@ export interface ClipboardDraft {
 
 /**
  * Create/edit form for a clipboard entry. Tags are entered as a comma-separated
- * list — the sidecar normalizes case and duplicates, so this only has to split.
+ * list — the server normalizes case and duplicates, so this only has to split.
  *
  * A credential refusal is shown in the form rather than as a failure toast: the
  * user is mid-edit and the fix (don't save that here) belongs next to the field

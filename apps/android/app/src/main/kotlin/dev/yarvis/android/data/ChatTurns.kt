@@ -29,14 +29,14 @@ data class PendingApproval(
 
 /**
  * Runs chat turns in the signed-in session's scope rather than a screen's.
- * Dropping a turn's stream is how the sidecar hears Stop, so a turn tied to the
+ * Dropping a turn's stream is how the server hears Stop, so a turn tied to the
  * thread's view model would be stopped by pressing Back. Here it runs until it
  * ends, [stop] is called, or the user signs out ([stopAll]).
  *
  * A turn is found by its thread's key: the chat session id, or the "new chat"
  * key the thread was opened with until the turn creates the session. Both keys
  * then find it, so the list can open a new chat's thread by its session id.
- * A finished or stopped turn is dropped, since the sidecar has saved the reply;
+ * A finished or stopped turn is dropped, since the server has saved the reply;
  * a failed one stays, so its thread can show the failure and offer a retry.
  */
 class ChatTurns(
@@ -98,7 +98,7 @@ class ChatTurns(
                 val session = sessionId ?: api.createSession().id.also { created ->
                     update(id) { it.copy(sessionId = created, keys = it.keys + created) }
                 }
-                // The sidecar saves no reply for a turn that ended in an error, so the turn fails.
+                // The server saves no reply for a turn that ended in an error, so the turn fails.
                 var failure: String? = null
                 api.streamChat(ChatRequest(session, text, provider, model)).collect { event ->
                     if (event.type == "error") failure = listOfNotNull(event.message, event.detail).joinToString("\n\n")
@@ -121,7 +121,7 @@ class ChatTurns(
     }
 
     /**
-     * Stops the thread's running turn by dropping its stream, which the sidecar
+     * Stops the thread's running turn by dropping its stream, which the server
      * takes as the user's stop. Returns false when nothing was running.
      */
     fun stop(key: String): Boolean {

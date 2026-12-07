@@ -1,22 +1,75 @@
-//! Tests for the routes and services ported from the sidecar, one module per
-//! sidecar module. One binary for all of them, since each test binary links
-//! the whole server.
+//! Tests for the routes and services, one module per server module. One binary
+//! for all of them, since each test binary links the whole server.
 
 #[path = "../common/mod.rs"]
 mod common;
 
+mod activity;
+mod agent_runs;
+mod agent_tools;
+mod agents;
 mod alarms;
+mod artifacts;
 mod attention;
+mod attention_ingest;
+mod azure;
+mod azure_boards;
+mod browser;
 mod cc;
+mod channel;
+mod chat;
+mod claude_tasks;
 mod clipboard;
+mod core;
 mod custom_providers;
+mod digest;
 mod events;
+mod github;
 mod google;
+mod heads_down;
+mod heads_down_policy;
+mod help;
+mod issues;
+mod jira;
+mod jobs;
+mod jobs_bodies;
+mod lib_helpers;
+mod llm;
+mod logs;
+mod mcp;
+mod mcp_approvals;
+mod mcp_server;
 mod memory;
 mod omni;
+mod pr_part1;
+mod pr_part2;
+mod pr_source;
 mod projects;
 mod provider_context;
+mod questions;
+mod reflections;
+mod revert_investigation;
+mod review_prep;
+mod review_workspaces_core;
+mod review_workspaces_mutation;
+mod review_workspaces_repo;
+mod review_workspaces_rereview;
+mod review_workspaces_verification;
+mod scheduled_tasks;
+mod session_listener;
 mod settings;
+mod startup;
 mod tasks;
+mod telegram;
 mod todos;
+mod tool_families;
+mod verify;
 mod voice;
+mod voice_socket;
+mod web;
+mod wip;
+mod work_streams;
+mod workspaces;
+mod workspaces_poller;
+mod workspaces_sessions;
+mod workspaces_tools;

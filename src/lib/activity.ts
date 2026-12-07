@@ -1,8 +1,8 @@
 import { streamSSE } from "./api";
 
 /**
- * Client for the sidecar's live activity stream (`/api/activity/stream`), which
- * feeds the Agent Field page. Mirrors the sidecar's `ActivityEvent`.
+ * Client for the server's live activity stream (`/api/activity/stream`), which
+ * feeds the Agent Field page. Mirrors the server's `ActivityEvent`.
  */
 export interface ActivityEvent {
   origin: "claude" | "yarvis";

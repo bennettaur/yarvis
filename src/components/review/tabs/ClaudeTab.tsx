@@ -18,9 +18,9 @@ type SessionState =
 
 /**
  * Claude Code for the workspace, reading every PR checked out in it, for asking
- * questions about the changes. The sidecar starts it with the user's own
+ * questions about the changes. The server starts it with the user's own
  * config, unable to edit and sandboxed (see
- * `sidecar/src/reviewWorkspaces/claudeSession.ts`); this tab only starts it
+ * `server/crates/yarvis-server/src/features/review_workspaces/claude_session.rs`); this tab only starts it
  * when none is running and attaches to it, and switches the repos' own config
  * on or off by restarting it.
  *
@@ -30,7 +30,7 @@ type SessionState =
 export default function ClaudeTab({ ctx }: { ctx: TabContext }) {
   const { workspaceId, pr } = ctx;
   const sessionId = reviewClaudeSessionId(workspaceId);
-  // The sidecar adds every ready PR and answers 409 when none is ready; this
+  // The server adds every ready PR and answers 409 when none is ready; this
   // only stops the tab from asking before its own PR is checked out.
   const checkoutReady = pr.status === "ready" && pr.worktreeStatus === "ready" && !!pr.headSha;
   const [session, setSession] = useState<SessionState>({ kind: "starting" });

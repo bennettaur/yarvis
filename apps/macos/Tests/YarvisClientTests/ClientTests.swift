@@ -341,7 +341,7 @@ final class Recorder: @unchecked Sendable {
         #expect(p.feed(line: "") == nil)
     }
 
-    @Test func streamsATurnFromTheSidecar() async throws {
+    @Test func streamsATurnFromTheServer() async throws {
         let sse = [
             #"{"type":"delta","text":"Hel"}"#,
             #"{"type":"tool_call","id":"c1","name":"recall","args":{}}"#,

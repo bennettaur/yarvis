@@ -84,8 +84,6 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Frontend typecheck
         run: bun run typecheck
-      - name: Sidecar typecheck
-        run: bun run sidecar:typecheck
 
   video-typecheck:
     name: Showcase video typecheck
@@ -133,52 +131,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Run turn detector tests
-        run: uv run --quiet --script sidecar/src/voice/turn_server_test.py
-
-  bun-test:
-    name: Sidecar tests
-    runs-on: ubuntu-latest
-    # The sidecar suite exercises Drizzle/pgvector against a real database, so
-    # CI provisions a throwaway Postgres with the vector extension available.
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: yarvis_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      # migrate.ts reads DATABASE_URL; the tests read TEST_DATABASE_URL. Both
-      # point at the same service container.
-      DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
-      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # Pull requests run only the affected tests, diffed against HEAD^1
-          # (see the changes job).
-          fetch-depth: 2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: latest
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Apply database migrations
-        run: bun run --cwd sidecar db:migrate
-      - name: Run sidecar tests
-        run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            bun run scripts/affected-tests.ts sidecar --base HEAD^1
-          else
-            bun run sidecar:test
-          fi
+        run: uv run --quiet --script server/crates/yarvis-server/assets/voice/turn_server_test.py
 
   bun-audit:
     name: bun audit
@@ -202,10 +155,9 @@ jobs:
       # once fixed 4.x and 2.x releases ship and an override can pin both.
       #
       # GHSA-ghv9-86vm-4v8m is command injection in cross-spawn 7.0 when it
-      # runs a batch file on Windows. Nothing we ship reaches it: in the MCP
-      # SDK only the stdio client imports it, which only sidecar tests use,
-      # and cross-env and execa come from build and test tooling (Excalidraw,
-      # Stryker). The fix, 7.1.0, is younger than bunfig.toml's
+      # runs a batch file on Windows. Nothing we ship reaches it: cross-env
+      # and execa, which pull it in, come from build and test tooling
+      # (Excalidraw, Stryker). The fix, 7.1.0, is younger than bunfig.toml's
       # minimumReleaseAge, so an override can't install it yet. Once it is a
       # week old (after 2026-12-05), add a "cross-spawn": "^7.1.0" override
       # and drop this. GHSA-m6qr-m48x-3xhh, argument injection on Windows
@@ -344,6 +296,7 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+          --shm-size=1g
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
     steps:
@@ -421,6 +374,7 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+          --shm-size=1g
     env:
       TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/yarvis_test
     steps:

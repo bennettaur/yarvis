@@ -1,5 +1,5 @@
-//! GETs of a URL nobody vetted, such as a page the user asked to ingest: the
-//! Rust side of the sidecar's `guardedFetch` with its pinned transport.
+//! GETs of a URL nobody vetted, such as a page the user asked to ingest, over a
+//! transport that pins the address it connects to.
 //!
 //! - The SSRF check runs on every redirect hop, not just the first.
 //! - The connection goes to an address that was checked. The client resolves

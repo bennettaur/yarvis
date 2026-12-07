@@ -22,17 +22,16 @@ export interface DbHealthResponse {
 }
 
 /**
- * Authenticated fetch against the sidecar. It sits behind the server's
- * `/api/sidecar` proxy, which checks the device token and swaps in the
- * sidecar's own.
+ * Authenticated fetch against the feature API, which the server serves under
+ * `/api/sidecar` and guards with the device token.
  */
 export function sidecarFetch(path: string, init: RequestInit = {}): Promise<Response> {
   return serverFetch(`/api/sidecar${path}`, init);
 }
 
 /**
- * Pulls a failed sidecar response apart into the one-line `reason` the UI shows
- * and the longer `detail` it keeps behind an expander. The sidecar returns
+ * Pulls a failed server response apart into the one-line `reason` the UI shows
+ * and the longer `detail` it keeps behind an expander. The server returns
  * `{ error }` — either a string ("not found") or a Zod `flatten()` object
  * ({ formErrors, fieldErrors }), both collapsed into one line — and, on routes
  * that can say more, a `detail` string. `reason` is null when the body is empty
@@ -75,7 +74,7 @@ async function readErrorDetail(res: Response): Promise<{ reason: string | null; 
 }
 
 /**
- * A failed sidecar call, or any server call that goes through `ensureOk`. Carries the HTTP status and the server's own longer
+ * A failed server call, including any that goes through `ensureOk`. Carries the HTTP status and the server's own longer
  * explanation so the UI can show one line and keep the diagnosis behind an
  * expander instead of throwing it away.
  */
@@ -92,7 +91,7 @@ export class SidecarError extends Error {
 }
 
 /**
- * Throws a detailed Error when a sidecar response is not ok, reading the
+ * Throws a detailed Error when a server response is not ok, reading the
  * server's own reason out of the body so failures surface *why* instead of a
  * bare status code. No-op on ok responses. `context` names the operation
  * (e.g. "create custom provider").
@@ -115,34 +114,13 @@ export async function getHealth(): Promise<HealthResponse> {
 }
 
 /**
- * Polls `/health` until the sidecar reports `ready`, with a timeout. Use this
- * after `restartSidecar()` so follow-up HTTP calls don't race the respawn.
- *
- * Pass `minUptimeMsBefore` (the uptime captured *before* triggering the
- * restart) so we wait for a process whose uptime is lower than the old one —
- * otherwise we might see the old process briefly answer before it's killed.
+ * Asks the server to run its migrations again after they failed. A 409 means
+ * startup isn't failed (any more), which leaves nothing to retry.
  */
-export async function waitForSidecarReady({
-  timeoutMs = 10_000,
-  intervalMs = 200,
-  minUptimeMsBefore,
-}: {
-  timeoutMs?: number;
-  intervalMs?: number;
-  minUptimeMsBefore?: number;
-} = {}): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const health = await getHealth();
-      const isFresh = minUptimeMsBefore === undefined || health.uptimeMs < minUptimeMsBefore;
-      if (health.ready && isFresh) return;
-    } catch {
-      // sidecar is mid-restart; fall through and retry
-    }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  throw new Error("sidecar did not become ready in time");
+export async function retryStartup(): Promise<void> {
+  const res = await sidecarFetch("/api/startup/retry", { method: "POST" });
+  if (res.status === 409) return;
+  await ensureOk(res, "startup retry");
 }
 
 export async function getStatus(): Promise<StatusResponse> {
@@ -158,7 +136,7 @@ export async function getDbHealth(): Promise<DbHealthResponse> {
 }
 
 /**
- * Reads a Server-Sent-Events stream from an authenticated sidecar route,
+ * Reads a Server-Sent-Events stream from an authenticated server route,
  * yielding each `data:` payload. Used by the chat feature (M1).
  */
 export async function* streamSSE(path: string, init: RequestInit = {}): AsyncGenerator<string> {

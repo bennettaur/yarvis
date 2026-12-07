@@ -21,7 +21,7 @@ export interface ReviewNavigationContext {
   openTab: (tab: NavigationTab) => void;
 }
 
-/** The sidecar's review routes as a navigation source. */
+/** The server's review routes as a navigation source. */
 export function sidecarNavigationSource(workspaceId: string, prId: string): ReviewNavigationSource {
   return {
     tree: async () => (await reviewTree(workspaceId, prId)).paths,

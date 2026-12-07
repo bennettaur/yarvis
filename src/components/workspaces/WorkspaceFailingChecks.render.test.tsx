@@ -28,7 +28,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -221,7 +220,7 @@ describe("WorkspaceFailingChecks", () => {
     expect(sent.map((s) => s.body?.confirm)).toEqual([false, true]);
   });
 
-  it("shows why the sidecar refused", async () => {
+  it("shows why the server refused", async () => {
     replies = [{ status: 400, body: { error: "this pull request has no failing checks" } }];
     const host = await mount(detail([check({ conclusion: "FAILURE" })]));
 

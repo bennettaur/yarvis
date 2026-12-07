@@ -6,10 +6,11 @@
  * server's `/api/core` (see `serverMock.ts`). `listen` is backed by Tauri's own
  * event mock so a demo can fire native events (the Quick Chat hotkey) with
  * `window.__yarvisDemoControls.emit`, and server events (an alarm going off)
- * with `emitServerEvent`. Data still comes from a real sidecar; only the
- * native layer and the server are faked.
+ * with `emitServerEvent`. Data still comes from a real yarvis-server; only
+ * the native layer and the server's sign-in, terminal and event routes are
+ * faked.
  *
- * The sidecar's port and token arrive on `window.__YARVIS_DEMO_CONFIG__`,
+ * The server's device token arrives on `window.__YARVIS_DEMO_CONFIG__`,
  * which the Playwright fixture sets before any page script runs.
  */
 
@@ -99,8 +100,7 @@ type CommandArgs = Record<string, unknown>;
 const server = installServerMock({
   handleCommand: (cmd, args) => handleCommand(cmd, args),
   terminals: () => terminals,
-  sidecarPort: config.sidecarPort,
-  sidecarToken: config.sidecarToken,
+  deviceToken: config.deviceToken,
 });
 
 // The server's PTYs, played by scripted shells.
@@ -115,7 +115,6 @@ function handleCommand(cmd: string, args: CommandArgs): unknown {
   switch (cmd) {
     case "get_server_connection":
       return { token: "demo-device-token" };
-    case "restart_sidecar":
     case "focus_main_window":
       return null;
 
@@ -210,7 +209,7 @@ function handleCommand(cmd: string, args: CommandArgs): unknown {
     case "delete_embeddings_secret":
       return null;
 
-    // The sidecar keeps the alarms; the app only rings one and stops it.
+    // The server keeps the alarms; the app only rings one and stops it.
     case "fire_alarm":
     case "release_alarm":
       return null;

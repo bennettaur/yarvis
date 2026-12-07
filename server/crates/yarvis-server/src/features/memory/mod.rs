@@ -1,8 +1,8 @@
-//! Memory (`sidecar/src/memory/`): typed memories in Postgres found by
+//! Memory: typed memories in Postgres found by
 //! pgvector similarity, the embedder that makes their vectors, document
 //! ingest, the recap, and the routes under `/api/memory`.
 //!
-//! The chat and MCP tools over memory (`tools.ts`) move with chat.
+//! The chat and MCP tools over memory are in [`tools`].
 
 pub mod debug;
 pub mod decisions;
@@ -12,7 +12,9 @@ pub mod ingest;
 pub mod ranking;
 pub mod recap;
 mod routes;
+pub mod state;
 pub mod store;
+pub mod tools;
 pub mod validity;
 mod vector;
 
@@ -20,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use yarvis_llm::error::{LlmError, describe_error};
 
 pub use routes::router;
+pub use state::State;
 
 use crate::error::ApiError;
 
@@ -42,6 +45,19 @@ pub enum MemoryKind {
     AgentFeedback,
     Project,
     Decision,
+}
+
+/// A bare string enum of every kind, as the tool schemas list it. Written by
+/// hand so the type's doc comment doesn't become a schema description.
+impl schemars::JsonSchema for MemoryKind {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "MemoryKind".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let names: Vec<&str> = Self::ALL.iter().map(|k| k.as_str()).collect();
+        schemars::json_schema!({ "type": "string", "enum": names })
+    }
 }
 
 impl MemoryKind {

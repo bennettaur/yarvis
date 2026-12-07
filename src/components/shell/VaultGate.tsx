@@ -17,8 +17,8 @@ const INPUT =
 type Vault = AuthStatus["vault"] | "checking" | "unknown";
 
 /**
- * Holds the app while the server's vault is locked. The sidecar can't start
- * until the vault opens, so without this the app would wait on it forever.
+ * Holds the app while the server's vault is locked. The server can't read a
+ * credential until the vault opens, so every call that needs one would fail.
  * Servers that keep secrets elsewhere report `absent` and pass straight through.
  */
 export default function VaultGate({ children }: { children: React.ReactNode }) {
@@ -38,10 +38,10 @@ export default function VaultGate({ children }: { children: React.ReactNode }) {
     check();
     return onServerEvent("vault.locked", () => {
       // "absent" means the secrets live outside the vault, so a lock here is a
-      // vault holding only the signing key. The sidecar keeps running and the
-      // app stays open; the Approvals section offers the unlock.
+      // vault holding only the signing key. The app needs nothing in it, so it
+      // stays open; the Approvals section offers the unlock.
       if (vaultRef.current === "absent") return;
-      // Whatever was loaded came from a sidecar that has stopped.
+      // Cached answers were given with credentials the server can no longer read.
       clearResourceCache();
       setVault("locked");
     });

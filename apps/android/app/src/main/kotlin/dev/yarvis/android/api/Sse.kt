@@ -11,7 +11,7 @@ import okio.BufferedSource
 
 /**
  * Reads server-sent events and passes each event's data to [onData]. The
- * sidecar writes one `data:` line per event; multi-line data is joined with
+ * server writes one `data:` line per event; multi-line data is joined with
  * newlines as the SSE spec says. Returns when the stream ends.
  */
 internal inline fun readSseData(source: BufferedSource, onData: (String) -> Unit) {
@@ -35,7 +35,7 @@ internal inline fun readSseData(source: BufferedSource, onData: (String) -> Unit
 
 /**
  * The data of each event on [call]'s response. Cancelling the collector cancels
- * the call, which is how a chat turn is stopped: the sidecar treats the
+ * the call, which is how a chat turn is stopped: the server treats the
  * dropped connection as the user's stop.
  */
 internal fun sseFlow(call: Call): Flow<String> = callbackFlow {

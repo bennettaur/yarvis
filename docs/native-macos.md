@@ -57,9 +57,9 @@ Native:
   `todayIso` takes it.
 - PRs: the web's PRs page, read from the provider with no checkout.
   `GET /api/github/viewer` and `/api/azure/viewer` decide which
-  providers show; a refusal is read from the sidecar's `{ error, reason }`
+  providers show; a refusal is read from the server's `{ error, reason }`
   body (`githubProbe`, `azureProbe`), and a rate limit, an upstream
-  error or an unreachable sidecar throws rather than hiding the provider.
+  error or an unreachable server throws rather than hiding the provider.
   The lists are `/api/github/search` (My PRs, and Needs review with the
   query from `/api/github/config`), `/api/github/reviewing` and
   `/api/azure/search`, with saved filters, stars and the per-row
@@ -72,7 +72,7 @@ Native:
   PR) is kept per server.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
-  highlighting instead of Monaco, so code navigation is the sidecar's
+  highlighting instead of Monaco, so code navigation is the server's
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
@@ -99,7 +99,7 @@ Native:
 - Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
-  the sidecar sends for a job already running is read as the `busy`
+  the server sends for a job already running is read as the `busy`
   outcome and shown as "Already running."; the web treats that 409 as
   an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
   enabled task specialists.
@@ -120,7 +120,7 @@ Native:
   settings (always on, night shift, the pass limit, ship watching) are
   still web only.
 - Voice: the web's Voice page (the local speech server, saved voices
-  and the studio) over the sidecar's `/api/voice/server*`,
+  and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
   `/api/voice/providers`. Audio bodies are raw bytes, not JSON: a clip
   goes up as `PUT /voices/:id/clip` with `Content-Type: audio/wav`, and
@@ -141,15 +141,15 @@ Native:
 - Dashboard: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows.
 - Settings: every web tab, plus devices, pairing tokens and the account.
-  The core commands (`get_settings`, the `set_*` and secret commands,
-  `restart_sidecar`) are typed in `CoreSettingsAPI.swift`, and the
-  sidecar routes the Credentials, LLM Providers, Tools & MCP and
+  The core commands (`get_settings`, the `set_*` and secret commands)
+  are typed in `CoreSettingsAPI.swift`, and the feature routes the
+  Credentials, LLM Providers, Tools & MCP and
   Repositories tabs read (model catalogue, custom providers, decision
   model, GitHub device flow, MCP servers and tools, repos) in
   `SettingsSidecarAPI.swift`, with the web's wording and form checks in
   `SettingsTabRules.swift`. The PR review, Voice, Embeddings, Telegram,
   Work in progress, Assistant, Appearance and Diagnostics tabs read and
-  save the same sidecar routes and core commands as their web sections,
+  save the same feature routes and core commands as their web sections,
   with the rules (number limits, the `provider/model` check for OpenCode
   and Pi tiers, the extras JSON check, the embeddings draft check, OTP
   secrets and their `otpauth://` URI) in `YarvisClient` beside the API
@@ -157,12 +157,11 @@ Native:
   `TelegramSettings.swift`, `WipSettingsAPI.swift`,
   `AssistantSettingsAPI.swift`, `AppearanceAPI.swift`,
   `DiagnosticsAPI.swift`).
-  A secret change ends with `restartSidecarAndWait`, which, like the
-  web's `restartAndWait`, reads the sidecar's uptime first and polls
-  `/health` until a process with a lower `uptimeMs` answers ready, so
-  the old process answering during the restart doesn't count as the new
-  one. MCP OAuth and GitHub sign-in open the default browser; the
-  sidecar takes the callback, and the tab polls for the outcome. The
+  The server uses a saved secret from its next call, so a secret change
+  only reloads the pages that read answers given under the old one, and an
+  MCP server's secret reconnects that server. MCP OAuth and GitHub sign-in
+  open the default browser; the server takes the callback, and the tab
+  polls for the outcome. The
   colour theme repaints the terminals through `TerminalAppearance`, and
   the attention animation drives the toolbar bell.
 - Attention: items grouped by workspace or session, server approvals,
@@ -175,14 +174,14 @@ In a `WKWebView` of the web UI: first-run setup, and what a native page
 doesn't build yet, such as Omni's one-PR and Terminal widgets
 (`apps/macos/README.md` lists them under each page).
 
-Checked against a real `yarvis-server` with the sidecar off: sign-in with a
+Checked against a real `yarvis-server` without a database: sign-in with a
 passphrase and TOTP, `/api/devices/me`, signing out with
 `DELETE /api/devices/me` (its 4401 close, then a second revoke answered
 `401`), a wrong reverify code (`403`, the device stays signed in),
 `/api/events` with `since`, a shell over `/api/pty/{id}` with its
 `pty.exited` event and its exited row in `GET /api/pty`, and the `4401` and
-`4403` closes. Chat and attention need the sidecar and Postgres, so they're tested
-against stubs of the sidecar's JSON only.
+`4403` closes. Chat and attention need Postgres, so they're tested
+against stubs of their JSON only.
 
 ## Each API surface and its Swift counterpart
 
@@ -211,7 +210,12 @@ in again.
 
 **Events.** Open the socket, send `{"type":"auth","token":"…","since":seq}`
 as the first message, and keep the last `seq` seen for the next connect. A
-`{"type":"lagged"}` message means reload and reconnect without `since`. Close
+`{"type":"lagged"}` message means reload and reconnect without `since`. After
+a drop, reconnect with `since`: missed events are replayed, but a server
+restart also loses state no event records (running turns, jobs, sessions), so
+reload what's on screen too. `EventStream` yields `.reconnected` for that and
+`AppModel` resyncs on it; Android's `ServerEventsSocket` emits
+`EventsSignal.Reconnected` the same way. Close
 codes `4401` (sign in again), `4403` (missing scope) and `4400` (bad request)
 arrive as `closeCode`; don't retry after them.
 
@@ -236,7 +240,7 @@ inject its token into the page's `localStorage`: script on the page can read
 `localStorage`, so the token would sit in a second, weaker place. The cost is
 a second sign-in and a second row on the devices page.
 
-**Chat and attention.** These are sidecar routes behind `/api/sidecar`.
+**Chat and attention.** These are feature routes under `/api/sidecar/api`.
 A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `tool_result`, `tool_approval_request`, `error`, `done`), read through
 `URLSession.bytes`; cancelling the request stops the turn. The attention
@@ -244,7 +248,7 @@ stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
 
 **Omni.** `POST /api/omni/generate` takes only the turns and the model
-pick (`messages`, `provider`, `model`); the sidecar adds the system
+pick (`messages`, `provider`, `model`); the server adds the system
 prompt and refuses a conversation that doesn't end on the user's turn.
 It answers as SSE (`delta`, `error`, `done`); the client parses the
 deltas itself. Saved layouts are `GET`, `POST`,
@@ -253,22 +257,22 @@ without a database, so a failed list leaves the dropdown empty.
 
 ## What in the API gets in the way
 
-- **A provider rejecting its token is a 502, not a 401.** The sidecar
+- **A provider rejecting its token is a 502, not a 401.** The server
   answers a token GitHub or Azure refused with `502` and
-  `reason: "unauthorized"`, and the server turns any other `401` from behind
-  the device check into a `502` too, so a `401` only ever means this device.
-  The PRs page's probes read the `reason` to tell a rejected token from an
-  outage.
-- **The sidecar has no typed schema.** `/api/sidecar/*` is a proxy to a few
-  hundred Hono routes. A Swift client hand-writes types for each screen it
+  `reason: "unauthorized"`, and turns any other `401` from a feature route
+  behind the device check into a `502` too, so a `401` only ever means this
+  device. The PRs page's probes read the `reason` to tell a rejected token
+  from an outage.
+- **The feature routes have no typed schema.** `/api/sidecar/api/*` is a
+  few hundred routes. A Swift client hand-writes types for each screen it
   rebuilds, so a change to a route's response has to be matched in Swift
   by hand.
 - **`/api/core/{command}` is one route with untyped bodies.** Commands keep
   the Tauri names (`set_secret`, `pty_write`) and the frontend's camelCase
   arguments. That works from Swift but has no schema.
 - **OAuth on a server reached on loopback only.** There, MCP and Google
-  sign-ins redirect to the sidecar's loopback port, which works only from the
-  server's machine. A server with an `https` origin takes them on its own
+  sign-ins redirect to `127.0.0.1` on the server's port, which works only
+  from the server's machine. A server with an `https` origin takes them on its own
   origin instead (`/api/oauth/*/callback`), which a native client's browser
   sheet can reach.
 - Nothing else is browser-specific. Auth is a bearer header, never a cookie;
@@ -288,6 +292,6 @@ Not added. With `utoipa` and `utoipa-axum` it would take:
   `/api/core/{command}` dispatches on the name. The command bodies are parsed
   from `serde_json::Value` today, so each needs a named type first.
 
-That covers the server's own routes. It doesn't cover
-the WebSocket protocols, which OpenAPI can't describe (AsyncAPI could), or
-the sidecar, which would need its own description from its Hono routes.
+That covers the server's own routes; the feature routes under
+`/api/sidecar/api` would need the same per handler. It doesn't cover the
+WebSocket protocols, which OpenAPI can't describe (AsyncAPI could).

@@ -1,7 +1,7 @@
 import Foundation
 
-// Heads-down mode (sidecar `headsDown/routes.ts`) and the work streams it
-// pushes (`/api/work-streams`). Field names follow the sidecar's rows.
+// Heads-down mode (the server's `heads_down/routes.rs`) and the work streams
+// it pushes (`/api/work-streams`). Field names follow the server's rows.
 
 public struct HeadsDownRun: Codable, Sendable, Equatable {
     public var id: String
@@ -187,7 +187,7 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
     /// 0 turns routines off.
     public var maxRoutinesPerPass: Int
 
-    /// The defaults are the sidecar's (`DEFAULT_HEADS_DOWN_CONFIG`).
+    /// The defaults are the server's.
     public init(minSleepMinutes: Int = 5, maxSleepMinutes: Int = 120, idleSleepMinutes: Int = 60,
                 workingHours: WorkingHours? = .standard, userAwayAfterMinutes: Int = 120,
                 passTimeoutMinutes: Int = 20, provider: String? = nil, model: String? = nil,

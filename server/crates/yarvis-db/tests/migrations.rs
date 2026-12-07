@@ -156,7 +156,7 @@ impl TestDatabase {
     }
 }
 
-/// Builds `public` the way the sidecar did, up to and including migration
+/// Builds `public` the way an earlier release did, up to and including migration
 /// `through`: Drizzle's statements, recorded in Drizzle's table.
 async fn migrate_like_drizzle(pool: &PgPool, through: usize) {
     pool.execute(
@@ -405,30 +405,4 @@ async fn a_failed_catch_up_rolls_back_every_migration_it_applied() {
     pool.close().await;
     drop(db);
     database.cleanup().await;
-}
-
-/// The server skips the sidecar's Drizzle migrations in production, so one
-/// added there and not here would never run. A new schema change is a sqlx
-/// migration; this keeps `sidecar/drizzle` from growing without one.
-#[test]
-fn the_frozen_drizzle_migrations_match_the_sidecars() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../sidecar/drizzle");
-    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
-        .filter_map(|name| name.strip_suffix(".sql").map(str::to_string))
-        .collect();
-    on_disk.sort();
-    let frozen: Vec<String> = yarvis_db::legacy::LEGACY_MIGRATIONS
-        .iter()
-        .map(|(_, tag, _)| tag.to_string())
-        .collect();
-    assert_eq!(
-        on_disk, frozen,
-        "sidecar/drizzle gained or lost a migration"
-    );
-    for (_, tag, sql) in yarvis_db::legacy::LEGACY_MIGRATIONS {
-        let theirs = std::fs::read_to_string(dir.join(format!("{tag}.sql"))).unwrap();
-        assert_eq!(&theirs, sql, "{tag} differs from sidecar/drizzle");
-    }
 }

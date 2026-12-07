@@ -125,7 +125,7 @@ public func boardsSummaryForId(_ id: String) -> IssueSummary {
                  title: "#\(id)")
 }
 
-/// The sidecar's `/items` route takes at most this many ids.
+/// The server's `/items` route takes at most this many ids.
 public let maxStarredWorkItems = 200
 
 /// The JQL that loads starred JIRA tickets as full rows, or nil with none.

@@ -1,6 +1,6 @@
 /**
- * Frontend issue shapes, mirroring the sidecar's provider-neutral issue types
- * (`sidecar/src/issues/types.ts`). An issue is keyed by the source-agnostic
+ * Frontend issue shapes, mirroring the server's provider-neutral issue types
+ * (`server/crates/yarvis-forge/src/types/issues.rs`). An issue is keyed by the source-agnostic
  * triple (provider, sourceKey, externalId) so JIRA and Azure Boards slot in
  * beside GitHub.
  */
@@ -27,7 +27,7 @@ export interface IssueSummary {
   createdAt: string;
   updatedAt: string;
   commentCount: number;
-  /** JIRA workflow status/type; unset for GitHub (see sidecar issues/types.ts). */
+  /** JIRA workflow status/type; unset for GitHub (see `yarvis-forge/src/types/issues.rs`). */
   statusName?: string;
   statusCategory?: string;
   issueType?: string;

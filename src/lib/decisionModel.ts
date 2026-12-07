@@ -4,7 +4,7 @@ import type { ModelSelection } from "./complexityModels";
 /**
  * The decision model (a catalogue model tagged `decision`) and the features
  * that use it. Lives server-side because the chat turn that asks it runs in
- * the sidecar.
+ * the server.
  */
 export interface DecisionModelConfig {
   model: ModelSelection | null;
@@ -64,7 +64,7 @@ export interface DecisionTrialResult {
   elapsedMs: number;
 }
 
-/** Asks the saved decision model once. A failed call throws with the sidecar's reason. */
+/** Asks the saved decision model once. A failed call throws with the server's reason. */
 export async function tryDecision(trial: DecisionTrial): Promise<DecisionTrialResult> {
   const res = await sidecarFetch("/api/decision-playground", {
     method: "POST",

@@ -6,9 +6,12 @@ import { join, resolve } from "node:path";
 
 /**
  * A real `yarvis-server` for the end-to-end tests: its own temp data dir and
- * HOME, its own schema in the `TEST_DATABASE_URL` Postgres, the vault backend
- * so nothing touches the Keychain, the ssh-agent on, no sidecar, and the built
- * web UI from `dist/`.
+ * HOME, its own database on the `TEST_DATABASE_URL` Postgres, the vault
+ * backend so nothing touches the Keychain, the ssh-agent on, and the built web
+ * UI from `dist/`.
+ *
+ * A schema alone isn't enough: the features keep their tables in `public`, so
+ * a provider or MCP server saved by an earlier run would show up in this one.
  */
 
 const ROOT = resolve(import.meta.dirname, "..");
@@ -18,7 +21,7 @@ const BINARY = process.env.YARVIS_SERVER_BIN ?? join(ROOT, "server/target/debug/
 export interface TestServer {
   origin: string;
   dataDir: string;
-  /** The Postgres URL and the schema the server's tables are in. */
+  /** The run's own database and the schema the server's account tables are in. */
   databaseUrl: string;
   schema: string;
   /** The HOME the server and its shells see. */
@@ -53,13 +56,19 @@ export async function startServer(): Promise<TestServer> {
       `build the server first: cargo build --manifest-path server/Cargo.toml (${BINARY})`,
     );
   }
-  const databaseUrl = process.env.TEST_DATABASE_URL;
-  if (!databaseUrl) {
+  const adminUrl = process.env.TEST_DATABASE_URL;
+  if (!adminUrl) {
     throw new Error(
-      "set TEST_DATABASE_URL to a Postgres database the test may create a schema in, such as postgres://localhost:5432/yarvis_test",
+      "set TEST_DATABASE_URL to a Postgres database whose role may create databases, such as postgres://localhost:5432/yarvis_test",
     );
   }
   const schema = `yarvis_e2e_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  const database = schema;
+  psql(adminUrl, `CREATE DATABASE "${database}"`);
+  const dropDatabase = () => psql(adminUrl, `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+  const url = new URL(adminUrl);
+  url.pathname = `/${database}`;
+  const databaseUrl = url.toString();
   const root = mkdtempSync(join(tmpdir(), "yarvis-e2e-"));
   const home = join(root, "home");
   const dataDir = join(root, "data");
@@ -81,8 +90,6 @@ export async function startServer(): Promise<TestServer> {
       `backend = "vault"`,
       "[ssh_agent]",
       "enabled = true",
-      "[sidecar]",
-      "enabled = false",
       "[database]",
       `url = ${JSON.stringify(databaseUrl)}`,
       `schema = ${JSON.stringify(schema)}`,
@@ -135,7 +142,7 @@ export async function startServer(): Promise<TestServer> {
     if (child.exitCode !== null || Date.now() > deadline) {
       child.kill("SIGKILL");
       rmSync(root, { recursive: true, force: true });
-      psql(databaseUrl, `DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      dropDatabase();
       throw new Error(`yarvis-server didn't start:\n${log}`);
     }
     await new Promise((r) => setTimeout(r, 100));
@@ -158,7 +165,7 @@ export async function startServer(): Promise<TestServer> {
         await exited;
       }
       rmSync(root, { recursive: true, force: true });
-      psql(databaseUrl, `DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      dropDatabase();
     },
   };
 }

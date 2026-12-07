@@ -40,7 +40,7 @@ describe("PrStackList", () => {
     cleanup = null;
   });
 
-  // The sidecar hands the stack over bottom-first because the trunk is the
+  // The server hands the stack over bottom-first because the trunk is the
   // anchor; every drawing of a stack puts the trunk at the bottom.
   it("draws the stack top-down with the trunk underneath", async () => {
     const text = textOf(await renderToHtml(<PrStackList stack={stack} />));

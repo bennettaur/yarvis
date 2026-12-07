@@ -1,15 +1,18 @@
 //! The attention stream's read and mutate routes, under `/api/attention`.
 //! `GET /` hydrates the list, `GET /stream` delivers live deltas over SSE,
 //! `PATCH /{id}` moves an item through its lifecycle, and `POST /clear` does
-//! the same for every pending item in a scope.
-//!
-//! Still in the sidecar: `/ingest/*` (Claude Code hooks call it on the
-//! sidecar's port with the scoped attention token) and
-//! `/api/attention/permissions`, which shares in-memory state with
-//! `/ingest/permission`. `crate::app` routes that path to the proxy.
+//! the same for every pending item in a scope. `GET /permissions` and
+//! `POST /permissions/{id}` list and answer the permission prompts sessions
+//! hold open on `/ingest/permission` ([`ingest`]).
 
+pub mod category;
 pub mod hub;
+pub mod ingest;
+pub mod nav_target;
+pub mod permissions;
+pub mod raise;
 pub mod service;
+pub mod tools;
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -44,10 +47,12 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list_route))
         .route("/stream", get(stream_route))
         .route("/clear", post(clear_route))
+        .route("/permissions", get(list_permissions_route))
+        .route("/permissions/{id}", post(decide_permission_route))
         .route("/{id}", patch(patch_route))
 }
 
-/// `?status=` filters; an unknown status lists everything, as the sidecar did.
+/// `?status=` filters; an unknown status lists everything.
 async fn list_route(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -151,6 +156,89 @@ async fn clear_route(
     Ok(Json(rows))
 }
 
+/// Permission requests still waiting on this server, oldest first,
+/// optionally for one session.
+async fn list_permissions_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+) -> Json<Vec<permissions::PermissionRequestInfo>> {
+    let session_key = query.get("sessionKey").filter(|k| !k.is_empty());
+    Json(state.attention_permissions.list(session_key))
+}
+
+/// What the user chose for a prompt. `answer` replies to an
+/// `AskUserQuestion` prompt, keyed by each question's text.
+#[derive(Deserialize)]
+#[serde(tag = "behavior", rename_all = "lowercase")]
+enum DecisionBody {
+    Allow,
+    Answer {
+        // Keys aren't capped: each must equal one of the prompt's own
+        // question texts.
+        answers: std::collections::BTreeMap<String, String>,
+    },
+    Deny {
+        #[serde(default)]
+        message: Option<String>,
+    },
+    Terminal,
+}
+
+/// Longest answer or denial message, after trimming.
+const MAX_DECISION_TEXT: usize = 4_000;
+
+async fn decide_permission_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    use permissions::{AnswerOutcome, PermissionDecision};
+    let gone = || ApiError::new(axum::http::StatusCode::GONE, "no longer waiting");
+    let store = &state.attention_permissions;
+    let decision = match json_body::<DecisionBody>(&body)? {
+        DecisionBody::Answer { answers } => {
+            let mut trimmed = serde_json::Map::new();
+            for (question, answer) in answers {
+                let answer = answer.trim();
+                let len = answer.chars().count();
+                if len == 0 || len > MAX_DECISION_TEXT {
+                    return Err(ApiError::bad_request(format!(
+                        "each answer must be 1 to {MAX_DECISION_TEXT} characters"
+                    )));
+                }
+                trimmed.insert(question, answer.into());
+            }
+            return match store.answer_question(&id, trimmed) {
+                AnswerOutcome::Answered => Ok(Json(serde_json::json!({ "ok": true }))),
+                AnswerOutcome::Gone => Err(gone()),
+                AnswerOutcome::Mismatch => Err(ApiError::bad_request(
+                    "answers don't match the prompt's questions",
+                )),
+            };
+        }
+        DecisionBody::Allow => PermissionDecision::Allow {
+            updated_input: None,
+        },
+        DecisionBody::Deny { message } => {
+            let message = message.map(|m| m.trim().to_string());
+            if message
+                .as_ref()
+                .is_some_and(|m| m.chars().count() > MAX_DECISION_TEXT)
+            {
+                return Err(ApiError::bad_request(format!(
+                    "message must be at most {MAX_DECISION_TEXT} characters"
+                )));
+            }
+            PermissionDecision::Deny { message }
+        }
+        DecisionBody::Terminal => PermissionDecision::Terminal,
+    };
+    if !store.decide(&id, decision) {
+        return Err(gone());
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct PatchBody {
     status: ClearedStatus,
@@ -162,8 +250,7 @@ async fn patch_route(
     body: Bytes,
 ) -> ApiResult<Json<AttentionItem>> {
     let body: PatchBody = json_body(&body)?;
-    // A malformed id names no item. The sidecar let it reach Postgres and
-    // answered 500.
+    // A malformed id names no item, so it never reaches Postgres.
     let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
     update_attention_status(state.db.pool()?, id, body.status.into())
         .await?

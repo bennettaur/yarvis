@@ -14,7 +14,7 @@ const PROVIDERS = [
   },
 ];
 
-// Spread over the defaults, as the sidecar always answers with every field.
+// Spread over the defaults, as the server always answers with every field.
 let config: Record<string, unknown> = { ...DEFAULT_DECISION_MODEL_CONFIG };
 /** When set, the next PATCH answers with this status instead of succeeding. */
 let nextPatchStatus: number | null = null;

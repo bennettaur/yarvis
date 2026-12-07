@@ -180,7 +180,7 @@ const NO_WORKSPACES: WorkspaceSummary[] = [];
 const NO_REPOS: Repo[] = [];
 
 /** Cadence used while a workspace is mid-archive: the teardown runs in the
- *  sidecar's background, so both the list and the open workspace lean on
+ *  server's background, so both the list and the open workspace lean on
  *  polling to notice it landed. */
 const ARCHIVING_REFRESH_INTERVAL_MS = 2_000;
 
@@ -257,7 +257,7 @@ export default function WorkspacesPanel({
   }, [selectedId]);
 
   // Honor a cross-tab open request (Issues "Start work"): select the workspace.
-  // Nothing about the kick-off rides along — the sidecar holds the prompt on the
+  // Nothing about the kick-off rides along — the server holds the prompt on the
   // workspace row, so the detail view picks it up from there.
   useEffect(() => {
     if (!requested) return;
@@ -273,7 +273,7 @@ export default function WorkspacesPanel({
 
   // Honor a cross-tab "new workspace" request (Tasks): open the New form with
   // the task's name and link pre-filled. The Claude prompt (if any) rides along
-  // to the sidecar when the form creates the workspace.
+  // to the server when the form creates the workspace.
   useEffect(() => {
     if (!requestedNew) return;
     setSelectedId(null);
@@ -287,7 +287,7 @@ export default function WorkspacesPanel({
     else localStorage.removeItem(SHOW_ARCHIVED_KEY);
   }, [showArchived]);
 
-  // An archive finishes in the sidecar's background, so keep the list in step
+  // An archive finishes in the server's background, so keep the list in step
   // while one is in flight — including when the user has moved on to another
   // workspace, which leaves nothing else polling for it. `archiving` with no
   // error is a teardown still running; one that stopped on a dirty worktree
@@ -306,7 +306,7 @@ export default function WorkspacesPanel({
   // slow fetch can't overlap the next tick, and it re-reads only the list — the
   // repos behind it don't change on the poller's account. A failed tick leaves
   // the last-known rows and says nothing: the user didn't ask for this fetch,
-  // so a transient sidecar hiccup must not paint an error over the list.
+  // so a transient server hiccup must not paint an error over the list.
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -618,7 +618,7 @@ function NewWorkspaceForm({
         repoIds: [...selected],
         existingBranches: Object.keys(existingBranches).length ? existingBranches : undefined,
         taskId: taskId || undefined,
-        // A "Start work" handoff (Tasks) has the sidecar compose the task's
+        // A "Start work" handoff (Tasks) has the server compose the task's
         // brief and launch on it, so the kick-off doesn't depend on this form
         // staying mounted.
         startWork: prefill?.startWork,
@@ -978,7 +978,7 @@ function WorkspaceDetailView({
   // slow load doesn't overlap the next tick (the setInterval shape did). Each
   // mount/id change increments the generation so any still-resolving call from
   // the previous run is dropped at write time (see `load` above). Skipped while
-  // the tab is hidden so a backgrounded app isn't hitting the sidecar; on
+  // the tab is hidden so a backgrounded app isn't hitting the server; on
   // return we fire one immediate load and resume. A running background archive
   // restarts the loop at a faster cadence so it lands without a manual reload.
   useEffect(() => {
@@ -1070,7 +1070,7 @@ function WorkspaceDetailView({
   }, [id, load, onChanged]);
 
   // Take the provisioning failure as read and use the workspace anyway. The
-  // sidecar flips it back to `active`, which is what lets the agent session and
+  // server flips it back to `active`, which is what lets the agent session and
   // the rest of the workspace's surfaces come up; the repos that failed keep
   // their badges and setup logs, and the retry button below stays offered.
   // Reported beside the button rather than as the view's `error`, which replaces
@@ -1098,7 +1098,7 @@ function WorkspaceDetailView({
     [id, load, onChanged],
   );
 
-  // Auto-provision a workspace whose kick-off is still running. The sidecar
+  // Auto-provision a workspace whose kick-off is still running. The server
   // drives it whether or not anyone is here, so this only joins the run already
   // going — which is what puts its log on screen. The ref stops it re-firing on
   // every poll.
@@ -1197,7 +1197,7 @@ function WorkspaceDetailView({
   const dismissAgent = useCallback(() => {
     setAgentDismissed(true);
     setAgentActive(false);
-    // Killing the PTY doesn't tell the sidecar, so without this it would resume
+    // Killing the PTY doesn't tell the server, so without this it would resume
     // the session on the next start.
     stopWorkspaceAgent(id).catch((e) => {
       setAgentError(
@@ -1600,7 +1600,7 @@ function WorkspaceDetailView({
           })()}
           second={
             // The side panel polls git in worktrees the archive is deleting, which
-            // the sidecar refuses until the teardown lands or stops.
+            // the server refuses until the teardown lands or stops.
             archiveRunning ? (
               <p className="p-3 text-xs text-zinc-500">Removing worktrees…</p>
             ) : (

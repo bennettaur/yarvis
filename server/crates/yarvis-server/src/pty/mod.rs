@@ -4,8 +4,7 @@
 //! server, independent of any client. Clients attach by a stable id over
 //! `/api/pty/{id}` ([`ws`]) and get the scrollback plus every byte after it,
 //! so switching tabs, reloading the page, or watching from a second device
-//! doesn't touch the shell. The sidecar reaches sessions only through the
-//! control channel ([`crate::control`]), which types into them through
+//! doesn't touch the shell. The features type into them only through
 //! [`PtyManager::send_session_instruction`] and
 //! [`PtyManager::send_session_slash_command`].
 //!
@@ -39,7 +38,7 @@ use crate::harness::{self, HarnessSummary, ResolvedHarness};
 use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
-pub use env::SidecarSessionEnv;
+pub use env::SessionAccess;
 use env::{harness_token, session_env, ssh_auth_sock};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
@@ -164,7 +163,7 @@ struct Inner {
     ssh_agent: SshAgentConfig,
     /// The server ssh-agent's socket path. See [`PtyManager::set_server_ssh_agent`].
     server_ssh_agent: RwLock<Option<PathBuf>>,
-    sidecar_env: RwLock<Option<SidecarSessionEnv>>,
+    session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
 }
@@ -257,6 +256,7 @@ impl PtyManager {
         secrets: SecretBlob,
         events: EventLog,
         ssh_agent: SshAgentConfig,
+        session: SessionAccess,
         options: PtyOptions,
     ) -> Self {
         Self {
@@ -267,7 +267,7 @@ impl PtyManager {
                 events,
                 ssh_agent,
                 server_ssh_agent: RwLock::new(None),
-                sidecar_env: RwLock::new(None),
+                session,
                 options,
                 next_client: AtomicU64::new(0),
             }),
@@ -282,23 +282,9 @@ impl PtyManager {
         &self.inner.options
     }
 
-    /// Sets the sidecar details later spawns get. Called by
-    /// whatever starts the sidecar, each time it does.
-    pub fn set_sidecar_env(&self, env: Option<SidecarSessionEnv>) {
-        *self
-            .inner
-            .sidecar_env
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = env;
-    }
-
-    /// The sidecar details spawns get now.
-    pub fn sidecar_env(&self) -> Option<SidecarSessionEnv> {
-        self.inner
-            .sidecar_env
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    /// The port and tokens sessions are given to reach the server.
+    pub fn session_access(&self) -> &SessionAccess {
+        &self.inner.session
     }
 
     /// Sets the server ssh-agent's socket path, used when `ssh_agent.enabled`
@@ -379,9 +365,10 @@ impl PtyManager {
         })
     }
 
-    /// Refuses a harness the sidecar names on the assistant's behalf that the
-    /// user hasn't allowed it to start. See [`harness::check_assistant_may_launch`].
-    pub fn check_sidecar_harness(
+    /// Refuses a harness the feature code names on the assistant's behalf that
+    /// the user hasn't allowed it to start. See
+    /// [`harness::check_assistant_may_launch`].
+    pub fn check_feature_harness(
         &self,
         requested: Option<&str>,
         resuming: bool,
@@ -397,8 +384,8 @@ impl PtyManager {
     }
 
     /// Returns the configured agent harnesses, so a client's own launches use
-    /// the same commands the sidecar's are built from and label the tab the
-    /// same way.
+    /// the same commands the server's own launches are built from and label the
+    /// tab the same way.
     pub fn agent_config(&self) -> AgentConfig {
         let (builtin, stored, default_id) = self.harness_settings();
         let harnesses = harness::all(builtin, &stored);
@@ -462,26 +449,22 @@ impl PtyManager {
             }
             // Read back by the SessionStart hook, so a relaunch after a restart
             // resumes with the harness the session started with. Signed below,
-            // once the bearer is in reach.
+            // once the signing key is in reach.
             cmd.env(AGENT_HARNESS_ENV, &agent.identity.harness_id);
         }
-        // Every session the UI can show carries the sidecar port and the two
-        // scoped tokens, so whatever runs in it can post to the ingest endpoint
-        // (keyed by this exact PTY id) and call the MCP endpoint, without ever
-        // seeing the full-access bearer. The bearer only signs tokens.
-        let sidecar = self
-            .inner
-            .sidecar_env
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(sidecar) = sidecar {
+        // Every session the UI can show carries the session listener's port
+        // and the two scoped tokens, so whatever runs in it can post to the
+        // ingest endpoint (keyed by this exact PTY id) and call the MCP
+        // endpoint. The signing key only signs tokens and never reaches it.
+        let access = &self.inner.session;
+        if let Some(port) = access.port.get() {
+            let tokens = &access.tokens;
             for (key, value) in session_env(
                 id,
-                sidecar.port,
-                &sidecar.attention_token,
-                &sidecar.signing_key,
-                sidecar.mcp_token.as_deref(),
+                port,
+                &tokens.attention,
+                &tokens.signing_key,
+                Some(&tokens.mcp),
             ) {
                 cmd.env(key, value);
             }
@@ -491,7 +474,7 @@ impl PtyManager {
             if let Some(agent) = &spec.agent {
                 cmd.env(
                     AGENT_HARNESS_TOKEN_ENV,
-                    harness_token(&sidecar.signing_key, id, &agent.identity.harness_id),
+                    harness_token(&tokens.signing_key, id, &agent.identity.harness_id),
                 );
             }
         }
@@ -724,7 +707,7 @@ impl PtyManager {
     /// exits.
     ///
     /// The launch line is built here rather than taken from the caller, so a
-    /// caller (the control channel included) chooses only *whether* to start
+    /// caller (`Core` included) chooses only *whether* to start
     /// an agent and which saved harness, by id, never what runs. The command
     /// itself comes from settings, which only an admin device can write; the
     /// one caller-supplied value that reaches the line is `name`, which
@@ -737,7 +720,8 @@ impl PtyManager {
     /// machine, such as a Telegram turn.
     ///
     /// `resume` is the id of a Claude Code session to continue, which the
-    /// sidecar passes when it relaunches a workspace's agent after a restart.
+    /// startup sweep passes when it relaunches a workspace's agent after a
+    /// restart.
     ///
     /// `harness` is the id of a saved harness; `None` means the default. An id
     /// that names no saved harness is refused rather than replaced by the
@@ -795,8 +779,8 @@ impl PtyManager {
     /// `review-claude:<workspace_id>`, for the user to ask questions about its
     /// PRs. Like [`Self::spawn_claude_session`], the caller chooses only
     /// whether to start it: the program comes from the built-in agent's command
-    /// (`agentCommand`), and the flags are fixed here. The sidecar supplies the
-    /// folder to start in, the checkouts to add, the settings, a line of
+    /// (`agentCommand`), and the flags are fixed here. The feature code supplies
+    /// the folder to start in, the checkouts to add, the settings, a line of
     /// context for the prompt and whether the user chose to load the repos' own
     /// config, as it already does for the headless runs it spawns itself, so
     /// this grants it nothing new. Refused when the built-in agent isn't Claude
@@ -869,8 +853,8 @@ impl PtyManager {
     /// check needs the foreground process group, so it is refused on platforms
     /// that can't report one.
     ///
-    /// `agent_pids` are the agent processes the sidecar has on record for this
-    /// session. They only widen what is recognised as the agent: a pid that
+    /// `agent_pids` are the agent processes the SessionStart hook registered for
+    /// this session. They only widen what is recognised as the agent: a pid that
     /// has exited or doesn't lead the foreground matches nothing.
     ///
     /// What it still cannot establish is *what the agent is showing*. An agent

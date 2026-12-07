@@ -1,4 +1,4 @@
-//! User-configured proxy providers (`sidecar/src/customProviders/`): CRUD
+//! User-configured proxy providers: CRUD
 //! over the `customProviders` section of `settings.json`, and the connection
 //! and model tests Settings runs before a chat turn depends on one.
 //!
@@ -8,7 +8,6 @@
 //! A section that doesn't fit the row type (a row that isn't an object, a
 //! field of the wrong type) answers 500, logged once, and is never saved
 //! over: `with_section` writes nothing when it can't read what is there.
-//! The sidecar only cast, so it served such a file as it was.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -116,7 +115,7 @@ impl From<&CustomProviderRow> for StoredRow {
             base_url: row.base_url.clone(),
             api_kind: row.api_kind.clone(),
             // The normalized list, so an update rewrites a row's models even
-            // when the patch left them alone, as the sidecar does.
+            // when the patch left them alone.
             models: models_value(&row.models),
             header_names: row.header_names.clone(),
             created_at: row.created_at.clone(),
@@ -380,7 +379,7 @@ fn check_header_names(names: Vec<String>) -> Result<Vec<String>, ApiError> {
 }
 
 /// The static SSRF check, with loopback allowed for local providers such as
-/// an Ollama server. The URL is saved as given, as the sidecar did.
+/// an Ollama server. The URL is saved as given.
 fn check_base_url(raw: String) -> Result<String, ApiError> {
     if raw.chars().count() > MAX_BASE_URL_LEN {
         return Err(ApiError::bad_request(format!(
@@ -612,7 +611,7 @@ const MODEL_TEST_MAX_OUTPUT_TOKENS: u32 = 2048;
 const MODEL_TEST_EFFORT: ReasoningEffort = ReasoningEffort::Low;
 const MAX_REPLY_CHARS: usize = 200;
 /// Shorter values are too likely to match ordinary text to be worth
-/// scrubbing. Counted in UTF-16 units, as the sidecar's `length` did.
+/// scrubbing. Counted in UTF-16 units.
 const MIN_SCRUBBED_SECRET_CHARS: usize = 6;
 
 fn elapsed_ms(started: Instant) -> u64 {

@@ -1,0 +1,97 @@
+{
+  "dismiss_suggestion": {
+    "description": "Record that the user does not want to be offered something — a PR they are not going to review, a task they are not doing now. Pass the item's key from find_dangling_work or suggest_next_work. Use expiresInDays when they said 'not this week' rather than 'never'.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "The item's key, e.g. gh:owner/repo/12"
+        },
+        "reason": {
+          "description": "What they said, briefly",
+          "type": "string",
+          "maxLength": 500
+        },
+        "expiresInDays": {
+          "description": "Omit for an indefinite dismissal",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365
+        }
+      },
+      "required": ["key"],
+      "additionalProperties": false
+    }
+  },
+  "find_dangling_work": {
+    "description": "Everything the user has left in flight: their own open PRs, reviews requested of them, reviews they started and never signed off, reviews review prep got ready that they haven't opened, heads-down questions waiting on them, active workspaces, overdue tasks, and your own open todos. Use it for 'what have I got hanging', or before suggesting what to work on. Items the user has dismissed are left out.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "lookbackDays": {
+          "description": "How far back to look for review involvement",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90
+        },
+        "includeDismissed": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "restore_suggestion": {
+    "description": "Undo a dismissal so the item can be suggested again — for when the user changes their mind about something they turned down.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": ["key"],
+      "additionalProperties": false
+    }
+  },
+  "suggest_next_work": {
+    "description": "A ranked short list of what to pick up next, with why each one and how much reviewing the user has done this week. Finishing started work outranks starting new work, and a week with little review activity promotes a review. Relay the reasoning, and if the user turns something down call dismiss_suggestion so it stops coming back.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "description": "How many to return (default 3)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "work_summary": {
+    "description": "The material for a summary of a period's work: activity counts, review verdicts given, the user's own PRs and their current state, tasks completed, workspaces archived, and any day summaries already written. Use it for 'what did I get done this week' and write the prose yourself from what it returns.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "weeksAgo": {
+          "description": "0 (default) is the current week from Monday; 1 is last week",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 12
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

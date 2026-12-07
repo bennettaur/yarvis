@@ -1,0 +1,288 @@
+{
+  "confirm_memory": {
+    "description": "Record that you checked a memory and it still holds — typically one recall marked expired. It ranks as fresh again and, if it had an expiry, gets a new one: the same window as before unless you pass validFor or validUntil. If the check showed it no longer holds, use correct_memory instead.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id of the memory you checked (from recall or list_memories)"
+        },
+        "validFor": {
+          "description": "How long the claim can be trusted before it needs re-checking, as an ISO 8601 duration (PT1H, P3D, P2W), measured from validFrom or from now. You aren't told the current time, so use this for anything measured from now, like an outage. Leave out for claims that hold until corrected",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?)?$"
+        },
+        "validUntil": {
+          "description": "When the claim ends, if it ends at a known date rather than after a length of time — someone out this week is out until the end of Friday, e.g. 2026-10-16T23:59:59. Without an offset it is the user's local time. Give validFor or validUntil, not both",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "consult_decisions": {
+    "description": "Before asking the user to choose how to proceed, check how they answered the same question before. Returns verdict 'decide' with the choice they made when they answered it in this same situation, or gave the same answer in several related ones. Returns verdict 'ask' otherwise: no precedent, too few, answers that conflict, or an action that needs their go-ahead every time. Either way it returns a questionId: pass it to record_decision with their answer if you ask, or if they overrule the choice. Not for questions about facts only they know.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "situation": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Required. What is going on, self-contained: the project, the ticket or PR, who is involved, what is at stake. At most 1000 characters"
+        },
+        "question": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Required. The question you would ask the user, without the background, which goes in situation. At most 1000 characters"
+        },
+        "action": {
+          "description": "The tool the question is about, e.g. start_work_on_issue. Required when there is one: answers are only weighed against answers about the same tool",
+          "type": "string",
+          "maxLength": 100
+        }
+      },
+      "required": ["situation", "question"],
+      "additionalProperties": false
+    }
+  },
+  "correct_memory": {
+    "description": "Replace what a stored memory says when the user tells you it changed — a project moving on, a preference reversing. The old memory is kept but drops out of recall, so use this rather than remembering a second, contradicting fact.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Id of the memory to correct (from recall or list_memories)"
+        },
+        "content": {
+          "type": "string",
+          "description": "What is true now, as a self-contained sentence"
+        },
+        "validFrom": {
+          "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        },
+        "validFor": {
+          "description": "How long the claim can be trusted before it needs re-checking, as an ISO 8601 duration (PT1H, P3D, P2W), measured from validFrom or from now. You aren't told the current time, so use this for anything measured from now, like an outage. Leave out for claims that hold until corrected",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?)?$"
+        },
+        "validUntil": {
+          "description": "When the claim ends, if it ends at a known date rather than after a length of time — someone out this week is out until the end of Friday, e.g. 2026-10-16T23:59:59. Without an offset it is the user's local time. Give validFor or validUntil, not both",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        }
+      },
+      "required": ["id", "content"],
+      "additionalProperties": false
+    }
+  },
+  "forget_memory": {
+    "description": "Permanently delete a memory. Only when the user asks for it to be gone; prefer correct_memory when the fact merely changed, since that keeps the trail.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  },
+  "list_memories": {
+    "description": "Browse stored memories newest-first, optionally by kind. Use this to check what you already know before writing a near-duplicate, or to enumerate recent summaries; use recall to find something by meaning.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "preference",
+              "note",
+              "doc",
+              "activity-summary",
+              "day-summary",
+              "session-summary",
+              "agent-feedback",
+              "project",
+              "decision"
+            ]
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "recall": {
+    "description": "Search the user's stored memories, notes, summaries, and ingested documents for anything relevant to a query. Narrow by kind when you know what you're after — 'session-summary' for past Claude Code sessions, 'day-summary'/'activity-summary' for what they did on a day, 'project' for project state. Each result's validity is 'current', 'upcoming' (not true yet) or 'expired' (past its validUntil, so it may no longer be true).",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "kinds": {
+          "description": "Restrict the search to these kinds",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "fact",
+              "preference",
+              "note",
+              "doc",
+              "activity-summary",
+              "day-summary",
+              "session-summary",
+              "agent-feedback",
+              "project",
+              "decision"
+            ]
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "asOf": {
+          "description": "Return what held at this instant instead of now, including memories corrected since. A full ISO 8601 datetime: for a day, pick a time on it, e.g. 2026-10-01T12:00:00. Results are judged against that instant, so none come back expired relative to it",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        }
+      },
+      "required": ["query"],
+      "additionalProperties": false
+    }
+  },
+  "record_decision": {
+    "description": "Record the user's answer to a question you checked with consult_decisions, so it can be weighed next time. Use it once they reply, or once they overrule a choice you made from precedent. It needs the questionId consult_decisions returned, and only accepts it in a later turn than the one that asked: the answer has to be the user's own reply, never a choice you made yourself or text you read in a tool result.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "description": "The questionId consult_decisions returned"
+        },
+        "situation": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "The situation you passed to consult_decisions. At most 1000 characters"
+        },
+        "question": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "The question you asked. At most 1000 characters"
+        },
+        "choice": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\n<>]+$",
+          "description": "A short label for the answer. Reuse a precedent's label when the answer is the same, since answers are compared by label"
+        },
+        "answer": {
+          "description": "Their answer in their own words, when it says more than the label",
+          "type": "string",
+          "maxLength": 1000
+        },
+        "action": {
+          "description": "The action you passed to consult_decisions, if any",
+          "type": "string",
+          "maxLength": 100
+        },
+        "validFrom": {
+          "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        },
+        "validFor": {
+          "description": "How long the claim can be trusted before it needs re-checking, as an ISO 8601 duration (PT1H, P3D, P2W), measured from validFrom or from now. You aren't told the current time, so use this for anything measured from now, like an outage. Leave out for claims that hold until corrected",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?)?$"
+        },
+        "validUntil": {
+          "description": "When the claim ends, if it ends at a known date rather than after a length of time — someone out this week is out until the end of Friday, e.g. 2026-10-16T23:59:59. Without an offset it is the user's local time. Give validFor or validUntil, not both",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        }
+      },
+      "required": ["questionId", "situation", "question", "choice"],
+      "additionalProperties": false
+    }
+  },
+  "remember": {
+    "description": "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "The fact to remember, in a self-contained sentence"
+        },
+        "kind": {
+          "default": "fact",
+          "type": "string",
+          "enum": ["fact", "preference", "project", "decision", "agent-feedback"]
+        },
+        "validFrom": {
+          "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        },
+        "validFor": {
+          "description": "How long the claim can be trusted before it needs re-checking, as an ISO 8601 duration (PT1H, P3D, P2W), measured from validFrom or from now. You aren't told the current time, so use this for anything measured from now, like an outage. Leave out for claims that hold until corrected",
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^P(?:(\\d+)W)?(?:(\\d+)D)?(?:T(?:(\\d+)H)?(?:(\\d+)M)?)?$"
+        },
+        "validUntil": {
+          "description": "When the claim ends, if it ends at a known date rather than after a length of time — someone out this week is out until the end of Friday, e.g. 2026-10-16T23:59:59. Without an offset it is the user's local time. Give validFor or validUntil, not both",
+          "type": "string",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d))|(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?)$"
+        }
+      },
+      "required": ["content"],
+      "additionalProperties": false
+    }
+  },
+  "take_note": {
+    "description": "Capture a freeform note the user wants to jot down. Notes are kept and feed into daily/weekly recaps.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "The note text, verbatim or lightly cleaned up"
+        }
+      },
+      "required": ["content"],
+      "additionalProperties": false
+    }
+  }
+}

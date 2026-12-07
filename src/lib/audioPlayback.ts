@@ -1,7 +1,7 @@
 /**
  * Plays one audio blob to completion.
  *
- * The blob comes from the sidecar in whatever format the TTS provider returned
+ * The blob comes from the server in whatever format the TTS provider returned
  * (mp3, wav, flac), so decoding is left to the platform's `<audio>` element
  * rather than to WebAudio, which would need a format-specific decode path.
  */

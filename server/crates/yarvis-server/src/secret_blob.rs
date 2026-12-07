@@ -15,8 +15,8 @@
 //! honored at once.
 //!
 //! Clients can store and clear secrets and check presence, but never read
-//! values back. The server reads values only to inject them into the sidecar's
-//! environment and the sessions that need them.
+//! values back. The server reads values only for its own feature code and to
+//! inject them into the sessions that need them.
 //!
 //! A read that fails is *not* an empty store. Every write here is a
 //! read-modify-write of the shared blob, so treating an unreachable store as
@@ -26,9 +26,9 @@
 //!
 //! For the same reason, two writes must not overlap: each would save its own
 //! copy of the blob, and the one that lands second drops the other's change.
-//! Writers come from HTTP requests, the sidecar's control channel and startup
-//! migrations, and from a desktop app running beside the server,
-//! since they share the item. So every write holds [`SecretBlob::lock_for_write`]
+//! Writers come from HTTP requests, `Core`'s token savers and startup
+//! migrations, and from a desktop app running beside the server, since they
+//! share the item. So every write holds [`SecretBlob::lock_for_write`]
 //! from the read to the write, usually through [`SecretBlob::update_root`].
 //!
 //! Every call here blocks (a Keychain prompt, an `op` call of up to a minute,
@@ -354,9 +354,9 @@ impl SecretBlob {
             .collect())
     }
 
-    /// Stores the GitHub token the sidecar received from a device-flow sign-in.
-    /// Reached over the control channel, so it writes only `github_token` and
-    /// checks the token instead of trusting the sidecar.
+    /// Stores the GitHub token a device-flow sign-in received. Reached through
+    /// `Core::save_github_token`, so it writes only `github_token` and checks
+    /// the token instead of trusting the caller.
     pub fn store_github_token(&self, token: &str) -> Result<(), String> {
         validate_github_token(token)?;
         self.set_secret("github_token", token.to_string())

@@ -4,7 +4,7 @@ import { core, localFeaturesAvailable } from "./core";
 import { onServerEvent } from "./serverEvents";
 
 /**
- * Client for alarms. The sidecar keeps the list (`/api/alarms`) and decides
+ * Client for alarms. The server keeps the list (`/api/alarms`) and decides
  * when one is due; the server rings it and sends `alarm.fire` on `/api/events`.
  */
 
@@ -47,7 +47,7 @@ export const createAlarm = (
 
 /**
  * Stops the alarm ringing on this machine first, so it goes quiet even when
- * the sidecar can't be reached to record what the user chose.
+ * the server can't be reached to record what the user chose.
  */
 async function releaseAndRecord(id: string, action: string, body?: unknown): Promise<Alarm> {
   await core("release_alarm", { id }).catch(() => {});
@@ -97,7 +97,7 @@ export const onAlarmReleased = (cb: (alarm: Alarm) => void): Promise<UnlistenFn>
 const RECONNECT_MS = 5_000;
 
 /**
- * Calls `onChange` whenever the alarm list changes on the sidecar: an agent
+ * Calls `onChange` whenever the alarm list changes on the server: an agent
  * set one, the user acted in another window, one fired. Reconnects on its own
  * and calls `onChange` on each reconnect, since the stream doesn't replay what
  * it missed. Returns a function that stops it.

@@ -54,15 +54,15 @@ describe("onServerEvent", () => {
     await waitFor(() => fakeSockets().length === before + 1);
     const first = fakeSockets()[before];
     first?.open();
-    first?.sendJson(event(10, "sidecar.started"));
+    first?.sendJson(event(10, "task.created"));
     first?.serverClose(1006);
 
     await waitFor(() => fakeSockets().length === before + 2, "the reconnect", 3_000);
     const second = fakeSockets()[before + 1];
     second?.open();
     expect(second?.sent[0]).toEqual({ type: "auth", token: "tok-1", since: 10 });
-    second?.sendJson(event(10, "sidecar.started"));
-    second?.sendJson(event(11, "sidecar.stopped"));
+    second?.sendJson(event(10, "task.created"));
+    second?.sendJson(event(11, "task.completed"));
     expect(seen).toEqual([10, 11]);
   });
 
@@ -75,7 +75,7 @@ describe("onServerEvent", () => {
     await waitFor(() => fakeSockets().length === before + 1, "the socket");
     const first = fakeSockets()[before];
     first?.open();
-    first?.sendJson(event(50, "sidecar.started"));
+    first?.sendJson(event(50, "task.created"));
     first?.sendJson({ type: "lagged" });
     first?.serverClose(1000);
 

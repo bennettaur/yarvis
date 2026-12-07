@@ -3,7 +3,7 @@ import type { ProviderId } from "./chat";
 import { core } from "./core";
 import type { ReasoningEffort } from "./effort";
 
-/** Kinds a memory can have; mirrors `MEMORY_KINDS` in the sidecar's schema. */
+/** Kinds a memory can have; mirrors the server's `MemoryKind`. */
 export type MemoryKind =
   | "fact"
   | "preference"
@@ -105,7 +105,7 @@ function describeFetchFailure(method: string, path: string, e: unknown): Error {
     }
   }
   const detail = parts.join(" ← ") || "unknown error";
-  console.error(`[sidecar] ${method} ${path} failed`, e);
+  console.error(`[server] ${method} ${path} failed`, e);
   return new Error(`${method} ${path}: ${detail}`);
 }
 

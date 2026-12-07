@@ -33,7 +33,7 @@ public struct ReviewAssessment: Sendable, Equatable {
     public var notRun: [String]
 }
 
-/// Impact bands run 1 to 5; 4 and 5 are the ones the sidecar calls high.
+/// Impact bands run 1 to 5; 4 and 5 are the ones the server calls high.
 private let highImpactBand = 4
 
 private func countFindings(_ report: VerificationReport, severity: String) -> Int {

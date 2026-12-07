@@ -3,7 +3,7 @@ import type { ToolActivity } from "./chat";
 
 /**
  * Client for heads-down mode (`/api/heads-down`) and the work streams it
- * pushes (`/api/work-streams`). Types mirror the sidecar's rows.
+ * pushes (`/api/work-streams`). Types mirror the server's rows.
  */
 
 export interface HeadsDownRun {
@@ -145,7 +145,7 @@ export function mergeAnnouncementOf(item: {
 
 /**
  * An unresolved review thread on a PR heads-down mode wants to merge, as
- * `sidecar/src/headsDown/mergeFeedback.ts` sends it. Author and body are
+ * the server's `features/heads_down/merge_feedback.rs` sends it. Author and body are
  * third-party text.
  */
 export interface FeedbackThread {
@@ -237,7 +237,7 @@ export interface WorkStreamLink {
   observedAt: string | null;
 }
 
-/** The stages a ship stream goes through, in order. Mirrors `SHIP_STAGES` in the sidecar. */
+/** The stages a ship stream goes through, in order. Mirrors the server's `ShipStage`. */
 export const SHIP_STAGES = [
   "ci",
   "reviewer",
@@ -350,7 +350,7 @@ export const getHeadsDownState = () => request<HeadsDownState>("/api/heads-down"
 
 /**
  * The next time the clock reads `hhmm` ("19:00"), as an ISO timestamp: today,
- * or tomorrow once today's has passed. The sidecar reads an "HH:MM" from the
+ * or tomorrow once today's has passed. The server reads an "HH:MM" from the
  * chat the same way.
  */
 export function nextOccurrence(hhmm: string, now = new Date()): string {
@@ -369,7 +369,7 @@ export const stopHeadsDown = () => request<{ stopped: boolean }>("/api/heads-dow
 
 /**
  * Drops every open work stream, deletes the user's messages and dismisses open
- * questions. The sidecar refuses it while a run is going and not paused.
+ * questions. The server refuses it while a run is going and not paused.
  */
 export const clearHeadsDown = () =>
   request<{ droppedStreams: number; deletedMessages: number }>("/api/heads-down/clear", "POST");
@@ -510,7 +510,7 @@ export const listWorkStreams = () => request<WorkStream[]>("/api/work-streams");
 
 export type QuickTaskKind = "general" | "ship" | "watch";
 
-/** What the sidecar proposes for a one-line message; the user edits it before saving. */
+/** What the server proposes for a one-line message; the user edits it before saving. */
 export interface QuickTaskProposal {
   title: string;
   kind: QuickTaskKind;

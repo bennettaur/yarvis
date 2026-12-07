@@ -1,6 +1,6 @@
 import Foundation
 
-/// The speech settings the sidecar keeps (`GET /api/voice/config`), as the
+/// The speech settings the server keeps (`GET /api/voice/config`), as the
 /// web's `VoiceConfig`. The Voice page only reads and patches a few of them.
 public struct VoiceConfig: Codable, Sendable, Equatable {
     public var sttProvider: String
@@ -95,7 +95,7 @@ public enum SpeechServerState: String, Codable, Sendable {
     case stopped, starting, running, external, occupied, failed
 }
 
-/// The local mlx-audio server the sidecar runs (`GET /api/voice/server`).
+/// The local mlx-audio server that Yarvis runs (`GET /api/voice/server`).
 public struct SpeechServerStatus: Codable, Sendable, Equatable {
     public var state: SpeechServerState
     /// The Yarvis instance that started an `external` server, or nil when Yarvis didn't.

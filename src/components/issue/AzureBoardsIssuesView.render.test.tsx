@@ -41,12 +41,12 @@ let detail = {
 
 const fetched: string[] = [];
 const sent: { path: string; body: Record<string, unknown> | null }[] = [];
-/** Routes the fake sidecar answers with a failure instead of a body. */
+/** Routes the fake server answers with a failure instead of a body. */
 let failing: string | null = null;
 /** When set, the probe gets the gate's "not configured" 400. */
 let notConfigured = false;
 
-/** What the fake sidecar answers each route with. */
+/** What the fake server answers each route with. */
 function responseFor(path: string): unknown {
   if (path.startsWith("/api/azure-boards/viewer")) return { login: "alice", uniqueName: "a@x" };
   if (path.startsWith("/api/azure-boards/assigned")) return [item];
@@ -67,7 +67,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,

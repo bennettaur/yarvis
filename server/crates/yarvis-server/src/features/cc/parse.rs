@@ -66,9 +66,9 @@ pub struct RecentActivity {
     pub last_activity_at: Option<String>,
 }
 
-/// JavaScript's `\s`, which `String.prototype.trim` also uses: the sidecar
-/// trimmed with it, and Rust's `char::is_whitespace` differs on U+FEFF
-/// (JavaScript: yes) and U+0085 (JavaScript: no).
+/// JavaScript's `\s`, which `String.prototype.trim` also uses. Rust's
+/// `char::is_whitespace` differs on U+FEFF (JavaScript: yes) and U+0085
+/// (JavaScript: no).
 fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -100,8 +100,7 @@ fn trim_owned(s: String) -> String {
 /// Calls `f` with each line that parses as JSON, in order, until it breaks.
 /// A blank or malformed line is skipped rather than failing the transcript.
 /// Reading stops silently at an I/O error partway through a file and the
-/// lines before it count: a deliberate difference from the sidecar, whose
-/// `readFile` failed the whole request.
+/// lines before it count.
 pub(super) fn for_each_json_line<R: BufRead>(
     mut reader: R,
     mut f: impl FnMut(Line<'_>) -> ControlFlow<()>,
@@ -170,7 +169,7 @@ pub(super) fn parse_session_summary<R: BufRead>(reader: R) -> SessionSummary {
         }
 
         // An empty timestamp is a string, so it is recorded, but any later
-        // one replaces it: the sidecar compared with `!summary.startedAt ||`.
+        // one replaces it.
         if let Some(ts) = line.timestamp.as_deref() {
             if summary
                 .started_at
@@ -212,7 +211,7 @@ pub(super) fn parse_session_summary<R: BufRead>(reader: R) -> SessionSummary {
                     summary.git_branch = Some(branch.to_string());
                 }
                 // An empty first prompt doesn't count as one, so a later
-                // string replaces it (kept for parity with the sidecar).
+                // string replaces it.
                 if kind == "user"
                     && summary.first_prompt.as_deref().is_none_or(str::is_empty)
                     && let Content::Text(prompt) = &line.message.content
@@ -369,7 +368,7 @@ pub(super) fn parse_recent_activity<R: BufRead>(reader: R, prompt_limit: usize) 
             return ControlFlow::Continue(());
         };
         let timestamp = line.timestamp.as_deref();
-        // An empty timestamp isn't activity (the sidecar tested it for truth).
+        // An empty timestamp isn't activity.
         if let Some(ts) = timestamp.filter(|ts| !ts.is_empty())
             && last_activity_at.as_deref().is_none_or(|last| ts > last)
         {
@@ -397,8 +396,7 @@ pub(super) fn parse_recent_activity<R: BufRead>(reader: R, prompt_limit: usize) 
         ControlFlow::Continue(())
     });
 
-    // A limit of 0 keeps everything: kept for parity with the sidecar, whose
-    // `slice(-0)` did.
+    // A limit of 0 keeps everything.
     if prompt_limit > 0 && prompts.len() > prompt_limit {
         prompts.drain(..prompts.len() - prompt_limit);
     }
@@ -484,8 +482,6 @@ pub(super) fn parse_plan_title(markdown: &str) -> Option<String> {
 /// The title in `line` if it is an H1: the match of `^#\s+(.+)$` under
 /// JavaScript's rules, where `.` stops at any line terminator (so a CRLF
 /// file's heading has no title) and `\s+` gives one character back to `.+`.
-/// Kept for parity with the sidecar, whose plan list shows exactly these
-/// titles.
 pub(super) fn plan_heading(line: &str) -> Option<String> {
     let after = line.strip_prefix('#')?;
     let rest = after.trim_start_matches(is_js_space);
@@ -520,7 +516,6 @@ mod tests {
         extract_text(&serde_json::from_str::<Content>(&raw).unwrap())
     }
 
-    /// The fixture of `sidecar/src/cc/parse.test.ts`.
     fn transcript() -> String {
         let mut text = lines(&[
             json!({ "type": "custom-title", "customTitle": "My Session", "sessionId": "s1" }),

@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// Settings → Diagnostics: the sidecar's log tail. It's the sidecar's
+/// Settings → Diagnostics: the server's log tail. It's an
 /// in-memory buffer, which resets on a restart; the file named at the bottom
 /// is the copy that survives a crash.
 struct SettingsDiagnosticsTab: View {
@@ -20,7 +20,7 @@ struct SettingsDiagnosticsTab: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Sidecar log").font(.headline)
+                Text("Server log").font(.headline)
                 Text("\(entries.count) lines").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Picker("Minimum level", selection: $minLevel) {
@@ -31,7 +31,7 @@ struct SettingsDiagnosticsTab: View {
                     Text("all scopes").tag("")
                     ForEach(scopes, id: \.self) { Text($0).tag($0) }
                 }
-                .help("Show only lines from one part of the sidecar.")
+                .help("Show only lines from one part of the server.")
                 TextField("Filter text", text: $contains, prompt: Text("filter text"))
                     .textFieldStyle(.roundedBorder).frame(width: 130)
                     .help("Show only lines containing this text.")
@@ -48,7 +48,7 @@ struct SettingsDiagnosticsTab: View {
             .controlSize(.small)
             ErrorLine(text: error)
             tail
-            Text("Kept across restarts on the server's machine, in logs/sidecar.log under its data folder (data_dir in server.toml).")
+            Text("Kept across restarts in server.log, in ~/Library/Logs/com.mikebennett.yarvis/ when the app runs the server. A server you run yourself logs to its standard output.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .task(id: "\(minLevel)|\(scope)|\(contains)|\(follow)") {

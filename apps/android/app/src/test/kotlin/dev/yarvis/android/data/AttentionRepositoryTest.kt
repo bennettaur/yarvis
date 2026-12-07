@@ -103,17 +103,20 @@ class AttentionRepositoryTest {
     }
 
     @Test
-    fun `a sidecar restart reloads attention, and lagged reloads both`() = runTest {
+    fun `a reconnect and lagged both reload attention and approvals`() = runTest {
         val (repo, _) = repository()
         repo.start()
         runCurrent()
 
         api.pending += item("after-restart", 1)
-        events.send(event("sidecar.started"))
+        api.pendingApprovals += approval("ap8")
+        events.send(EventsSignal.Reconnected)
         runCurrent()
         assertEquals(listOf("after-restart"), repo.state.value.items.map { it.id })
+        assertEquals(listOf("ap8"), repo.state.value.approvals.map { it.id })
 
         api.pending.clear()
+        api.pendingApprovals.clear()
         api.pendingApprovals += approval("ap9")
         events.send(EventsSignal.Lagged)
         runCurrent()

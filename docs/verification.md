@@ -79,7 +79,7 @@ script, config or migration the skill rated high after reading it.
 
 The impact band, from 1 to 5, scores how likely the PR is to break something
 and how far that would spread: the skill classifies each change, and
-`sidecar/src/verify/impact.ts` scores the list (see `docs/development.md`,
+`scripts/verify/shared/impact.ts` scores the list (see `docs/development.md`,
 "Verifying a PR for merge"). The gate doesn't recompute it. It reads the
 signed verdict, which the band can only make stricter.
 

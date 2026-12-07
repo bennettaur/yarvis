@@ -27,7 +27,7 @@ private struct AzureRawSummary: Decodable {
     }
 }
 
-/// A sidecar refusal's body: `{ error, reason }`.
+/// A server refusal's body: `{ error, reason }`.
 private struct ProviderRefusal: Decodable {
     var error: String?
     var reason: String?
@@ -41,7 +41,7 @@ extension YarvisClient {
     // MARK: Probes
 
     /// The status and body of a GET, without treating a 4xx as an error.
-    /// A 401 the server sent about this device, rather than the sidecar
+    /// A 401 the server sent about this device, rather than
     /// about a provider, still signs out.
     private func probe(_ path: String) async throws -> (status: Int, refusal: ProviderRefusal?) {
         let (data, res) = try await session.data(for: request("GET", path), delegate: SameOriginRedirects(origin: baseURL))
@@ -58,7 +58,7 @@ extension YarvisClient {
     }
 
     /// Whether the saved GitHub token works. A rate limit, an upstream error
-    /// or a sidecar that isn't answering throws, since none says anything
+    /// or a server that isn't answering throws, since none says anything
     /// about the token.
     public func githubProbe() async throws -> GithubProbe {
         let path = Self.sidecar("/api/github/viewer")

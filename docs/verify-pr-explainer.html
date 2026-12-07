@@ -256,7 +256,7 @@
     </li>
     <li>
       <h3>Run the review agents</h3>
-      <p>Security, test quality, scope drift, clarity, best practices and dead code always run, in parallel. Performance runs when the PR touches sidecar, Rust or data-loading code. LLM safety runs when it touches prompts, agent tools or the chat, LLM, agents, PR or memory code. Each gets the goal, the base commit, the uncovered lines and the tests that pass without the change, with PR text fenced as untrusted.</p>
+      <p>Security, test quality, scope drift, clarity, best practices and dead code always run, in parallel. Performance runs when the PR touches Rust or data-loading code. LLM safety runs when it touches prompts, agent tools or the chat, LLM, agents, PR or memory code. Each gets the goal, the base commit, the uncovered lines and the tests that pass without the change, with PR text fenced as untrusted.</p>
       <p class="why">Why: specialists with a narrow brief find more than one general reviewer, and handing them the facts points them at the weak spots instead of making them rediscover them.</p>
     </li>
     <li>
@@ -314,7 +314,7 @@
   <h3>The tier floor</h3>
   <p>CI doesn't take the report's tier on trust. <code>scripts/verify/tier.ts</code> computes its own floor from the changed paths, their size and risky added lines.</p>
   <ul>
-    <li><b>Always high</b>, including: the verifier and its workflows, agent instructions and hooks (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.claude/</code>), secrets, shell access, app permissions, sidecar request handling, tool approval, the MCP server, settings, and what the Chrome extension may do. Also install hooks, <code>verify:</code> scripts, and any <code>.github/</code> change whose added lines name a secret, a write permission or a privileged trigger.</li>
+    <li><b>Always high</b>, including: the verifier and its workflows, agent instructions and hooks (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>.claude/</code>), secrets, shell access, app permissions, server request handling, tool approval, the MCP server, settings, and what the Chrome extension may do. Also install hooks, <code>verify:</code> scripts, and any <code>.github/</code> change whose added lines name a secret, a write permission or a privileged trigger.</li>
     <li><b>Left for the skill to rate</b>: other workflows, git hooks, build and test config, the schema, and migrations that do more than add. A file the skill doesn't rate counts as high.</li>
     <li><b>Standard</b>: registry-only dependency changes, additive migrations, and more than 300 changed lines of code.</li>
   </ul>
@@ -484,9 +484,9 @@
       <tr><td>Fact collection: coverage, baseline, mutation, reach</td><td><code>scripts/verify/collect.ts</code>, <code>baseline.ts</code>, <code>mutation.ts</code>, <code>reach.ts</code>, <code>diffCoverage.ts</code></td></tr>
       <tr><td>Path-based risk floor</td><td><code>scripts/verify/tier.ts</code></td></tr>
       <tr><td>Report rendering, verdict floors, signing</td><td><code>scripts/verify/report.ts</code>, <code>signing.ts</code></td></tr>
-      <tr><td>Impact band table</td><td><code>sidecar/src/verify/impact.ts</code></td></tr>
+      <tr><td>Impact band table</td><td><code>server/crates/yarvis-server/src/features/verify/impact.rs</code></td></tr>
       <tr><td>The CI gate</td><td><code>scripts/verify/gate.ts</code>, <code>.github/workflows/verify.yml</code></td></tr>
-      <tr><td>Merge reviewer</td><td><code>scripts/verify/agentReview.ts</code>, <code>sidecar/src/verify/agentReview.ts</code>, <code>sidecar/src/verify/tools.ts</code>, <code>sidecar/src/agents/definitions/merge-reviewer.md</code></td></tr>
+      <tr><td>Merge reviewer</td><td><code>scripts/verify/agentReview.ts</code>, <code>server/crates/yarvis-server/src/features/verify/agent_review.rs</code>, <code>server/crates/yarvis-server/src/features/verify/tools.rs</code>, <code>server/crates/yarvis-server/src/features/agents/definitions/merge-reviewer.md</code></td></tr>
       <tr><td>Auto-revert and calibration</td><td><code>.github/workflows/verify-revert.yml</code>, <code>scripts/verify/revert.ts</code>, <code>calibrate.ts</code></td></tr>
       <tr><td>How the pieces fit, threat model</td><td><code>docs/verification.md</code></td></tr>
       <tr><td>Settings and exact rules</td><td><code>docs/development.md</code>, "Verifying a PR for merge"</td></tr>

@@ -14,7 +14,7 @@ interface SentRequest {
 }
 
 const sent: SentRequest[] = [];
-/** What the sidecar answers the next resolve requests with, in order. */
+/** What the server answers the next resolve requests with, in order. */
 let replies: { status: number; body: unknown }[] = [];
 /** When set, replies wait on it. */
 let holdReply: Promise<void> | null = null;
@@ -29,7 +29,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -227,7 +226,7 @@ describe("PrConflictBanner", () => {
     expect(host.textContent).toContain("Created “PR #3”");
   });
 
-  it("shows the sidecar's refusal inline", async () => {
+  it("shows the server's refusal inline", async () => {
     replies = [
       { status: 400, body: { error: "this pull request's repository is not registered" } },
     ];
@@ -237,7 +236,7 @@ describe("PrConflictBanner", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("not registered");
   });
 
-  // A pending permission prompt is refused by the sidecar outright; there is
+  // A pending permission prompt is refused by the server outright; there is
   // nothing to confirm past.
   it("offers no way past a permission prompt", async () => {
     replies = [

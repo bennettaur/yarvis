@@ -5,6 +5,8 @@
 //! row at most. The client id is a setting; the client secret is in the
 //! secrets blob.
 
+pub mod tools;
+
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -51,9 +53,9 @@ pub fn scope_satisfied(granted: Option<&str>) -> bool {
         .any(|s| s == CALENDAR_SCOPE)
 }
 
-/// Where the client sends token and Calendar API requests. Only code sets
-/// these (tests point them at a local fake): an environment variable could be
-/// planted, and the stored credentials would go wherever it pointed.
+/// Where the client sends token and Calendar API requests. Tests point them at
+/// a local fake; `crate::endpoints` reads the demo's overrides, loopback only,
+/// since the stored credentials go wherever these point.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
     pub token: String,
@@ -105,6 +107,7 @@ impl Google {
     pub fn new(endpoints: Endpoints) -> Self {
         // No redirects: the token request carries the client secret, and a
         // redirect would send it on to wherever Google's answer pointed.
+        yarvis_llm::http::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
@@ -185,6 +188,12 @@ fn client_id(state: &AppState) -> Option<String> {
         .snapshot()
         .google_client_id
         .filter(|s| !s.is_empty())
+}
+
+/// A client for the agent's calendar tools, or `None` until the integration
+/// is set up.
+pub async fn tool_client(state: &AppState) -> Result<Option<CalendarClient<'_>>, String> {
+    Ok(credentials(state).await?.map(|c| state.google.client(c)))
 }
 
 /// A client, or a 400 while the integration isn't set up, which is what the
@@ -494,6 +503,29 @@ impl CalendarClient<'_> {
             .unwrap_or_default())
     }
 
+    /// One event on the primary calendar, or `None` when there is no such
+    /// event (or it was deleted).
+    pub async fn get_event(
+        &self,
+        access_token: &str,
+        id: &str,
+    ) -> Result<Option<CalendarEvent>, String> {
+        let id: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+        let res = self
+            .google
+            .http
+            .get(format!("{}/{id}", self.events_url()))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| e.without_url().to_string())?;
+        match res.status().as_u16() {
+            404 | 410 => Ok(None),
+            code if !res.status().is_success() => Err(format!("google calendar event -> {code}")),
+            _ => Ok(Some(to_calendar_event(&read_json(res).await?))),
+        }
+    }
+
     /// Creates an event on the primary calendar. The only write: there is no
     /// update or delete, so a mistaken create can be fixed by the user, but
     /// nothing already on their calendar can be moved or removed by an agent.
@@ -674,8 +706,7 @@ async fn valid_access_token(
         {
             return Ok(refreshed.access_token);
         }
-        // The row is gone. The sidecar saves a token by deleting the row and
-        // inserting a new one, so a reconnect may have replaced it.
+        // The row is gone: a reconnect may have replaced it.
         stored = get_stored_token(db)
             .await
             .map_err(|e| e.to_string())?
@@ -797,7 +828,7 @@ async fn list_events_route(
     Ok(Json(events))
 }
 
-/// zod's limits from the sidecar's schema, in code points. Attendees are
+/// Field limits, in code points. Attendees are
 /// capped because this is the one route that sends mail on the user's behalf:
 /// Google notifies everyone invited.
 const MAX_TITLE_LEN: usize = 300;

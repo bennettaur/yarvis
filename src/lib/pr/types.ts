@@ -55,7 +55,7 @@ export interface ReviewingList {
   complete: PrInvolvement[];
 }
 
-/** User configuration for the GitHub PR dashboard (mirrors the sidecar shape). */
+/** User configuration for the GitHub PR dashboard (mirrors the server shape). */
 export interface GhPrConfig {
   /** GitHub search driving the "Needs review" list. */
   reviewQuery: string;
@@ -79,7 +79,7 @@ export interface ReviewComment {
 }
 
 /**
- * A review thread, provider-neutral (mirrors the sidecar's `ReviewThread`).
+ * A review thread, provider-neutral (mirrors the server's `ReviewThread`).
  * `line` is the last line of the range on `side`; a multi-line thread also has
  * `startLine` on `startSide`, which GitHub lets differ from `side`. A thread
  * the provider can no longer place on the current diff has a null `line`.
@@ -217,7 +217,7 @@ export interface PrFileSet {
  */
 /**
  * The commits the page was showing when the user reviewed or commented. Sent
- * along so the sidecar records the review at what was looked at — the "since
+ * along so the server records the review at what was looked at — the "since
  * your last review" starting point — rather than wherever the PR has moved to.
  */
 export interface SeenCommits {
@@ -274,7 +274,7 @@ export interface StarredPr {
 /**
  * One pull request's place in a stack — a chain of PRs where each targets the
  * one below it, so each layer's diff is only its own change. Mirrors the
- * sidecar's `StackEntry`.
+ * server's `StackEntry`.
  */
 export interface StackEntry {
   ref: PrRef;
@@ -310,7 +310,7 @@ export interface StackEntry {
  * GitHub exposes no stack API — stacks are a `gh stack` CLI feature — so one is
  * reconstructed by walking base/head branch names through the ordinary
  * pull-request API, which needs no checkout and also finds hand-built stacks.
- * A workspace additionally runs the CLI; see `sidecar/src/workspaces/stack.ts`.
+ * A workspace additionally runs the CLI; see `server/crates/yarvis-server/src/features/workspaces/stack.rs`.
  */
 export interface PrStack {
   trunk: string;

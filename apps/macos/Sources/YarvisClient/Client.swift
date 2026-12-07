@@ -261,8 +261,8 @@ public final class YarvisClient: Sendable {
         _ = try await core("pty_kill", ["id": .string(id)])
     }
 
-    // MARK: Sidecar
+    // MARK: Feature routes
 
-    /// A sidecar path such as `/api/chat` reached through the server's proxy.
+    /// A feature route such as `/api/chat`, reached under the `/api/sidecar` prefix.
     static func sidecar(_ path: String) -> String { "/api/sidecar\(path)" }
 }

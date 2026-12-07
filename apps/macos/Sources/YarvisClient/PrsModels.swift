@@ -1,7 +1,7 @@
 import Foundation
 
 // The PRs page's lists, from the web's `src/lib/pr/types.ts` and the
-// sidecar's `/api/github` and `/api/azure` routes.
+// server's `/api/github` and `/api/azure` routes.
 
 /// The provider a PR list is read from.
 public enum PrProvider: String, Codable, Sendable, CaseIterable, Identifiable {
@@ -167,7 +167,7 @@ public enum GithubProbe: Sendable, Equatable {
     case refused(String)
 }
 
-/// Whether Azure DevOps's credentials work, or the sidecar's reason they
+/// Whether Azure DevOps's credentials work, or the server's reason they
 /// don't ("missing_token", "missing_org_url", "invalid_org_url",
 /// "unauthorized", "unknown").
 public enum AzureProbe: Sendable, Equatable {

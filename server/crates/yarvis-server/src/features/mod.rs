@@ -1,30 +1,63 @@
-//! Routes ported from the Bun sidecar, served here instead of through the
-//! proxy. Each keeps its sidecar path: the client still calls
-//! `/api/sidecar/api/<path>`, and a path registered here is answered here
-//! while every other one still reaches the sidecar. `docs/rust-port.md`
-//! has the conventions.
+//! The app's features. Clients call each one at `/api/sidecar/api/<path>`.
+//! `docs/rust-port.md` has the conventions.
 //!
-//! [`crate::sidecar_proxy::native_guard`] authenticates every request with
-//! the scope the proxy would have asked for and puts the device in the
-//! request's extensions.
+//! [`scopes::native_guard`] authenticates every request with the scope its
+//! path needs and puts the device in the request's extensions.
 
+pub mod activity;
+pub mod agent_runs;
+pub mod agent_tools;
+pub mod agents;
 pub mod alarms;
+pub mod artifacts;
 pub mod attention;
+pub mod azure;
+pub mod azure_boards;
+pub mod browser;
 pub mod cc;
+pub mod channel;
+pub mod chat;
+pub mod claude_tasks;
 pub mod clipboard;
+pub mod core;
 pub mod custom_providers;
+pub mod digest;
 pub mod events;
 pub mod fencing;
+pub mod github;
 pub mod google;
+pub mod heads_down;
+pub mod help;
+pub mod issues;
+pub mod jira;
+pub mod jobs;
+pub mod lib;
 pub mod llm;
+pub mod logs;
 pub mod mcp;
+pub mod mcp_server;
 pub mod memory;
 pub mod omni;
+pub mod pr;
 pub mod projects;
+pub mod questions;
+pub mod reflections;
+pub mod revert_investigation;
+pub mod review_prep;
+pub mod review_workspaces;
+pub mod scheduled_tasks;
+pub mod scopes;
 pub mod settings;
+pub mod startup;
 pub mod tasks;
+pub mod telegram;
 pub mod todos;
+pub mod verify;
 pub mod voice;
+pub mod web;
+pub mod wip;
+pub mod work_streams;
+pub mod workspaces;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -60,10 +93,67 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/tasks", tasks::router())
         .nest("/todos", todos::router())
         .nest("/voice", voice::router())
+        .merge(llm::routes::router())
+        .nest("/activity", activity::router())
+        .nest("/agent-runs", agent_runs::router())
+        .nest("/artifacts", artifacts::router())
+        .nest("/azure", azure::router())
+        .nest("/azure-boards", azure_boards::router())
+        .nest("/chat", chat::router())
+        .nest("/decision-playground", agents::decision_playground_router())
+        .nest("/github", github::router())
+        .nest("/github-auth", github::auth_router())
+        .nest("/heads-down", heads_down::routes::router())
+        .nest("/issues", issues::router())
+        .nest("/jira", jira::router())
+        .nest("/jobs", jobs::routes::router())
+        .nest("/logs", logs::router())
+        .nest("/mcp", mcp::routes::router())
+        .nest("/mcp-endpoint", mcp_server::router())
+        .nest(
+            "/mutation-testing-config",
+            review_workspaces::mutation_routes::config_router(),
+        )
+        .nest("/pr", pr::routes::router())
+        .nest("/pr-models", pr::model_routes::router())
+        .nest("/questions", questions::router())
+        .nest("/repos", workspaces::routes::repos_router())
+        .nest("/review-prep", review_prep::router())
+        .nest("/review-workspaces", review_workspaces::routes::router())
+        .nest("/revert-investigations", revert_investigation::router())
+        .nest("/specialists", agents::router())
+        .nest("/telegram", telegram::router())
+        .nest("/wip", wip::router())
+        .nest("/work-streams", work_streams::router())
+        .nest("/workspaces", workspaces::routes::router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            crate::sidecar_proxy::native_guard,
+            scopes::native_guard,
         ))
+}
+
+/// The routes agent sessions, their hooks and the browser host call, outside
+/// `/api`, each behind its own scoped token rather than a device token.
+/// Served only on the session listener ([`crate::session_listener`]), on
+/// loopback, never on the main one.
+pub fn session_router(state: &AppState) -> Router<AppState> {
+    // Every handler also checks the attention token itself. The layer keeps a
+    // route that forgets to from being open; it covers the fallback too, so
+    // unknown paths answer 401.
+    let ingest = Router::new()
+        .merge(attention::ingest::router())
+        .nest("/activity", activity::ingest_router())
+        .nest("/agent-session", workspaces::agent_session_ingest::router())
+        .nest("/channel", channel::router())
+        .fallback(|| async { axum::http::StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_extractor_with_state::<
+            attention::ingest::IngestToken,
+            AppState,
+        >(state.clone()));
+    Router::new()
+        .nest("/ingest", ingest)
+        .nest("/browser", browser::router())
+        .nest("/mcp", mcp_server::endpoint_router())
 }
 
 /// The request's query string as its pairs, for routes that take a key more
@@ -122,17 +212,15 @@ pub(crate) async fn read_body(
     }
 }
 
-/// Parses a JSON body the way the sidecar's routes did: a body that isn't
-/// JSON, or doesn't match `T`, is a 400 naming what was wrong. The sidecar
-/// sent zod's error object; the web UI reads a string `error` just as well.
+/// Parses a JSON body: a body that isn't JSON, or doesn't match `T`, is a 400
+/// naming what was wrong. The error is a string, which the web UI reads.
 /// `T` may borrow from the body.
 pub fn json_body<'a, T: serde::Deserialize<'a>>(body: &'a Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-/// Whether `id` is shaped like a UUID. Matched by shape rather than parsed,
-/// as the sidecar did: Postgres accepts ids whose version bits a strict
-/// parser would refuse.
+/// Whether `id` is shaped like a UUID. Matched by shape rather than parsed:
+/// Postgres accepts ids whose version bits a strict parser would refuse.
 pub fn is_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36

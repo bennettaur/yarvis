@@ -70,7 +70,7 @@ interface AttentionApi {
 }
 
 /**
- * The signed-in API: the server's own routes, and the sidecar's behind
+ * The signed-in API: the server's core routes, and its feature routes behind
  * `/api/sidecar`. Answers that act on the user's behalf go through
  * [withFreshAuth], so a server that wants a recent code gets one and the
  * request is retried once.
@@ -241,7 +241,7 @@ class YarvisClient(
     }
 
     // ---- workspaces ----
-    // No route here is fresh-only on the server or the sidecar, so none goes through withFreshAuth.
+    // No route here is fresh-only on the server, so none goes through withFreshAuth.
 
     override suspend fun workspaces(badges: Boolean): List<WorkspaceSummary> = rest.get(
         "$SIDECAR/workspaces${if (badges) "?badges=1" else ""}",
@@ -254,7 +254,7 @@ class YarvisClient(
     )
 
     override suspend fun createWorkspace(new: NewWorkspace): WorkspaceSummary {
-        // The sidecar wants a task id to be a uuid, so a blank one is a 400.
+        // The server wants a task id to be a uuid, so a blank one is a 400.
         val body = new.copy(
             existingBranches = new.existingBranches?.filterValues { it.isNotEmpty() }?.takeIf { it.isNotEmpty() },
             taskId = new.taskId?.takeIf { it.isNotEmpty() },

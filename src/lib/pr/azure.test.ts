@@ -29,7 +29,7 @@ afterAll(() => {
 });
 
 describe("azPrSummary", () => {
-  it("sends the link's org so the sidecar can refuse another org's PR", async () => {
+  it("sends the link's org so the server can refuse another org's PR", async () => {
     const summary = await azPrSummary({
       provider: "azure",
       org: "acme",

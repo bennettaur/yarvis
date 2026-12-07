@@ -243,7 +243,7 @@ export default function GithubIssuesView({
   // nothing.
   const hasRepos = (configuredRepos?.length ?? 0) > 0;
   // The two searches go to GitHub; the repos, filters, stars and links behind
-  // them are the sidecar's own rows and refresh on the shorter default.
+  // them are the server's own rows and refresh on the shorter default.
   const assignedRes = useCachedResource<IssueSummary[]>(
     hasRepos ? ASSIGNED_KEY : null,
     issuesAssigned,

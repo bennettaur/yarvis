@@ -237,8 +237,8 @@ private func spec(_ s: String) -> JSONValue {
         #expect(messages.map(\.role) == ["user", "assistant", "user", "assistant", "user"])
     }
 
-    @Test func aTurnTheSidecarWouldRefuseIsNotSent() {
-        // UTF-16 units, as the sidecar's zod `max` counts them: "😀" is two.
+    @Test func aTurnTheServerWouldRefuseIsNotSent() {
+        // UTF-16 units, as the server's limit counts them: "😀" is two.
         let prompt = String(repeating: "😀", count: omniMaxMessageLength / 2)
         #expect(throws: OmniRequestError.tooLong) {
             try omniRequestMessages(history: [], prompt: prompt, currentSpec: nil)
@@ -453,7 +453,7 @@ private func spec(_ s: String) -> JSONValue {
         let (req, body) = try #require(StubProtocol.recorded(id).first)
         #expect(req.httpMethod == "POST")
         #expect(req.url?.path == "/api/sidecar/api/omni/generate")
-        // Only these three keys: the sidecar's schema is strict and builds the system prompt itself.
+        // Only these three keys: the server's schema is strict and builds the system prompt itself.
         #expect(bodyJSON(body) == .object([
             "messages": .array([.object(["role": .string("user"), "content": .string("x")])]),
             "provider": .string("p"), "model": .string("m"),

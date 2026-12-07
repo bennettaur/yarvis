@@ -1,6 +1,6 @@
 import Foundation
 
-/// An MCP server Yarvis connects out to (sidecar `mcp/routes.ts`).
+/// An MCP server Yarvis connects out to (the server's `mcp/routes.rs`).
 public struct McpServer: Codable, Sendable, Identifiable, Equatable {
     public var id: String
     public var name: String

@@ -31,12 +31,8 @@ final class TasksModel {
         refreshing = false
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     /// Reloads once the page has been opened, even if its first load failed
-    /// because the sidecar wasn't up yet.
+    /// because the server wasn't up yet.
     func resync() {
         guard started else { return }
         Task { await refresh() }

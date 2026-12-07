@@ -2,7 +2,7 @@ import type { PrRef } from "./types";
 
 const enc = encodeURIComponent;
 
-/** A full commit sha, SHA-1 or SHA-256: what the sidecar accepts wherever it takes one. */
+/** A full commit sha, SHA-1 or SHA-256: what the server accepts wherever it takes one. */
 export const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Stable identity string for cache keys and equality checks. */
@@ -28,7 +28,7 @@ export function refNumber(ref: PrRef): number {
 }
 
 /**
- * Sidecar base path for one PR. Azure omits the org because the sidecar binds
+ * Server base path for one PR. Azure omits the org because the server binds
  * it from configuration; GitHub encodes owner/repo because they can originate
  * from agent-composed Omni layouts.
  */

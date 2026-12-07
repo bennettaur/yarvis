@@ -27,14 +27,14 @@ const issue: IssueSummary = {
   commentCount: 0,
 };
 
-/** Repos the fake sidecar reports as configured to pull issues. */
+/** Repos the fake server reports as configured to pull issues. */
 let configured: IssueRepo[] = repos;
-/** Issues the fake sidecar serves on the "assigned to me" list. */
+/** Issues the fake server serves on the "assigned to me" list. */
 let assigned: IssueSummary[] = [];
 const fetched: string[] = [];
 const sent: { path: string; body: Record<string, unknown> | null }[] = [];
 
-/** Routes the fake sidecar answers with a failure instead of a body. */
+/** Routes the fake server answers with a failure instead of a body. */
 let failing: string | null = null;
 /** When set, `/detail` hangs until this resolves, so a start can be observed
  *  mid-flight (the busy row) rather than only after it settles. */
@@ -43,7 +43,7 @@ let holdDetail: Promise<void> | null = null;
  *  nothing it shows came off the wire. */
 let holdResponses: Promise<void> | null = null;
 
-/** What the fake sidecar answers each route with. */
+/** What the fake server answers each route with. */
 function responseFor(path: string): unknown {
   if (path.startsWith("/api/issues/github/repos")) return configured;
   if (path.startsWith("/api/issues/github/assigned")) return assigned;
@@ -63,7 +63,6 @@ stubSidecarApi({
     ready: true,
     phase: "ready" as const,
   }),
-  waitForSidecarReady: async () => {},
   getStatus: async () => ({
     service: "sidecar",
     databaseConfigured: true,
@@ -189,7 +188,7 @@ describe("GithubIssuesView", () => {
       },
     });
     // The point of starting work: the Workspaces tab opens on the workspace.
-    // The prompt doesn't ride along — the sidecar stored it with the workspace.
+    // The prompt doesn't ride along — the server stored it with the workspace.
     expect(handoffs).toEqual([{ id: "w1" }]);
     // Starting work must not navigate into the detail view.
     expect(host.textContent).toContain("Assigned to me");

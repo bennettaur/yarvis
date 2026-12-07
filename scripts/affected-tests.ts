@@ -6,15 +6,14 @@
  * `bun test --changed=<base>` follows each test file's imports (text imports
  * of docs included) and runs the ones that reach a changed file. It can't see
  * a change that reaches tests another way: the preload, dependencies,
- * test config, or SQL migrations the sidecar reads at runtime. A change to
+ * or test config. A change to
  * any path in a suite's `fullRunOn` runs the whole suite instead. Tests that
  * read repo files from disk or scan the source tree are in `alwaysRun`,
  * since no import links them to what they check. CI's push to main always
  * runs everything, which catches what this still misses.
  *
  *   bun run test:affected                    # frontend + dev-script tests
- *   bun run sidecar:test:affected            # sidecar tests
- *   bun run scripts/affected-tests.ts sidecar --base HEAD^1
+ *   bun run scripts/affected-tests.ts frontend --base HEAD^1
  *
  * The base defaults to where the branch left origin/main, so commits that
  * landed on main since don't pull in their tests.
@@ -36,17 +35,8 @@ interface Suite {
 const SHARED_FULL_RUN = [
   "package.json",
   "bun.lock",
-  "sidecar/package.json",
   ".github/workflows/ci.yml",
   "scripts/affected-tests.ts",
-];
-
-/** sidecar/src/test/setup.ts and the modules whose state it resets. */
-const SIDECAR_PRELOAD = [
-  "sidecar/src/test/",
-  "sidecar/src/azure/client.ts",
-  "sidecar/src/github/client.ts",
-  "sidecar/src/github/rateLimit.ts",
 ];
 
 export const SUITES: Record<string, Suite> = {
@@ -57,39 +47,19 @@ export const SUITES: Record<string, Suite> = {
       ...SHARED_FULL_RUN,
       "bunfig.toml",
       "tsconfig.json",
-      // Both preloads, and what they import, run before every test.
+      // The preload, and what it imports, runs before every test.
       "src/test/",
       "src/lib/resourceCache.ts",
-      ...SIDECAR_PRELOAD,
     ],
     alwaysRun: [
       // Scan every file under src/ for stubs that leak between suites.
       "./src/test/passThrough.test.ts",
       "./src/test/sidecarApi.test.ts",
-      // Reads the yarvis-guide prompt from disk.
+      // Read the server's yarvis-guide prompt and playbook keys from disk.
       "./src/lib/appPlace.test.ts",
-    ],
-  },
-  sidecar: {
-    cwd: "sidecar",
-    // The sidecar's own `test` script is a bare `bun test`.
-    roots: [],
-    fullRunOn: [
-      ...SHARED_FULL_RUN,
-      "sidecar/bunfig.toml",
-      "sidecar/tsconfig.json",
-      ...SIDECAR_PRELOAD,
-      // migrate.ts reads these from disk, so no test imports them.
-      "sidecar/drizzle/",
-    ],
-    alwaysRun: [
-      // Lists docs/features/ to catch a page help/docs.ts doesn't embed.
-      "./src/help/docs.test.ts",
-      // Read claude-plugins/ and agentRuns/fixtures/ from disk.
-      "./src/agentRuns/plugins.test.ts",
-      "./src/agentRuns/streamJson.test.ts",
-      // Starts main.ts as a subprocess, which reaches most of the sidecar.
-      "./src/channel/routes.test.ts",
+      "./src/lib/repos.test.ts",
+      // Reads the server's copy of the omni prompt.
+      "./src/omni/prompt.test.ts",
     ],
   },
 };

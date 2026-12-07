@@ -42,7 +42,7 @@ describe("encodeWav", () => {
     expect(view.getUint16(32, true)).toBe(2); // block align
   });
 
-  it("declares audio/wav so the sidecar's content-type allowlist admits it", () => {
+  it("declares audio/wav so the server's content-type allowlist admits it", () => {
     expect(encodeWav(new Float32Array(4), SPEECH_SAMPLE_RATE).type).toBe("audio/wav");
   });
 

@@ -1,7 +1,7 @@
 import { mock } from "bun:test";
 
 /**
- * Per-test answers for the sidecar client in `lib/api`.
+ * Per-test answers for the server client in `lib/api`.
  *
  * `mock.module` replaces a module for the whole run, so when each suite
  * registered its own partial stub of `lib/api`, a file that imported something

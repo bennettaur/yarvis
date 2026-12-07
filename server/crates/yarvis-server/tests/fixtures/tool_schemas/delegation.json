@@ -1,0 +1,45 @@
+{
+  "delegate": {
+    "description": "Hand a whole piece of work to a specialist and get its report back. Use it for work that needs several steps of its own — surveying dangling work, reconciling a project's tickets, summarizing something long — rather than doing it step by step yourself. Give the task in full: the specialist cannot see this conversation, only what you write here. Its answer is a report to you, not a message to the user, so relay it in your own words.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "specialist": {
+          "description": "Name of the specialist (from list_specialists). Leave it out to have one suggested for the task instead of running anything; then delegate again with that name. One that acts unattended is never suggested.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "task": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Everything the specialist needs to know, self-contained"
+        },
+        "material": {
+          "description": "Reference text it should work from, if any",
+          "type": "string",
+          "maxLength": 20000
+        }
+      },
+      "required": ["task"],
+      "additionalProperties": false
+    }
+  },
+  "list_specialists": {
+    "description": "The specialists you can delegate to, with what each is for. Read this before delegating if you are unsure which one fits. Pass `about` to rank them against the work at hand instead of listing everything.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "about": {
+          "description": "What you need done, to narrow the list by relevance",
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

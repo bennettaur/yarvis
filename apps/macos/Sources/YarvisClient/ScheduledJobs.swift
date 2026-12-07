@@ -1,9 +1,9 @@
 import Foundation
 
-// MARK: - Scheduled jobs (sidecar `jobs/routes.ts`, web `lib/scheduledJobs.ts`)
+// MARK: - Scheduled jobs (server `jobs/routes.rs`, web `lib/scheduledJobs.ts`)
 
 /// The modes `claude --permission-mode` accepts, in the order the editor
-/// offers them. The sidecar validates against its own copy.
+/// offers them. The server validates against its own copy.
 public let claudePermissionModes = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"]
 
 /// Modes that let a headless run act without asking anyone, so the editor
@@ -49,8 +49,8 @@ public enum AgentJobTarget: Codable, Sendable, Equatable, Hashable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        // The sidecar sends a stored kind it doesn't know as a yarvis target it
-        // won't run, so an unknown kind here comes from a newer sidecar. Failing
+        // The server sends a stored kind it doesn't know as a yarvis target it
+        // won't run, so an unknown kind here comes from a newer server. Failing
         // beats reading it as yarvis, which a save would then write back.
         switch Kind(rawValue: try c.decode(String.self, forKey: .kind)) {
         case .claudeCode:
@@ -160,7 +160,7 @@ public struct ScheduledJobInput: Sendable, Equatable, Hashable {
                   enabled: job.enabled, target: job.target)
     }
 
-    /// Name, schedule and prompt are required, as the sidecar checks too.
+    /// Name, schedule and prompt are required, as the server checks too.
     public var canSave: Bool {
         ![name, cron, prompt].contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
@@ -300,7 +300,7 @@ extension YarvisClient {
     }
 
     /// Runs a job now, schedule or not, and answers when the run ends. The
-    /// sidecar sends `busy` with a 409, which is an outcome to show, not a failure.
+    /// server sends `busy` with a 409, which is an outcome to show, not a failure.
     public func runScheduledJob(id: String) async throws -> JobRunOutcome {
         var req = try request("POST", Self.agentJobPath("/\(encodePathSegment(id))/run"), body: .object([:]))
         req.timeoutInterval = Self.jobRunTimeout

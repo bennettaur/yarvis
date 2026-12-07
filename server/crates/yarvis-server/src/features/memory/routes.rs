@@ -170,8 +170,8 @@ async fn search_route(
         return Err(ApiError::bad_request("missing q"));
     };
     let raw_limit = js_number(query.get("limit").unwrap_or("10"));
-    // The sidecar passed any limit through to Postgres, which refused a
-    // negative or fractional one with a 500.
+    // Clamped and truncated here, since Postgres refuses a negative or
+    // fractional limit.
     let limit = if raw_limit.is_finite() {
         raw_limit.clamp(0.0, MAX_SEARCH_LIMIT as f64) as i64
     } else {
@@ -235,8 +235,7 @@ async fn delete_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    // A malformed id names no memory. The sidecar sent it to a uuid column,
-    // which answered with a 500.
+    // A malformed id names no memory.
     let deleted = match is_uuid(&id)
         .then(|| uuid::Uuid::parse_str(&id).ok())
         .flatten()
@@ -265,7 +264,7 @@ fn optional_string(field: Patch<String>, name: &str) -> ApiResult<Option<String>
     }
 }
 
-/// A 502 naming what went wrong, as the sidecar answered any ingest failure.
+/// A 502 naming what went wrong, for any ingest failure.
 fn bad_gateway(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, message)
 }
@@ -300,8 +299,8 @@ async fn ingest_route(State(state): State<AppState>, body: Bytes) -> ApiResult<R
         }
     };
     let embedder = choose_embedder(&state).await?;
-    // The provider's failure is named as the sidecar named it. A database
-    // error is not, since its text can quote the statement.
+    // The provider's failure is named. A database error is not, since its text
+    // can quote the statement.
     let result = ingest_document(&store(&state)?, &embedder, &text, &source, Some(&title))
         .await
         .map_err(|e| match e {
@@ -505,9 +504,8 @@ async fn delete_config_route(State(state): State<AppState>) -> ApiResult<Json<Va
     Ok(Json(json!({ "deleted": deleted })))
 }
 
-/// Re-embeds every memory with the active embedder, after a switch of
-/// provider. Secrets are read per request, so unlike the sidecar no restart is
-/// needed first.
+/// Re-embeds every memory with the active embedder, after a switch of provider.
+/// Secrets are read per request, so no restart is needed first.
 async fn reembed_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let embedder = choose_embedder(&state).await?;
     let count = store(&state)?.reembed_all(&embedder, REEMBED_BATCH).await?;

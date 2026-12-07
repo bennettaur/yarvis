@@ -1,0 +1,18 @@
+[package]
+name = "yarvis-git"
+version = "0.1.0"
+description = "Runs git and gh with a hardened environment, refusing repos whose git data holds a symlink"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libc = "0.2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+thiserror = "2"
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt"] }
+tokio-util = "0.7"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

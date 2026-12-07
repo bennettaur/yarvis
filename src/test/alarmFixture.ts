@@ -3,7 +3,7 @@ import type { Alarm } from "../lib/alarms";
 import { passThrough } from "./passThrough";
 
 /**
- * A stand-in for `src/lib/alarms`: the list the sidecar answers, the calls
+ * A stand-in for `src/lib/alarms`: the list the server answers, the calls
  * that change it, and the `alarm.fire` event the server sends.
  *
  * A suite puts it in place with `stubAlarmsApi`, and `resetAlarms` clears it,
@@ -71,7 +71,7 @@ export const fakeAlarms = {
   followAlarmChanges: (_onChange: () => void) => () => {},
 };
 
-/** Marks an alarm fired the way the sidecar does, then announces it the way the server does. */
+/** Marks an alarm fired the way the server does, then announces it the way the server does. */
 export function fireAlarm(id: string): void {
   const alarm = setStatus(id, "fired");
   for (const listener of firedListeners) listener(alarm);

@@ -1,0 +1,722 @@
+//! Looks into reverts of PRs the user shipped. The job finds a revert and
+//! asks; a workspace and a Claude Code session start only when the user says
+//! so (or `autoStart` is on). The session writes `ROOT_CAUSE_FILE`; a later
+//! run of the job sees it and tells the user it is ready.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+use yarvis_db::Timestamp;
+use yarvis_forge::github::{BranchCommit, GithubClient, RevertPr};
+use yarvis_forge::types::pr::PrRef;
+
+use super::detect::{reverted_pr_number, reverted_sha_of};
+use super::prompt::{InvestigationSeed, ROOT_CAUSE_FILE, RevertKind, build_investigation_prompt};
+use crate::AppState;
+use crate::features::attention::nav_target::{AttentionNavTarget, pr_nav_target};
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
+};
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::workspaces::service::{
+    CreateWorkspaceInput, ProvisionOptions, Repo, WorkspaceStatus, create_workspace, get_workspace,
+    provision_and_wait,
+};
+use crate::settings::SectionUpdate;
+
+const SETTINGS_KEY: &str = "revertInvestigation";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertInvestigationSettings {
+    /// Start the investigation on detection instead of asking first.
+    pub auto_start: bool,
+}
+
+pub async fn get_revert_investigation_settings(
+    state: &AppState,
+) -> Result<RevertInvestigationSettings, String> {
+    let stored = state
+        .settings
+        .read_section_async::<Value>(SETTINGS_KEY)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(RevertInvestigationSettings {
+        auto_start: stored.is_some_and(|s| s.get("autoStart") == Some(&Value::Bool(true))),
+    })
+}
+
+pub async fn save_revert_investigation_settings(
+    state: &AppState,
+    input: RevertInvestigationSettings,
+) -> Result<RevertInvestigationSettings, crate::settings::SectionError> {
+    state
+        .settings
+        .with_section_async::<Value, _, _>(SETTINGS_KEY, move |_| {
+            (
+                SectionUpdate::Save(json!({ "autoStart": input.auto_start })),
+                input,
+            )
+        })
+        .await
+}
+
+fn ask_key(id: Uuid) -> String {
+    format!("revert-investigation:{id}")
+}
+
+fn ready_key(id: Uuid) -> String {
+    format!("revert-investigation-ready:{id}")
+}
+
+fn repo_label(repo: &Repo) -> String {
+    format!("{}/{}", repo.owner, repo.repo)
+}
+
+/// A PR as the investigation records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHeadline {
+    pub title: String,
+    pub url: String,
+    pub author: String,
+}
+
+/// The GitHub calls an investigation makes. The real one is the configured
+/// client; tests hand in a fake.
+#[async_trait]
+pub trait RevertGithub: Send + Sync {
+    async fn viewer_login(&self) -> Result<String, String>;
+    async fn merged_revert_prs(
+        &self,
+        owner: &str,
+        repo: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<RevertPr>, String>;
+    async fn recent_commits(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<BranchCommit>, String>;
+    async fn pr_numbers_for_commit(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+    ) -> Result<Vec<i64>, String>;
+    async fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String>;
+    async fn commit_message(&self, owner: &str, repo: &str, sha: &str) -> Result<String, String>;
+    async fn pr_body(&self, owner: &str, repo: &str, number: i64) -> Result<String, String>;
+    async fn pr_headline(&self, owner: &str, repo: &str, number: i64)
+    -> Result<PrHeadline, String>;
+}
+
+#[async_trait]
+impl RevertGithub for GithubClient {
+    async fn viewer_login(&self) -> Result<String, String> {
+        self.viewer()
+            .await
+            .map(|v| v.login)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn merged_revert_prs(
+        &self,
+        owner: &str,
+        repo: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<RevertPr>, String> {
+        GithubClient::merged_revert_prs(self, owner, repo, since)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn recent_commits(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<BranchCommit>, String> {
+        GithubClient::recent_commits(self, owner, repo, branch, since)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn pr_numbers_for_commit(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+    ) -> Result<Vec<i64>, String> {
+        GithubClient::pr_numbers_for_commit(self, owner, repo, sha)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn default_branch(&self, owner: &str, repo: &str) -> Result<String, String> {
+        GithubClient::default_branch(self, owner, repo)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn commit_message(&self, owner: &str, repo: &str, sha: &str) -> Result<String, String> {
+        GithubClient::commit_message(self, owner, repo, sha)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn pr_body(&self, owner: &str, repo: &str, number: i64) -> Result<String, String> {
+        self.pr_detail(owner, repo, number)
+            .await
+            .map(|d| d.body)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn pr_headline(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<PrHeadline, String> {
+        self.pr_summary(owner, repo, number)
+            .await
+            .map(|pr| PrHeadline {
+                title: pr.title,
+                url: pr.url,
+                author: pr.author,
+            })
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct StartDeps {
+    /// Overrides the GitHub client built from the configured token.
+    pub github: Option<Arc<dyn RevertGithub>>,
+    pub remote_control: bool,
+}
+
+async fn github_for(
+    state: &AppState,
+    deps: &StartDeps,
+) -> Result<Option<Arc<dyn RevertGithub>>, String> {
+    if let Some(github) = &deps.github {
+        return Ok(Some(github.clone()));
+    }
+    Ok(crate::features::github::github_client(state)
+        .await?
+        .map(|client| Arc::new(client) as Arc<dyn RevertGithub>))
+}
+
+/// Deploy and monitoring notes a ship stream recorded for this PR. Nothing
+/// records them yet; this is where that lands, and the seed already carries
+/// whatever it returns.
+pub async fn deploy_notes_for(_db: &PgPool, _repo: &Repo, _original_number: i64) -> Option<String> {
+    None
+}
+
+/// One row of `revert_investigations`.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertInvestigation {
+    pub id: Uuid,
+    pub repo_id: Uuid,
+    pub original_number: i32,
+    pub original_title: String,
+    pub original_url: String,
+    /// `pr` or `commit`.
+    pub revert_kind: String,
+    pub revert_ref: String,
+    pub revert_title: String,
+    pub revert_url: String,
+    /// `detected`, `started`, `dismissed` or `ready`.
+    pub status: String,
+    pub workspace_id: Option<Uuid>,
+    pub detected_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub ready_at: Option<Timestamp>,
+}
+
+struct Candidate {
+    original_number: i64,
+    kind: RevertKind,
+    reference: String,
+    title: String,
+    url: String,
+}
+
+/// The PR's headline when the user wrote it or a workspace of theirs opened
+/// it, else `None`.
+async fn find_users_pr(
+    db: &PgPool,
+    gh: &dyn RevertGithub,
+    viewer: &str,
+    repo: &Repo,
+    number: i64,
+) -> Result<Option<PrHeadline>, String> {
+    let pr = gh.pr_headline(&repo.owner, &repo.repo, number).await?;
+    if pr.author.to_lowercase() == viewer.to_lowercase() {
+        return Ok(Some(pr));
+    }
+    let shipped: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM workspace_repo_pr p
+             JOIN workspace_repos r ON r.id = p.workspace_repo_id
+             WHERE r.repo_id = $1 AND p.pr_number = $2)",
+    )
+    .bind(repo.id)
+    .bind(number)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(shipped.then_some(pr))
+}
+
+async fn find_candidates(
+    gh: &dyn RevertGithub,
+    repo: &Repo,
+    since: DateTime<Utc>,
+) -> Result<Vec<Candidate>, String> {
+    let mut found: Vec<Candidate> = Vec::new();
+    let known = |found: &[Candidate], n: i64| found.iter().any(|c| c.original_number == n);
+
+    for pr in gh.merged_revert_prs(&repo.owner, &repo.repo, since).await? {
+        if let Some(original) = reverted_pr_number(&pr.title, &pr.body, &repo.owner, &repo.repo)
+            && original != 0
+            && !known(&found, original)
+        {
+            found.push(Candidate {
+                original_number: original,
+                kind: RevertKind::Pr,
+                reference: pr.number.to_string(),
+                title: pr.title,
+                url: pr.url,
+            });
+        }
+    }
+
+    let branch = match &repo.default_branch {
+        Some(branch) => branch.clone(),
+        None => gh.default_branch(&repo.owner, &repo.repo).await?,
+    };
+    for commit in gh
+        .recent_commits(&repo.owner, &repo.repo, &branch, since)
+        .await?
+    {
+        let Some(sha) = reverted_sha_of(&commit.message) else {
+            continue;
+        };
+        let numbers = gh
+            .pr_numbers_for_commit(&repo.owner, &repo.repo, &sha)
+            .await?;
+        if let Some(&original) = numbers.first()
+            && original != 0
+            && !known(&found, original)
+        {
+            found.push(Candidate {
+                original_number: original,
+                kind: RevertKind::Commit,
+                reference: commit.sha,
+                title: commit
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string(),
+                url: commit.url,
+            });
+        }
+    }
+    Ok(found)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DetectResult {
+    pub detected: usize,
+    pub errors: Vec<String>,
+}
+
+/// Records the reverts of the user's PRs, in registered repos, merged since
+/// `since`.
+pub async fn detect_reverts(
+    state: &AppState,
+    since: DateTime<Utc>,
+    deps: &StartDeps,
+) -> Result<DetectResult, String> {
+    let Some(gh) = github_for(state, deps).await? else {
+        return Ok(DetectResult {
+            detected: 0,
+            errors: vec!["no GitHub token configured".into()],
+        });
+    };
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let login = gh.viewer_login().await?;
+    let auto_start = get_revert_investigation_settings(state).await?.auto_start;
+    let mut result = DetectResult::default();
+
+    let repos: Vec<Repo> = sqlx::query_as("SELECT * FROM repos")
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    for repo in &repos {
+        let candidates = match find_candidates(gh.as_ref(), repo, since).await {
+            Ok(candidates) => candidates,
+            Err(e) => {
+                result.errors.push(format!("{}: {e}", repo_label(repo)));
+                continue;
+            }
+        };
+        // Per candidate, so one PR GitHub won't return doesn't hide the rest.
+        for candidate in &candidates {
+            match record_candidate(
+                state,
+                gh.as_ref(),
+                &login,
+                repo,
+                candidate,
+                auto_start,
+                deps,
+            )
+            .await
+            {
+                Ok(true) => result.detected += 1,
+                Ok(false) => {}
+                Err(e) => result.errors.push(format!(
+                    "{}#{}: {e}",
+                    repo_label(repo),
+                    candidate.original_number
+                )),
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Records one revert and asks about it (or starts it). Returns whether it
+/// was new.
+async fn record_candidate(
+    state: &AppState,
+    gh: &dyn RevertGithub,
+    login: &str,
+    repo: &Repo,
+    candidate: &Candidate,
+    auto_start: bool,
+    deps: &StartDeps,
+) -> Result<bool, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM revert_investigations
+                        WHERE repo_id = $1 AND original_number = $2)",
+    )
+    .bind(repo.id)
+    .bind(candidate.original_number)
+    .fetch_one(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if known {
+        return Ok(false);
+    }
+    let Some(original) = find_users_pr(db, gh, login, repo, candidate.original_number).await?
+    else {
+        return Ok(false);
+    };
+    let row: Option<RevertInvestigation> = sqlx::query_as(
+        "INSERT INTO revert_investigations
+             (repo_id, original_number, original_title, original_url,
+              revert_kind, revert_ref, revert_title, revert_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT DO NOTHING
+         RETURNING *",
+    )
+    .bind(repo.id)
+    .bind(candidate.original_number)
+    .bind(&original.title)
+    .bind(&original.url)
+    .bind(candidate.kind.as_str())
+    .bind(&candidate.reference)
+    .bind(&candidate.title)
+    .bind(&candidate.url)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let asked = async {
+        let started = if auto_start {
+            Some(start_investigation(state, row.id, deps).await?)
+        } else {
+            None
+        };
+        // A start that failed falls back to asking, so the revert isn't left
+        // with no item.
+        if !matches!(started, Some(Ok(_))) {
+            ask_to_investigate(db, repo, &row)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    }
+    .await;
+    if let Err(e) = asked {
+        // Dropped so the next run finds it again; a row with no item would be
+        // skipped as known.
+        let _ = sqlx::query("DELETE FROM revert_investigations WHERE id = $1")
+            .bind(row.id)
+            .execute(db)
+            .await;
+        return Err(e);
+    }
+    Ok(true)
+}
+
+async fn ask_to_investigate(
+    db: &PgPool,
+    repo: &Repo,
+    row: &RevertInvestigation,
+) -> sqlx::Result<()> {
+    raise_attention(
+        db,
+        RaiseAttention {
+            body: Some("Ask Yarvis to start the revert investigation. It opens a workspace and a Claude Code session that writes up what was missed. Nothing is posted anywhere.".into()),
+            nav_target: Some(pr_nav_target(&PrRef::Github {
+                owner: repo.owner.clone(),
+                repo: repo.repo.clone(),
+                number: i64::from(row.original_number),
+            })),
+            dedupe_key: Some(ask_key(row.id)),
+            ..RaiseAttention::new(
+                AttentionCategory::Build,
+                RaisableKind::Action,
+                format!(
+                    "Revert of {}#{} detected — start investigation?",
+                    repo_label(repo),
+                    row.original_number
+                ),
+            )
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Opens a workspace on the repo's default branch and starts a session
+/// seeded with the investigation brief. The session has no PR to push to:
+/// the brief forbids pushing and commenting, and the workspace is cut from
+/// the default branch with no branch of its own to publish.
+///
+/// The outer error is a database failure; the inner one is a start that was
+/// refused or failed, which the user is told.
+pub async fn start_investigation(
+    state: &AppState,
+    id: Uuid,
+    deps: &StartDeps,
+) -> Result<Result<Uuid, String>, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let claimed: Option<RevertInvestigation> = sqlx::query_as(
+        "UPDATE revert_investigations SET status = 'started', started_at = now()
+         WHERE id = $1 AND status = 'detected' RETURNING *",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(claimed) = claimed else {
+        return Ok(Err("not found, or already started or dismissed".into()));
+    };
+
+    let started = open_investigation_workspace(state, &claimed, deps).await;
+    let workspace_id = match started {
+        Ok(workspace_id) => workspace_id,
+        Err(e) => {
+            // The workspace, if one was made, stays in the list for the user
+            // to archive.
+            sqlx::query(
+                "UPDATE revert_investigations
+                 SET status = 'detected', started_at = NULL, workspace_id = NULL
+                 WHERE id = $1 AND status = 'started'",
+            )
+            .bind(id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+            return Ok(Err(e));
+        }
+    };
+    resolve_raised_attention(db, &ask_key(id), AttentionSource::System)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Ok(workspace_id))
+}
+
+async fn open_investigation_workspace(
+    state: &AppState,
+    claimed: &RevertInvestigation,
+    deps: &StartDeps,
+) -> Result<Uuid, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let repo: Option<Repo> = sqlx::query_as("SELECT * FROM repos WHERE id = $1")
+        .bind(claimed.repo_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let repo = repo.ok_or("repo no longer registered")?;
+    let kind = RevertKind::parse(&claimed.revert_kind).unwrap_or(RevertKind::Pr);
+    let gh = github_for(state, deps).await?;
+    let revert_text = fetch_revert_text(gh.as_deref(), &repo, kind, &claimed.revert_ref).await?;
+    let original_number = i64::from(claimed.original_number);
+    let brief = build_investigation_prompt(&InvestigationSeed {
+        repo: repo_label(&repo),
+        original_number,
+        original_title: claimed.original_title.clone(),
+        original_url: claimed.original_url.clone(),
+        revert_kind: kind,
+        revert_ref: claimed.revert_ref.clone(),
+        revert_title: claimed.revert_title.clone(),
+        revert_url: claimed.revert_url.clone(),
+        revert_text,
+        deploy_notes: deploy_notes_for(db, &repo, original_number).await,
+    });
+    let workspace = create_workspace(
+        state,
+        CreateWorkspaceInput {
+            name: format!(
+                "Revert investigation: {}#{}",
+                repo_label(&repo),
+                claimed.original_number
+            ),
+            repo_ids: vec![repo.id],
+            existing_branches: Default::default(),
+            task_id: None,
+            brief: Some(brief),
+            harness: None,
+        },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE revert_investigations SET workspace_id = $2 WHERE id = $1")
+        .bind(claimed.id)
+        .bind(workspace.id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    // Provisioning records its failure on the workspace instead of failing.
+    provision_and_wait(
+        state,
+        workspace.id,
+        ProvisionOptions {
+            remote_control: deps.remote_control,
+        },
+    )
+    .await;
+    let detail = get_workspace(db, workspace.id)
+        .await
+        .map_err(|e| e.to_string())?;
+    if detail.map(|d| d.status) != Some(WorkspaceStatus::Active) {
+        return Err(format!(
+            "workspace {} did not provision; archive it and try again",
+            workspace.name
+        ));
+    }
+    Ok(workspace.id)
+}
+
+/// The revert's body or message, read again so the row never stores text a
+/// model will later read.
+async fn fetch_revert_text(
+    gh: Option<&dyn RevertGithub>,
+    repo: &Repo,
+    kind: RevertKind,
+    reference: &str,
+) -> Result<String, String> {
+    let Some(gh) = gh else {
+        return Ok(String::new());
+    };
+    match kind {
+        RevertKind::Commit => gh.commit_message(&repo.owner, &repo.repo, reference).await,
+        RevertKind::Pr => {
+            let number = reference
+                .parse()
+                .map_err(|_| format!("not a PR number: {reference}"))?;
+            gh.pr_body(&repo.owner, &repo.repo, number).await
+        }
+    }
+}
+
+pub async fn dismiss_investigation(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    let dismissed = sqlx::query(
+        "UPDATE revert_investigations SET status = 'dismissed'
+         WHERE id = $1 AND status = 'detected'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0;
+    if dismissed {
+        resolve_raised_attention(db, &ask_key(id), AttentionSource::System).await?;
+    }
+    Ok(dismissed)
+}
+
+pub async fn list_investigations(db: &PgPool) -> sqlx::Result<Vec<RevertInvestigation>> {
+    sqlx::query_as("SELECT * FROM revert_investigations")
+        .fetch_all(db)
+        .await
+}
+
+/// Tells the user about each started investigation whose session has written
+/// its root-cause file.
+pub async fn settle_finished(db: &PgPool) -> sqlx::Result<usize> {
+    let started: Vec<(Uuid, i32, Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT i.id, i.original_number, w.id, w.root_path, r.owner, r.repo
+         FROM revert_investigations i
+         JOIN workspaces w ON w.id = i.workspace_id
+         JOIN repos r ON r.id = i.repo_id
+         WHERE i.status = 'started'",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut ready = 0;
+    for (id, original_number, workspace_id, root_path, owner, repo) in started {
+        let file = Path::new(&root_path).join(ROOT_CAUSE_FILE);
+        if !tokio::fs::try_exists(&file).await.unwrap_or(false) {
+            continue;
+        }
+        raise_attention(
+            db,
+            RaiseAttention {
+                body: Some(format!(
+                    "The write-up is in the workspace at {ROOT_CAUSE_FILE}."
+                )),
+                nav_target: Some(AttentionNavTarget::Workspace {
+                    workspace_id: workspace_id.to_string(),
+                }),
+                dedupe_key: Some(ready_key(id)),
+                ..RaiseAttention::new(
+                    AttentionCategory::Build,
+                    RaisableKind::Message,
+                    format!("Revert investigation for {owner}/{repo}#{original_number} is ready"),
+                )
+            },
+        )
+        .await?;
+        sqlx::query(
+            "UPDATE revert_investigations SET status = 'ready', ready_at = now()
+             WHERE id = $1 AND status = 'started'",
+        )
+        .bind(id)
+        .execute(db)
+        .await?;
+        ready += 1;
+    }
+    Ok(ready)
+}

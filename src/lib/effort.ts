@@ -2,8 +2,8 @@ import { useCallback, useState } from "react";
 import type { ProviderInfo } from "./chat";
 
 /**
- * How hard a model thinks before answering; mirrors the sidecar's
- * `ReasoningEffort`. Unset means the provider's default. The sidecar applies
+ * How hard a model thinks before answering; mirrors the server's
+ * `ReasoningEffort`. Unset means the provider's default. The server applies
  * it only to models tagged `reasoning`, so a stale choice is dropped there
  * rather than failing the call.
  */

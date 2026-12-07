@@ -6,8 +6,8 @@ import { core, localFeaturesAvailable, onNativeEvent } from "./core";
  * The clipboard book: snippets saved for good, plus the in-memory history of
  * what has passed through the system clipboard.
  *
- * The two halves come from different processes. Entries are rows the sidecar
- * owns (`sidecar/src/clipboard/`, mirrored by `ClipboardEntry` below); history
+ * The two halves come from different processes. Entries are rows the server
+ * owns (`server/crates/yarvis-server/src/features/clipboard/`, mirrored by `ClipboardEntry` below); history
  * and the clipboard itself belong to the Rust core, which never persists it.
  */
 
@@ -56,7 +56,7 @@ export class CredentialRejectedError extends Error {
 }
 
 /**
- * Converts the sidecar's 422 refusal into a `CredentialRejectedError`, or
+ * Converts the server's 422 refusal into a `CredentialRejectedError`, or
  * returns null when the response is something else for the caller to handle.
  */
 async function credentialRefusal(res: Response): Promise<CredentialRejectedError | null> {
@@ -123,8 +123,8 @@ export async function markClipboardEntryUsed(id: string): Promise<ClipboardEntry
 }
 
 /**
- * Screens clipboard history against the sidecar's credential patterns, returning
- * a reason per flagged item id. The detection lives in the sidecar so the
+ * Screens clipboard history against the server's credential patterns, returning
+ * a reason per flagged item id. The detection lives in the server so the
  * palette and the save path share one pattern list.
  */
 export async function scanClipboardTexts(

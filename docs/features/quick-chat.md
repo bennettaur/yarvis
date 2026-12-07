@@ -112,12 +112,12 @@ the thread jumps back to the newest message.
 - If a turn fails, **Retry** sends the same message again.
 - Hover over one of your messages for **Resend** and **Edit**. Either restarts
   the chat from that message and discards the replies after it.
-- If the connection to the sidecar drops mid-turn, the error says which of three
-  things happened: the sidecar restarted during the turn (saving API keys in
-  Settings restarts it), it isn't answering at all, or the connection dropped
-  while it kept running. The detail shows how long the turn ran and the last
-  thing it received. `sidecar.log`, in `logs/` under the server's data folder,
-  keeps what the sidecar logged across a crash or restart.
+- If the connection to the server drops mid-turn, the error says which of three
+  things happened: the server restarted during the turn, it isn't answering at
+  all, or the connection dropped while it kept running. The detail shows how
+  long the turn ran and the last thing it received. When the app runs the
+  server, `server.log` in `~/Library/Logs/com.mikebennett.yarvis/` keeps what
+  the server logged across a crash or restart.
 
 There is no file attachment yet. Paste text, or ingest a document under
 **Memory → Ingest document**.

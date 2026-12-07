@@ -52,10 +52,6 @@ final class MemoryModel {
         }
     }
 
-    func handle(_ event: ServerEvent) {
-        if event.kind == "sidecar.started" { resync() }
-    }
-
     func resync() {
         library.resync()
         events.resync()

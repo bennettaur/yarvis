@@ -326,7 +326,7 @@ pub fn reset_provider_models(section: &mut ProviderModelsSection, provider_id: &
 mod tests {
     use super::*;
 
-    /// Mirrors the sidecar's `MIN_COMPACT_AT_TOKENS` and `MAX_COMPACT_AT_TOKENS`.
+    /// The bounds on a model's `compactAtTokens`.
     const MIN_COMPACT_AT_TOKENS: u64 = 10_000;
     const MAX_COMPACT_AT_TOKENS: u64 = 2_000_000;
 

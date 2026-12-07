@@ -2,7 +2,7 @@
 //!
 //! An app launched from Finder inherits launchd's minimal `PATH`
 //! (`/usr/bin:/bin:/usr/sbin:/sbin`), with no Homebrew, mise or Bun on it. The
-//! sidecar runs `gh` and workspace setup scripts that expect the tools the user
+//! server runs `gh` and workspace setup scripts that expect the tools the user
 //! has in a terminal, so a packaged build hands it this `PATH` instead.
 
 use std::io::Read;
@@ -12,14 +12,14 @@ use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
 /// Long enough for a shell with a heavy rc file; short enough that a prompt
-/// waiting on input can't hold up the sidecar's start.
+/// waiting on input can't hold up the server's start.
 const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Wraps the printed value, so whatever the rc files print around it is ignored.
 const MARKER: &str = "__YARVIS_PATH__";
 
 /// Pulls the marked value out of the shell's output, keeping only absolute
-/// entries: an empty or relative one would resolve against the sidecar's
+/// entries: an empty or relative one would resolve against the server's
 /// working directory.
 fn extract_path(output: &str) -> Option<String> {
     let start = output.find(MARKER)? + MARKER.len();

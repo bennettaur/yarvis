@@ -103,8 +103,3 @@ export function deleteSecret(key: SecretKey): Promise<void> {
 export function listSecretStatus(): Promise<SecretStatus[]> {
   return core<SecretStatus[]>("list_secret_status");
 }
-
-/** Restarts the sidecar so newly-stored secrets are injected into it. */
-export function restartSidecar(): Promise<void> {
-  return core("restart_sidecar");
-}

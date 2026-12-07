@@ -1,7 +1,7 @@
 # Running the server
 
 Everything in Yarvis goes through `yarvis-server`. It holds your account,
-devices, secrets and terminals, runs the sidecar, and serves the web UI. The
+devices, secrets, terminals and the app's data, and serves the web UI. The
 desktop app, a browser and the Android app are all clients of it.
 
 There are two ways to run it:
@@ -32,9 +32,8 @@ The app keeps this server's files in
 | Data, including the setup code | `server/` |
 | Log | `~/Library/Logs/com.mikebennett.yarvis/server.log` |
 
-On every start the app rewrites `bind`, `web_dir`, the `[sidecar]` paths of
-a release build and its own loopback origins in `server.toml`, and fills in
-`data_dir` if it's missing. Anything else you add there, such as another
+On every start the app rewrites `bind`, `web_dir` and its own loopback
+origins in `server.toml`, and fills in `data_dir` if it's missing. Anything else you add there, such as another
 entry in `auth.origins`, is kept. Restart the app after editing it.
 
 **Its port.** A dev build (`bun run tauri dev`) uses port 7420, which is
@@ -75,9 +74,7 @@ the desktop app at this server instead (step 7).
    cargo build --release --manifest-path server/Cargo.toml
    ```
 
-   The server is now at `server/target/release/yarvis-server`. It starts the
-   sidecar with `bun run` on `sidecar/src/main.ts` in this same clone, so
-   keep the clone where it is.
+   The server is now at `server/target/release/yarvis-server`.
 
 2. **Write `~/.yarvis/server.toml`.**
 
@@ -86,7 +83,7 @@ the desktop app at this server instead (step 7).
    bind = "127.0.0.1:7878"
    data_dir = "/Users/me/.yarvis/server"
    web_dir = "/Users/me/yarvis/dist"
-   # launchd's PATH misses Homebrew and mise, where bun, git, gh and claude
+   # launchd's PATH misses Homebrew and mise, where git, gh, claude and uv
    # live. `echo $PATH` in a terminal prints yours.
    path = "/Users/me/.local/share/mise/shims:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -283,7 +280,7 @@ approve each signature from any device, your phone included.
    ```
 
 4. After each server start, unlock the vault from the web UI. Until then the
-   sidecar and the agent don't run.
+   nothing that needs a secret works, and the agent doesn't run.
 
 Every signature then waits for an approval, which any device with the
 `approve` scope can give. The Android app shows these under **Attention**.
@@ -293,7 +290,7 @@ An unanswered approval times out after 60 seconds and the commit fails.
 leave `[secrets] backend` on `"keychain"` (or `"onepassword"`, or unset) and
 still turn the agent on. The vault then holds only the signing key: run
 `vault init` as above, but skip `secrets migrate`. The app starts without an
-unlock screen, since the sidecar's secrets don't need the vault. Signing waits
+unlock screen, since the other secrets don't need the vault. Signing waits
 until you unlock the vault from the **Approvals** section under
 **Settings → Devices**, and locking it stops only signing.
 
@@ -603,7 +600,7 @@ with `https://` and no path, and restart the server.
 reach Postgres. It keeps retrying. See
 [Getting started](getting-started.md#troubleshooting) for the usual causes.
 
-**The sidecar doesn't start under launchd, or terminals can't find `git` or
+**Under launchd, terminals and agent runs can't find `git`, `gh` or
 `claude`.** `[server] path` is missing or doesn't include where they live.
 See [Configuration](configuration.md#path-for-a-server-launchd-starts).
 

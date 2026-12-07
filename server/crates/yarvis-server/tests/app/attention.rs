@@ -1,6 +1,6 @@
-//! Ported from `sidecar/src/attention/service.test.ts` and the read and
-//! mutate half of `routes.test.ts` (the ingest and permission routes stay in
-//! the sidecar), plus tests of the Postgres bridge that feeds the stream.
+//! Tests for attention's service and its read and mutate routes (the ingest
+//! and permission routes are in `attention_ingest.rs`), plus tests of the
+//! Postgres bridge that feeds the stream.
 
 use std::time::Duration;
 
@@ -56,8 +56,8 @@ async fn seed_workspace(api: &Api, name: &str) {
     .unwrap();
 }
 
-/// An item as the sidecar's other modules write it: straight to the table,
-/// with nothing in this process told about it.
+/// An item written straight to the table, with nothing in this process told
+/// about it.
 async fn insert_item(api: &Api, session_key: &str, kind: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO attention_items (source, session_key, kind, category, title)
@@ -516,11 +516,11 @@ async fn leaves_a_scopes_questions_pending_when_it_is_marked_read() {
 }
 
 #[tokio::test]
-async fn leaves_the_permission_routes_to_the_sidecar() {
+async fn serves_the_permission_routes_rather_than_matching_patch() {
     let api = Api::new().await;
-    // The proxy answers, not `PATCH /{id}`'s 405: no sidecar runs here.
-    let (status, _) = api.get("/api/attention/permissions").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    // Not `PATCH /{id}`'s 405, and not the proxy's 503.
+    let (status, body) = api.get("/api/attention/permissions").await;
+    assert_eq!((status, body), (StatusCode::OK, json!([])));
     let (status, _) = api
         .call(
             "POST",
@@ -528,7 +528,7 @@ async fn leaves_the_permission_routes_to_the_sidecar() {
             Some(json!({ "behavior": "allow" })),
         )
         .await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::GONE);
 }
 
 #[tokio::test]
@@ -605,7 +605,7 @@ impl Stream {
 }
 
 #[tokio::test]
-async fn a_row_the_sidecar_inserts_reaches_an_open_stream() {
+async fn a_row_inserted_in_the_database_reaches_an_open_stream() {
     let api = Api::new().await;
     let mut stream = Stream::open(&api).await;
     let id = insert_item(&api, "s1", "idle").await;
@@ -664,8 +664,8 @@ async fn a_clear_streams_every_row_it_changed() {
     assert_eq!(seen, want);
 }
 
-/// The sidecar published only the `completed` row. The trigger also sends
-/// the rows that completion resolved, so the UI drops them without a reload.
+/// The trigger sends the `completed` row and the rows that completion
+/// resolved, so the UI drops them without a reload.
 #[tokio::test]
 async fn a_completed_session_streams_the_items_it_resolved() {
     let api = Api::new().await;

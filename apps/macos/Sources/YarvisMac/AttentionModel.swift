@@ -4,7 +4,7 @@ import Observation
 import UserNotifications
 import YarvisClient
 
-/// The bell: pending attention items from the sidecar, plus the server's own
+/// The bell: pending attention items, plus the server's own
 /// approvals (git signatures), which answer in the same place.
 @MainActor @Observable
 final class AttentionModel {
@@ -105,7 +105,7 @@ final class AttentionModel {
             } catch YarvisError.unauthorized {
                 return
             } catch {
-                // Dropped, or the sidecar isn't up yet: retry below.
+                // Dropped, or the server isn't up yet: retry below.
             }
             // The web waits the same 2 seconds before reconnecting.
             try? await Task.sleep(for: .seconds(2))

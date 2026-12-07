@@ -1001,27 +1001,28 @@ async fn printed_var(client: &mut Client, var: &str) -> String {
     }
 }
 
-/// A workspace shell gets the same scoped tokens the sidecar checks, so its
-/// hooks can raise attention items and its MCP clients reach the sidecar.
+/// A workspace shell gets the scoped tokens the session listener checks, so
+/// its hooks can raise attention items and its MCP clients reach the server.
 #[tokio::test]
-async fn workspace_shells_get_the_sidecars_scoped_tokens() {
+async fn workspace_shells_get_the_session_listeners_scoped_tokens() {
     let server = serve(PtyOptions::default()).await;
     let (_, token) = device(&server.state, &[Scope::Terminal]).await;
     let mut client = Client::connect(&server, "ws:w1/t1/p1", hello(&token, &server)).await;
     client.wait_for_text("attached").await;
+    let tokens = &server.state.session_tokens;
     assert_eq!(
         printed_var(&mut client, "YARVIS_ATTENTION_TOKEN").await,
-        server.state.sidecar.attention_token()
+        tokens.attention
     );
     assert_eq!(
         printed_var(&mut client, "YARVIS_MCP_TOKEN").await,
-        server.state.sidecar.mcp_token()
+        tokens.mcp
     );
     assert_eq!(
         printed_var(&mut client, "YARVIS_SIDECAR_PORT").await,
-        server.state.sidecar.endpoint().port.to_string()
+        common::pty::SESSION_PORT.to_string()
     );
-    // The bearer only signs; no shell sees it.
+    // The signing key only signs; no shell sees it.
     assert_eq!(printed_var(&mut client, "YARVIS_SIDECAR_TOKEN").await, "");
 }
 
@@ -1031,7 +1032,7 @@ async fn workspace_shells_get_the_sidecars_scoped_tokens() {
 async fn shells_start_with_the_configured_path() {
     let mut config = yarvis_server::config::Config::default();
     config.server.path = Some(" /opt/custom/bin:/usr/bin:/bin ".into());
-    let state = yarvis_server::AppState::new(config, yarvis_server::store::testing::store().await);
+    let state = yarvis_server::testing::state(config, yarvis_server::store::testing::store().await);
     assert_eq!(
         state.pty.options().path.as_deref(),
         Some("/opt/custom/bin:/usr/bin:/bin")

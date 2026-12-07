@@ -124,7 +124,7 @@ function SyncChips({ sync }: { sync: WorkspaceRepoSync }) {
 
 /** One line on what detection found, for the note beside its button. */
 function summarizeDetection(found: DetectedPrs[]): { text: string; failed: boolean } {
-  // The button only shows beside ready repos, and the sidecar leaves out a
+  // The button only shows beside ready repos, and the server leaves out a
   // repo no configured provider can read, so an empty answer means no token.
   if (found.length === 0) {
     return { text: "No GitHub or Azure DevOps token can read these repos", failed: true };

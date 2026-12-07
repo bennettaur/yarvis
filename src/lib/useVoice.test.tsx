@@ -50,9 +50,9 @@ let sendSettles: Promise<unknown> | null = null;
 
 const RUNNING: TurnDetectorStatus = { state: "running", log: [], error: null };
 let detectorStatus: TurnDetectorStatus = RUNNING;
-/** Thrown by `startDetector`, as when the sidecar can't be reached. */
+/** Thrown by `startDetector`, as when the server can't be reached. */
 let detectorError: Error | null = null;
-/** When set, each status poll answers with this once it resolves, like a slow sidecar. */
+/** When set, each status poll answers with this once it resolves, like a slow server. */
 let statusGate: Promise<TurnDetectorStatus> | null = null;
 let statusPolls = 0;
 let statusAnswers = 0;
@@ -466,7 +466,7 @@ describe("useVoice", () => {
     expect(spoken).toEqual([]);
   });
 
-  it("persists a toggle so every surface and the sidecar agree", async () => {
+  it("persists a toggle so every surface and the server agree", async () => {
     storedConfig = { ...configured };
     active = await mountVoice();
 
@@ -922,7 +922,7 @@ describe("useVoice in continuous mode", () => {
     await waitFor(() => streamSignal?.aborted === true, "the open to be aborted");
   });
 
-  it("explains a sidecar it can't reach, and tries again on the next click", async () => {
+  it("explains a server it can't reach, and tries again on the next click", async () => {
     detectorError = new Error("sidecar unreachable");
     active = await listening(failed, "the start to fail");
     expect(active.voice.error).toMatch(/sidecar unreachable/);

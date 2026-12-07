@@ -1,7 +1,7 @@
 /**
  * Client-side helpers for enrolling a TOTP second factor. The secret is
  * generated here (so it can be shown for enrollment) and stored in the Keychain;
- * the sidecar verifies submitted codes against it. Verification never happens in
+ * the server verifies submitted codes against it. Verification never happens in
  * the frontend.
  */
 

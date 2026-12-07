@@ -36,7 +36,7 @@ struct HeadsDownSettingsView: View {
                 number("Sleep when there's little to do (min)", \.idleSleepMinutes)
                 number("You count as away after (min)", \.userAwayAfterMinutes)
                 number("Longest a pass may run (min, up to 240)", \.passTimeoutMinutes, range: 1...240)
-                // 0 is how routines are turned off; past 10 the sidecar refuses the save.
+                // 0 is how routines are turned off; past 10 the server refuses the save.
                 number("Routines per pass (0 for none)", \.maxRoutinesPerPass, range: 0...10)
             }
             Divider()

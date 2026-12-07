@@ -16,11 +16,11 @@ const LEVEL_COLOR: Record<LogLevel, string> = {
 };
 
 /**
- * The sidecar's log, read from inside the app. A packaged build has no terminal
+ * The server's log, read from inside the app. A packaged build has no terminal
  * attached, so this is the only place a failure's own explanation reaches the
  * user — and where they copy it from for a bug report.
  *
- * The tail is the sidecar's in-memory buffer, which resets when it restarts;
+ * The tail is the server's in-memory buffer, which resets when it restarts;
  * the file named at the bottom is the durable copy the server writes, which
  * is the one that survives the crash worth reporting.
  */
@@ -70,7 +70,7 @@ export default function DiagnosticsSection() {
   return (
     <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-medium text-zinc-200">Sidecar log</h2>
+        <h2 className="text-sm font-medium text-zinc-200">Server log</h2>
         <span className="text-xs text-zinc-500">{entries.length} lines</span>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <select
@@ -90,7 +90,7 @@ export default function DiagnosticsSection() {
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             aria-label="Scope"
-            title="Show only lines from one part of the sidecar."
+            title="Show only lines from one part of the server."
             className="rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs"
           >
             <option value="">all scopes</option>
@@ -147,10 +147,9 @@ export default function DiagnosticsSection() {
       </div>
 
       <p className="text-xs text-zinc-500">
-        Kept across restarts on the server's machine, in{" "}
-        <code className="text-zinc-400">logs/sidecar.log</code> under its data folder (
-        <code className="text-zinc-400">data_dir</code> in{" "}
-        <code className="text-zinc-400">server.toml</code>).
+        Kept across restarts in <code className="text-zinc-400">server.log</code>, in{" "}
+        <code className="text-zinc-400">~/Library/Logs/com.mikebennett.yarvis/</code> when the app
+        runs the server. A server you run yourself logs to its standard output.
       </p>
     </section>
   );

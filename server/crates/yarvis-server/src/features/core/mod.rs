@@ -1,0 +1,260 @@
+//! The fixed list of narrow calls the feature code may make into PTY
+//! sessions and the secret store.
+//!
+//! Each method's narrowing is in its signature: a spawn
+//! has no resume field, a resume needs a `ResumeGrant` only the startup sweep
+//! can build, and the token savers write one key each.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::AppState;
+use crate::features::workspaces::agent_sessions::ResumeGrant;
+use crate::harness::HarnessKind;
+use crate::pty::{PtyManager, review_session_id};
+use crate::secret_blob::SecretBlob;
+
+/// How long `spawn_review_session` and `kill_review_session` wait, since
+/// removals wait on them.
+pub const REVIEW_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error("{0}")]
+    Refused(String),
+    #[error("the core took too long to answer")]
+    Timeout,
+}
+
+/// Every method runs PTY and secrets work on the blocking pool, since it can
+/// wait on the secrets lock or a store prompt.
+#[derive(Clone)]
+pub struct Core {
+    pty: PtyManager,
+    secrets: SecretBlob,
+}
+
+impl Core {
+    pub fn new(state: &AppState) -> Self {
+        // The PTY manager's own blob, so the secrets the harness reads and the
+        // ones these methods write are always the same store, even when a test
+        // swaps the manager out.
+        Self {
+            pty: state.pty.clone(),
+            secrets: state.pty.secrets().clone(),
+        }
+    }
+
+    /// Starts a workspace's agent session. Always runs the assistant-harness
+    /// gate: the harness id may come from a model that read it in an issue.
+    pub async fn spawn_agent_session(&self, req: SpawnAgentSession) -> Result<(), CoreError> {
+        validate_workspace_id(&req.workspace_id).map_err(CoreError::Refused)?;
+        self.blocking(move |pty, _| {
+            pty.check_feature_harness(req.harness.as_deref(), false)?;
+            pty.spawn_claude_session(
+                &req.workspace_id,
+                req.cwd,
+                &req.name,
+                req.remote_control,
+                None,
+                req.instruction.as_deref(),
+                req.harness.as_deref(),
+            )
+        })
+        .await
+    }
+
+    /// Relaunches a session a restart cut off, with `--resume`. Only the
+    /// startup sweep has a `ResumeGrant`; never expose this to a tool.
+    ///
+    /// Without Remote Control: the restart happened at the machine, and the
+    /// session can turn it on from inside.
+    pub async fn resume_agent_session(&self, grant: ResumeGrant) -> Result<(), CoreError> {
+        validate_workspace_id(grant.workspace_id()).map_err(CoreError::Refused)?;
+        self.blocking(move |pty, _| {
+            pty.check_feature_harness(Some(grant.harness()), true)?;
+            pty.spawn_claude_session(
+                grant.workspace_id(),
+                grant.root_path().to_string(),
+                grant.workspace_name(),
+                false,
+                Some(grant.claude_session_id()),
+                None,
+                Some(grant.harness()),
+            )
+        })
+        .await
+    }
+
+    pub async fn kill_agent_session(&self, workspace_id: &str) -> Result<(), CoreError> {
+        validate_workspace_id(workspace_id).map_err(CoreError::Refused)?;
+        let id = format!("ws-claude:{workspace_id}");
+        self.blocking(move |pty, _| {
+            pty.kill(&id);
+            Ok(())
+        })
+        .await
+    }
+
+    /// Gives up after [`REVIEW_SESSION_TIMEOUT`]. A start that timed out may
+    /// still land, so the caller ends it.
+    pub async fn spawn_review_session(&self, req: SpawnReviewSession) -> Result<(), CoreError> {
+        validate_workspace_id(&req.workspace_id).map_err(CoreError::Refused)?;
+        let spawn = self.blocking(move |pty, _| {
+            pty.spawn_review_claude_session(
+                &req.workspace_id,
+                req.cwd,
+                &req.add_dirs,
+                &req.settings,
+                &req.context,
+                req.load_repo_config,
+            )
+        });
+        tokio::time::timeout(REVIEW_SESSION_TIMEOUT, spawn)
+            .await
+            .map_err(|_| CoreError::Timeout)?
+    }
+
+    pub async fn kill_review_session(&self, workspace_id: &str) -> Result<(), CoreError> {
+        validate_workspace_id(workspace_id).map_err(CoreError::Refused)?;
+        let id = review_session_id(workspace_id);
+        let kill = self.blocking(move |pty, _| {
+            pty.kill(&id);
+            Ok(())
+        });
+        tokio::time::timeout(REVIEW_SESSION_TIMEOUT, kill)
+            .await
+            .map_err(|_| CoreError::Timeout)?
+    }
+
+    /// Delivery only: the agent may have been showing a dialog the text answers.
+    pub async fn send_instruction(
+        &self,
+        workspace_id: &str,
+        instruction: &str,
+        agent_pids: &[u32],
+    ) -> Result<(), CoreError> {
+        validate_workspace_id(workspace_id).map_err(CoreError::Refused)?;
+        let workspace_id = workspace_id.to_string();
+        let instruction = instruction.to_string();
+        let pids = agent_pids.to_vec();
+        self.blocking(move |pty, _| {
+            pty.send_session_instruction(&workspace_id, &instruction, &pids)
+        })
+        .await
+    }
+
+    pub async fn send_slash_command(
+        &self,
+        workspace_id: &str,
+        command: &str,
+        arguments: Option<&str>,
+        agent_pids: &[u32],
+    ) -> Result<(), CoreError> {
+        validate_workspace_id(workspace_id).map_err(CoreError::Refused)?;
+        let workspace_id = workspace_id.to_string();
+        let command = command.to_string();
+        let arguments = arguments.map(str::to_string);
+        let pids = agent_pids.to_vec();
+        self.blocking(move |pty, _| {
+            pty.send_session_slash_command(&workspace_id, &command, arguments.as_deref(), &pids)
+        })
+        .await
+    }
+
+    /// Stores (or with `None` forgets) one MCP server's OAuth bundle. Can
+    /// write nothing outside that server's `oauth` subtree.
+    pub async fn save_mcp_oauth(
+        &self,
+        server_id: &str,
+        oauth: Option<Value>,
+    ) -> Result<(), CoreError> {
+        let server_id = server_id.to_string();
+        self.blocking(move |_, secrets| crate::mcp::store_oauth(secrets, &server_id, oauth))
+            .await
+    }
+
+    /// Stores the device-flow token in `github_token` and nowhere else.
+    pub async fn save_github_token(&self, token: &str) -> Result<(), CoreError> {
+        let token = token.to_string();
+        self.blocking(move |_, secrets| secrets.store_github_token(&token))
+            .await
+    }
+
+    /// One saved harness's kind, program and environment, secrets included,
+    /// for a verification run. Never log or store the result.
+    pub async fn harness_run_env(&self, harness_id: &str) -> Result<HarnessRunEnv, CoreError> {
+        // `resolve` reads a blank id as "the default", which this never means.
+        if !crate::harness::is_valid_id(harness_id) {
+            return Err(CoreError::Refused("invalid harness id".into()));
+        }
+        let harness_id = harness_id.to_string();
+        self.blocking(move |pty, _| {
+            let run = pty.headless_harness(&harness_id)?;
+            Ok(HarnessRunEnv {
+                kind: run.kind,
+                program: run.program,
+                env: run.env.into_iter().collect(),
+            })
+        })
+        .await
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&PtyManager, &SecretBlob) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, CoreError> {
+        let pty = self.pty.clone();
+        let secrets = self.secrets.clone();
+        tokio::task::spawn_blocking(move || work(&pty, &secrets))
+            .await
+            .map_err(|e| CoreError::Refused(e.to_string()))?
+            .map_err(CoreError::Refused)
+    }
+}
+
+pub struct SpawnAgentSession {
+    pub workspace_id: String,
+    pub cwd: String,
+    pub name: String,
+    /// Off unless the caller asks, so code that doesn't know about it can't
+    /// opt in.
+    pub remote_control: bool,
+    /// What the session starts on (issue "Start work"); `None` for a session
+    /// the user drives.
+    pub instruction: Option<String>,
+    /// A saved harness id; `None` is the user's default. Never a command.
+    pub harness: Option<String>,
+}
+
+pub struct SpawnReviewSession {
+    pub workspace_id: String,
+    pub cwd: String,
+    pub add_dirs: Vec<String>,
+    /// JSON text for the file `--settings` reads.
+    pub settings: String,
+    /// Which PR is checked out where, appended to the guardrail.
+    pub context: String,
+    pub load_repo_config: bool,
+}
+
+pub struct HarnessRunEnv {
+    pub kind: HarnessKind,
+    pub program: String,
+    pub env: BTreeMap<String, String>,
+}
+
+/// Workspace ids are UUIDs; reject anything else so the value can't smuggle a
+/// surprising character into the session key.
+pub fn validate_workspace_id(id: &str) -> Result<(), String> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err("invalid workspaceId".into())
+    }
+}

@@ -12,7 +12,7 @@ import {
 } from "./alarms";
 
 /**
- * Shared live view of the alarm list, which the sidecar owns. One change
+ * Shared live view of the alarm list, which the server owns. One change
  * stream, a backstop poll and an `alarm.fire` listener feed every subscriber,
  * so the alarms page, the attention panel, the takeover overlay, and any number
  * of calendar widgets all read the same list without multiplying requests.
@@ -45,14 +45,14 @@ let stopFollowing: (() => void) | undefined;
 
 /**
  * Whole-list identity. Every field an alarm carries is rendered somewhere, so
- * comparing all of them means a change the sidecar makes can't be swallowed — a
+ * comparing all of them means a change the server makes can't be swallowed — a
  * narrower key would silently strand consumers on a stale array.
  */
 function fingerprint(list: Alarm[]): string {
   return JSON.stringify(list);
 }
 
-/** Forgets ids the sidecar no longer reports as firing, so the set stays bounded. */
+/** Forgets ids the server no longer reports as firing, so the set stays bounded. */
 function pruneFiredThisRun(): void {
   if (firedThisRun.size === 0) return;
   const stillFiring = new Set(alarms.filter((a) => a.status === "fired").map((a) => a.id));
@@ -167,7 +167,7 @@ function subscribe(notify: () => void): () => void {
   };
 }
 
-/** Every alarm the sidecar lists, in creation order. */
+/** Every alarm the server lists, in creation order. */
 export function useAlarms(): Alarm[] {
   return useSyncExternalStore(subscribe, () => alarms);
 }

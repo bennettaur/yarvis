@@ -30,7 +30,7 @@ function serialize(value: unknown): string {
     seen.add(input);
     const out: Record<string, unknown> = {};
     for (const key of Object.getOwnPropertyNames(input)) {
-      // The stack is noise beside the fields; the sidecar skips it too.
+      // The stack is noise beside the fields; the server skips it too.
       if (key === "stack") continue;
       out[key] = expand(input[key as never]);
     }

@@ -3,15 +3,20 @@
  *
  *   bun run browser:install <extension-id> [<extension-id> ...]
  *
- * Chrome only starts a host named in a manifest under its NativeMessagingHosts
- * directory, and only for the extension ids that manifest allows — which is what
- * stops any other extension from reaching the sidecar through it. The manifest's
- * `path` must be a single executable (no arguments), and Chrome starts it with a
- * minimal PATH, so a small wrapper pins the absolute path of this Bun.
+ * The host is `yarvis-server browser-host`. Chrome only starts a host named in a
+ * manifest under its NativeMessagingHosts directory, and only for the extension
+ * ids that manifest allows — which is what stops any other extension from
+ * reaching the server through it. The manifest's `path` must be a single
+ * executable (no arguments), and Chrome starts it with a minimal PATH, so a
+ * small wrapper pins the absolute path of the server binary and its argument.
+ *
+ * The binary is the installed app's, else this checkout's release build, else
+ * its debug build. `YARVIS_SERVER_BIN` names another.
  */
+import { existsSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 export const HOST_NAME = "com.yarvis.browser";
 
@@ -27,9 +32,18 @@ export function hostManifest(hostPath: string, extensionIds: string[]) {
   };
 }
 
-export function wrapperScript(bunPath: string, hostScript: string): string {
-  // Quoted so a path with spaces survives; both are ours, not user input at run time.
-  return `#!/bin/sh\nexec "${bunPath}" "${hostScript}"\n`;
+export function wrapperScript(serverBin: string): string {
+  // Single-quoted so spaces, `$` and backticks in the path stay literal to sh.
+  const quoted = `'${serverBin.replace(/'/g, "'\\''")}'`;
+  return `#!/bin/sh\nexec ${quoted} browser-host\n`;
+}
+
+/** The first of `candidates` that exists, so the wrapper never names a missing file. */
+export function findServerBin(
+  candidates: string[],
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  return candidates.find((path) => isAbsolute(path) && exists(path));
 }
 
 if (import.meta.main) {
@@ -53,11 +67,26 @@ if (import.meta.main) {
     `${HOST_NAME}.json`,
   );
 
-  await mkdir(dirname(wrapperPath), { recursive: true });
-  await writeFile(
-    wrapperPath,
-    wrapperScript(process.execPath, resolve(import.meta.dir, "host.ts")),
+  const root = resolve(import.meta.dir, "..", "..");
+  const serverBin = findServerBin(
+    process.env.YARVIS_SERVER_BIN
+      ? [resolve(process.env.YARVIS_SERVER_BIN)]
+      : [
+          "/Applications/Yarvis.app/Contents/MacOS/yarvis-server",
+          join(root, "server", "target", "release", "yarvis-server"),
+          join(root, "server", "target", "debug", "yarvis-server"),
+        ],
   );
+  if (!serverBin) {
+    console.error(
+      "No yarvis-server binary found. Install the app, build the server " +
+        "(cargo build --manifest-path server/Cargo.toml), or set YARVIS_SERVER_BIN.",
+    );
+    process.exit(1);
+  }
+
+  await mkdir(dirname(wrapperPath), { recursive: true });
+  await writeFile(wrapperPath, wrapperScript(serverBin));
   await chmod(wrapperPath, 0o755);
 
   await mkdir(dirname(manifestPath), { recursive: true });

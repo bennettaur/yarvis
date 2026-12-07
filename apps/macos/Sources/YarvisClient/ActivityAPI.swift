@@ -1,7 +1,7 @@
 import Foundation
 
-/// One thing an agent did, from the sidecar's `/api/activity/stream`. Mirrors
-/// the sidecar's `ActivityEvent` and the web's `FieldEvent`.
+/// One thing an agent did, from the server's `/api/activity/stream`. Mirrors
+/// the server's `ActivityEvent` and the web's `FieldEvent`.
 public struct ActivityEvent: Codable, Sendable, Equatable {
     /// `claude` for a Claude Code session, `yarvis` for Yarvis's own work.
     public var origin: String

@@ -38,7 +38,7 @@ async function send<T>(path: string, method: string, body?: unknown): Promise<T>
 
 /**
  * Splits a GitHub "owner/repo" sourceKey for the detail route's path params.
- * Each half is encoded so a malformed key can't add path segments; the sidecar
+ * Each half is encoded so a malformed key can't add path segments; the server
  * validates them again, but there is no reason to send it a request it will
  * only reject.
  */

@@ -17,8 +17,11 @@ pub struct Config {
     pub auth: AuthConfig,
     pub secrets: SecretsConfig,
     pub ssh_agent: SshAgentConfig,
-    pub sidecar: SidecarConfig,
     pub database: DatabaseConfig,
+    /// `[sidecar]`, which `server.toml` files from an earlier release have.
+    /// Read and ignored, so those files still load.
+    #[serde(rename = "sidecar")]
+    _sidecar: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -36,13 +39,13 @@ pub struct ServerConfig {
     /// tokens in the clear, so it is refused unless this is set, which is
     /// for a server behind something that adds TLS, such as `tailscale serve`.
     pub allow_plain_http: bool,
-    /// The `PATH` the server gives the processes it starts: the sidecar, and
-    /// the terminal and agent sessions. Unset means they inherit the server's
+    /// The `PATH` the server gives the processes it starts: the terminal and
+    /// agent sessions, and the tools the features run. Unset means they inherit the server's
     /// own. A server started by launchd gets launchd's short `PATH`, which
     /// misses Homebrew and mise, so `claude`, `git`, `gh` and `bun` aren't
     /// found without this.
     pub path: Option<String>,
-    /// Where the control and ssh-agent sockets go. Unset means the data dir,
+    /// Where the ssh-agent socket goes. Unset means the data dir,
     /// or `~/.yarvis/run/<hash>` when a socket path there would be too long
     /// for a Unix socket (`socket_dir.rs`). Must be absolute.
     pub socket_dir: Option<PathBuf>,
@@ -164,35 +167,10 @@ pub struct SshAgentConfig {
     pub upstream_socket: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SidecarConfig {
-    /// Start and supervise the Bun sidecar. Tests and a server run against a
-    /// sidecar started by hand turn this off.
-    pub enabled: bool,
-    /// The command that starts the sidecar. Unset means `bun run` on the
-    /// sidecar's entry point in this checkout.
-    pub command: Option<Vec<String>>,
-    /// Where a compiled sidecar finds its database migrations, passed to it as
-    /// `YARVIS_MIGRATIONS_DIR`. A sidecar run from the checkout finds them
-    /// there, so this is for a packaged build.
-    pub migrations_dir: Option<PathBuf>,
-}
-
-impl Default for SidecarConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            command: None,
-            migrations_dir: None,
-        }
-    }
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseConfig {
-    /// The Postgres database the server and the sidecar share, such as
+    /// The Postgres database the server keeps its data in, such as
     /// `postgres://localhost:5432/yarvis`. `YARVIS_DATABASE_URL` wins over it.
     pub url: Option<String>,
     /// The schema the server's tables live in. Two servers on one database
@@ -249,7 +227,7 @@ impl Config {
         self.secrets_in_vault() || self.ssh_agent.enabled
     }
 
-    /// Whether the secrets live in the vault, so locking it stops the sidecar.
+    /// Whether the secrets live in the vault, so locking it locks them too.
     /// A vault holding only the signing key locks without touching anything
     /// but the agent.
     pub fn secrets_in_vault(&self) -> bool {
@@ -458,6 +436,16 @@ mod tests {
         }
         // Blank is unset, not an empty entry.
         with_path("   ").unwrap();
+    }
+
+    /// A server.toml an earlier release wrote still loads.
+    #[test]
+    fn a_sidecar_section_is_ignored() {
+        let config: Config = toml::from_str(
+            "[sidecar]\nenabled = false\ncommand = [\"/bin/yarvis-sidecar\"]\nmigrations_dir = \"/x\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.server.bind, Config::default().server.bind);
     }
 
     #[test]
