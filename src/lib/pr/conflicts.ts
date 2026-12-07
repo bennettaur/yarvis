@@ -14,7 +14,7 @@ const TERMINAL_STATES = new Set(["merged", "closed", "completed", "abandoned"]);
 export function prConflictState(detail: PrDetail | null): PrConflictState {
   if (!detail) return "none";
   if (TERMINAL_STATES.has(detail.state.toLowerCase())) return "none";
-  // The sidecar decides what counts, per provider; `mergeable` alone would
+  // The server decides what counts, per provider; `mergeable` alone would
   // read an Azure policy rejection as conflicts.
   if (detail.hasConflicts) return "conflicts";
   if (detail.mergeable === "UNKNOWN") return "computing";

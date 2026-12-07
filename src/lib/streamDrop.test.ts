@@ -24,19 +24,19 @@ describe("isConnectionDrop", () => {
 });
 
 describe("describeStreamDrop", () => {
-  it("says the sidecar restarted when it has been up for less than the turn", () => {
+  it("says the server restarted when it has been up for less than the turn", () => {
     const shown = describeStreamDrop(context, { status: "ok", service: "s", uptimeMs: 30_000 });
     expect(shown.message).toContain("restarted during this turn");
     expect(shown.detail).toContain("restarted 30s ago");
   });
 
-  it("says the sidecar is down when the health check fails", () => {
+  it("says the server is down when the health check fails", () => {
     const shown = describeStreamDrop(context, new Error("connection refused"));
     expect(shown.message).toContain("isn't answering now");
     expect(shown.detail).toContain("connection refused");
   });
 
-  it("records how far the turn got when the sidecar stayed up", () => {
+  it("records how far the turn got when the server stayed up", () => {
     const shown = describeStreamDrop(context, {
       status: "ok",
       service: "s",

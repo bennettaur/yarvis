@@ -2,7 +2,7 @@ import { sidecarFetch } from "./api";
 import type { PrRef } from "./pr/types";
 import type { ReportSection } from "./reviewWorkspaces/verification";
 
-// Mirrors the sidecar's MAX_PLAYBOOK_CHARS, PLAYBOOK_KEYS and RepoPlaybooks.
+// Mirrors the server's MAX_PLAYBOOK_CHARS, PLAYBOOK_KEYS and RepoPlaybooks.
 export const PLAYBOOK_MAX_CHARS = 4000;
 
 /** The prompts a repo can carry for shipping a PR, in the order Settings shows them. */
@@ -78,7 +78,7 @@ export interface Repo {
   setupScript: string | null;
   runScript: string | null;
   pullIssues: boolean;
-  /** Where the repo's tickets are filed; mirrors the sidecar's `RepoTracker`. */
+  /** Where the repo's tickets are filed; mirrors the server's `RepoTracker`. */
   tracker: RepoTracker | null;
   playbooks: RepoPlaybooks;
   /** The verification sections its PRs run when none are picked; null for Yarvis's defaults. */
@@ -115,7 +115,7 @@ export interface UpdateRepoInput {
 }
 
 /**
- * A clone URL classified by provider — mirrors the sidecar's `parseRepoRemote`.
+ * A clone URL classified by provider — mirrors the server's `parse_repo_remote`.
  * The workspace PR cache stores only a PR number, so the UI parses the repo's
  * clone URL to know whether to build a GitHub or Azure DevOps `PrRef`.
  */

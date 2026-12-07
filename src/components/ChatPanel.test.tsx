@@ -13,7 +13,7 @@ import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecar
 import ChatPanel from "./ChatPanel";
 
 /**
- * The Chat tab over a stubbed sidecar. What matters here is that the surface
+ * The Chat tab over a stubbed server. What matters here is that the surface
  * still owns its session picker while `useChatThread` owns the turn — the
  * sessions the hook creates have to reach the list, since the hook decides when
  * they happen.
@@ -413,7 +413,7 @@ describe("ChatPanel", () => {
       ?.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
 
-    // The same text, sent again — the sidecar recognises it as the same turn.
+    // The same text, sent again — the server recognises it as the same turn.
     expect(sent.map((body) => body.message)).toEqual([
       "pull the notion doc",
       "pull the notion doc",
@@ -421,7 +421,7 @@ describe("ChatPanel", () => {
     expect(mounted.host.textContent).toContain("second time lucky");
   });
 
-  // The sidecar collapses two identical consecutive sends into one turn, so a
+  // The server collapses two identical consecutive sends into one turn, so a
   // message the user retypes after a failure must not leave a second bubble the
   // transcript never gained.
   it("shows one question when the same message is sent twice in a row", async () => {
@@ -891,7 +891,7 @@ describe("useChatThread", () => {
     expect(thread?.error?.detail).toContain("Last event received: tool_call");
   });
 
-  it("says the sidecar restarted when it came back up during the turn", async () => {
+  it("says the server restarted when it came back up during the turn", async () => {
     scripted = [{ type: "wait" }, { type: "drop" }];
     health = { status: "ok", service: "s", uptimeMs: 0 };
     const mounted = await mountForInteraction(createElement(ThreadHarness));

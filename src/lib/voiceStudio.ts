@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-/** The Voice Studio, served by the sidecar under `/api/voice/studio`. */
+/** The Voice Studio, served by the server under `/api/voice/studio`. */
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 

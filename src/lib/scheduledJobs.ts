@@ -10,7 +10,7 @@ import { sidecarFetch } from "./api";
  */
 
 /** The modes `claude --permission-mode` accepts, in the order the editor offers
- *  them. Mirrors `CLAUDE_PERMISSION_MODES` in the sidecar, which validates. */
+ *  them. Mirrors `CLAUDE_PERMISSION_MODES` in the server, which validates. */
 export const CLAUDE_PERMISSION_MODES = [
   "acceptEdits",
   "auto",

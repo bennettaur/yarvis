@@ -6,7 +6,7 @@ import type { PrRef, PrStack, StackEntry } from "./types";
 /**
  * Client for a pull request's stack. Like the guide routes and unlike the rest
  * of this directory, one call serves both providers: the ref travels in the
- * query and the sidecar decides what, if anything, the provider can answer.
+ * query and the server decides what, if anything, the provider can answer.
  */
 
 /**
@@ -41,7 +41,7 @@ export function needsUpdateCount(stack: PrStack | null): number {
 }
 
 /**
- * The number a layer carries when it has no pull request. Mirrors the sidecar's
+ * The number a layer carries when it has no pull request. Mirrors the server's
  * constant of the same name; pull request numbers start at 1, so zero cannot
  * collide with a real one.
  */
@@ -80,7 +80,7 @@ export function currentLayer(stack: PrStack | null): StackEntry | null {
  * request and everything below it not already merged, bottom-first.
  *
  * This is what the confirm button counts, and it travels with the merge so the
- * sidecar can recompute it and refuse if the stack moved in between — see
+ * server can recompute it and refuse if the stack moved in between — see
  * `mergeWorkspaceRepoStack`. Counting entries up to the target instead would
  * over-promise, since a stack whose bottom has already landed merges fewer
  * layers than it holds.

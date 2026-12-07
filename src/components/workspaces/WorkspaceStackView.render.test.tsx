@@ -179,7 +179,7 @@ describe("WorkspaceStackView", () => {
     expect(textOf(mounted.host.innerHTML)).toContain("Merge 1 PR — confirm");
   });
 
-  it("shows the sidecar's refusal when the stack moved underneath the confirmation", async () => {
+  it("shows the server's refusal when the stack moved underneath the confirmation", async () => {
     mergeResult = new Error("the stack changed since you looked — it would now merge #1, #2, #3");
     const mounted = await view();
     unmount = mounted.unmount;

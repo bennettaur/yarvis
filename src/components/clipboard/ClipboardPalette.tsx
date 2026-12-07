@@ -23,7 +23,7 @@ import ClipboardEntryForm, { type ClipboardDraft } from "./ClipboardEntryForm";
  * copies and closes — so the whole flow is one keystroke sequence with no mouse.
  * Saved entries and clipboard history sit on separate tabs, so a long list of
  * saved entries never pushes history out of view. Saved entries come from the
- * sidecar (which does the matching); history is already in memory, so it is
+ * server (which does the matching); history is already in memory, so it is
  * filtered here.
  *
  * Unlike Omni Chat this unmounts when hidden. There is nothing to keep running

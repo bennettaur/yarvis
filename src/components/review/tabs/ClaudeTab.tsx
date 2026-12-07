@@ -30,7 +30,7 @@ type SessionState =
 export default function ClaudeTab({ ctx }: { ctx: TabContext }) {
   const { workspaceId, pr } = ctx;
   const sessionId = reviewClaudeSessionId(workspaceId);
-  // The sidecar adds every ready PR and answers 409 when none is ready; this
+  // The server adds every ready PR and answers 409 when none is ready; this
   // only stops the tab from asking before its own PR is checked out.
   const checkoutReady = pr.status === "ready" && pr.worktreeStatus === "ready" && !!pr.headSha;
   const [session, setSession] = useState<SessionState>({ kind: "starting" });

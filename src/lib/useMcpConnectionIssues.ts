@@ -30,7 +30,7 @@ type Found = Pick<McpConnectionIssue, "server" | "kind">;
  * Enabled servers that are not serving tools: an OAuth server with no usable
  * authorization needs the user to sign in, anything else that isn't connected
  * needs another attempt. A server whose status can't be read is left out — the
- * sidecar being unreachable is the chat's own error to report, not this
+ * server being unreachable is the chat's own error to report, not this
  * banner's.
  */
 async function findIssues(): Promise<Found[]> {
@@ -77,7 +77,7 @@ export function useMcpConnectionIssues(active = true): {
       const next = await findIssues();
       if (mounted.current && id === checkId.current) setFound(next);
     } catch {
-      // Sidecar not up yet, or MCP not configured (no database): nothing to flag.
+      // Server not up yet, or MCP not configured (no database): nothing to flag.
     }
   }, []);
 
@@ -128,7 +128,7 @@ export function useMcpConnectionIssues(active = true): {
   );
 
   /**
-   * Opens the sign-in page, then waits for the sidecar's callback route to
+   * Opens the sign-in page, then waits for the server's callback route to
    * finish the exchange. A status read that fails mid-wait is not the end of it:
    * the user may well be signing in, so keep watching until the attempts run out.
    */

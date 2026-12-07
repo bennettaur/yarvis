@@ -16,7 +16,7 @@ export interface GithubStartWorkFlow {
  * The GitHub "Start work" flow, shared by the issue list rows and the detail
  * view: create the workspace, link the issue, then hand off to the Workspaces
  * tab, which provisions the worktree and launches a Claude session on the issue
- * prompt the sidecar stored with the workspace. `onStarted` fires after the link
+ * prompt the server stored with the workspace. `onStarted` fires after the link
  * exists so the caller can refresh its in-progress badges.
  */
 export function useGithubStartWork(onStarted?: () => void): GithubStartWorkFlow {
@@ -48,7 +48,7 @@ export function useGithubStartWork(onStarted?: () => void): GithubStartWorkFlow 
         );
         setWarnings(result.warnings);
         onStarted?.();
-        // Only the view follows along — the sidecar holds the kick-off prompt on
+        // Only the view follows along — the server holds the kick-off prompt on
         // the workspace, so it no longer depends on the user staying here.
         requestOpenWorkspace({ id: result.workspaceId });
       } catch (e) {

@@ -12,7 +12,7 @@ function issueLabel(link: IssueLink): string {
 /**
  * Confirms archiving a workspace: captures a summary + PR URL (prefilled from a
  * linked PR the poller saw, preferring a merged one) and starts the teardown.
- * The teardown runs in the sidecar's background, so the dialog closes as soon
+ * The teardown runs in the server's background, so the dialog closes as soon
  * as the workspace reads `archiving` rather than waiting for the worktrees to
  * go. A worktree that wouldn't remove (uncommitted work) leaves the workspace
  * in `archiving` with the repo's error, which reopening this dialog shows

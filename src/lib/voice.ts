@@ -31,7 +31,7 @@ export interface TranscribeRequest {
   language?: string;
 }
 
-/** Speech in a saved voice; the sidecar holds its provider, model and clip. */
+/** Speech in a saved voice; the server holds its provider, model and clip. */
 export interface SavedVoiceSpeakRequest {
   voiceId: string;
   text: string;
@@ -70,7 +70,7 @@ export async function transcribe({
   if (language) params.set("language", language);
   const res = await sidecarFetch(`/api/voice/transcribe?${params}`, {
     method: "POST",
-    // The recorder's own MIME type; the sidecar passes it to the provider so
+    // The recorder's own MIME type; the server passes it to the provider so
     // the container is identified without re-encoding.
     headers: { "Content-Type": audio.type || "audio/webm" },
     body: audio,
@@ -116,7 +116,7 @@ export interface TurnDetectorStatus {
 
 /**
  * The server's socket for the detector. The server relays it to the detector on
- * the sidecar's machine, so continuous mode works from any browser.
+ * the server's machine, so continuous mode works from any browser.
  */
 export const TURN_DETECTOR_SOCKET = "/api/voice/turn-detector/socket";
 

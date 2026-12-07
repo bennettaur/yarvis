@@ -133,7 +133,7 @@ export function useVerificationChecklist(
 
 /**
  * The PR's draft comments. The key carries the head and the report's newest
- * results, so a push or a finished check reads them again: the sidecar brings
+ * results, so a push or a finished check reads them again: the server brings
  * them in line with the report on every read.
  */
 export function draftsKey(

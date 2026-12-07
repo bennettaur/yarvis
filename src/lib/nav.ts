@@ -40,7 +40,7 @@ const OPEN_WORKSPACE_EVENT = "yarvis:open-workspace";
 
 /**
  * A request to open a workspace on the Workspaces tab. The "Start work on
- * issue" flow carries no prompt: the sidecar holds it on the workspace row, so
+ * issue" flow carries no prompt: the server holds it on the workspace row, so
  * the detail view picks the kick-off up from there and it survives this request
  * never being honored. `focusSessionKey` (an attention item naming the tab that
  * raised it) asks the workspace's terminal surface to bring that session into
@@ -79,7 +79,7 @@ const NEW_WORKSPACE_EVENT = "yarvis:new-workspace";
 /**
  * A request to open the New Workspace form on the Workspaces tab, pre-filled
  * from another view. `taskId` links the new workspace to an existing task on
- * create. `startWork` (the task "Start work" flow) additionally has the sidecar
+ * create. `startWork` (the task "Start work" flow) additionally has the server
  * write the task's details into the workspace's brief file and launch the agent
  * session on them once the workspace is provisioned.
  */

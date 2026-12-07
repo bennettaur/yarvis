@@ -3,7 +3,7 @@ import { ensureOk, sidecarFetch } from "../api";
 /**
  * How a mutation-testing pass is sized: the Claude Code model and budget of
  * its planning run and of its explanation run, how many mutants it makes, and
- * how long one test command may run. Kept by the sidecar, which reads it when
+ * how long one test command may run. Kept by the server, which reads it when
  * a pass starts.
  */
 export interface MutationTestingConfig {

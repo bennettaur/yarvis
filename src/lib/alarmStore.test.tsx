@@ -27,7 +27,7 @@ stubAlarmsApi({
       const ms = delayNextListMs;
       delayNextListMs = 0;
       // The list is snapshotted before the wait, so this call resolves with
-      // what the sidecar held when it was issued — the whole point of the race.
+      // what the server held when it was issued — the whole point of the race.
       await new Promise((resolve) => setTimeout(resolve, ms));
     }
     return result;

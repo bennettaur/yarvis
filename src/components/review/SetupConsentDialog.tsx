@@ -13,7 +13,7 @@ export function consentAnswer(info: ReviewSetupInfo, grant: boolean) {
   return { grant, script: info.script, headSha: info.headSha };
 }
 
-/** Said when the sidecar refused an answer because what it would run has moved. */
+/** Said when the server refused an answer because what it would run has moved. */
 export const MOVED_NOTICE =
   "The setup script or the PR's head changed since this opened. Check what would run now before answering.";
 
@@ -23,7 +23,7 @@ const statusOf = (e: unknown) =>
 /**
  * Asks once per PR before running its repo's setup script in the checkout.
  * The prompt shows whose code it is, which commit, and the script exactly as
- * it will run. What was shown is what is sent back: the sidecar refuses the
+ * it will run. What was shown is what is sent back: the server refuses the
  * answer if the script or the PR's head moved in between, and the prompt then
  * reloads so the reader sees what would run now.
  */
@@ -88,7 +88,7 @@ export default function SetupConsentDialog({
   );
 }
 
-/** The prompt itself, given what the sidecar said would run. */
+/** The prompt itself, given what the server said would run. */
 export function SetupConsentView({
   pr,
   info,

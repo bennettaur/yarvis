@@ -12,7 +12,7 @@ import {
 /**
  * Which backends carry speech, for every surface that uses it — the chat tabs
  * today, the Telegram bot once it grows voice notes (#226). One configuration
- * rather than one per surface, which is why it lives in the sidecar rather than
+ * rather than one per surface, which is why it lives in the server rather than
  * in this window's storage.
  *
  * The model that *answers* is not set here: a spoken turn goes to whatever

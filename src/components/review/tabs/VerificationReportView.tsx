@@ -119,7 +119,7 @@ const IMPACT_CLASS: Record<ImpactBand, string> = {
   5: RISK_CLASS.high,
 };
 
-/** Changes at or above this band are listed for attention; the sidecar's `ATTENTION_BAND`. */
+/** Changes at or above this band are listed for attention; the server's `ATTENTION_BAND`. */
 const ATTENTION_BAND = 4;
 
 /** The risk level a band alone implies. */

@@ -8,7 +8,7 @@ export const DEFAULT_AGENT_COMMAND = "claude --permission-mode auto";
 
 /**
  * A workspace's agent session id. Stays `ws-claude:` prefixed regardless of which
- * agent is configured: the id is a stable key that the core, the sidecar and
+ * agent is configured: the id is a stable key that the server and
  * already-running sessions all share, so renaming it would orphan live sessions.
  */
 export function agentSessionId(workspaceId: string): string {
@@ -33,7 +33,7 @@ export interface AgentTabInputs {
  * Resolves the workspace's agent session into a pinned terminal tab, or `null`
  * when none should show. This surface only ever *attaches* — nothing here starts
  * a session on a ticket. A workspace opened from an issue's "Start work" already
- * has one, launched by the sidecar as the last step of provisioning, so by the
+ * has one, launched by the server as the last step of provisioning, so by the
  * time the workspace can be looked at there is a live session to pick up.
  */
 export function resolveAgentTab({

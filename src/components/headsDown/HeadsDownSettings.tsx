@@ -267,7 +267,7 @@ export default function HeadsDownSettings({
       <NumberField
         label="Routines per pass (0 for none)"
         value={draft.maxRoutinesPerPass}
-        // 0 is how routines are turned off; past 10 the sidecar refuses the save.
+        // 0 is how routines are turned off; past 10 the server refuses the save.
         min={0}
         max={10}
         onChange={(v) => set("maxRoutinesPerPass", v)}

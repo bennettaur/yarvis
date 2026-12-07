@@ -91,7 +91,7 @@ describe("createSentenceSplitter", () => {
 /**
  * The synthesis route rejects anything past MAX_SPEECH_CHARS, and a rejected
  * chunk is a sentence the user never hears. Mirrored here rather than imported
- * because the sidecar is a separate workspace.
+ * because the server is written in Rust.
  */
 const MAX_SPEECH_CHARS = 2000;
 

@@ -35,7 +35,7 @@ const SECOND: AgentQuestion = {
   questions: [{ question: "Should the old column be dropped?" }],
 };
 
-/** What the mocked sidecar has waiting; a reply removes the set it answers. */
+/** What the mocked server has waiting; a reply removes the set it answers. */
 let waiting: AgentQuestion[] = [];
 let failNextSend: Error | null = null;
 const answered: { id: string; answers: QuestionAnswer[] }[] = [];

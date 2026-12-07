@@ -33,7 +33,7 @@ const TASKS: Task[] = [
   },
 ];
 
-/** What the mocked sidecar returns for tasks; a test may swap it and must restore it. */
+/** What the mocked server returns for tasks; a test may swap it and must restore it. */
 let currentTasks: Task[] = TASKS;
 
 stubSidecarApi({

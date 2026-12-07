@@ -50,7 +50,7 @@ export interface PrGuideStep {
 
 /**
  * Every file a step accounts for, its own first and each named once. The
- * sidecar already stores `covers` clean; this is the last stop before the paths
+ * server already stores `covers` clean; this is the last stop before the paths
  * become provider writes, and a repeat here is a wasted round trip per file.
  */
 export function stepPaths(step: PrGuideStep): string[] {
@@ -70,7 +70,7 @@ export interface PrGuide {
 }
 
 /**
- * Serializes a ref into query parameters, matching what the sidecar's GET and
+ * Serializes a ref into query parameters, matching what the server's GET and
  * DELETE handlers reassemble. Those two can't carry a body, so the ref travels
  * in the URL for them and in the body everywhere else.
  */

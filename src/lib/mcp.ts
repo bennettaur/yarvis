@@ -4,10 +4,10 @@ import { core } from "./core";
 /**
  * Two sides of MCP. Most of this file is the client: the servers Yarvis connects
  * out to, plus the unified tool registry. It mirrors the custom-providers split
- * — structural data goes through the sidecar HTTP API (Postgres-backed), while
+ * — structural data goes through the server HTTP API (Postgres-backed), while
  * credential values (HTTP auth headers, stdio env vars) are managed via Tauri
  * commands and live in the macOS Keychain. OAuth is the exception on both
- * counts: the sidecar drives the flow and writes the resulting tokens to the
+ * counts: the server drives the flow and writes the resulting tokens to the
  * Keychain itself, so the frontend only starts it and opens the browser. The
  * last section is the other side: where outside clients connect to the endpoint
  * Yarvis itself serves.
@@ -16,7 +16,7 @@ import { core } from "./core";
 export type McpTransport = "http" | "stdio";
 export type ToolPolicy = "always" | "search" | "disabled";
 /**
- * Whether an MCP tool call pauses for the user. Mirrors the sidecar's
+ * Whether an MCP tool call pauses for the user. Mirrors the server's
  * `agentTools.approval`; only meaningful for MCP tools, since a built-in's
  * confirmation is decided by how the turn was composed, not stored.
  */
@@ -109,7 +109,7 @@ export interface McpSecretStatus {
   env: Record<string, boolean>;
 }
 
-/* ---------- Structure (sidecar HTTP, Postgres-backed) ---------- */
+/* ---------- Structure (server HTTP, Postgres-backed) ---------- */
 
 export async function listMcpServers(): Promise<McpServer[]> {
   const res = await sidecarFetch("/api/mcp/servers");

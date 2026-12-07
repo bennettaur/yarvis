@@ -105,7 +105,7 @@ export default function JiraIssuesView() {
   const viewerRes = useCachedResource(VIEWER_KEY, probeJira, PROBE_FRESHNESS);
   const configured = viewerRes.data?.configured === true;
   // The two searches go to JIRA; the filters, stars and links behind them are
-  // the sidecar's own rows and refresh on the shorter default.
+  // the server's own rows and refresh on the shorter default.
   const assignedRes = useCachedResource<IssueSummary[]>(
     configured ? ASSIGNED_KEY : null,
     jiraAssigned,

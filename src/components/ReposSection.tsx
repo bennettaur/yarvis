@@ -117,7 +117,7 @@ function trackerLabel(t: RepoTracker): string {
 /**
  * Manages the repo registry behind Workspaces: the clone URL yarvis pulls from,
  * plus the per-repo setup script (run in each new worktree) and run script
- * (the command that spins up the service). Stored in Postgres via the sidecar.
+ * (the command that spins up the service). Stored in Postgres via the server.
  */
 export default function ReposSection() {
   const [repos, setRepos] = useState<Repo[]>([]);

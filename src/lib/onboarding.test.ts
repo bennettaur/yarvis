@@ -58,10 +58,10 @@ describe("setupGuideNeeded", () => {
 });
 
 describe("shouldAutoOpenSetupGuide", () => {
-  it("doesn't open, or ask the sidecar, once the guide has been closed", async () => {
+  it("doesn't open, or ask the server, once the guide has been closed", async () => {
     markSetupGuideSeen();
     try {
-      // With the sidecar unreachable in tests, any request would reject.
+      // With the server unreachable in tests, any request would reject.
       expect(await shouldAutoOpenSetupGuide()).toBe(false);
     } finally {
       localStorage.removeItem(SETUP_GUIDE_SEEN_KEY);

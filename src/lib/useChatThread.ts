@@ -55,7 +55,7 @@ export interface UseChatThreadOptions {
    * it is supported, so it is the surface's (and the user's) choice.
    */
   reasoning?: boolean;
-  /** How hard the model should think. The sidecar drops it for a model not tagged `reasoning`. */
+  /** How hard the model should think. The server drops it for a model not tagged `reasoning`. */
   effort?: ReasoningEffort;
   /**
    * Invoked with each session this thread creates, including the one an empty
@@ -107,7 +107,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   const [held, setHeld] = useState(false);
 
   // Lets the surface end a turn early. Aborting the fetch disconnects the SSE
-  // stream, which the sidecar reads as the client going away and uses to cancel
+  // stream, which the server reads as the client going away and uses to cancel
   // the upstream call, so a stopped turn stops costing tokens.
   const inFlight = useRef<AbortController | null>(null);
   // The most recent turn, still running or not, so late async work from an
@@ -122,7 +122,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   }, []);
 
   // A surface that unmounts mid-turn leaves nobody to read the stream; the
-  // sidecar takes the disconnect as a cancel.
+  // server takes the disconnect as a cancel.
   useEffect(() => () => inFlight.current?.abort(), []);
 
   const respondApproval = useCallback(async (id: string, approved: boolean) => {
@@ -273,7 +273,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   }, [onSessionCreated, abandonTurn]);
 
   /**
-   * Messages added during a turn are shown before the sidecar has told us their
+   * Messages added during a turn are shown before the server has told us their
    * ids, and only a message with an id can be rewound to. Once the turn settles,
    * copy the ids across by position; the thread is append-only, so they line up.
    */
@@ -328,7 +328,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         onSessionCreated?.(session);
       }
 
-      // A retry re-sends a message the thread is already showing; the sidecar
+      // A retry re-sends a message the thread is already showing; the server
       // recognises it as the same turn rather than recording it twice. It
       // collapses on the text alone, so a message the user retypes after a
       // failure is the same turn to it — show one bubble here too, or a reload
@@ -340,7 +340,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
           metadata: sendOptions.source ? { source: "voice" } : null,
         };
         if (sendOptions.rewindTo) {
-          // Drop the chosen message and everything after it, as the sidecar does.
+          // Drop the chosen message and everything after it, as the server does.
           const at = prev.findIndex((m) => m.id === sendOptions.rewindTo);
           return [...(at === -1 ? prev : prev.slice(0, at)), turn];
         }
@@ -426,7 +426,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
             setError({
               message: evt.message ?? "stream error",
               detail: evt.detail,
-              // The sidecar reports a stop through the same event; it is the
+              // The server reports a stop through the same event; it is the
               // user's own doing either way, whichever side notices first.
               tone: controller.signal.aborted ? "notice" : "error",
             });
@@ -476,7 +476,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         setBusy(false);
         if (failed) setHeld(true);
         // A rewind that failed may have left the screen and the transcript
-        // disagreeing about what was dropped; the sidecar's copy is the truth.
+        // disagreeing about what was dropped; the server's copy is the truth.
         if (sendOptions.rewindTo && failed) void reloadMessages(activeId);
         else void adoptPersistedIds(activeId);
         // Any approvals not acted on are moot once the turn ends.

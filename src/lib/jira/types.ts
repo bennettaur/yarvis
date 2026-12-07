@@ -1,12 +1,12 @@
 /**
- * Frontend JIRA shapes, mirroring the sidecar's `jira/types.ts`. List rows reuse
+ * Frontend JIRA shapes, mirroring the server's `yarvis-forge/src/jira/types.rs`. List rows reuse
  * the shared `IssueSummary` (with `statusName`/`statusCategory`/`issueType`
  * populated); the detail view uses the richer `JiraIssueDetail`.
  */
 
 import type { IssueComment, IssueLabel } from "../issues/types";
 
-/** Normalized JIRA status category (see sidecar jira/types.ts). */
+/** Normalized JIRA status category (see `yarvis-forge/src/jira/types.rs`). */
 export type JiraStatusCategory = "todo" | "in_progress" | "done";
 
 export interface JiraViewer {

@@ -107,7 +107,7 @@ export interface MutationRun {
   finishedAt: string | null;
   /** Made against the PR's head as it is now. */
   isCurrentHead: boolean;
-  /** Running in this sidecar, so its progress can be followed. */
+  /** Running in this server, so its progress can be followed. */
   live: boolean;
 }
 

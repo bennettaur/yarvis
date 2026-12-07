@@ -3,7 +3,7 @@ import type { ProviderId } from "./chat";
 import { core } from "./core";
 import type { ReasoningEffort } from "./effort";
 
-/** Kinds a memory can have; mirrors `MEMORY_KINDS` in the sidecar's schema. */
+/** Kinds a memory can have; mirrors the server's `MemoryKind`. */
 export type MemoryKind =
   | "fact"
   | "preference"

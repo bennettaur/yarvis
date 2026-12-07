@@ -39,7 +39,7 @@ export function setupGuideNeeded(state: {
   return !state.databaseConfigured || !hasConfiguredChatProvider(state.providers);
 }
 
-/** {@link setupGuideNeeded}, asking the sidecar only when the guide hasn't been closed yet. */
+/** {@link setupGuideNeeded}, asking the server only when the guide hasn't been closed yet. */
 export async function shouldAutoOpenSetupGuide(): Promise<boolean> {
   if (hasSeenSetupGuide()) return false;
   const [status, providers] = await Promise.all([getStatus(), listProviders("chat")]);

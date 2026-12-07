@@ -73,7 +73,7 @@ export interface BoardsStartWorkInput {
   repoIds: string[];
   assignSelf?: boolean;
   moveToInProgress?: boolean;
-  /** A state picked in the dialog; the sidecar picks an in-progress one otherwise. */
+  /** A state picked in the dialog; the server picks an in-progress one otherwise. */
   state?: string;
 }
 

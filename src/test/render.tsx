@@ -20,7 +20,7 @@ export function textOf(html: string): string {
 
 /**
  * Mounts a React element into a detached DOM node, lets effects, pending
- * promises (e.g. the sidecar fetch), and external-store subscriptions settle,
+ * promises (e.g. the server fetch), and external-store subscriptions settle,
  * then returns the rendered HTML and unmounts. Keeps component tests to a
  * black-box "render and read the output" shape rather than poking internals.
  */
@@ -72,7 +72,7 @@ export async function mountForInteraction(
  * the caller can tear it down once whatever it was holding open is released.
  * `renderToHtml` waits for everything to settle, which is exactly what a test
  * about *not* having to wait cannot do — a cached list must be on screen before
- * the sidecar answers.
+ * the server answers.
  *
  * Forced synchronous: let React schedule the commit and a resolved-from-cache
  * microtask could land first, hiding the very frame this is about.

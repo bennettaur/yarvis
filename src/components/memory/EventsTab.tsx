@@ -55,7 +55,7 @@ export default function EventsTab() {
 
   /**
    * A domain filter expands to every type under it, since the API filters by
-   * exact type — which keeps the sidecar's list the single source of truth. Null
+   * exact type — which keeps the server's list the single source of truth. Null
    * means "no filter"; an empty array would ask for nothing and get everything.
    */
   const selectedTypes = useMemo(

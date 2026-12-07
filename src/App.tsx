@@ -352,7 +352,7 @@ export default function App() {
   const openAttentionItem = useCallback(
     (item: AttentionItem, by: OpenedBy = "click") => {
       // A prompt or question is answered where the user already is. The item
-      // stays pending until it is answered, which resolves it on the sidecar.
+      // stays pending until it is answered, which resolves it on the server.
       if (openDialog(item, by)) return;
       void markAttention(item.id, "read");
       navigateTo(item.navTarget, item.title);

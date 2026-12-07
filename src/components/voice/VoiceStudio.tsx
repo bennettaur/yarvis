@@ -17,7 +17,7 @@ import { BUTTON, CARD, errorText, FIELD, Field } from "./voiceUi";
 
 export const STUDIO_TAKES_KEY = "voice:studio-takes";
 
-/** Matches the sidecar's cap on one synthesis call. */
+/** Matches the server's cap on one synthesis call. */
 const MAX_TEXT_CHARS = 2000;
 
 /**

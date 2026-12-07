@@ -5,7 +5,7 @@ import type { ReportSection } from "../reviewWorkspaces/verification";
 
 /**
  * Which provider/model backs each PR review feature. Lives server-side, like
- * `complexityModels.ts`, because the sidecar picks the model when it runs the
+ * `complexityModels.ts`, because the server picks the model when it runs the
  * tour or answers a question.
  */
 

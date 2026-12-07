@@ -55,7 +55,7 @@ let cancelled: string[] = [];
 // What the checklist reads as after the cache is invalidated.
 let reread: VerificationChecklist;
 let mutationState: MutationTestingState;
-// The feedback the sidecar has, and what the tab saved.
+// The feedback the server has, and what the tab saved.
 let feedbackRows: ReportFeedback[];
 let savedFeedback: FeedbackInput[];
 

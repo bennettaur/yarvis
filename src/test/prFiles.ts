@@ -73,7 +73,7 @@ mock.module("../lib/pr/insights", () => insights.module);
 /**
  * Answers `usePrFiles` and `usePrFileContent` from `setPrFiles` and
  * `setPrFileContent`, and gives `PrFileDiffs`' `usePrInsights` an empty list so
- * a diff render never reaches the sidecar client. `setPrFiles` and
+ * a diff render never reaches the server client. `setPrFiles` and
  * `setPrFileContent` call it too. Call it at the top of a suite that renders
  * PR components, and `resetPrCache` in its `afterAll`.
  */

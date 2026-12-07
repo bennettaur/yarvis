@@ -50,7 +50,7 @@ export interface GuideController {
  * Owns a pull request's guide: loading it, running a generation, and moving
  * through the steps.
  *
- * Progress is written back to the sidecar so it survives leaving the PR — and
+ * Progress is written back to the server so it survives leaving the PR — and
  * so the attention stream can show which step a review is on — but the move
  * itself is applied locally first. A step change that waited on a round trip
  * would make Next feel like it had not registered.

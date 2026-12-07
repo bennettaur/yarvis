@@ -12,7 +12,7 @@ import type {
   StarredPr,
 } from "./types";
 
-/** Azure-native PR summary as the sidecar routes return it. */
+/** Azure-native PR summary as the server routes return it. */
 interface AzRawSummary {
   prId: number;
   title: string;
@@ -62,7 +62,7 @@ function az(ref: PrRef): Extract<PrRef, { provider: "azure" }> {
 }
 
 /**
- * Why the Azure viewer call failed, as classified by the sidecar. Lets the PRs
+ * Why the Azure viewer call failed, as classified by the server. Lets the PRs
  * page tell the user which secret to fix instead of a single generic hint.
  */
 export type AzureViewerReason =
@@ -104,7 +104,7 @@ export async function azSearch(scope: "mine" | "review", project?: string): Prom
 
 /**
  * The list-row summary for one PR, used to open a PR the user named by link.
- * The org goes along so the sidecar can refuse a link into an org other than
+ * The org goes along so the server can refuse a link into an org other than
  * the configured one.
  */
 export async function azPrSummary(ref: PrRef): Promise<PrSummary> {

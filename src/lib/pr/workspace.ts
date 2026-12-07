@@ -14,7 +14,7 @@ export interface PrWorkspace {
 }
 
 /**
- * Asks the sidecar for a workspace checked out on this PR's branch, creating
+ * Asks the server for a workspace checked out on this PR's branch, creating
  * one if the PR has none. Returns as soon as the workspace exists — it is still
  * provisioning, which the workspace view shows once the caller opens it.
  */
@@ -24,7 +24,7 @@ export async function startWorkspaceForPr(ref: PrRef): Promise<PrWorkspace> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ref }),
   });
-  // A short context: the sidecar's own message says what to do about it, and
+  // A short context: the server's own message says what to do about it, and
   // the header has room for one line beside the button.
   await ensureOk(res, "start workspace");
   return res.json();

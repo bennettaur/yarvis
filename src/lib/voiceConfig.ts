@@ -2,10 +2,10 @@ import { ensureOk, sidecarFetch } from "./api";
 import type { SpeakRequest } from "./voice";
 
 /**
- * The speech settings, read from and written to the sidecar.
+ * The speech settings, read from and written to the server.
  *
  * They live server-side rather than in localStorage because they are not a
- * per-window preference: the Telegram bot runs in the sidecar and needs the
+ * per-window preference: the Telegram bot runs in the server and needs the
  * same providers and models the app uses (issue #226).
  */
 

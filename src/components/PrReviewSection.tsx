@@ -31,7 +31,7 @@ const PRESETS: { label: string; query: string; hint: string }[] = [
 /**
  * Configures the GitHub PR dashboard: the search behind "Needs review", and how
  * far back the "Reviewing" list looks for PRs you've touched. Persisted to the
- * sidecar DB via /api/github/config.
+ * database via /api/github/config.
  *
  * The query is GitHub's own search syntax rather than a set of checkboxes,
  * because what counts as "needs my review" differs per team — team-owned

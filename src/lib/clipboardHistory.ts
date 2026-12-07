@@ -39,7 +39,7 @@ export function filterHistory(
 }
 
 /**
- * Loads and screens history. If screening fails (the sidecar is down, say) the
+ * Loads and screens history. If screening fails (the server is down, say) the
  * history is reported as empty: showing unscreened clips would be exactly the
  * leak the screen exists to prevent.
  */

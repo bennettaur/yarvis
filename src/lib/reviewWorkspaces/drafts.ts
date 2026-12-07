@@ -10,7 +10,7 @@ import type { SeenCommits } from "../pr/types";
 export type ReviewDraftStatus = "open" | "accepted" | "dropped" | "posted";
 export type ReviewDraftOutcome = "accepted" | "edited" | "dropped";
 
-/** Mirrors the sidecar's `review_drafts` row. */
+/** Mirrors the server's `review_drafts` row. */
 export interface ReviewDraft {
   id: string;
   /** What wrote it: `verification`, or another reviewer. */

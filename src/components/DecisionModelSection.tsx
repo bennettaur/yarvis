@@ -63,7 +63,7 @@ export default function DecisionModelSection() {
   const modelsFor = (providerId: string) =>
     providers.find((p) => p.id === providerId)?.models ?? [];
   // A saved model that lost its `decision` tag or its key is ignored by the
-  // sidecar. Showing it as such beats a picker silently showing "None".
+  // server. Showing it as such beats a picker silently showing "None".
   const stale =
     selection !== null &&
     (!providers.find((p) => p.id === selection.provider)?.available ||

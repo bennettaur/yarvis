@@ -104,7 +104,7 @@ function StackRow({
  *
  * Drawn top-down rather than bottom-up because that is how a stack is drawn
  * everywhere else — GitHub's own view, `gh stack view`, the diagrams people
- * sketch — even though the trunk is the anchor and the sidecar hands the list
+ * sketch — even though the trunk is the anchor and the server hands the list
  * over bottom-first. The trunk is pinned underneath as the floor.
  *
  * Width is capped rather than filling its container: a layer is one line of
@@ -124,7 +124,7 @@ export default function PrStackList({
    * the stack refetched under that pull request's key says so, so passing the
    * ref keeps the highlight in step with the click. Left unset by the
    * workspaces panel, where `isCurrent` means the checked-out branch — a thing
-   * only the sidecar can know.
+   * only the server can know.
    */
   currentRef?: PrRef;
   /** What clicking a layer does. Defaults to opening it in the PRs tab. */

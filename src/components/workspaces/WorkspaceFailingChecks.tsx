@@ -48,7 +48,7 @@ export default function WorkspaceFailingChecks({ prRef }: { prRef: PrRef }) {
 
   const failing = data.checks.filter(isFailingCheck);
   const fork = data.fromFork;
-  // The sidecar refuses anything else, so say so before the click.
+  // The server refuses anything else, so say so before the click.
   const closed = !["open", "active"].includes(data.state.toLowerCase());
   const pending = step.kind === "pending";
 

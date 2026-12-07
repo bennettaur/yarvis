@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-/** The local speech server the sidecar runs, under `/api/voice/server`. */
+/** The local speech server, which the Yarvis server runs, under `/api/voice/server`. */
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 

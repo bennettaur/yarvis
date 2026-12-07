@@ -3,8 +3,8 @@ import { ensureOk } from "./api";
 
 /**
  * `ensureOk` is what turns a bare "400" into an actionable message: it reads the
- * sidecar's error body and folds it into the thrown Error. These cases cover the
- * two body shapes the sidecar emits — a plain `{ error: string }` and a Zod
+ * server's error body and folds it into the thrown Error. These cases cover the
+ * two body shapes the server emits — a plain `{ error: string }` and a Zod
  * `flatten()` — plus the fallbacks for empty and non-JSON bodies.
  */
 describe("ensureOk", () => {

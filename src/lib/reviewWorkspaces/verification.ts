@@ -36,7 +36,7 @@ export interface InstructedCheck extends VerificationCheck {
   skipped?: SkippedStep[];
 }
 
-/** Mirrors the sidecar's `RepoCommandResult`: a command the repo's instructions asked for, run by Yarvis. */
+/** Mirrors the server's `RepoCommandResult`: a command the repo's instructions asked for, run by Yarvis. */
 export interface RepoCommand {
   argv: string[];
   why: string;
@@ -47,7 +47,7 @@ export interface RepoCommand {
   output: string;
 }
 
-/** Mirrors the sidecar's `RepoInstructions`: where the repo check's instructions came from. */
+/** Mirrors the server's `RepoInstructions`: where the repo check's instructions came from. */
 export interface RepoInstructions {
   branch: string;
   commit: string;
@@ -98,7 +98,7 @@ export type ChangeKind =
 
 export type ImpactBand = 1 | 2 | 3 | 4 | 5;
 
-/** Mirrors a scored change from the sidecar's `verify/impact.ts`. */
+/** Mirrors a scored change from the server's `verify/impact.rs`. */
 export interface VerificationChange {
   title: string;
   kind: ChangeKind;
@@ -151,7 +151,7 @@ export interface VerificationMustRead {
 }
 
 /**
- * Which changed files the run's agents read, counted by the sidecar from the
+ * Which changed files the run's agents read, counted by the server from the
  * run's Read calls (`reviewWorkspaces/coverage.ts`), not taken from them.
  */
 export interface VerificationCoverage {
@@ -242,7 +242,7 @@ export interface VerificationChangeMap {
   unmapped: string[];
 }
 
-/** Most tickets a reviewer can name for one run; mirrors the sidecar's `MAX_NAMED_TICKETS`. */
+/** Most tickets a reviewer can name for one run; mirrors the server's `MAX_NAMED_TICKETS`. */
 export const MAX_NAMED_TICKETS = 5;
 
 export type ClaimStatus = "verified" | "partial" | "missing" | "contradicted" | "unverifiable";
@@ -269,7 +269,7 @@ export interface VerificationClaims {
 }
 
 /**
- * Mirrors the sidecar's `ChecklistReport` (`reviewWorkspaces/checklist.ts`):
+ * Mirrors the `report` of the server's `VerificationChecklist` (`review_workspaces/checklist.rs`):
  * each section's newest result. A section with no result is absent; with no
  * summary result, `mustRead` is empty.
  */
@@ -287,7 +287,7 @@ export interface VerificationReport {
     impact?: VerificationImpact;
   };
   malice?: VerificationCheck & {
-    /** What the sidecar's fixed rules found in the diff, whatever the check decided about each. */
+    /** What the server's fixed rules found in the diff, whatever the check decided about each. */
     tripwires?: VerificationTripwire[];
     tripwiresOmitted?: number;
   };
@@ -308,7 +308,7 @@ export interface VerificationReport {
 }
 
 /**
- * The part of the sidecar's `VerificationSize` the tab shows: what the
+ * The part of the server's `VerificationSize` the tab shows: what the
  * agents won't read whole.
  */
 export interface VerificationSize {
@@ -320,7 +320,7 @@ export interface VerificationSize {
   skimmed: string[];
 }
 
-/** Mirrors the sidecar's `Tripwire` (`reviewWorkspaces/tripwires.ts`). */
+/** Mirrors the server's `Tripwire` (`review_workspaces/tripwires.rs`). */
 export interface VerificationTripwire {
   kind: "build" | "binary" | "hidden-text" | "opaque-blob" | "test-tampering";
   path: string;
@@ -360,7 +360,7 @@ export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
 };
 
 /**
- * The sections a reviewer can run, in report order; mirrors the sidecar's
+ * The sections a reviewer can run, in report order; mirrors the server's
  * `REPORT_SECTIONS`. `summary` is the summary and must-read files.
  */
 export const REPORT_SECTIONS = [
@@ -374,7 +374,7 @@ export const REPORT_SECTIONS = [
 ] as const;
 export type ReportSection = (typeof REPORT_SECTIONS)[number];
 
-/** What each section is called in Settings; mirrors the sidecar's checklist labels. */
+/** What each section is called in Settings; mirrors the server's checklist labels. */
 export const SECTION_LABEL: Record<ReportSection, string> = {
   summary: "Summary and must-read files",
   changeMap: "Change map",
@@ -385,7 +385,7 @@ export const SECTION_LABEL: Record<ReportSection, string> = {
   flow: "Flow diagram",
 };
 
-/** The checks that follow instructions written for the repo; mirrors the sidecar's `REPO_SECTIONS`. */
+/** The checks that follow instructions written for the repo; mirrors the server's `ReportSection::is_repo_section`. */
 export const REPO_SECTIONS: readonly ReportSection[] = ["repoVerify", "playbookVerify"];
 
 /**
@@ -424,11 +424,11 @@ export function findingCommentBody(
   return `**${title}** (verification report: ${tag})\n\n${quoted}`;
 }
 
-/** Mirrors the sidecar's `ChecklistRun`: a run's state, without its answer. */
+/** Mirrors the server's `ChecklistRun`: a run's state, without its answer. */
 export interface ChecklistRun {
   id: string;
   status: AgentRunStatus;
-  /** Whether this sidecar is running it, so its events can be followed live. */
+  /** Whether this server is running it, so its events can be followed live. */
   live: boolean;
   /** The commit it ran against. */
   headSha: string | null;
@@ -454,7 +454,7 @@ export interface ChecklistItem {
   result: ChecklistRun | null;
 }
 
-/** Mirrors the sidecar's `VerificationChecklist`. */
+/** Mirrors the server's `VerificationChecklist`. */
 export interface VerificationChecklist {
   /** The PR's head now. */
   headSha: string | null;
@@ -482,7 +482,7 @@ export async function verificationChecklist(
   await ensureOk(res, "read verification checklist");
   const checklist = (await res.json()) as VerificationChecklist;
   const { report } = checklist;
-  // The sidecar omits `mustRead` when no summary result exists; the tab treats that as an empty list.
+  // The server omits `mustRead` when no summary result exists; the tab treats that as an empty list.
   return report
     ? { ...checklist, report: { ...report, mustRead: report.mustRead ?? [] } }
     : checklist;
@@ -537,7 +537,7 @@ export async function verificationEvidence(
   return (await res.json()) as VerificationEvidence;
 }
 
-/** Mirrors the sidecar's `UpstackChanges` (`pr/upstack.ts`). */
+/** Mirrors the server's `UpstackChanges` (`pr/upstack.rs`). */
 export interface VerificationUpstack {
   /** This PR's head as the provider has it, which the layers' line numbers are against. */
   headSha: string | null;

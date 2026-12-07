@@ -29,7 +29,7 @@ const stack = (entries: StackEntry[]): PrStack => ({
 });
 
 describe("isStacked", () => {
-  // The sidecar answers null only when the provider has no stacks at all, so a
+  // The server answers null only when the provider has no stacks at all, so a
   // one-entry stack is the ordinary "this PR isn't stacked" — and a section
   // repeating the open PR back at the reader is worse than no section.
   it("treats a lone pull request as not stacked", () => {
