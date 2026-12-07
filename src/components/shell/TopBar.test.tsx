@@ -5,7 +5,7 @@ import { mountForInteraction, renderToHtml } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 let pending: AttentionItem[] = [];
-// Sends a frame down the open attention stream, as the sidecar would.
+// Sends a frame down the open attention stream, as the server would.
 let pushFrame: (data: string) => void = () => {};
 
 const json = (body: unknown) =>

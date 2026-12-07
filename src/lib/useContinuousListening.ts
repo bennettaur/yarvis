@@ -43,7 +43,7 @@ export interface ContinuousListening {
  * Keeps the microphone streaming to the turn detector while `active` is true,
  * and reports each turn the detector hands back.
  *
- * The detector is a Python process the sidecar starts on first use. That first
+ * The detector is a Python process the server starts on first use. That first
  * start installs its packages and downloads two small models, so it can take a
  * minute; `starting` covers that wait.
  */

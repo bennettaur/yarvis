@@ -7,7 +7,7 @@ import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../../test/side
 import OmniChat from "./OmniChat";
 
 /**
- * The Omni Chat overlay over a stubbed sidecar. It has its own artifact pane,
+ * The Omni Chat overlay over a stubbed server. It has its own artifact pane,
  * so a link in its thread must open there rather than in the Chat tab behind it.
  */
 

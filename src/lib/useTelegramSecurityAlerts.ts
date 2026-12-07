@@ -29,7 +29,7 @@ export function describeSecurityEvent(
 }
 
 /**
- * Polls the sidecar for Telegram auth activity and raises an OS notification for
+ * Polls the server for Telegram auth activity and raises an OS notification for
  * unlock/failed/lockout events, so the user is aware of remote-access attempts
  * they didn't initiate. The first poll primes the sequence cursor without
  * notifying, so opening the app doesn't replay history. A monotonic sequence
@@ -61,7 +61,7 @@ export function useTelegramSecurityAlerts(): void {
           }
         }
       } catch {
-        // Sidecar not ready or Telegram not configured — retry next tick.
+        // Server not ready or Telegram not configured — retry next tick.
       }
       if (!cancelled) timer = setTimeout(() => void tick(), POLL_MS);
     };

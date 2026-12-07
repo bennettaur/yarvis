@@ -168,7 +168,7 @@ export const setAgent = (name: string | null, command: string | null) =>
 export const setAllowedSlashCommands = (commands: string[]) =>
   core<Settings>("set_allowed_slash_commands", { commands });
 
-/** Turns channel messaging to workspace sessions on or off. The sidecar reads it
+/** Turns channel messaging to workspace sessions on or off. The server reads it
  * on each send, each relay start and each workspace provision, so no restart is
  * needed. */
 export const setChannelMessaging = (enabled: boolean) =>

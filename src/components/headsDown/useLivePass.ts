@@ -13,7 +13,7 @@ export interface LivePass {
   text: string;
   /** The error the turn just ended on. */
   error: string | null;
-  /** The sidecar said it will try the pass again after `error`. */
+  /** The server said it will try the pass again after `error`. */
   retrying: boolean;
 }
 
@@ -45,7 +45,7 @@ export function applyPassEvent(live: LivePass, event: PassEvent): LivePass {
         isThinking: true,
       };
     case "error":
-      // Whether it tries again is the sidecar's call; it says so with pass-retrying.
+      // Whether it tries again is the server's call; it says so with pass-retrying.
       return { ...live, isThinking: false, error: event.message, retrying: false };
     case "tool_call":
       return {

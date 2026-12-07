@@ -8,7 +8,7 @@ type Health = "checking" | "ok" | "down";
 
 /**
  * Thin top bar: current view title on the left; a persistent attention indicator
- * and live sidecar status on the right. The indicator shows the pending count and
+ * and live server status on the right. The indicator shows the pending count and
  * opens the attention panel. While anything is pending, an amber band sweeps
  * across the bar and the bell rings every few seconds (see `index.css`). Both
  * can be turned off in Settings → Appearance; the count badge shows regardless.

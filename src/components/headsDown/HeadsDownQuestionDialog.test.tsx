@@ -146,7 +146,7 @@ function button(host: HTMLElement, label: string): HTMLButtonElement {
 
 describe("HeadsDownQuestionDialog", () => {
   it("shows the clicked question first, with a count of the rest", async () => {
-    // Newest first, as the sidecar lists them.
+    // Newest first, as the server lists them.
     open = [NEWEST, CLICKED, OLDER];
     const host = await mount();
     expect(host.textContent).toContain(CLICKED.question);

@@ -42,7 +42,7 @@ const last = <T,>(list: readonly T[]): T | undefined => list[list.length - 1];
 let stored: ReviewDraft[];
 let requests: { method: string; url: string; body: unknown }[];
 
-/** The sidecar's draft routes, over `stored`. */
+/** The server's draft routes, over `stored`. */
 function fakeSidecar() {
   stubSidecarApi({
     sidecarFetch: async (url: string, init?: RequestInit) => {

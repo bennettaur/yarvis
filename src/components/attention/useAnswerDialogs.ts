@@ -66,7 +66,7 @@ export function useAnswerDialogs({
     [pending, open],
   );
 
-  // Neither marks the item resolved: the sidecar does that once nothing from the
+  // Neither marks the item resolved: the server does that once nothing from the
   // session is waiting, which the client can't check without racing a new ask.
   const finishQuestion = useCallback(() => {
     const done = questionItem;

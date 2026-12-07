@@ -76,7 +76,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "starred", label: "Starred" },
 ];
 
-/** The sidecar's `/items` route takes at most this many ids. */
+/** The server's `/items` route takes at most this many ids. */
 const MAX_STARRED = 200;
 
 /** A bare work item id, optionally with a leading `#`. */

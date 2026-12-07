@@ -293,7 +293,7 @@ describe("WorkspaceFileEditor", () => {
     button(host, "Save")?.click();
     await settle();
 
-    // HASH_A, so the sidecar refuses it. Sending HASH_B would be accepted and
+    // HASH_A, so the server refuses it. Sending HASH_B would be accepted and
     // would drop the agent's work with no warning anywhere.
     expect(saved).toEqual([{ path: "src/a.ts", content: "MINE\n", expectedHash: HASH_A }]);
   });

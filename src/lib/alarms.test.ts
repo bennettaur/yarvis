@@ -6,7 +6,7 @@ import { waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 /**
- * The webview stops an alarm ringing before it asks the sidecar to record the
+ * The webview stops an alarm ringing before it asks the server to record the
  * user's choice, so the screen and sound are freed even when that request fails.
  */
 
@@ -44,7 +44,7 @@ afterAll(() => {
 });
 
 describe("dealing with a ringing alarm", () => {
-  it("stops the ringing even when the sidecar can't record it", async () => {
+  it("stops the ringing even when the server can't record it", async () => {
     await expect(acknowledgeAlarm("a1")).rejects.toThrow("sidecar unreachable");
     await expect(snoozeAlarm("a2", 5)).rejects.toThrow("sidecar unreachable");
 

@@ -27,7 +27,7 @@ beforeEach(() => {
   requested = [];
 });
 
-describe("telling the sidecar's PR poller what's on screen", () => {
+describe("telling the server's PR poller what's on screen", () => {
   const realHasFocus = document.hasFocus.bind(document);
   afterAll(() => {
     document.hasFocus = realHasFocus;
@@ -128,13 +128,13 @@ describe("idleDays", () => {
 });
 
 describe("stopWorkspaceAgent", () => {
-  it("resolves when the sidecar ends the session", async () => {
+  it("resolves when the server ends the session", async () => {
     response = new Response(JSON.stringify({ ok: true }), { status: 200 });
 
     await expect(stopWorkspaceAgent("ws-1")).resolves.toBeUndefined();
   });
 
-  it("reports a refused stop with the sidecar's reason", async () => {
+  it("reports a refused stop with the server's reason", async () => {
     response = new Response(JSON.stringify({ error: "invalid workspace id" }), { status: 400 });
 
     await expect(stopWorkspaceAgent("ws-1")).rejects.toThrow(

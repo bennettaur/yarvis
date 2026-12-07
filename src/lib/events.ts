@@ -3,7 +3,7 @@ import { sidecarFetch } from "./api";
 /**
  * Client for the local event log. Only the UI-originated event types live here;
  * backend actions (chat started, tasks created/completed) are recorded by the
- * sidecar itself. Recording is best-effort — a failure must never disrupt the
+ * server itself. Recording is best-effort — a failure must never disrupt the
  * action the user actually took, so callers fire-and-forget via `recordEvent`.
  */
 export type UiEventType = "pr.viewed" | "alarm.created" | "workspace.viewed";
@@ -47,8 +47,8 @@ export async function listEvents(query: EventQuery = {}): Promise<EventPage> {
 }
 
 /**
- * The event types the sidecar accepts, for the browser's filter. Memoized: the
- * response is a constant in the sidecar, and the tab it feeds is remounted every
+ * The event types the server accepts, for the browser's filter. Memoized: the
+ * response is a constant in the server, and the tab it feeds is remounted every
  * time the user switches to it.
  */
 let cachedTypes: Promise<string[]> | null = null;

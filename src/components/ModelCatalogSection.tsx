@@ -72,7 +72,7 @@ export default function ModelCatalogSection() {
   }, [refresh]);
 
   /**
-   * Every provider worth showing: the ones the sidecar knows, plus any that
+   * Every provider worth showing: the ones the server knows, plus any that
    * only exist as rows (a provider whose key was removed still has a
    * catalogue, and hiding it would make those rows uneditable).
    */

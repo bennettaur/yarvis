@@ -25,7 +25,7 @@ const NARRATOR: VoiceProfile = {
 
 const CLIP_BYTES = new Uint8Array([82, 73, 70, 70]);
 
-/** What the fake sidecar holds; each test sets its own. */
+/** What the fake server holds; each test sets its own. */
 let config: VoiceConfig;
 /** When set, saving the voice config fails with this status. */
 let configSaveStatus: number | null = null;

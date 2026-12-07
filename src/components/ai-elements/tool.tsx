@@ -1,6 +1,6 @@
 /**
  * AI Elements' tool call card (https://elements.ai-sdk.dev), keyed on the
- * sidecar's `ToolActivity` status instead of the AI SDK's `ToolUIPart` state,
+ * server's `ToolActivity` status instead of the AI SDK's `ToolUIPart` state,
  * since the frontend never sees the SDK's message parts.
  */
 import {

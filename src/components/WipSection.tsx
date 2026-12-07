@@ -47,7 +47,7 @@ function Toggle({
  * Configures the work-in-progress roll-up shown in the attention panel: which
  * sources are included, and the GitHub issue labels that drive the "labeled
  * issues" source (open issues assigned to you, across issue-tracked repos,
- * carrying any of these labels). Persisted to the sidecar DB via /api/wip/config.
+ * carrying any of these labels). Persisted to the database via /api/wip/config.
  */
 export default function WipSection() {
   const [config, setConfig] = useState<WipConfig | null>(null);

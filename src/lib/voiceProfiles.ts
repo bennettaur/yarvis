@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-/** Saved voices, served by the sidecar under `/api/voice/voices`. */
+/** Saved voices, served by the server under `/api/voice/voices`. */
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 

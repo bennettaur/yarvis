@@ -17,7 +17,7 @@ function errorText(e: unknown): string {
 
 /**
  * "Sign in with GitHub" through the device flow: shows the code to enter and
- * opens GitHub's page for it. The sidecar polls GitHub and saves the token, so
+ * opens GitHub's page for it. The server polls GitHub and saves the token, so
  * this only watches for the outcome.
  */
 export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }) {
@@ -129,7 +129,7 @@ export function GithubSignIn({ onSignedIn }: { onSignedIn: () => Promise<void> }
     };
   }, [flow, onSignedIn]);
 
-  // Leaving Settings mid-sign-in stops the sidecar polling GitHub for nothing.
+  // Leaving Settings mid-sign-in stops the server polling GitHub for nothing.
   useEffect(() => () => cancel(), [cancel]);
 
   if (!configured) return null;

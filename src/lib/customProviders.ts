@@ -50,7 +50,7 @@ export interface CustomProviderSecretStatus {
   headers: Record<string, boolean>;
 }
 
-/* ---------- Structure (sidecar HTTP, Postgres-backed) ---------- */
+/* ---------- Structure (server HTTP, Postgres-backed) ---------- */
 
 export async function listCustomProviders(): Promise<CustomProvider[]> {
   const res = await sidecarFetch("/api/custom-providers");
@@ -89,7 +89,7 @@ export async function deleteCustomProvider(id: string): Promise<void> {
 }
 
 /**
- * A failed test is a result, not a thrown error: the sidecar answers 200 with
+ * A failed test is a result, not a thrown error: the server answers 200 with
  * `ok: false` and the provider's own message, so the UI can show why.
  */
 export type ConnectionTestResult =

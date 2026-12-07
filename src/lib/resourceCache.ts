@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
  * `issues:github:assigned` or `detail:<refKey>`). It does two jobs.
  *
  * Several components naming the same key share one network request rather than
- * each calling the sidecar, and components naming different keys stay isolated.
+ * each calling the server, and components naming different keys stay isolated.
  *
  * And the cache outlives the components reading it, which is what makes moving
  * between app tabs cheap: `App` renders one panel at a time, so every tab switch
@@ -42,7 +42,7 @@ export interface Freshness {
   hardMs: number;
 }
 
-/** A read the sidecar answers from its own Postgres. Nothing to ration. */
+/** A read the server answers from its own Postgres. Nothing to ration. */
 export const SIDECAR_FRESHNESS: Freshness = { ttlMs: 3_000, hardMs: DAY_MS };
 
 /**

@@ -11,7 +11,7 @@ import type { UnknownCoverage, VerificationCoverage } from "./verification";
 
 export type CommentVerdict = "addressed" | "partly" | "not_addressed" | "disagreed" | "unclear";
 
-/** One of the reviewer's comments, judged. Mirrors the sidecar's `RereviewComment`. */
+/** One of the reviewer's comments, judged. Mirrors the server's `RereviewComment`. */
 export interface RereviewComment {
   /** The short id the run used (`T1`, `C1`); only for keys. */
   threadId: string;
@@ -50,13 +50,13 @@ export interface Rereview {
   /** Threads resolved before the review with nothing said since: not judged again. */
   settled?: { providerId: string; path: string | null; line: number | null }[];
   /**
-   * Which changed files the agent read, counted by the sidecar; a file it
+   * Which changed files the agent read, counted by the server; a file it
    * didn't is among `newChanges` as needing review. Absent on older answers.
    */
   coverage?: VerificationCoverage | UnknownCoverage;
 }
 
-/** Mirrors the sidecar's `RereviewSize`: what a re-review would read and cost. */
+/** Mirrors the server's `RereviewSize`: what a re-review would read and cost. */
 export interface RereviewSize {
   files: number;
   changedLines: number;
@@ -87,7 +87,7 @@ export interface RereviewRun {
 }
 
 export interface LatestRereview {
-  /** Whether this sidecar is running `run`, so its events can be followed live. */
+  /** Whether this server is running `run`, so its events can be followed live. */
   run: (RereviewRun & { live: boolean }) | null;
   /** The range a re-review would cover now. */
   fromHeadSha: string | null;

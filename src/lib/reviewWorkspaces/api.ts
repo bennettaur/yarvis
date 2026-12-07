@@ -1,7 +1,7 @@
 import { ensureOk, sidecarFetch, streamSSE } from "../api";
 import type { PrRef } from "../pr/types";
 
-/** Typed client for the sidecar's `/api/review-workspaces` routes. */
+/** Typed client for the server's `/api/review-workspaces` routes. */
 
 const BASE = "/api/review-workspaces";
 
@@ -115,7 +115,7 @@ export interface ReviewSetupInfo {
   headSha: string | null;
   /** Environment variables the script won't get (the SSH agent), to say so in the prompt. */
   withheldEnv: string[];
-  /** What the sidecar wants said about how unconfined setup is, when it says anything. */
+  /** What the server wants said about how unconfined setup is, when it says anything. */
   sandboxNotes?: string;
   consent: SetupConsent | null;
   status: SetupStatus | null;

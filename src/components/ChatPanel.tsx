@@ -185,7 +185,7 @@ export default function ChatPanel({
   }, [focusOnShow, active, overlayOpen]);
 
   // The session picker's list, refetched on each return to the panel: sessions
-  // other surfaces created, and titles the sidecar assigned, arrive while it
+  // other surfaces created, and titles the server assigned, arrive while it
   // sits hidden. Merged rather than replaced, so a session this panel created
   // while the fetch was in flight stays in the picker. A host that hides the
   // picker keeps its own list.

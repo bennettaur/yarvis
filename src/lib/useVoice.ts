@@ -31,7 +31,7 @@ import {
  * Replies are spoken a sentence at a time as they arrive, so speech starts
  * about a sentence behind the model instead of a whole answer behind it.
  *
- * In continuous mode the microphone stays open and the sidecar's turn detector
+ * In continuous mode the microphone stays open and the server's turn detector
  * decides when each turn ends. A turn that finishes while the agent is still
  * replying is held and sent once the reply ends, since the surface refuses a
  * second turn while one runs. Starting to talk stops the reply being spoken,
@@ -58,7 +58,7 @@ const ECHO_TAIL_MIN_WORDS = 3;
 /**
  * Everything the loop reaches outside itself. Collected behind one option so a
  * test can drive the hook without stubbing the modules other tests assert on —
- * the same seam `fetchImpl` gives the sidecar's speech clients.
+ * the same seam `fetchImpl` gives the server's speech clients.
  */
 export interface VoiceIO extends ContinuousIO {
   transcribe: typeof transcribe;

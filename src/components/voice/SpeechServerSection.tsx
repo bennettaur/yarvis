@@ -35,7 +35,7 @@ const STARTER_TTS = "mlx-community/Soprano-1.1-80M-bf16";
 
 /**
  * Runs the mlx-audio server from the app and fetches the models it serves. The
- * sidecar owns the process; this only asks it to start, stop and report.
+ * Yarvis server owns the process; this only asks it to start, stop and report.
  */
 export default function SpeechServerSection({ onProviderReady }: { onProviderReady: () => void }) {
   const server = useCachedResource(SPEECH_SERVER_KEY, getSpeechServer);

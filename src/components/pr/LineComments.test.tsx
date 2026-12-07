@@ -23,7 +23,7 @@ import {
 import { DiffBody } from "./PrFileDiffs";
 
 const sent: NewComment[] = [];
-/** Thread writes as the sidecar receives them: method, path and body. */
+/** Thread writes as the server receives them: method, path and body. */
 const threadWrites: { path: string; body: unknown }[] = [];
 
 const record = async (comment: NewComment) => {
@@ -33,7 +33,7 @@ const record = async (comment: NewComment) => {
 
 /** Swapped per-test rather than re-mocking, since `mock.module` is global. */
 let post: (comment: NewComment) => Promise<PostedCommentResult> = record;
-/** The status the sidecar answers thread writes with. */
+/** The status the server answers thread writes with. */
 let threadWriteStatus = 200;
 
 // Thread writes are stubbed one layer down, with a spy that ends with this

@@ -19,7 +19,7 @@ describe("resolveAgentTab", () => {
 
   it("never carries a command, so attaching can't re-run a ticket", () => {
     // A workspace started from an issue has its session launched on the ticket
-    // by the sidecar. This surface only ever attaches to what already exists —
+    // by the server. This surface only ever attaches to what already exists —
     // handing back a launch line would run the whole ticket a second time.
     const tab = resolveAgentTab({ ...base, agentActive: true });
     expect(tab?.initialCommand).toBeUndefined();
@@ -70,7 +70,7 @@ describe("shouldAutoStartAgent", () => {
 
   it("waits for the liveness probe, so an existing session isn't spawned twice", () => {
     // This is also what keeps it off a workspace kicked off from an issue: the
-    // sidecar launched that session before reporting the workspace provisioned,
+    // server launched that session before reporting the workspace provisioned,
     // so the probe answers `agentActive` and the branch below declines.
     expect(shouldAutoStartAgent({ ...ready, probed: false })).toBe(false);
   });

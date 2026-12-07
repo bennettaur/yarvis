@@ -7,9 +7,9 @@ import { realSidecarApi, resetSidecarApi, stubSidecarApi } from "../test/sidecar
 import McpServerSection from "./McpServerSection";
 
 /**
- * The OAuth half of the MCP settings section. The sidecar API and the Tauri
+ * The OAuth half of the MCP settings section. The server API and the Tauri
  * commands are stubbed, so these cover what the user sees and what pressing
- * Authorize actually asks for — not the flow itself, which lives in the sidecar.
+ * Authorize actually asks for — not the flow itself, which lives in the server.
  */
 
 function server(overrides: Partial<McpServer> = {}): McpServer {
@@ -125,7 +125,7 @@ describe("McpServerSection OAuth", () => {
     expect(html).toContain("Authorization");
   });
 
-  it("opens the browser at the url the sidecar hands back", async () => {
+  it("opens the browser at the url the server hands back", async () => {
     servers = [server()];
     status = {
       connected: false,

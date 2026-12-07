@@ -4,7 +4,7 @@ import { z } from "zod";
 
 /**
  * The Omni component catalog: the single source of truth for the UI the agent
- * is allowed to compose. The sidecar builds the model's system prompt from it
+ * is allowed to compose. The server builds the model's system prompt from it
  * (`./routes.ts`), and the frontend's React registry (`src/omni/registry.tsx`)
  * is typed against it, so a renderer missing a component or reading a prop the
  * catalog doesn't declare fails the frontend typecheck.

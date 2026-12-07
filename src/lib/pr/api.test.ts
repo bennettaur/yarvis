@@ -34,8 +34,8 @@ describe("replyToPrThread on Azure", () => {
     });
   });
 
-  // A missing id must not become parent 0, which the sidecar refuses.
-  it("leaves the parent to the sidecar when the first comment has no id", async () => {
+  // A missing id must not become parent 0, which the server refuses.
+  it("leaves the parent to the server when the first comment has no id", async () => {
     await replyToPrThread(azureRef, { id: "3", comments: [comment("")] }, "ok");
     expect(sent[0]!.body).toEqual({ body: "ok" });
   });

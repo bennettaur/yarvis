@@ -22,7 +22,7 @@ const ENTRIES: ClipboardEntry[] = [
   },
 ];
 
-/** One safe clip and one that the sidecar's screen flags as a credential. */
+/** One safe clip and one that the server's screen flags as a credential. */
 const HISTORY = [
   { id: "clip-2", text: "kubectl -n production get pods", capturedAtMs: 1_781_000_000_000 },
   { id: "clip-1", text: "AKIAIOSFODNN7EXAMPLE", capturedAtMs: 1_780_000_000_000 },

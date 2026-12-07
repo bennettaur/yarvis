@@ -5,7 +5,7 @@ import type { ReasoningEffort } from "./effort";
  * Which provider/model backs each complexity tier for internal-use LLM
  * calls — specialists like the session summarizer and activity consolidator,
  * not the chat the user is talking to. Lives server-side, like `voiceConfig.ts`,
- * because the background jobs run in the sidecar and need the same settings a
+ * because the background jobs run in the server and need the same settings a
  * browser's localStorage can't reach.
  */
 

@@ -23,7 +23,7 @@ const REQUEST: PermissionRequest = {
 const armed = () => new Promise((resolve) => setTimeout(resolve, 500));
 
 let queue: PermissionRequest[] = [];
-// False when the request was gone by the time the answer reached the sidecar.
+// False when the request was gone by the time the answer reached the server.
 let delivers = true;
 const decisions: [string, PermissionDecision][] = [];
 const spies = [

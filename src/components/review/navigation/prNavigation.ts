@@ -18,7 +18,7 @@ import { type NavigationTab, type NavigationTargets, tabForLocation } from "./lo
 
 type MonacoApi = typeof Monaco;
 
-/** What navigation reads about one PR; the sidecar in the app, a fixture in tests. */
+/** What navigation reads about one PR; the server in the app, a fixture in tests. */
 export interface ReviewNavigationSource {
   tree(): Promise<string[]>;
   /** Paths the PR changes, deleted ones included. */
@@ -88,7 +88,7 @@ interface PreviewSlot {
  *    shown file imports (`importGraph.ts`), and with a stand-in module per
  *    tsconfig alias (`shims.ts`) so the worker resolves those too.
  *  - Every language, and TypeScript where the worker finds nothing better
- *    than the import binding itself, gets the sidecar's text search for
+ *    than the import binding itself, gets the server's text search for
  *    definitions; "Find references" uses the same search.
  * Only models of this PR are answered for; another PR in the same workspace
  * has its own.

@@ -23,7 +23,7 @@ const TEXT_ALIGNS = new Set(["left", "center", "right"]);
 const VERTICAL_ALIGNS = new Set(["top", "middle", "bottom"]);
 const ARROWHEADS = new Set(["arrow", "bar", "dot", "circle", "triangle", "diamond"]);
 
-/** The sidecar's caps, applied again here. */
+/** The server's caps, applied again here. */
 const MAX_TEXT = 500;
 const MAX_POINTS = 100;
 
@@ -175,7 +175,7 @@ function frame(e: Obj, kept: Set<unknown>): Obj {
 }
 
 /**
- * Reads an artifact's stored content into skeletons. The sidecar validated it
+ * Reads an artifact's stored content into skeletons. The server validated it
  * on write, but anything malformed is dropped here rather than handed to
  * Excalidraw. Shapes and text are read first, so arrows bind and frames hold
  * only what survived.

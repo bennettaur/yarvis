@@ -7,7 +7,7 @@ import type { ReportSection } from "./verification";
  * review reflection reads what is saved here to tune the checks.
  */
 
-/** Mirrors the sidecar's `FEEDBACK_KINDS` (`reviewWorkspaces/feedback.ts`). */
+/** Mirrors the server's `FEEDBACK_KINDS` (`review_workspaces/feedback.rs`). */
 export type FeedbackKind =
   | "summary"
   | "mustRead"
@@ -33,7 +33,7 @@ export interface FeedbackItem {
   line?: number;
 }
 
-/** Mirrors the sidecar's `ReportFeedback` (`reviewWorkspaces/feedback.ts`), less what the tab doesn't read. */
+/** Mirrors the server's `ReportFeedback` (`review_workspaces/feedback.rs`), less what the tab doesn't read. */
 export interface ReportFeedback {
   id: string;
   runId: string;
@@ -60,13 +60,13 @@ export interface FeedbackInput {
   action?: FeedbackAction;
 }
 
-/** Leaves room for the path under the sidecar's 1000-character cap on an item key. */
+/** Leaves room for the path under the server's 1000-character cap on an item key. */
 const MAX_KEY_TITLE_CHARS = 600;
 
 /**
  * Which item feedback is about, within one run's section: its kind, text and
  * place. JSON so a title holding `:` can't read as another item's key, and
- * the title cut so a long model-written one still fits the sidecar's cap.
+ * the title cut so a long model-written one still fits the server's cap.
  */
 export const feedbackItemKey = (kind: FeedbackKind, item: FeedbackItem) =>
   JSON.stringify([

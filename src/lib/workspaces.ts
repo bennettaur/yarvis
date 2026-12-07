@@ -8,7 +8,7 @@ import { userIsLooking } from "./userIsLooking";
 export type WorkspaceStatus = "creating" | "active" | "archiving" | "archived" | "error";
 export type WorkspaceRepoStatus = "pending" | "provisioning" | "ready" | "removed" | "error";
 export type CheckRollup = "success" | "failure" | "pending" | "none";
-/** Mirrors the sidecar's provider-neutral reviewers' verdict on a PR. */
+/** Mirrors the server's provider-neutral reviewers' verdict on a PR. */
 export type ReviewDecision = "approved" | "changes_requested" | "review_required";
 
 export interface Workspace {
@@ -147,7 +147,7 @@ export interface CreateWorkspaceInput {
   existingBranches?: Record<string, string>;
   taskId?: string | null;
   /**
-   * Whether a linked task starts the session working on it. The sidecar
+   * Whether a linked task starts the session working on it. The server
    * composes the brief from the task, seeds `.yarvis/brief.md` and launches the
    * session on it as the last steps of provisioning, so the kick-off completes
    * whether or not this view is still around.
@@ -191,7 +191,7 @@ export const WORKSPACES_KEY = "workspaces:list";
 
 /**
  * `showingBadges` is for the Workspaces list, whose rows show each PR's status.
- * The sidecar polls faster for what a read says is in front of the user, so a
+ * The server polls faster for what a read says is in front of the user, so a
  * read made while the window is in the background doesn't say so.
  */
 export async function listWorkspaces({ showingBadges = false } = {}): Promise<WorkspaceSummary[]> {
@@ -283,7 +283,7 @@ export async function listWorkspaceWorktrees(
 
 /**
  * The query string that points a per-repo read at one of its other worktrees.
- * Empty for the primary worktree, which the sidecar reads by default.
+ * Empty for the primary worktree, which the server reads by default.
  */
 function worktreeQuery(worktree: string | undefined, prefix: "?" | "&"): string {
   return worktree ? `${prefix}worktree=${encodeURIComponent(worktree)}` : "";
@@ -464,7 +464,7 @@ export interface WorkspaceStack {
 }
 
 /**
- * The stacked pull requests this repo's branch belongs to. The sidecar reads
+ * The stacked pull requests this repo's branch belongs to. The server reads
  * GitHub for each layer's status and `gh stack` in the worktree for the real
  * grouping; `ghStackError` names what stopped the second half, so the tab can
  * say the stack is derived rather than silently showing a lesser one.
@@ -523,7 +523,7 @@ export interface StackMergeResult {
  * below it goes too. All-or-nothing on GitHub's side: if any layer in range
  * can't merge, none do.
  *
- * `expect` is the plan the user confirmed (see `mergePlan`). The sidecar
+ * `expect` is the plan the user confirmed (see `mergePlan`). The server
  * re-reads the stack and refuses if it no longer matches, so a restack landing
  * between the confirmation and this call can't quietly widen what merges.
  */
@@ -628,7 +628,7 @@ export async function unlinkWorkspaceIssue(
 }
 
 /**
- * Tells the sidecar the user closed the workspace's agent tab, so its session
+ * Tells the server the user closed the workspace's agent tab, so its session
  * is marked ended and not resumed on the next start.
  */
 export async function stopWorkspaceAgent(id: string): Promise<void> {

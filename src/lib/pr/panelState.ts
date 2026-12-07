@@ -37,7 +37,7 @@ function isTabKey(value: unknown): value is PrsTabKey {
 
 /**
  * Every field of the discriminated union, not just the provider: `refApiPath`
- * interpolates the PR number into a sidecar path unencoded because the type
+ * interpolates the PR number into a server path unencoded because the type
  * says it's a number, so a deserializer that doesn't prove that is handing the
  * rest of the app a lie.
  */

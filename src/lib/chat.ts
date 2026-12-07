@@ -7,7 +7,7 @@ import type { ReasoningEffort } from "./effort";
  */
 export type ProviderId = string;
 
-/** What a model can be asked to do; mirrors the sidecar's `ModelCapability`. */
+/** What a model can be asked to do; mirrors the server's `ModelCapability`. */
 export type ModelCapability =
   | "chat"
   | "stt"
@@ -46,7 +46,7 @@ export interface ChatSession {
 }
 
 /**
- * Provenance for a message, mirrored from the sidecar's `ChatMessageMetadata`.
+ * Provenance for a message, mirrored from the server's `ChatMessageMetadata`.
  * Null/absent for messages composed in the app; set by the Telegram bot to mark
  * Telegram-originated messages and record the sender.
  */
@@ -58,7 +58,7 @@ export interface ChatMessageMetadata {
 }
 
 /**
- * One tool the assistant ran during a turn, mirrored from the sidecar's
+ * One tool the assistant ran during a turn, mirrored from the server's
  * `ToolActivity`. Persisted on the assistant message that concluded the turn,
  * so a reloaded thread still shows what it did rather than only what it said.
  */
@@ -209,7 +209,7 @@ export interface ChatRequest {
   context?: string;
   /**
    * Set by the Voice tab to mark a turn the user spoke rather than typed. The
-   * sidecar puts the irreversible tools behind a confirmation for those, since
+   * server puts the irreversible tools behind a confirmation for those, since
    * a transcript was never proof-read.
    */
   source?: "voice";
@@ -233,7 +233,7 @@ export async function respondToToolApproval(toolCallId: string, approved: boolea
 
 /**
  * Streams one agent turn. Passing a `signal` lets the caller end it early —
- * aborting the fetch disconnects the SSE stream, which the sidecar treats as
+ * aborting the fetch disconnects the SSE stream, which the server treats as
  * the client going away and uses to cancel the upstream model call, so a
  * stopped turn stops costing tokens instead of running to completion unseen.
  */

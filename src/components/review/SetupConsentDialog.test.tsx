@@ -71,7 +71,7 @@ describe("SetupConsentView", () => {
     expect(run?.disabled).toBe(true);
   });
 
-  it("names a fork's branch with its owner and shows the sidecar's sandbox notes", async () => {
+  it("names a fork's branch with its owner and shows the server's sandbox notes", async () => {
     const text = textOf(
       await renderToHtml(
         view({

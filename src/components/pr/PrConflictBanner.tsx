@@ -49,7 +49,7 @@ const FORK_REASON =
  * Hosts key it on the PR (`refKey`), so switching PRs drops the last one's
  * progress and recheck.
  *
- * Where the agent comes from is the sidecar's call (`resolvePrConflicts`): the
+ * Where the agent comes from is the server's call (`resolve_conflicts_for_pr`): the
  * one already running in the PR's workspace, one started there, or one in a
  * workspace created for the PR, which this then opens as "Start workspace"
  * does. Typing into a busy agent is confirmed first.

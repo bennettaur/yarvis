@@ -1,5 +1,5 @@
 /**
- * Frontend Azure Boards shapes, mirroring the sidecar's `azureBoards/types.ts`.
+ * Frontend Azure Boards shapes, mirroring the server's `yarvis-forge/src/azure_boards/types.rs`.
  * List rows reuse the shared `IssueSummary`; the detail view uses
  * `BoardsWorkItemDetail`.
  */

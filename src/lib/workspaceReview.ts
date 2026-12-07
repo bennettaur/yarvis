@@ -192,7 +192,7 @@ const loads = new Map<string, Promise<ReviewComment[]>>();
 const NO_COMMENTS: ReviewComment[] = [];
 
 /**
- * How often an open list re-reads the sidecar. The agent session can resolve
+ * How often an open list re-reads the server. The agent session can resolve
  * comments over MCP while the user watches, and it runs inside this window, so
  * a focus event would never come to prompt a refresh.
  */
@@ -228,7 +228,7 @@ function loadInto(workspaceId: string): Promise<ReviewComment[]> {
 
 /**
  * A workspace's review comments, kept in step across every view showing them.
- * The mutations returned here write through the sidecar and then update the
+ * The mutations returned here write through the server and then update the
  * shared list, so callers never hold their own copy.
  *
  * The list is read through `useSyncExternalStore` rather than mirrored into

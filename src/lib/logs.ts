@@ -1,6 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 
-/** Mirrors the sidecar's `LogLevel`. */
+/** Mirrors the server's `LogLevel`. */
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface LogEntry {
@@ -26,7 +26,7 @@ export interface LogFilter {
   limit?: number;
 }
 
-/** The sidecar's recent log lines, newest last. */
+/** The server's recent log lines, newest last. */
 export async function getLogs(filter: LogFilter = {}): Promise<LogPage> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(filter)) {

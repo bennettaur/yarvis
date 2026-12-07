@@ -174,7 +174,7 @@ function describeNextPass(state: HeadsDownState, run: HeadsDownRun, working: boo
   if (dailyLimitReached(state))
     return "Reached today's pass limit. It starts again after midnight.";
   if (state.nextPassAt) return `Sleeping until ${new Date(state.nextPassAt).toLocaleTimeString()}`;
-  // The sidecar leaves out a next pass that would come after the stop time.
+  // The server leaves out a next pass that would come after the stop time.
   if (state.lastPass && run.stopAt) return "No more passes before it stops";
   return "Starting its first pass";
 }

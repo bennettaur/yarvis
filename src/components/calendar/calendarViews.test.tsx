@@ -4,7 +4,7 @@ import { renderToHtml } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 
 /**
- * Render smoke tests for the calendar views. They stub the sidecar data layer
+ * Render smoke tests for the calendar views. They stub the server data layer
  * (sidecarFetch) so the real calendar lib, the shared alarm store, and the
  * per-day memoization all execute against a connected calendar with events, and
  * assert the views produce their grid + a now-line without runtime errors.
