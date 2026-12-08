@@ -25,18 +25,19 @@ struct ApprovalRow: View {
             let maxMinutes = SigningGrant.maxMinutes(for: approval)
             if maxMinutes >= 1 {
                 let customSecs = SigningGrant.customSecs(typedMinutes, for: approval)
+                let allowCustom = { if let customSecs { answer(true, customSecs) } }
                 HStack(spacing: 6) {
                     Text("Approve and stop asking for")
-                    ForEach(SigningGrant.offered(for: approval)) { d in
-                        Button(d.label) { answer(true, d.secs) }
+                    ForEach(SigningGrant.offered(for: approval)) { duration in
+                        Button(duration.label) { answer(true, duration.secs) }
                     }
                     Text("or")
                     TextField("1–\(maxMinutes)", text: $typedMinutes)
                         .frame(width: 56)
                         .accessibilityLabel("Custom minutes")
-                        .onSubmit { if let customSecs { answer(true, customSecs) } }
+                        .onSubmit(allowCustom)
                     Text("min")
-                    Button("Allow") { if let customSecs { answer(true, customSecs) } }
+                    Button("Allow", action: allowCustom)
                         .disabled(customSecs == nil)
                 }
                 .font(.caption)

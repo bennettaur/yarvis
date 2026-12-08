@@ -161,6 +161,37 @@ class AttentionViewModelTest {
     }
 
     @Test
+    fun `the banner reports a failed answer and keeps the approval to retry`() = runTest {
+        api.pendingApprovals += approval("ap1")
+        api.approvalError = ApiException(500, "boom", null)
+        val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
+        val banner = ApprovalBannerViewModel(repo)
+        repo.reloadApprovals()
+
+        banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
+        advanceUntilIdle()
+
+        assertTrue(banner.message.value!!.startsWith("Couldn't send that"))
+        assertEquals(false, banner.busy.value)
+        assertEquals(listOf("ap1"), repo.state.value.approvals.map { it.id })
+    }
+
+    @Test
+    fun `the banner sends nothing when the code prompt is closed`() = runTest {
+        api.pendingApprovals += approval("ap1")
+        val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
+        val banner = ApprovalBannerViewModel(repo)
+        repo.reloadApprovals()
+
+        api.approvalError = ReauthCancelledException()
+        banner.answer(approval("ap1"), approve = true, allowForSecs = null)
+        advanceUntilIdle()
+        assertNull(banner.message.value)
+        assertEquals(listOf("ap1"), repo.state.value.approvals.map { it.id })
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
     fun `closing the code prompt sends nothing and shows nothing`() = runTest {
         api.pendingApprovals += approval("ap1")
         api.approvalError = ReauthCancelledException()

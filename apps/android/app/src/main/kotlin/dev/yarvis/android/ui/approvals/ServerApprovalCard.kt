@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.approvals
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,9 +34,10 @@ import dev.yarvis.android.api.ServerApproval
 import kotlinx.coroutines.delay
 
 /**
- * How long a card's buttons wait after it first shows, so a banner that slides
- * in under a finger mid-tap can't be answered by that tap. The web's
- * auto-opened approvals wait the same.
+ * How long a card's buttons wait after it first shows, so a card that slides
+ * in under a finger mid-tap (the banner, or the Attention list scrolling to a
+ * new one) can't be answered by that tap. The web's auto-opened approvals wait
+ * the same.
  */
 const val APPROVAL_ARMING_MS = 1_200L
 
@@ -43,7 +46,7 @@ const val APPROVAL_ARMING_MS = 1_200L
  * a while: the quick durations, or a custom number of minutes up to the
  * approval's limit, as on the web.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ServerApprovalCard(
     approval: ServerApproval,
@@ -51,10 +54,11 @@ fun ServerApprovalCard(
     onAnswer: (approve: Boolean, allowForSecs: Int?) -> Unit,
     modifier: Modifier = Modifier,
     label: String = "Server approval · ${approval.kind}",
-    armingMs: Long = 0,
+    armingMs: Long = APPROVAL_ARMING_MS,
     colors: CardColors = CardDefaults.cardColors(),
 ) {
-    var armed by rememberSaveable(approval.id) { mutableStateOf(armingMs <= 0) }
+    // Not saveable: a card relaid out after a rotation can land under a finger too.
+    var armed by remember(approval.id) { mutableStateOf(armingMs <= 0) }
     LaunchedEffect(approval.id, armingMs) {
         if (!armed) {
             delay(armingMs)
@@ -65,6 +69,7 @@ fun ServerApprovalCard(
     val enabled = armed && !busy
     val maxMinutes = SigningGrant.maxMinutes(approval)
     val customSecs = SigningGrant.customSecs(typedMinutes, approval)
+    val allowCustom = { if (enabled && customSecs != null) onAnswer(true, customSecs) }
 
     Card(modifier.fillMaxWidth(), colors = colors) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -89,15 +94,15 @@ fun ServerApprovalCard(
                     OutlinedTextField(
                         value = typedMinutes,
                         onValueChange = { typedMinutes = it },
-                        enabled = !busy,
+                        enabled = enabled,
                         singleLine = true,
                         label = { Text("Custom minutes") },
                         placeholder = { Text("1–$maxMinutes") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { if (enabled && customSecs != null) onAnswer(true, customSecs) }),
+                        keyboardActions = KeyboardActions(onDone = { allowCustom() }),
                         modifier = Modifier.width(160.dp),
                     )
-                    OutlinedButton(enabled = enabled && customSecs != null, onClick = { customSecs?.let { onAnswer(true, it) } }) {
+                    OutlinedButton(enabled = enabled && customSecs != null, onClick = allowCustom) {
                         Text("Allow")
                     }
                 }

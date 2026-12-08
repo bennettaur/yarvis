@@ -66,8 +66,8 @@ class ApprovalBannerViewModel(private val repository: AttentionRepository) : Vie
 fun ApprovalBanner(approvals: List<ServerApproval>, viewModel: ApprovalBannerViewModel, modifier: Modifier = Modifier) {
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
-    val front = approvals.firstOrNull()
-    if (front == null && message == null) return
+    val oldest = approvals.firstOrNull()
+    if (oldest == null && message == null) return
     Column(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         message?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -75,14 +75,14 @@ fun ApprovalBanner(approvals: List<ServerApproval>, viewModel: ApprovalBannerVie
                 TextButton(onClick = viewModel::dismissMessage) { Text("OK") }
             }
         }
-        if (front != null) {
-            val more = approvals.size - 1
+        if (oldest != null) {
+            val othersWaiting = approvals.size - 1
+            val label = "Approval needed · ${oldest.kind}" + if (othersWaiting > 0) " (+$othersWaiting more)" else ""
             ServerApprovalCard(
-                approval = front,
+                approval = oldest,
                 busy = busy,
-                onAnswer = { approve, allowForSecs -> viewModel.answer(front, approve, allowForSecs) },
-                label = "Approval needed · ${front.kind}" + if (more > 0) " (+$more more)" else "",
-                armingMs = APPROVAL_ARMING_MS,
+                onAnswer = { approve, allowForSecs -> viewModel.answer(oldest, approve, allowForSecs) },
+                label = label,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
             )
         }

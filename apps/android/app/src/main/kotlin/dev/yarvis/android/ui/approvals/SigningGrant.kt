@@ -5,7 +5,11 @@ import dev.yarvis.android.api.ServerApproval
 /** A quick choice for how long an approval may cover later requests. */
 data class GrantDuration(val secs: Int, val label: String)
 
-/** The same choices and rules as the web's approvals list. */
+/**
+ * The same choices and rules as the web's approvals list. Keep the durations in
+ * step with `GRANT_DURATIONS` in `src/components/ApprovalsList.tsx`; the server
+ * caps them at `MAX_GRANT`.
+ */
 object SigningGrant {
     val durations = listOf(
         GrantDuration(60 * 60, "1 hour"),

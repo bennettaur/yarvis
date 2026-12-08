@@ -7,7 +7,9 @@ public struct GrantDuration: Equatable, Sendable, Identifiable {
     public var id: Int { secs }
 }
 
-/// The same choices and rules as the web's approvals list.
+/// The same choices and rules as the web's approvals list. Keep the durations
+/// in step with `GRANT_DURATIONS` in `src/components/ApprovalsList.tsx`; the
+/// server caps them at `MAX_GRANT`.
 public enum SigningGrant {
     public static let durations: [GrantDuration] = [
         GrantDuration(secs: 60 * 60, label: "1 hour"),

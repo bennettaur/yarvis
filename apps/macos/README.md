@@ -373,7 +373,8 @@ Native:
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
-  something. Items from the same workspace, or the same
+  something. A git signature can also be approved for 1, 4 or 8 hours, or
+  a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
   which stay until answered. Answer an `ask_user` question, allow or deny a
