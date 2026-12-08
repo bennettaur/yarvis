@@ -216,12 +216,12 @@ describe("ApprovalsList", () => {
   });
 
   it("offers durations only up to what the approval allows", async () => {
-    approvals = [{ ...signing, maxAllowForSecs: 15 * 60 }];
+    approvals = [{ ...signing, maxAllowForSecs: 4 * 60 * 60 }];
     const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
-    await waitFor(() => buttonNamed(mounted.host, "15 min") !== undefined, "the durations");
-    expect(buttonNamed(mounted.host, "30 min")).toBeUndefined();
-    expect(buttonNamed(mounted.host, "1 hour")).toBeUndefined();
+    await waitFor(() => buttonNamed(mounted.host, "4 hours") !== undefined, "the durations");
+    expect(buttonNamed(mounted.host, "1 hour")).toBeDefined();
+    expect(buttonNamed(mounted.host, "8 hours")).toBeUndefined();
   });
 
   it("offers durations on the approval that allows them and not on one that doesn't", async () => {
@@ -239,12 +239,12 @@ describe("ApprovalsList", () => {
   });
 
   it("sends each duration in seconds", async () => {
-    approvals = [{ ...signing, maxAllowForSecs: 60 * 60 }];
+    approvals = [{ ...signing, maxAllowForSecs: 8 * 60 * 60 }];
     const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
-    await waitFor(() => buttonNamed(mounted.host, "30 min") !== undefined, "the durations");
+    await waitFor(() => buttonNamed(mounted.host, "4 hours") !== undefined, "the durations");
 
-    buttonNamed(mounted.host, "30 min")?.click();
+    buttonNamed(mounted.host, "4 hours")?.click();
 
     await waitFor(
       () => server.calls.some((c) => c.route === "POST /api/approvals/ap-1"),
@@ -252,7 +252,7 @@ describe("ApprovalsList", () => {
     );
     expect(server.calls.find((c) => c.route === "POST /api/approvals/ap-1")?.body).toEqual({
       approve: true,
-      allowForSecs: 1800,
+      allowForSecs: 4 * 60 * 60,
     });
     await waitFor(() => mounted.host.textContent?.includes("without asking") ?? false, "the grant");
   });
@@ -323,9 +323,9 @@ describe("ApprovalsList", () => {
     approvals = [{ ...signing, maxAllowForSecs: 60 * 60 }];
     const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
-    await waitFor(() => buttonNamed(mounted.host, "15 min") !== undefined, "the durations");
+    await waitFor(() => buttonNamed(mounted.host, "1 hour") !== undefined, "the durations");
 
-    buttonNamed(mounted.host, "15 min")?.click();
+    buttonNamed(mounted.host, "1 hour")?.click();
 
     await waitFor(
       () => mounted.host.textContent?.includes("Signing commits without asking until") ?? false,
@@ -333,7 +333,7 @@ describe("ApprovalsList", () => {
     );
     expect(server.calls.find((c) => c.route === "POST /api/approvals/ap-1")?.body).toEqual({
       approve: true,
-      allowForSecs: 900,
+      allowForSecs: 60 * 60,
     });
     // An active grant is something to show, so the empty state doesn't.
     expect(mounted.host.textContent).not.toContain("Nothing is waiting");
@@ -399,7 +399,7 @@ describe("ApprovalsList", () => {
     grantExpiresAt = Date.now() - 1_000;
     const mounted = await mountForInteraction(createElement(ApprovalsList));
     unmount = mounted.unmount;
-    await waitFor(() => buttonNamed(mounted.host, "15 min") !== undefined, "the durations");
+    await waitFor(() => buttonNamed(mounted.host, "1 hour") !== undefined, "the durations");
     expect(mounted.host.textContent).not.toContain("without asking");
   });
 

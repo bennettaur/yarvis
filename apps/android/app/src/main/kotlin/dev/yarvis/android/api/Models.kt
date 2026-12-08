@@ -327,10 +327,13 @@ data class ServerApproval(
     val data: JsonElement? = null,
     val createdAt: Long,
     val expiresAt: Long,
+    /** The longest this approval may also cover later requests for, in seconds. Null when it covers only itself. */
+    val maxAllowForSecs: Int? = null,
 )
 
+/** [allowForSecs] lets an approval cover later requests for that long; left out when null. */
 @Serializable
-data class ApprovalAnswer(val approve: Boolean)
+data class ApprovalAnswer(val approve: Boolean, val allowForSecs: Int? = null)
 
 @Serializable
 data class ServerEvent(

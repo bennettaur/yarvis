@@ -69,6 +69,8 @@ import dev.yarvis.android.lock.DeviceAuth
 import dev.yarvis.android.lock.LockScreen
 import dev.yarvis.android.lock.LockState
 import dev.yarvis.android.ui.CodePromptDialog
+import dev.yarvis.android.ui.approvals.ApprovalBanner
+import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionScreen
 import dev.yarvis.android.ui.attention.AttentionViewModel
@@ -357,6 +359,11 @@ private fun SignedInScreens(
         val topKey = nav.routeKeys(session.id).last()
         val owner = remember(topKey) { routeStores.owner(topKey) }
         Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+            // The Attention tab lists approvals itself.
+            if (nav.tab != Tab.Attention) {
+                val banner = viewModel(key = "approval-banner:${session.id}") { ApprovalBannerViewModel(session.attention) }
+                ApprovalBanner(attention.approvals, banner)
+            }
             key(topKey) {
                 CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                     RouteContent(top, container, session, navigate = { nav = it(nav) }, openTerminal = openTerminal)

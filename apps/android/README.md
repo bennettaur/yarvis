@@ -20,7 +20,11 @@ A small native client for a Yarvis server. It does four things:
   thread. Targets only the web opens, such as a PR or an issue, open in a
   sheet. You can approve or deny, answer a question (choices, several choices,
   or free text), or dismiss an item. New items raise a local notification,
-  except while the Attention tab is on screen.
+  except while the Attention tab is on screen, and the list scrolls back to
+  the top when one arrives. A git signature can also be approved for 1, 4 or
+  8 hours, or a custom number of minutes, as on the web. On every other tab,
+  the oldest waiting server approval shows in a banner above the page, with
+  the same answers.
 - **Workspaces**: the list with each PR's state and checks, a workspace's
   repos, branches, PRs, tasks and issues, creating one (repos, an existing
   branch per repo, a linked task) with its provisioning log streamed in, and

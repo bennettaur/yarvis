@@ -839,7 +839,7 @@ fingerprint in the summary; SSHSIG carries only a hash of the commit, so there
 is no repo or message to show. No answer in 60 seconds, a denial, or a lock
 while it waits refuses the signature and fails `git commit`.
 
-An approver can also allow signing for a while, up to an hour
+An approver can also allow signing for a while, up to eight hours
 (`allowForSecs` on the answer), as 1Password's agent does. Until it ends,
 signatures are made without asking, for any process that can reach the
 socket, and each one appends `ssh_agent.signed`; one that can't be recorded is

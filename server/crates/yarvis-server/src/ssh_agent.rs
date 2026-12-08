@@ -56,10 +56,10 @@ pub const APPROVAL_KIND: &str = "git.sign";
 /// How long a signature waits for an answer. `git commit` blocks meanwhile.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The longest an approver can allow signing without asking. Long enough for
-/// a rebase or a working session, short enough that a forgotten grant ends
-/// the same hour.
-pub const MAX_GRANT: Duration = Duration::from_secs(60 * 60);
+/// The longest an approver can allow signing without asking. Long enough to
+/// leave agents committing overnight, short enough that a forgotten grant
+/// ends by the next working day.
+pub const MAX_GRANT: Duration = Duration::from_secs(8 * 60 * 60);
 
 const SOCKET_NAME: &str = "ssh-agent.sock";
 const KEY_COMMENT: &str = "yarvis-server";

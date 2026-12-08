@@ -21,9 +21,9 @@ const BUTTON = "rounded-md border px-2.5 py-1 text-xs disabled:opacity-50";
 
 /** How long an approval may cover later requests, when it offers that. */
 const GRANT_DURATIONS = [
-  { secs: 15 * 60, label: "15 min" },
-  { secs: 30 * 60, label: "30 min" },
   { secs: 60 * 60, label: "1 hour" },
+  { secs: 4 * 60 * 60, label: "4 hours" },
+  { secs: 8 * 60 * 60, label: "8 hours" },
 ];
 
 /** The events that can start or end a signing grant. */

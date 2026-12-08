@@ -16,6 +16,7 @@ import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.approval
 import dev.yarvis.android.data.AttentionRepository
 import dev.yarvis.android.item
+import dev.yarvis.android.ui.approvals.ApprovalBannerViewModel
 import dev.yarvis.android.ui.attention.AttentionDestination
 import dev.yarvis.android.ui.attention.AttentionViewModel
 import dev.yarvis.android.ui.attention.groupAttentionItems
@@ -123,6 +124,39 @@ class AttentionViewModelTest {
         advanceUntilIdle()
 
         assertEquals("approved by device Laptop", vm.message.value)
+        assertTrue(repo.state.value.approvals.isEmpty())
+    }
+
+    @Test
+    fun `a server approval can be approved for a while`() = runTest {
+        api.pendingApprovals += approval("ap1").copy(maxAllowForSecs = 8 * 60 * 60)
+        val (vm, repo) = viewModel()
+        repo.reloadApprovals()
+
+        vm.answerApproval(approval("ap1"), approve = true, allowForSecs = 4 * 60 * 60)
+        advanceUntilIdle()
+
+        assertEquals(listOf("approval:ap1:true:14400"), api.calls)
+        assertTrue(repo.state.value.approvals.isEmpty())
+    }
+
+    @Test
+    fun `the banner answers approvals and reports one answered elsewhere`() = runTest {
+        api.pendingApprovals += listOf(approval("ap1"), approval("ap2"))
+        val repo = AttentionRepository(api, { emptyFlow() }, backgroundScope, onSignedOut = {})
+        val banner = ApprovalBannerViewModel(repo)
+        repo.reloadApprovals()
+
+        banner.answer(approval("ap1"), approve = true, allowForSecs = 60 * 60)
+        advanceUntilIdle()
+        assertEquals(listOf("approval:ap1:true:3600"), api.calls)
+        assertEquals(listOf("ap2"), repo.state.value.approvals.map { it.id })
+        assertNull(banner.message.value)
+
+        api.approvalError = ApiException(409, "already answered", "approved by device Laptop")
+        banner.answer(approval("ap2"), approve = false, allowForSecs = null)
+        advanceUntilIdle()
+        assertEquals("approved by device Laptop", banner.message.value)
         assertTrue(repo.state.value.approvals.isEmpty())
     }
 

@@ -129,8 +129,8 @@ class FakeAttentionApi : AttentionApi {
         approvalLoads++
         return pendingApprovals.toList()
     }
-    override suspend fun answerApproval(id: String, approve: Boolean) {
+    override suspend fun answerApproval(id: String, approve: Boolean, allowForSecs: Int?) {
         approvalError?.let { throw it }
-        calls += "approval:$id:$approve"
+        calls += "approval:$id:$approve" + (allowForSecs?.let { ":$it" } ?: "")
     }
 }

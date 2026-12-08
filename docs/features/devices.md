@@ -96,14 +96,16 @@ the first answer counts. If another device answered first, the request just
 disappears from the list.
 
 A commit signature can also be approved for a while: on the row below
-**Approve**, next to **Approve and stop asking for**, pick **15 min**,
-**30 min** or **1 hour**, or type a number of minutes up to 60 and press
+**Approve**, next to **Approve and stop asking for**, pick **1 hour**,
+**4 hours** or **8 hours**, or type a number of minutes up to 480 and press
 **Allow**. Until then the server signs commits without asking, for any
 terminal or agent session on it, the padlock shows open, and hovering it says
 until when. Click the open padlock, or **Stop** in the approvals box, to go
 back to asking. Locking the vault or
 restarting the server stops it too. A rebase signs each commit again, so this
-saves you a prompt per commit.
+saves you a prompt per commit, and an 8-hour grant lets agents commit
+overnight. The Mac and Android apps offer the same choices, and the Android
+app shows a waiting approval in a banner on every page.
 
 When the server keeps its other secrets outside the vault and the vault holds
 only the signing key, **Settings → Devices → Approvals** shows a passphrase

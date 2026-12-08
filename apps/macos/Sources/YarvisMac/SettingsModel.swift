@@ -146,8 +146,8 @@ final class SettingsModel {
     var serverURL: String { client.baseURL.absoluteString }
     var approvals: [Approval] { app.attention?.approvals ?? [] }
 
-    func answer(_ approval: Approval, approve: Bool) {
-        app.attention?.answer(approval, approve: approve)
+    func answer(_ approval: Approval, approve: Bool, allowForSecs: Int? = nil) {
+        app.attention?.answer(approval, approve: approve, allowForSecs: allowForSecs)
     }
 
     func signOut() {

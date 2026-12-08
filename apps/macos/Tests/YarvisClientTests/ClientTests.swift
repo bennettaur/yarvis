@@ -239,6 +239,18 @@ final class Recorder: @unchecked Sendable {
         }
     }
 
+    @Test func answersAnApprovalForAWhile() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (204, Data()) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        try await client.answerApproval(id: "a1", approve: true)
+        try await client.answerApproval(id: "a1", approve: true, allowForSecs: 4 * 60 * 60)
+        let bodies = StubProtocol.recorded(id).map { bodyJSON($0.1) }
+        #expect(bodies == [
+            .object(["approve": .bool(true)]),
+            .object(["approve": .bool(true), "allowForSecs": .number(14400)]),
+        ])
+    }
+
     @Test func coreCommandsPostTheirArguments() async throws {
         let (session, id) = StubProtocol.session { _, _ in (200, json("true")) }
         let client = YarvisClient(baseURL: base, token: "t", session: session)
@@ -310,8 +322,9 @@ final class Recorder: @unchecked Sendable {
         """))
         #expect(q.questions[0].options?.count == 2)
         let a = try JSONDecoder().decode([Approval].self, from: json(
-            #"[{"id":"a1","kind":"git.sign","summary":"Sign a commit","data":{"keyFingerprint":"SHA256:x"},"createdAt":1,"expiresAt":2}]"#))
+            #"[{"id":"a1","kind":"git.sign","summary":"Sign a commit","data":{"keyFingerprint":"SHA256:x"},"createdAt":1,"expiresAt":2,"maxAllowForSecs":28800}]"#))
         #expect(a[0].data["keyFingerprint"] == .string("SHA256:x"))
+        #expect(a[0].maxAllowForSecs == 28800)
     }
 
     @Test func everyChatStreamEvent() throws {

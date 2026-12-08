@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,7 +51,7 @@ import dev.yarvis.android.api.PermissionDecision
 import dev.yarvis.android.api.PermissionRequest
 import dev.yarvis.android.api.QuestionAnswer
 import dev.yarvis.android.api.QuestionItem
-import dev.yarvis.android.api.ServerApproval
+import dev.yarvis.android.ui.approvals.ServerApprovalCard
 import dev.yarvis.android.api.YarvisJson
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
@@ -86,9 +89,16 @@ fun AttentionScreen(
         if (attention.loaded && attention.items.isEmpty() && attention.approvals.isEmpty()) {
             Text("Nothing needs you right now.", modifier = Modifier.padding(24.dp))
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        val listState = rememberLazyListState()
+        ScrollToNewArrivals(listState, attention.approvals.map { "approval:${it.id}" } + sections.flatMap { s -> s.groups.map { it.key } })
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(attention.approvals, key = { "approval:${it.id}" }) { approval ->
-                ServerApprovalRow(approval, busy) { approve -> viewModel.answerApproval(approval, approve) }
+                ServerApprovalCard(
+                    approval,
+                    busy,
+                    onAnswer = { approve, allowForSecs -> viewModel.answerApproval(approval, approve, allowForSecs) },
+                    modifier = Modifier.padding(12.dp),
+                )
                 HorizontalDivider()
             }
             for (section in sections) {
@@ -158,17 +168,20 @@ private fun GroupRow(group: AttentionGroup, busy: Boolean, onOpen: () -> Unit, o
     )
 }
 
+/**
+ * Scrolls back to the top when something new lands above what's on screen.
+ * A lazy list holds its place on the first visible row, so a new approval or
+ * prompt added at the top would otherwise wait out of sight.
+ */
 @Composable
-private fun ServerApprovalRow(approval: ServerApproval, busy: Boolean, onAnswer: (Boolean) -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(12.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Server approval · ${approval.kind}", style = MaterialTheme.typography.labelMedium)
-            Text(approval.summary, style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, onClick = { onAnswer(true) }) { Text("Approve") }
-                OutlinedButton(enabled = !busy, onClick = { onAnswer(false) }) { Text("Deny") }
-            }
-        }
+private fun ScrollToNewArrivals(listState: LazyListState, keys: List<String>) {
+    val seen = remember { mutableSetOf<String>() }
+    LaunchedEffect(keys) {
+        val arrived = keys.any { it !in seen }
+        // The first load is what was already waiting, not an arrival.
+        val firstLoad = seen.isEmpty()
+        seen.addAll(keys)
+        if (arrived && !firstLoad) listState.animateScrollToItem(0)
     }
 }
 
