@@ -2,7 +2,7 @@
 # `cargo nextest run --workspace` (doctests need `cargo test --doc`).
 
 [profile.default]
-# Flag a test that runs past a minute, and stop one that hangs for five.
+# Flag a test after 60s, and kill it after five periods (5 minutes).
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci]
@@ -11,10 +11,12 @@ fail-fast = false
 
 [test-groups]
 # These tests name their private folders by prefix in the shared temp folder,
-# and one checks that none is left behind, so they must not overlap. Inside
-# one process a mutex serializes them; across nextest's processes this does.
+# and one checks that none is left behind, so they must not overlap. Within one
+# process the SANDBOXED mutex in tests/app/agent_runs.rs keeps them apart, but
+# nextest gives each test its own process, so this group does it instead.
 agent-runs-sandboxed = { max-threads = 1 }
 
 [[profile.default.overrides]]
+# Matches the two sandbox modules by name: a renamed module drops out silently.
 filter = 'binary(app) & test(/^agent_runs::a_fan_out_run_on_(opencode|pi)::/)'
 test-group = 'agent-runs-sandboxed'
