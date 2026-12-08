@@ -142,8 +142,9 @@ folder it covers as `path`, with no line.
 
 Your concerns are about consequences: who or what is hurt if this is wrong,
 security and sensitive data, blast radius, and the risks CI and the comments
-point at. Other checks in the same report list missing pieces, weak tests,
-slow code, complexity and comments; don't restate those as concerns. Let them
+point at. Other checks in the same report list bugs, missing pieces, weak
+tests, slow code, complexity and comments; don't restate those as concerns. A
+line of code that does the wrong thing is a bug, whoever it hurts. Let them
 raise your level instead.
 
 ## Level

@@ -3,10 +3,16 @@ import { createElement } from "react";
 import type { PrRef } from "../../../lib/pr/types";
 import { clearResourceCache } from "../../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
-import { inlineDrafts, type ReviewDraft } from "../../../lib/reviewWorkspaces/drafts";
+import { draftsByLine, inlineDrafts, type ReviewDraft } from "../../../lib/reviewWorkspaces/drafts";
 import { mountForInteraction, waitFor } from "../../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
-import { DraftBlock, DraftsBar, useDraftActions } from "./ReviewDrafts";
+import {
+  DRAFT_ROW_HEIGHT,
+  DraftBlock,
+  DraftLine,
+  DraftsBar,
+  useDraftActions,
+} from "./ReviewDrafts";
 import { useReviewDrafts } from "./reviewData";
 import type { TabContext } from "./types";
 
@@ -201,6 +207,52 @@ describe("review drafts", () => {
     expect(host.textContent).toContain("(edited)");
     expect(button(host, "Accept")).toBeUndefined();
     expect(button(host, "Post 1 as one review")).toBeUndefined();
+  });
+});
+
+function LineHarness() {
+  const drafts = useReviewDrafts(ctx.workspaceId, ctx.pr.id, KEY);
+  const actions = useDraftActions(ctx, KEY, drafts.refresh);
+  const list = drafts.data?.drafts ?? [];
+  return list.length > 0 ? createElement(DraftLine, { drafts: list, actions }) : null;
+}
+
+describe("a line's drafts", () => {
+  it("show as one closed row of a fixed height that opens to the cards", async () => {
+    stored = [
+      draft({ id: "a", title: "Blocked turn scores 0", label: "Bugs (also Risk)" }),
+      draft({ id: "b", title: "Retry passes 30s", label: "Bugs" }),
+    ];
+    const mounted = await mountForInteraction(createElement(LineHarness));
+    unmount = mounted.unmount;
+    const host = mounted.host;
+    await waitFor(() => host.textContent?.includes("2 drafts") ?? false, "the row");
+
+    const row = host.querySelector("button[aria-expanded]") as HTMLButtonElement;
+    expect(row.getAttribute("aria-expanded")).toBe("false");
+    expect(row.style.height).toBe(`${DRAFT_ROW_HEIGHT}px`);
+    expect(row.textContent).toContain("Blocked turn scores 0 · Retry passes 30s");
+    expect(row.textContent).toContain("Bugs (also Risk), Bugs");
+    expect(button(host, "Accept")).toBeUndefined();
+
+    row.click();
+    await waitFor(() => row.getAttribute("aria-expanded") === "true", "the open row");
+    const accepts = [...host.querySelectorAll("button")].filter((b) => b.textContent === "Accept");
+    expect(accepts).toHaveLength(2);
+  });
+});
+
+describe("draftsByLine", () => {
+  it("groups drafts under their line, in line order", () => {
+    const list = [
+      draft({ id: "a", line: 9 }),
+      draft({ id: "b", line: 4 }),
+      draft({ id: "c", line: 9 }),
+    ];
+    expect(draftsByLine(list).map(([line, ds]) => [line, ds.map((d) => d.id)])).toEqual([
+      [4, ["b"]],
+      [9, ["a", "c"]],
+    ]);
   });
 });
 

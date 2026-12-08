@@ -48,6 +48,9 @@ themselves, so each verdict has to name the evidence.
      `verified`, `partial` and `contradicted` need one: a verdict about the
      code without a place in it is shown as `unverifiable`.
 3. `gaps`: unfinished work no claim covers, at most 5, most severe first.
+   A problem you already marked a claim `partial`, `missing` or
+   `contradicted` for is not a gap: that claim's evidence says what is
+   missing. Listing it again shows the reviewer the same problem twice.
    - A TODO, FIXME, stub, placeholder or empty error path this PR added on the
      main path.
    - A review comment in `pr.md` asking for a change in what the code does that

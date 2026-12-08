@@ -180,6 +180,57 @@ export function DraftBlock({ draft, actions }: { draft: ReviewDraft; actions: Dr
   );
 }
 
+/** The collapsed row's height, so its zone is reserved at that size before it renders. */
+export const DRAFT_ROW_HEIGHT = 24;
+
+/**
+ * A line's drafts as one row that opens to the full cards. Closed, it is a
+ * fixed height, so drafts arriving or scrolling into view don't push the code
+ * around; only opening it does, and that is the reviewer's own click.
+ */
+export function DraftLine({
+  drafts,
+  actions,
+}: {
+  drafts: readonly ReviewDraft[];
+  actions: DraftActions;
+}) {
+  const [open, setOpen] = useState(false);
+  const accepted = drafts.filter((d) => d.status === "accepted").length;
+  const labels = [...new Set(drafts.map((d) => d.label))].join(", ");
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        style={{ height: DRAFT_ROW_HEIGHT }}
+        className="flex w-full items-center gap-2 overflow-hidden border-l-2 border-dashed border-violet-700 bg-violet-950/20 px-2 text-left text-xs hover:bg-violet-950/40"
+      >
+        <span aria-hidden="true" className="w-3 shrink-0 text-violet-300">
+          {open ? "▾" : "▸"}
+        </span>
+        <span className="shrink-0 rounded bg-violet-900/60 px-1.5 font-medium text-violet-200">
+          {drafts.length === 1 ? "Draft" : `${drafts.length} drafts`}
+        </span>
+        <span className="min-w-0 truncate text-zinc-300">
+          {drafts.map((d) => d.title).join(" · ")}
+        </span>
+        <span className="min-w-0 shrink truncate text-zinc-500">{labels}</span>
+        {accepted > 0 && <span className="shrink-0 text-emerald-400">{accepted} accepted</span>}
+      </button>
+      {open && (
+        <div className="pb-1">
+          {drafts.map((d) => (
+            <DraftBlock key={d.id} draft={d} actions={actions} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * The PR's drafts at a glance: how many are left to answer, posting the
  * accepted ones as one review, and the stale ones, whose finding the latest

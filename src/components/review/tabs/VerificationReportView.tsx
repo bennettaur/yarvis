@@ -4,12 +4,14 @@ import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import { rowsInRange } from "../../../lib/reviewWorkspaces/story";
 import {
   APPROACH_LABEL,
+  alsoInLabels,
   asMitigation,
   CHECK_LABEL,
   type ChangeKind,
   type ClaimStatus,
   changedUpstack,
   coverageKnown,
+  findingListLabel,
   type ImpactBand,
   type InstructedCheck,
   type RepoCommand,
@@ -45,6 +47,13 @@ export type { FindingPoster, Located, ReportActions } from "./ReportItemActions"
 
 /** What a must-read's flags are called, in the report and on the diff. */
 export const FLAG_LABEL = "Looks off";
+
+/** Which other sections reported the same problem, so it is listed only here. */
+function AlsoIn({ alsoIn }: { alsoIn?: string[] }) {
+  const labels = alsoInLabels(alsoIn);
+  if (!labels) return null;
+  return <span className="text-[11px] text-zinc-500">also reported by {labels}</span>;
+}
 
 const SEVERITY_CLASS: Record<Severity, string> = {
   high: "border-red-800 text-red-300",
@@ -512,6 +521,7 @@ function CheckRow({
               </span>
               <span className="font-medium text-zinc-200">{f.title}</span>
               <Location path={f.path} line={f.line} onOpen={onOpen} />
+              <AlsoIn alsoIn={f.alsoIn} />
               <UpstackNote upstack={upstack} path={f.path} line={f.line} />
             </div>
             <p className="text-xs text-zinc-400">{f.detail}</p>
@@ -855,6 +865,11 @@ function Claims({
                 <span className="text-zinc-200">{c.claim}</span>
                 <span className="text-[11px] text-zinc-500">{c.source}</span>
                 <Location path={c.path} line={c.line} onOpen={onOpen} />
+                {c.coveredBy && findingListLabel(c.coveredBy) && (
+                  <span className="text-[11px] text-zinc-500">
+                    see {findingListLabel(c.coveredBy)}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-zinc-400">{c.evidence}</p>
               <ReportItemActions
@@ -1359,6 +1374,7 @@ function RiskDetail({
                   )}
                   <span className="font-medium text-zinc-200">{c.title}</span>
                   <Location path={c.path} line={c.line} onOpen={onOpen} />
+                  <AlsoIn alsoIn={c.alsoIn} />
                 </div>
                 <p className="text-xs text-zinc-400">{c.detail}</p>
                 {c.fix && (

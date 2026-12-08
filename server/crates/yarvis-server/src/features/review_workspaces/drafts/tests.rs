@@ -57,6 +57,29 @@ fn drafts_every_item_that_cites_a_line_labelled_with_its_source() {
 }
 
 #[test]
+fn drafts_a_problem_several_sections_reported_once() {
+    let mut bug = finding("Blocked turn scores 0", 237);
+    bug["alsoIn"] = json!(["gaps", "concerns"]);
+    let report = report(json!({
+        "claims": {
+            "items": [
+                { "claim": "Blocked turns are skipped", "source": "description", "status": "partial", "evidence": "e", "path": "src/a.ts", "line": 248, "coveredBy": "bugs" },
+            ],
+            "gaps": [],
+        },
+        "bugs": check_with(vec![bug]),
+    }));
+    let made = verification_drafts(&report);
+    assert_eq!(made.len(), 1, "the covered claim gets no draft of its own");
+    assert_eq!(made[0].label, "Bugs (also Unfinished work, Risk)");
+    assert!(
+        made[0].body.contains("(verification report: Bugs, medium)"),
+        "the posted comment names only the section it is kept in: {}",
+        made[0].body
+    );
+}
+
+#[test]
 fn keys_a_draft_without_its_line_so_it_survives_the_line_moving() {
     let before = verification_drafts(&report(
         json!({ "tests": check_with(vec![finding("Leak", 10)]) }),

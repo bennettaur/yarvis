@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { buildFileTree, flattenFileTree } from "../../../lib/fileTree";
 import type { ReviewChangedFile } from "../../../lib/reviewWorkspaces/api";
-import { inlineDrafts } from "../../../lib/reviewWorkspaces/drafts";
+import { draftsByLine, inlineDrafts } from "../../../lib/reviewWorkspaces/drafts";
 import { seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import type { VerificationMustRead } from "../../../lib/reviewWorkspaces/verification";
 import LoadingIndicator from "../../LoadingIndicator";
@@ -9,7 +9,7 @@ import { type EditorZone, MonacoDiffView } from "../editor";
 import { useReviewNavigation } from "../navigation";
 import { AnnotationBar, CenteredNote } from "./FileChrome";
 import FileTab from "./FileTab";
-import { DraftBlock, DraftsBar, useDraftActions } from "./ReviewDrafts";
+import { DRAFT_ROW_HEIGHT, DraftLine, DraftsBar, useDraftActions } from "./ReviewDrafts";
 import { type FileNote, fileNotes, reportDecorations } from "./reportHighlights";
 import {
   draftsKey,
@@ -163,12 +163,13 @@ function ChangedFileDiff({
   const zones = useMemo<EditorZone[]>(
     () => [
       ...annotations.zones,
-      ...fileDrafts.map(
-        (draft): EditorZone => ({
-          id: `draft:${draft.id}`,
+      ...draftsByLine(fileDrafts).map(
+        ([line, lineDrafts]): EditorZone => ({
+          id: `drafts:${line}`,
           side: "RIGHT",
-          afterLine: draft.line,
-          render: () => <DraftBlock draft={draft} actions={liveDraftActions.current} />,
+          afterLine: line,
+          initialHeight: DRAFT_ROW_HEIGHT,
+          render: () => <DraftLine drafts={lineDrafts} actions={liveDraftActions.current} />,
         }),
       ),
     ],

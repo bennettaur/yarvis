@@ -16,11 +16,13 @@ import { type Assessment, SUGGESTION_LABEL } from "./decision";
 import type { MutationRun } from "./mutation";
 import {
   APPROACH_LABEL,
+  alsoInLabels,
   asMitigation,
   CHECK_LABEL,
   type ChecklistItem,
   coverageKnown,
   type EvidenceItem,
+  findingListLabel,
   THEME_RISK_LABEL,
   VERIFICATION_CHECKS,
   type VerificationApproach,
@@ -113,10 +115,21 @@ function entry(title: string, suffix: string, details: (string | null)[]): strin
 
 const proofLine = (p: VerificationProof) => `${oneLine(p.text)}${locationSuffix(p.path, p.line)}`;
 
+const alsoInSuffix = (alsoIn: string[] | undefined) => {
+  const labels = alsoInLabels(alsoIn);
+  return labels ? ` (also reported by ${labels})` : "";
+};
+
 function findingList(findings: readonly VerificationFinding[]): string {
   if (findings.length === 0) return "No findings.";
   return findings
-    .map((f) => entry(`[${f.severity}] ${f.title}`, locationSuffix(f.path, f.line), [f.detail]))
+    .map((f) =>
+      entry(
+        `[${f.severity}] ${f.title}`,
+        `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
+        [f.detail],
+      ),
+    )
     .join("\n");
 }
 
@@ -208,7 +221,11 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
   const items = claims.items.map((c) =>
     entry(
       `[${c.status}] ${c.claim}`,
-      ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}`,
+      ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${
+        c.coveredBy && findingListLabel(c.coveredBy)
+          ? ` (see ${findingListLabel(c.coveredBy)})`
+          : ""
+      }`,
       [c.evidence],
     ),
   );
@@ -252,10 +269,11 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
   }
   if (risk.concerns.length > 0) {
     const concerns = risk.concerns.map((c) =>
-      entry(c.severity ? `[${c.severity}] ${c.title}` : c.title, locationSuffix(c.path, c.line), [
-        c.detail,
-        c.fix ? `Suggested fix: ${c.fix}` : null,
-      ]),
+      entry(
+        c.severity ? `[${c.severity}] ${c.title}` : c.title,
+        `${locationSuffix(c.path, c.line)}${alsoInSuffix(c.alsoIn)}`,
+        [c.detail, c.fix ? `Suggested fix: ${c.fix}` : null],
+      ),
     );
     parts.push(`Concerns:\n\n${concerns.join("\n")}`);
   }

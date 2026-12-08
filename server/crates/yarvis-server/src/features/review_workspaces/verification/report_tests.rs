@@ -962,6 +962,104 @@ fn keeps_a_bug_over_the_same_problem_in_tests_quality_or_improvements_which_cant
 }
 
 #[test]
+fn shows_a_problem_once_when_a_bug_a_gap_and_a_risk_concern_all_report_it() {
+    // Titles from a real run, where all three cited the same line.
+    let at = |title: &str, severity: &str| {
+        finding(
+            title,
+            json!({ "path": "src/a.ts", "line": 237, "severity": severity }),
+        )
+    };
+    let (parsed, audit) = parse_with(
+        &limits(),
+        report_with(json!({
+            "claims": {
+                "items": [{
+                    "claim": "Guardrail-blocked replies and action-only cards are skipped",
+                    "source": "description",
+                    "status": "partial",
+                    "evidence": "e",
+                    "path": "src/a.ts",
+                    "line": 248,
+                }],
+                "gaps": [at("Empty-reply 0.0 branch precedes the guardrail-blocked skip", "medium")],
+            },
+            "risk": {
+                "level": "low",
+                "clientImpact": "None: internal only.",
+                "mitigations": [],
+                "concerns": [at("Guardrail-blocked turns with no reply text now count as Grounded failures", "high")],
+            },
+            "bugs": issues(vec![at(
+                "`grounded`: a guardrail-blocked turn with no reply text scores 0.0, not unscored",
+                "medium",
+            )]),
+        })),
+    );
+    let bug = &parsed["bugs"]["findings"][0];
+    assert_eq!(bug["alsoIn"], json!(["gaps", "concerns"]));
+    assert_eq!(bug["severity"], "high", "keeps the concern's severity");
+    assert_eq!(parsed["claims"]["gaps"], json!([]));
+    assert_eq!(parsed["risk"]["concerns"], json!([]));
+    // The claim is a verdict, so it stays, pointing at the bug.
+    assert_eq!(parsed["claims"]["items"][0]["coveredBy"], "bugs");
+    let pairs: Vec<_> = audit
+        .dropped_duplicates
+        .iter()
+        .map(|d| (d.section, d.kept_in))
+        .collect();
+    use ReportSection as S;
+    assert_eq!(pairs, [(S::Claims, S::Bugs), (S::Risk, S::Bugs)]);
+}
+
+#[test]
+fn keeps_a_risk_concern_over_the_same_problem_in_a_check_that_cant_block() {
+    let at = |title: &str| finding(title, json!({ "path": "src/a.ts", "line": 290 }));
+    let (parsed, _) = parse_with(
+        &limits(),
+        report_with(json!({
+            "risk": {
+                "level": "low",
+                "clientImpact": "None: internal only.",
+                "mitigations": [],
+                "concerns": [at("Judge timeouts leave replies unscored with no log")],
+            },
+            "observability": issues(vec![at("Judge timeouts abstain silently with no log or metric")]),
+        })),
+    );
+    assert_eq!(
+        parsed["risk"]["concerns"][0]["alsoIn"],
+        json!(["observability"])
+    );
+    assert!(titles(&parsed, "observability").is_empty());
+}
+
+#[test]
+fn leaves_an_unmet_claim_uncovered_when_no_finding_in_its_file_says_the_same() {
+    let (parsed, _) = parse_with(
+        &limits(),
+        report_with(json!({
+            "claims": {
+                "items": [{
+                    "claim": "Guardrail-blocked replies are skipped",
+                    "source": "description",
+                    "status": "partial",
+                    "evidence": "e",
+                    "path": "src/a.ts",
+                    "line": 10,
+                }],
+                "gaps": [],
+            },
+            "bugs": issues(vec![
+                finding("Guardrail-blocked replies are scored", json!({ "path": "src/b.ts", "line": 10 })),
+                finding("Retry runs past the time limit", json!({ "path": "src/a.ts", "line": 10 })),
+            ]),
+        })),
+    );
+    assert!(parsed["claims"]["items"][0].get("coveredBy").is_none());
+}
+
+#[test]
 fn tells_the_same_problem_from_a_different_one_at_the_same_place() {
     // Pairs a real run's checks reported within three lines of each other.
     let same = [

@@ -197,6 +197,9 @@ struct ReviewReportView: View {
                         Chip(text: claimStatusLabels[c.status] ?? c.status, color: claimColor(c.status))
                         Text(c.claim).font(.callout)
                         Text(c.source).font(.caption).foregroundStyle(.secondary)
+                        if let covered = c.coveredBy.flatMap(findingListLabel) {
+                            Text("see \(covered)").font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                     location(c.path, c.line)
                     if !c.evidence.isEmpty { Text(c.evidence).font(.caption).foregroundStyle(.secondary) }
@@ -235,6 +238,7 @@ struct ReviewReportView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(c.title).font(.callout.weight(.medium))
                     location(c.path, c.line)
+                    alsoIn(c.alsoIn)
                     if !c.detail.isEmpty { Text(c.detail).font(.caption) }
                     ReviewPostButtons(ctx: ctx, section: "risk", source: "Risk", title: c.title, detail: c.detail,
                                       severity: nil, path: c.path, line: c.line)
@@ -346,6 +350,7 @@ private struct ReviewCheckFindings: View {
                         Chip(text: f.severity, color: f.severity == "high" ? .red : f.severity == "medium" ? .orange : .secondary)
                         Text(f.title).font(.callout.weight(.medium))
                     }
+                    alsoIn(f.alsoIn)
                     if let path = f.path {
                         HStack(spacing: 6) {
                             ReviewPathLink(path: path, line: f.line, canOpen: ctx.canOpen(path)) { ctx.open(path, f.line) }
@@ -464,6 +469,15 @@ struct WrapLayout: Layout {
 
 func reportRiskColor(_ level: String) -> Color {
     level == "high" ? .red : level == "medium" ? .orange : .green
+}
+
+/// Which other sections reported the same problem, so it is listed only here.
+@ViewBuilder
+private func alsoIn(_ keys: [String]?) -> some View {
+    let labels = alsoInLabels(keys)
+    if !labels.isEmpty {
+        Text("also reported by \(labels)").font(.caption).foregroundStyle(.secondary)
+    }
 }
 
 private func claimColor(_ status: String) -> Color {

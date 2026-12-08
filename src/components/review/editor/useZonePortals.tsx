@@ -29,7 +29,11 @@ interface Mounted {
 // which would pull focus out of a reply box in a thread.
 const SHIELDED_EVENTS = ["mousedown", "pointerdown", "contextmenu"] as const;
 
-function mount(editor: Monaco.editor.ICodeEditor, afterLine: number): Mounted {
+function mount(
+  editor: Monaco.editor.ICodeEditor,
+  afterLine: number,
+  initialHeight: number | undefined,
+): Mounted {
   const domNode = document.createElement("div");
   // Monaco's text layer is stacked over its view zones and would take every
   // click meant for a button or reply box in one.
@@ -41,8 +45,13 @@ function mount(editor: Monaco.editor.ICodeEditor, afterLine: number): Mounted {
     domNode.addEventListener(type, (event) => event.stopPropagation());
   }
   // Monaco hides a zone with no height, and hidden content never reports a
-  // size to the observer, so a zone starts a pixel tall until it is measured.
-  const viewZone: Monaco.editor.IViewZone = { afterLineNumber: afterLine, heightInPx: 1, domNode };
+  // size to the observer, so a zone starts at least a pixel tall until it is
+  // measured.
+  const viewZone: Monaco.editor.IViewZone = {
+    afterLineNumber: afterLine,
+    heightInPx: Math.max(1, initialHeight ?? 1),
+    domNode,
+  };
   const mounted: Mounted = {
     editor,
     afterLine,
@@ -148,7 +157,7 @@ export function useZonePortals(placed: readonly PlacedZone[]): ReactNode[] {
     for (const [id, p] of add) {
       let m = current.get(id);
       if (!m) {
-        m = mount(p.editor, p.afterLine);
+        m = mount(p.editor, p.afterLine, p.zone.initialHeight);
         current.set(id, m);
       } else if (m.editor !== p.editor) {
         unbind(m);

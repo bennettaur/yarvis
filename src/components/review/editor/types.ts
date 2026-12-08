@@ -26,6 +26,12 @@ export interface EditorZone {
   afterLine: number;
   side: DiffSide;
   render: () => ReactNode;
+  /**
+   * The height, in pixels, to reserve before the content is measured. Give it
+   * when the content's first height is known, so the code below doesn't jump
+   * when the content renders.
+   */
+  initialHeight?: number;
 }
 
 /**

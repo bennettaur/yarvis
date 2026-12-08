@@ -169,40 +169,105 @@ fn status_for(findings: &[Value]) -> &'static str {
     }
 }
 
-/// Removes findings another check already reported: the same file, lines within
+/// A list of findings in the report. A problem is compared across all of
+/// them, since the claims, risk and check agents run apart and often report
+/// the same problem in their own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindingList {
+    Check(ReportSection),
+    /// `claims.gaps`, shown as "Unfinished work".
+    Gaps,
+    /// `risk.concerns`.
+    Concerns,
+}
+
+impl FindingList {
+    fn section(self) -> ReportSection {
+        match self {
+            Self::Check(section) => section,
+            Self::Gaps => ReportSection::Claims,
+            Self::Concerns => ReportSection::Risk,
+        }
+    }
+
+    /// The list's name in `alsoIn` and `coveredBy`.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Check(section) => section.as_str(),
+            Self::Gaps => "gaps",
+            Self::Concerns => "concerns",
+        }
+    }
+
+    fn items(self, report: &Report) -> Vec<Value> {
+        let (holder, key) = match self {
+            Self::Check(section) => (report.get(section.as_str()), "findings"),
+            Self::Gaps => (report.get("claims"), "gaps"),
+            Self::Concerns => (report.get("risk"), "concerns"),
+        };
+        holder.map(|h| list(h, key).to_vec()).unwrap_or_default()
+    }
+}
+
+/// The first list here to report a problem keeps it. Malicious intent comes
+/// first, so a planted backdoor is never filed as a plain bug. Then bugs,
+/// whose text carries the trigger and the fix, then unfinished work and risk
+/// concerns, then the checks that can't block.
+const KEEP_ORDER: [FindingList; 13] = [
+    FindingList::Check(ReportSection::Malice),
+    FindingList::Check(ReportSection::Bugs),
+    FindingList::Gaps,
+    FindingList::Concerns,
+    FindingList::Check(ReportSection::Tests),
+    FindingList::Check(ReportSection::Performance),
+    FindingList::Check(ReportSection::Complexity),
+    FindingList::Check(ReportSection::Comments),
+    FindingList::Check(ReportSection::Observability),
+    FindingList::Check(ReportSection::Quality),
+    FindingList::Check(ReportSection::RepoVerify),
+    FindingList::Check(ReportSection::PlaybookVerify),
+    FindingList::Check(ReportSection::Improvements),
+];
+
+const UNMET_CLAIM: [&str; 3] = ["partial", "missing", "contradicted"];
+
+/// Removes findings another list already reported: the same file, lines within
 /// [`NEARBY_LINES`] of each other, and titles about the same thing
-/// ([`similar_titles`]). The finding stays in whichever section comes first in
-/// [`CHECK_SECTIONS`] and is dropped from the rest. Findings without a path and
-/// line are never treated as duplicates, and a section's own findings are left
-/// alone, since one agent wrote them all.
+/// ([`similar_titles`]). The lists are each check's findings, unfinished work
+/// and risk concerns, and the copy kept is in whichever comes first in
+/// [`KEEP_ORDER`]. The kept copy names the lists it was dropped from in
+/// `alsoIn` and takes the most severe of their severities, so dropping a copy
+/// never hides how serious the problem is. Findings without a path and line
+/// are never treated as duplicates, and a list's own findings are left alone,
+/// since one agent wrote them all.
 ///
-/// Done here rather than by the model so the rule is the same on every run. A
-/// run's own answer records what it drops; the checklist drops only when it
-/// shows the report, so every section's stored result keeps its findings.
-pub fn dedupe_checks(report: &Report, audit: &mut ReportAudit) -> Report {
+/// A claim the code doesn't fully meet is a verdict, not a finding, so it
+/// stays. When a finding in the same file says the same thing, the claim names
+/// that finding's list in `coveredBy`, so it isn't drafted as a comment twice.
+/// Only the file is matched: a claim's line is where it is delivered, which
+/// can be far from where the finding points.
+///
+/// Returns the check sections, plus `claims` and `risk` when the report has
+/// them. Done here rather than by the model so the rule is the same on every
+/// run. A run's own answer records what it drops; the checklist drops only
+/// when it shows the report, so every section's stored result keeps its
+/// findings.
+pub fn dedupe_findings(report: &Report, audit: &mut ReportAudit) -> Report {
     struct Kept {
-        section: ReportSection,
+        list: usize,
+        index: usize,
         path: String,
         line: u64,
         title: String,
     }
+    let mut lists: Vec<Vec<Value>> = KEEP_ORDER.iter().map(|l| l.items(report)).collect();
     let mut kept: Vec<Kept> = Vec::new();
-    let mut result = Report::new();
-    for section in CHECK_SECTIONS {
-        let Some(check) = report.get(section.as_str()).filter(|c| c.is_object()) else {
-            continue;
-        };
+    for (at, list) in KEEP_ORDER.into_iter().enumerate() {
         let mut own = Vec::new();
-        let findings: Vec<Value> = check
-            .get("findings")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|f| {
-                let Some((path, line)) = placed(f) else {
-                    return true;
-                };
-                let title = str_field(f, "title").unwrap_or_default();
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut lists[at]) {
+            if let Some((path, line)) = placed(&item) {
+                let title = str_field(&item, "title").unwrap_or_default();
                 let earlier = kept.iter().find(|k| {
                     k.path == path
                         && k.line.abs_diff(line) <= NEARBY_LINES
@@ -210,25 +275,58 @@ pub fn dedupe_checks(report: &Report, audit: &mut ReportAudit) -> Report {
                 });
                 if let Some(earlier) = earlier {
                     audit.dropped_duplicates.push(DroppedDuplicate {
-                        section,
-                        kept_in: earlier.section,
+                        section: list.section(),
+                        kept_in: KEEP_ORDER[earlier.list].section(),
                         title: title.to_string(),
                         path: path.to_string(),
                         line,
                     });
-                    return false;
+                    note_duplicate(
+                        &mut lists[earlier.list][earlier.index],
+                        list,
+                        severity_rank(&item),
+                    );
+                    continue;
                 }
                 own.push(Kept {
-                    section,
+                    list: at,
+                    index: remaining.len(),
                     path: path.to_string(),
                     line,
                     title: title.to_string(),
                 });
-                true
-            })
-            .cloned()
-            .collect();
+            }
+            remaining.push(item);
+        }
+        lists[at] = remaining;
         kept.extend(own);
+    }
+
+    let mut result = Report::new();
+    if let Some(claims) = report.get("claims").filter(|c| c.is_object()) {
+        let mut claims = claims.clone();
+        if let Some(items) = claims.get_mut("items").and_then(Value::as_array_mut) {
+            for claim in items {
+                mark_covered_claim(claim, &lists);
+            }
+        }
+        if claims.get("gaps").is_some() {
+            claims["gaps"] = Value::Array(take_list(&mut lists, FindingList::Gaps));
+        }
+        result.insert("claims".into(), claims);
+    }
+    if let Some(risk) = report.get("risk").filter(|r| r.is_object()) {
+        let mut risk = risk.clone();
+        if risk.get("concerns").is_some() {
+            risk["concerns"] = Value::Array(take_list(&mut lists, FindingList::Concerns));
+        }
+        result.insert("risk".into(), risk);
+    }
+    for section in CHECK_SECTIONS {
+        let Some(check) = report.get(section.as_str()).filter(|c| c.is_object()) else {
+            continue;
+        };
+        let findings = take_list(&mut lists, FindingList::Check(section));
         // Keeps what the server added to a check (the tripwires) when the
         // checklist cross-checks stored answers again.
         let mut check = check.as_object().cloned().unwrap_or_default();
@@ -237,6 +335,55 @@ pub fn dedupe_checks(report: &Report, audit: &mut ReportAudit) -> Report {
         result.insert(section.as_str().into(), Value::Object(check));
     }
     result
+}
+
+fn take_list(lists: &mut [Vec<Value>], list: FindingList) -> Vec<Value> {
+    KEEP_ORDER
+        .iter()
+        .position(|l| *l == list)
+        .map(|at| std::mem::take(&mut lists[at]))
+        .unwrap_or_default()
+}
+
+/// Records on the kept copy of a problem that `list` reported it too, at `severity`.
+fn note_duplicate(kept: &mut Value, list: FindingList, severity: Severity) {
+    if severity < severity_rank(kept) {
+        kept["severity"] = to_value(severity);
+    }
+    let Some(kept) = kept.as_object_mut() else {
+        return;
+    };
+    let also = kept
+        .entry("alsoIn")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if let Some(also) = also.as_array_mut() {
+        let key = Value::from(list.key());
+        if !also.contains(&key) {
+            also.push(key);
+        }
+    }
+}
+
+/// Names on an unmet claim the first list with a finding in the same file
+/// that says the same thing.
+fn mark_covered_claim(claim: &mut Value, lists: &[Vec<Value>]) {
+    let status = str_field(claim, "status").unwrap_or_default();
+    if !UNMET_CLAIM.contains(&status) {
+        return;
+    }
+    let Some(path) = str_field(claim, "path").filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let text = str_field(claim, "claim").unwrap_or_default();
+    let covering = KEEP_ORDER.iter().zip(lists).find(|(_, items)| {
+        items.iter().any(|f| {
+            str_field(f, "path") == Some(path)
+                && similar_titles(str_field(f, "title").unwrap_or_default(), text)
+        })
+    });
+    if let Some((list, _)) = covering {
+        claim["coveredBy"] = list.key().into();
+    }
 }
 
 /// Something a finding, concern or high-impact change cites.
@@ -293,18 +440,23 @@ fn drop_covered_flags(must_read: &Value, cited: &[Cited<'_>], audit: &mut Report
     Value::Array(entries)
 }
 
-/// Shows each problem once across sections: a finding two checks reported stays
-/// in the first ([`dedupe_checks`]), and a must-read flag a finding or risk
-/// concern already reports is dropped. Keeps only the report's sections, in
-/// report order. What it takes out goes into `audit`.
+/// Shows each problem once across sections: a problem two sections reported
+/// stays in one ([`dedupe_findings`]), and a must-read flag a finding, gap or
+/// risk concern already reports is dropped. Keeps only the report's sections,
+/// in report order. What it takes out goes into `audit`.
 pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
-    let deduped = dedupe_checks(report, audit);
+    let mut deduped = dedupe_findings(report, audit);
     let mut out = Report::new();
     if let Some(summary) = report.get("summary").filter(|s| !s.is_null()) {
         let empty = Vec::new();
-        let risk = report.get("risk");
+        let risk = deduped.get("risk").or_else(|| report.get("risk"));
         let concerns = risk
             .and_then(|r| r.get("concerns"))
+            .and_then(Value::as_array)
+            .unwrap_or(&empty);
+        let gaps = deduped
+            .get("claims")
+            .and_then(|c| c.get("gaps"))
             .and_then(Value::as_array)
             .unwrap_or(&empty);
         let changes = risk
@@ -326,6 +478,7 @@ pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
         });
         let cited: Vec<Cited<'_>> = concerns
             .iter()
+            .chain(gaps)
             .chain(high_changes)
             .chain(findings)
             .map(|c| Cited {
@@ -342,8 +495,11 @@ pub fn cross_check(report: &Report, audit: &mut ReportAudit) -> Report {
         );
     }
     for key in ["changeMap", "claims", "risk"] {
-        if let Some(value) = report.get(key).filter(|v| !v.is_null()) {
-            out.insert(key.into(), value.clone());
+        let value = deduped
+            .remove(key)
+            .or_else(|| report.get(key).filter(|v| !v.is_null()).cloned());
+        if let Some(value) = value {
+            out.insert(key.into(), value);
         }
     }
     out.extend(deduped);

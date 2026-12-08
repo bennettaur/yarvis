@@ -261,6 +261,16 @@ pub fn draft_comment_body(
 }
 
 const FLAG_LABEL: &str = "Looks off";
+const GAP_LABEL: &str = "Unfinished work";
+
+/// What the report calls a list named in a finding's `alsoIn`.
+fn list_label(key: &str) -> Option<&'static str> {
+    match key {
+        "gaps" => Some(GAP_LABEL),
+        "concerns" => Some(checklist_entry(ReportSection::Risk).label),
+        _ => ReportSection::parse(key).map(|s| checklist_entry(s).label),
+    }
+}
 
 fn title_key(title: &str) -> String {
     collapse_whitespace(&title.to_lowercase())
@@ -273,10 +283,12 @@ struct Cited<'a> {
     title: &'a str,
     detail: Option<&'a str>,
     severity: Option<&'a str>,
+    /// The other sections that reported the same problem.
+    also_in: Vec<&'static str>,
 }
 
 impl<'a> Cited<'a> {
-    /// A finding, concern or gap: `{path, line, title, detail, severity}`.
+    /// A finding, concern or gap: `{path, line, title, detail, severity, alsoIn}`.
     fn finding(item: &'a Value) -> Self {
         Self {
             path: item["path"].as_str(),
@@ -284,6 +296,10 @@ impl<'a> Cited<'a> {
             title: item["title"].as_str().unwrap_or_default(),
             detail: item["detail"].as_str(),
             severity: item["severity"].as_str(),
+            also_in: items(item, "alsoIn")
+                .iter()
+                .filter_map(|k| k.as_str().and_then(list_label))
+                .collect(),
         }
     }
 }
@@ -297,7 +313,9 @@ fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 
 /// A draft for each must-read flag, risk concern, unmet claim, unfinished
 /// piece of work and check finding in `report` that cites a line. The same
-/// set the diff's report strip lists.
+/// set the diff's report strip lists. A claim a finding already covers
+/// (`coveredBy`) gets none, and a finding other sections also reported names
+/// them in its label, so one problem is one draft.
 pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     let mut drafts = Vec::new();
     let mut add = |kind: &str, item: Cited, label: &str| {
@@ -310,9 +328,16 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
         if line == 0 {
             return;
         }
+        // The posted comment names only where it is kept; the label beside
+        // the draft says who else reported it.
+        let shown = if item.also_in.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} (also {})", item.also_in.join(", "))
+        };
         drafts.push(DraftInput {
             source_key: format!("{kind}:{path}:{}", title_key(item.title)),
-            label: label.to_string(),
+            label: shown,
             path: path.to_string(),
             line,
             title: item.title.to_string(),
@@ -330,6 +355,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     title: flag["note"].as_str().unwrap_or_default(),
                     detail: None,
                     severity: None,
+                    also_in: Vec::new(),
                 },
                 FLAG_LABEL,
             );
@@ -341,7 +367,8 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     }
     for claim in items(&report["claims"], "items") {
         let status = claim["status"].as_str().unwrap_or_default();
-        if matches!(status, "partial" | "missing" | "contradicted") {
+        let covered = claim.get("coveredBy").is_some_and(|c| !c.is_null());
+        if matches!(status, "partial" | "missing" | "contradicted") && !covered {
             add(
                 "claim",
                 Cited {
@@ -350,13 +377,14 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
                     title: claim["claim"].as_str().unwrap_or_default(),
                     detail: claim["evidence"].as_str(),
                     severity: None,
+                    also_in: Vec::new(),
                 },
                 &format!("Claim {status}"),
             );
         }
     }
     for gap in items(&report["claims"], "gaps") {
-        add("gap", Cited::finding(gap), "Unfinished work");
+        add("gap", Cited::finding(gap), GAP_LABEL);
     }
     for section in CHECK_SECTIONS {
         let key = section.as_str();

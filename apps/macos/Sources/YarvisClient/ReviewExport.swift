@@ -140,10 +140,17 @@ private func entry(_ title: String, _ suffix: String, _ details: [String?]) -> S
     return "- **\(line(title))**\(suffix)\(body.joined())"
 }
 
+private func alsoInSuffix(_ alsoIn: [String]?) -> String {
+    let labels = alsoInLabels(alsoIn)
+    return labels.isEmpty ? "" : " (also reported by \(labels))"
+}
+
 private func findingList(_ findings: [VerificationFinding]) -> String {
     if findings.isEmpty { return "No findings." }
-    return findings.map { entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line), [$0.detail]) }
-        .joined(separator: "\n")
+    return findings.map {
+        entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail])
+    }
+    .joined(separator: "\n")
 }
 
 private func runState(_ item: ChecklistItem) -> String {
@@ -206,7 +213,9 @@ private func changeMapSection(_ map: VerificationChangeMap?) -> String? {
 private func claimsSection(_ claims: VerificationClaims?) -> String? {
     guard let claims else { return nil }
     let items = claims.items.map {
-        entry("[\($0.status)] \($0.claim)", " (from \(line($0.source)))\(locationSuffix($0.path, $0.line))", [$0.evidence])
+        let covered = $0.coveredBy.flatMap(findingListLabel).map { " (see \($0))" } ?? ""
+        return entry("[\($0.status)] \($0.claim)", " (from \(line($0.source)))\(locationSuffix($0.path, $0.line))\(covered)",
+                     [$0.evidence])
     }
     var parts = ["## Claims", items.isEmpty ? "No claims." : items.joined(separator: "\n")]
     if !claims.gaps.isEmpty { parts.append("### Unfinished work\n\n\(findingList(claims.gaps))") }
@@ -229,7 +238,7 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
     }
     if !risk.mitigations.isEmpty { parts.append("Mitigations:\n\n\(bullets(risk.mitigations))") }
     if !risk.concerns.isEmpty {
-        parts.append("Concerns:\n\n" + risk.concerns.map { entry($0.title, locationSuffix($0.path, $0.line), [$0.detail]) }
+        parts.append("Concerns:\n\n" + risk.concerns.map { entry($0.title, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn), [$0.detail]) }
             .joined(separator: "\n"))
     }
     return parts.filter { !$0.isEmpty }.joined(separator: "\n\n")
