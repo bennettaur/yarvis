@@ -218,17 +218,15 @@ function changeMapSection(changeMap: VerificationChangeMap | undefined): string 
 
 function claimsSection(claims: VerificationClaims | undefined): string | null {
   if (!claims) return null;
-  const items = claims.items.map((c) =>
-    entry(
+  const items = claims.items.map((c) => {
+    const see = findingListLabel(c.coveredBy);
+    const seeSuffix = see ? ` (see ${see})` : "";
+    return entry(
       `[${c.status}] ${c.claim}`,
-      ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${
-        c.coveredBy && findingListLabel(c.coveredBy)
-          ? ` (see ${findingListLabel(c.coveredBy)})`
-          : ""
-      }`,
+      ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
       [c.evidence],
-    ),
-  );
+    );
+  });
   const parts = ["## Claims", items.length > 0 ? items.join("\n") : "No claims."];
   if (claims.gaps.length > 0) parts.push(`### Unfinished work\n\n${findingList(claims.gaps)}`);
   if (claims.tickets?.length) {

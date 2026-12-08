@@ -373,7 +373,8 @@ export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
  * findings, unfinished work (`gaps`) or risk concerns (`concerns`). Mirrors
  * the server's `FindingList::key`, the names `alsoIn` and `coveredBy` use.
  */
-export function findingListLabel(key: string): string | undefined {
+export function findingListLabel(key: string | undefined): string | undefined {
+  if (!key) return undefined;
   if (key === "gaps") return "Unfinished work";
   if (key === "concerns") return "Risk";
   return (VERIFICATION_CHECKS as readonly string[]).includes(key)

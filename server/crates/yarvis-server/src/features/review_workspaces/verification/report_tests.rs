@@ -694,6 +694,21 @@ fn drops_a_flag_a_risk_concern_reports() {
 }
 
 #[test]
+fn drops_a_flag_an_unfinished_work_gap_reports() {
+    let notes = kept_notes(
+        json!({
+            "mustRead": flagged(json!([{ "note": RETRY, "line": 18 }]), "src/a.ts"),
+            "claims": {
+                "items": [],
+                "gaps": [finding("Retry count is never decremented", json!({ "path": "src/a.ts", "line": 17 }))],
+            },
+        }),
+        default_sections(),
+    );
+    assert!(notes.is_empty());
+}
+
+#[test]
 fn drops_a_flag_a_high_impact_change_reports_but_not_one_a_low_impact_change_does() {
     let with_change = |kind: &str| {
         kept_notes(
@@ -1013,8 +1028,96 @@ fn shows_a_problem_once_when_a_bug_a_gap_and_a_risk_concern_all_report_it() {
 }
 
 #[test]
-fn keeps_a_risk_concern_over_the_same_problem_in_a_check_that_cant_block() {
-    let at = |title: &str| finding(title, json!({ "path": "src/a.ts", "line": 290 }));
+fn keeps_every_checks_findings_through_the_dedupe() {
+    for section in super::CHECK_SECTIONS {
+        let key = section.as_str();
+        let report: Report = json!({
+            key: issues(vec![at("Only finding", 3, "src/a.ts")]),
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+        assert_eq!(titles(&deduped, key), ["Only finding"], "{key}");
+    }
+}
+
+fn report_of(value: Value) -> Report {
+    value.as_object().unwrap().clone()
+}
+
+fn unmet_claim(text: &str, line: u64) -> Value {
+    json!({
+        "claim": text,
+        "source": "description",
+        "status": "partial",
+        "evidence": "e",
+        "path": "src/a.ts",
+        "line": line,
+    })
+}
+
+#[test]
+fn works_out_covered_by_again_rather_than_trusting_a_stored_answer() {
+    // Stored covered by a gap that the claims answer shown now doesn't have.
+    let mut claim = unmet_claim("Guardrail-blocked replies are skipped", 10);
+    claim["coveredBy"] = json!("gaps");
+    let report = report_of(json!({
+        "claims": { "items": [claim], "gaps": [] },
+        "bugs": issues(vec![at("Retry runs past the time limit", 10, "src/a.ts")]),
+    }));
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    assert!(deduped["claims"]["items"][0].get("coveredBy").is_none());
+}
+
+#[test]
+fn points_a_claim_at_the_bug_its_gap_was_folded_into() {
+    // The gap says what the claim says; the bug says it in other words.
+    let report = report_of(json!({
+        "claims": {
+            "items": [unmet_claim("Guardrail-blocked replies are skipped", 248)],
+            "gaps": [at("Empty-reply branch runs before the guardrail-blocked replies skip", 237, "src/a.ts")],
+        },
+        "bugs": issues(vec![at("Empty-reply branch scores turns 0.0 before the check", 237, "src/a.ts")]),
+    }));
+    let deduped = dedupe_findings(&report, &mut ReportAudit::default());
+    assert_eq!(deduped["claims"]["gaps"], json!([]));
+    assert_eq!(deduped["claims"]["items"][0]["coveredBy"], "bugs");
+}
+
+#[test]
+fn gives_the_same_report_when_cross_checked_again() {
+    let at = |title: &str, severity: &str| {
+        finding(
+            title,
+            json!({ "path": "src/a.ts", "line": 237, "severity": severity }),
+        )
+    };
+    let (parsed, _) = parse_with(
+        &limits(),
+        report_with(json!({
+            "claims": {
+                "items": [],
+                "gaps": [at("Empty-reply 0.0 branch precedes the guardrail-blocked skip", "medium")],
+            },
+            "bugs": issues(vec![at(
+                "`grounded`: a guardrail-blocked turn with no reply text scores 0.0, not unscored",
+                "low",
+            )]),
+        })),
+    );
+    let again = cross_check(&parsed, &mut ReportAudit::default());
+    assert_eq!(again, parsed);
+}
+
+#[test]
+fn keeps_a_check_finding_over_a_risk_concern_so_it_still_counts_toward_the_verdict() {
+    let at = |title: &str, severity: &str| {
+        finding(
+            title,
+            json!({ "path": "src/a.ts", "line": 290, "severity": severity }),
+        )
+    };
     let (parsed, _) = parse_with(
         &limits(),
         report_with(json!({
@@ -1022,16 +1125,71 @@ fn keeps_a_risk_concern_over_the_same_problem_in_a_check_that_cant_block() {
                 "level": "low",
                 "clientImpact": "None: internal only.",
                 "mitigations": [],
-                "concerns": [at("Judge timeouts leave replies unscored with no log")],
+                "concerns": [at("Judge timeouts leave replies unscored with no log", "medium")],
             },
-            "observability": issues(vec![at("Judge timeouts abstain silently with no log or metric")]),
+            "tests": issues(vec![at("Judge timeouts abstain silently with no log or test", "high")]),
         })),
     );
+    let kept = &parsed["tests"]["findings"][0];
+    assert_eq!(kept["severity"], "high");
+    assert_eq!(kept["alsoIn"], json!(["concerns"]));
+    assert_eq!(parsed["risk"]["concerns"], json!([]));
+}
+
+#[test]
+fn leaves_an_unmet_claim_its_draft_when_only_a_milder_finding_or_an_idea_says_the_same() {
+    let claim = |status: &str| {
+        json!({
+            "claim": "Guardrail-blocked replies are skipped",
+            "source": "description",
+            "status": status,
+            "evidence": "e",
+            "path": "src/a.ts",
+            "line": 10,
+        })
+    };
+    let similar = |severity: &str| {
+        finding(
+            "Guardrail-blocked replies are scored",
+            json!({ "path": "src/a.ts", "line": 10, "severity": severity }),
+        )
+    };
+    let covered_by = |status: &str, overrides: Value| {
+        let mut answer = json!({ "claims": { "items": [claim(status)], "gaps": [] } });
+        for (k, v) in overrides.as_object().unwrap() {
+            answer[k] = v.clone();
+        }
+        parse_with(&limits(), report_with(answer)).0["claims"]["items"][0]
+            .get("coveredBy")
+            .cloned()
+    };
+    // A missing claim drafts as high, so a medium finding doesn't stand in for it.
     assert_eq!(
-        parsed["risk"]["concerns"][0]["alsoIn"],
-        json!(["observability"])
+        covered_by(
+            "missing",
+            json!({ "bugs": issues(vec![similar("medium")]) })
+        ),
+        None
     );
-    assert!(titles(&parsed, "observability").is_empty());
+    assert_eq!(
+        covered_by("missing", json!({ "bugs": issues(vec![similar("high")]) })),
+        Some(json!("bugs"))
+    );
+    assert_eq!(
+        covered_by(
+            "partial",
+            json!({ "quality": issues(vec![similar("low")]) })
+        ),
+        None
+    );
+    // A follow-up idea never stands in for an unmet claim.
+    assert_eq!(
+        covered_by(
+            "partial",
+            json!({ "improvements": issues(vec![similar("high")]) })
+        ),
+        None
+    );
 }
 
 #[test]

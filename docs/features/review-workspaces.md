@@ -521,12 +521,17 @@ there isn't one. See
 The report shows only the checks that have a result. When two sections found
 the same problem in results for the same head, it is shown once. Check
 findings, unfinished work and risk concerns are all compared. The problem
-stays under the first of: malicious intent, bugs, unfinished work, risk, then
-the other checks in report order. It is marked **also reported by** with the
-other sections, and keeps the highest severity any of them gave it. A claim
-the code only partly meets stays in the claims list, marked **see** with the
-section that holds the finding about it, and isn't drafted as a comment of
-its own.
+stays under the first of: malicious intent, bugs, unfinished work, the other
+checks in report order, then risk. Risk comes last because the suggested
+decision counts findings by severity but not risk concerns, so folding a
+finding into a concern would stop it holding the PR. It is marked **also
+reported by** with the other sections, and keeps the highest severity any of
+them gave it. A claim the code doesn't fully meet stays in the claims list.
+When a finding in the same file says the same thing and is at least as
+serious as the claim (medium for a partial claim, high for a missing or
+contradicted one), the claim is marked **see** with that finding's section and
+isn't drafted as a comment of its own. An improvement idea never stands in
+for a claim.
 
 Each must-read file comes with a question to answer while reading it, and
 why it matters: what goes wrong, and for whom, if the answer is no. **Show

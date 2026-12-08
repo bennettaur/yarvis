@@ -567,7 +567,7 @@ public let verificationCheckLabels: [String: String] = [
 
 /// What the report calls each list a problem can be reported in: a check's
 /// findings, unfinished work (`gaps`) or risk concerns (`concerns`). Mirrors
-/// the web's `findingListLabel` and the server's `FindingList::key`.
+/// the web's `findingListLabel`; the keys are the server's `FindingList::key`.
 public func findingListLabel(_ key: String) -> String? {
     switch key {
     case "gaps": return "Unfinished work"
@@ -628,7 +628,7 @@ public func fileNotes(_ report: VerificationReport?, path: String) -> [FileNote]
     for c in report.risk?.concerns ?? [] where c.path == path {
         if let line = c.line, line > 0 { notes.append(FileNote(source: "Risk", title: c.title, detail: c.detail, line: line)) }
     }
-    // A covered claim's finding already sits in the notes.
+    // Skip a covered claim: its finding is already a note, so it would show twice.
     for c in report.claims?.items ?? [] where c.path == path && isUnmetClaim(c.status) && c.coveredBy == nil {
         if let line = c.line, line > 0 {
             let label = (claimStatusLabels[c.status] ?? c.status).lowercased()

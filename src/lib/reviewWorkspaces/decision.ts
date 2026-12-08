@@ -245,7 +245,7 @@ export function draftComments(
 
   if (report) {
     for (const c of report.claims?.items ?? []) {
-      // A covered claim's finding is drafted below, under its own section.
+      // Skip a covered claim: its finding is drafted from its own list.
       if (c.status === "verified" || c.status === "unverifiable" || c.coveredBy) continue;
       const severity: Severity = c.status === "partial" ? "medium" : "high";
       add({

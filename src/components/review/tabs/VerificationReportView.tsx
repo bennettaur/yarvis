@@ -55,6 +55,13 @@ function AlsoIn({ alsoIn }: { alsoIn?: string[] }) {
   return <span className="text-[11px] text-zinc-500">also reported by {labels}</span>;
 }
 
+/** Where the finding about an unmet claim's problem is listed. */
+function SeeSection({ coveredBy }: { coveredBy?: string }) {
+  const label = findingListLabel(coveredBy);
+  if (!label) return null;
+  return <span className="text-[11px] text-zinc-500">see {label}</span>;
+}
+
 const SEVERITY_CLASS: Record<Severity, string> = {
   high: "border-red-800 text-red-300",
   medium: "border-amber-800 text-amber-300",
@@ -865,11 +872,7 @@ function Claims({
                 <span className="text-zinc-200">{c.claim}</span>
                 <span className="text-[11px] text-zinc-500">{c.source}</span>
                 <Location path={c.path} line={c.line} onOpen={onOpen} />
-                {c.coveredBy && findingListLabel(c.coveredBy) && (
-                  <span className="text-[11px] text-zinc-500">
-                    see {findingListLabel(c.coveredBy)}
-                  </span>
-                )}
+                <SeeSection coveredBy={c.coveredBy} />
               </div>
               <p className="text-xs text-zinc-400">{c.evidence}</p>
               <ReportItemActions

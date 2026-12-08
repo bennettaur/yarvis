@@ -39,7 +39,7 @@ export function fileNotes(report: VerificationReport | null, path: string): File
     }
   }
   for (const c of report.claims?.items ?? []) {
-    // A covered claim's finding already sits in the notes.
+    // Skip a covered claim: its finding is already a note, so it would show twice.
     if (c.path === path && c.line && isUnmetClaim(c.status) && !c.coveredBy) {
       notes.push({
         source: `Claim ${CLAIM_LABEL[c.status].toLowerCase()}`,

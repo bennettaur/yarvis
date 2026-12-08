@@ -20,6 +20,7 @@ use super::review_marks::mark_reviewed;
 use super::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, get_review_pr, review_diff,
 };
+use super::verification::report::is_unmet_claim;
 use super::verification::{CHECK_SECTIONS, ReportSection};
 use crate::AppState;
 use crate::features::azure::azure_credentials;
@@ -264,7 +265,7 @@ const FLAG_LABEL: &str = "Looks off";
 const GAP_LABEL: &str = "Unfinished work";
 
 /// What the report calls a list named in a finding's `alsoIn`.
-fn list_label(key: &str) -> Option<&'static str> {
+fn finding_list_label(key: &str) -> Option<&'static str> {
     match key {
         "gaps" => Some(GAP_LABEL),
         "concerns" => Some(checklist_entry(ReportSection::Risk).label),
@@ -298,7 +299,7 @@ impl<'a> Cited<'a> {
             severity: item["severity"].as_str(),
             also_in: items(item, "alsoIn")
                 .iter()
-                .filter_map(|k| k.as_str().and_then(list_label))
+                .filter_map(|k| k.as_str().and_then(finding_list_label))
                 .collect(),
         }
     }
@@ -328,8 +329,8 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
         if line == 0 {
             return;
         }
-        // The posted comment names only where it is kept; the label beside
-        // the draft says who else reported it.
+        // Only the label shown to the reviewer lists the other sections; the
+        // comment that posts names just the one it is kept under.
         let shown = if item.also_in.is_empty() {
             label.to_string()
         } else {
@@ -368,7 +369,7 @@ pub fn verification_drafts(report: &Map<String, Value>) -> Vec<DraftInput> {
     for claim in items(&report["claims"], "items") {
         let status = claim["status"].as_str().unwrap_or_default();
         let covered = claim.get("coveredBy").is_some_and(|c| !c.is_null());
-        if matches!(status, "partial" | "missing" | "contradicted") && !covered {
+        if is_unmet_claim(status) && !covered {
             add(
                 "claim",
                 Cited {
