@@ -42,7 +42,6 @@ const PENDING_TTL: Duration = Duration::from_secs(60);
 /// Runs the host on this process's stdio until Chrome closes stdin. Returns
 /// the exit code.
 pub async fn run() -> i32 {
-    yarvis_llm::http::ensure_crypto_provider();
     run_with(
         tokio::io::stdin(),
         tokio::io::stdout(),
@@ -128,6 +127,7 @@ impl Host {
                 }
             }
         });
+        yarvis_llm::http::ensure_crypto_provider();
         let http = reqwest::Client::builder()
             .no_proxy()
             .build()
