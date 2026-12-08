@@ -849,8 +849,16 @@ async fn plan_and_run(
                     },
                 );
                 let db = db.clone();
+                // Spawned, so it can land after the pass's final write: only a
+                // running pass takes it, or a finished pass would lose `done`.
                 tokio::spawn(async move {
-                    update_row(&db, id, "phase = $2 #>> '{}'", vec![json!(phase.as_str())]).await;
+                    update_row(
+                        &db,
+                        id,
+                        "phase = CASE WHEN status = 'running' THEN $2 #>> '{}' ELSE phase END",
+                        vec![json!(phase.as_str())],
+                    )
+                    .await;
                 });
             }
             ExecutionEvent::Baseline(result) => {

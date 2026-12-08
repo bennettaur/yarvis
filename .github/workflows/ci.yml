@@ -313,9 +313,17 @@ jobs:
       - name: cargo clippy
         working-directory: server
         run: cargo clippy --all-targets --no-deps -- -D warnings
-      - name: cargo test
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: cargo-nextest@0.9.152
+      # nextest runs each test in a process of its own and spreads every
+      # target's tests over one pool of threads. It skips doctests.
+      - name: cargo nextest
         working-directory: server
-        run: cargo test --all-targets
+        run: cargo nextest run --workspace --all-targets --profile ci
+      - name: cargo test --doc
+        working-directory: server
+        run: cargo test --workspace --doc
 
   macos-app:
     name: macOS app (swift build, swift test)
