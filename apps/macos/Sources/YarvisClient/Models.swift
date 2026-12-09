@@ -108,6 +108,20 @@ public struct Approval: Codable, Sendable, Identifiable, Equatable {
     public var createdAt: Int64
     /// After this the server counts it as denied.
     public var expiresAt: Int64
+    /// The longest this approval may also cover later requests for, in
+    /// seconds. Absent when it covers only itself.
+    public var maxAllowForSecs: Int?
+
+    public init(id: String, kind: String, summary: String, data: JSONValue,
+                createdAt: Int64, expiresAt: Int64, maxAllowForSecs: Int? = nil) {
+        self.id = id
+        self.kind = kind
+        self.summary = summary
+        self.data = data
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.maxAllowForSecs = maxAllowForSecs
+    }
 }
 
 // MARK: - Chat (server `chat/routes.rs`)

@@ -227,6 +227,24 @@ class YarvisClientTest {
     }
 
     @Test
+    fun `a server approval can be answered for a while`() = runTest {
+        server.enqueue(
+            json(
+                200,
+                """[{"id":"ap1","kind":"git.sign","summary":"Sign","createdAt":1,"expiresAt":2,"maxAllowForSecs":28800}]""",
+            ),
+        )
+        server.enqueue(json(200, """{"id":"ap1","approve":true,"answeredBy":"d1"}"""))
+
+        val approval = client.approvals().single()
+        client.answerApproval(approval.id, approve = true, allowForSecs = 3600)
+
+        assertEquals(28800, approval.maxAllowForSecs)
+        server.next()
+        assertEquals(Json.parseToJsonElement("""{"approve":true,"allowForSecs":3600}"""), bodyOf(server.next()))
+    }
+
+    @Test
     fun `server approvals decode and are answered with approve`() = runTest {
         server.enqueue(
             json(

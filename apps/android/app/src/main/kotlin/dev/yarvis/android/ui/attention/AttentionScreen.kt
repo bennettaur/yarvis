@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +53,7 @@ import dev.yarvis.android.api.QuestionAnswer
 import dev.yarvis.android.api.QuestionItem
 import dev.yarvis.android.api.ServerApproval
 import dev.yarvis.android.api.YarvisJson
+import dev.yarvis.android.ui.approvals.ServerApprovalCard
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -86,14 +90,26 @@ fun AttentionScreen(
         if (attention.loaded && attention.items.isEmpty() && attention.approvals.isEmpty()) {
             Text("Nothing needs you right now.", modifier = Modifier.padding(24.dp))
         }
-        LazyColumn(Modifier.fillMaxSize()) {
-            items(attention.approvals, key = { "approval:${it.id}" }) { approval ->
-                ServerApprovalRow(approval, busy) { approve -> viewModel.answerApproval(approval, approve) }
+        val listState = rememberLazyListState()
+        // Every row's key in the list's own order, category headers included, so an index here is a list index.
+        val rowKeys = remember(attention.approvals, sections) {
+            attention.approvals.map(::approvalKey) +
+                sections.flatMap { s -> listOfNotNull(s.category?.let(::categoryKey)) + s.groups.map { it.key } }
+        }
+        ScrollToNewArrivals(listState, rowKeys)
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            items(attention.approvals, key = ::approvalKey) { approval ->
+                ServerApprovalCard(
+                    approval,
+                    busy,
+                    onAnswer = { approve, allowForSecs -> viewModel.answerApproval(approval, approve, allowForSecs) },
+                    modifier = Modifier.padding(12.dp),
+                )
                 HorizontalDivider()
             }
             for (section in sections) {
                 section.category?.let { category ->
-                    item(key = "category:$category") { CategoryHeader(categoryLabel(category), section.groups.size) }
+                    item(key = categoryKey(category)) { CategoryHeader(categoryLabel(category), section.groups.size) }
                 }
                 items(section.groups, key = { it.key }) { group ->
                     GroupRow(
@@ -158,18 +174,36 @@ private fun GroupRow(group: AttentionGroup, busy: Boolean, onOpen: () -> Unit, o
     )
 }
 
+private fun approvalKey(approval: ServerApproval) = "approval:${approval.id}"
+
+private fun categoryKey(category: String) = "category:$category"
+
+/**
+ * Brings a new approval or prompt into view when it lands above what's on
+ * screen. A lazy list holds its place on the first visible row, so a row added
+ * above it would otherwise wait out of sight. One added below is left for the
+ * user to scroll to, and a scroll already under way isn't interrupted.
+ */
 @Composable
-private fun ServerApprovalRow(approval: ServerApproval, busy: Boolean, onAnswer: (Boolean) -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(12.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Server approval · ${approval.kind}", style = MaterialTheme.typography.labelMedium)
-            Text(approval.summary, style = MaterialTheme.typography.bodyLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy, onClick = { onAnswer(true) }) { Text("Approve") }
-                OutlinedButton(enabled = !busy, onClick = { onAnswer(false) }) { Text("Deny") }
-            }
-        }
+private fun ScrollToNewArrivals(listState: LazyListState, rowKeys: List<String>) {
+    val seen = remember { mutableSetOf<String>() }
+    LaunchedEffect(rowKeys) {
+        val target = arrivalToReveal(seen, rowKeys, listState.firstVisibleItemIndex)
+        seen.addAll(rowKeys)
+        if (target != null && !listState.isScrollInProgress) listState.animateScrollToItem(target)
     }
+}
+
+/**
+ * The list index to scroll to for rows not in [seen], or null. Only the first
+ * load is exempt, since that is what was already waiting. The first visible
+ * index counts as above: the effect can run before the list has moved down to
+ * keep its old first row in place.
+ */
+internal fun arrivalToReveal(seen: Set<String>, rowKeys: List<String>, firstVisibleIndex: Int): Int? {
+    if (seen.isEmpty()) return null
+    val first = rowKeys.indexOfFirst { it !in seen }
+    return first.takeIf { it in 0..firstVisibleIndex }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

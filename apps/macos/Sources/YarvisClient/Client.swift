@@ -234,9 +234,12 @@ public final class YarvisClient: Sendable {
     }
 
     /// A 409 means another device answered first, or it timed out.
-    public func answerApproval(id: String, approve: Bool) async throws {
-        try await send("POST", "/api/approvals/\(encodePathSegment(id))",
-                       body: .object(["approve": .bool(approve)]))
+    /// `allowForSecs` lets an approval cover later requests for that long,
+    /// up to its `maxAllowForSecs`.
+    public func answerApproval(id: String, approve: Bool, allowForSecs: Int? = nil) async throws {
+        var body: [String: JSONValue] = ["approve": .bool(approve)]
+        if let allowForSecs { body["allowForSecs"] = .number(Double(allowForSecs)) }
+        try await send("POST", "/api/approvals/\(encodePathSegment(id))", body: .object(body))
     }
 
     // MARK: Core commands
