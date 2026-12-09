@@ -66,7 +66,7 @@ interface AttentionApi {
     suspend fun answerHeadsDown(id: String, answer: HeadsDownAnswer)
     suspend fun dismissHeadsDown(id: String)
     suspend fun approvals(): List<ServerApproval>
-    suspend fun answerApproval(id: String, approve: Boolean)
+    suspend fun answerApproval(id: String, approve: Boolean, allowForSecs: Int? = null)
 }
 
 /**
@@ -234,9 +234,9 @@ class YarvisClient(
     override suspend fun approvals(): List<ServerApproval> =
         rest.get("api/approvals", ListSerializer(ServerApproval.serializer()))
 
-    override suspend fun answerApproval(id: String, approve: Boolean) {
+    override suspend fun answerApproval(id: String, approve: Boolean, allowForSecs: Int?) {
         withFreshAuth {
-            rest.post("api/approvals/${encode(id)}", ApprovalAnswer(approve), ApprovalAnswer.serializer(), Unit.serializer())
+            rest.post("api/approvals/${encode(id)}", ApprovalAnswer(approve, allowForSecs), ApprovalAnswer.serializer(), Unit.serializer())
         }
     }
 

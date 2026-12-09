@@ -145,9 +145,11 @@ final class AttentionModel {
         }
     }
 
-    func answer(_ approval: Approval, approve: Bool) {
+    func answer(_ approval: Approval, approve: Bool, allowForSecs: Int? = nil) {
         inbox.remove(approvalId: approval.id)
-        perform { [client] in try await client.answerApproval(id: approval.id, approve: approve) }
+        perform { [client] in
+            try await client.answerApproval(id: approval.id, approve: approve, allowForSecs: allowForSecs)
+        }
     }
 
     func dismiss(_ item: AttentionItem) {

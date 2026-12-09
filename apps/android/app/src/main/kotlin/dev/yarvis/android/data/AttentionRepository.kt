@@ -1,5 +1,6 @@
 package dev.yarvis.android.data
 
+import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.AttentionApi
 import dev.yarvis.android.api.AttentionItem
 import dev.yarvis.android.api.EventsSignal
@@ -80,6 +81,23 @@ class AttentionRepository(
     fun forgetItem(id: String) = _state.update { s -> s.copy(items = s.items.filterNot { it.id == id }) }
 
     fun forgetApproval(id: String) = _state.update { s -> s.copy(approvals = s.approvals.filterNot { it.id == id }) }
+
+    /**
+     * Answers a server approval and drops it from the list. Returns what to
+     * tell the user when another device answered first or it timed out (409),
+     * otherwise null.
+     */
+    suspend fun answerApproval(approval: ServerApproval, approve: Boolean, allowForSecs: Int? = null): String? {
+        val notice = try {
+            api.answerApproval(approval.id, approve, allowForSecs)
+            null
+        } catch (e: ApiException) {
+            if (e.status != 409) throw e
+            e.detail ?: "It was already answered."
+        }
+        forgetApproval(approval.id)
+        return notice
+    }
 
     /**
      * Reloads the pending list. Both loops call this, so a lock keeps an older

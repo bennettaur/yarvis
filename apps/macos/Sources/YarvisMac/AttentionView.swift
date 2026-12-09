@@ -16,18 +16,7 @@ struct AttentionView: View {
             if !model.approvals.isEmpty {
                 SwiftUI.Section("Approvals") {
                     ForEach(model.approvals) { a in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(a.summary)
-                                Text(a.kind).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Group {
-                                Button("Deny") { model.answer(a, approve: false) }
-                                Button("Approve") { model.answer(a, approve: true) }.buttonStyle(.borderedProminent)
-                            }
-                            .armedAfterAppearing(id: a.id)
-                        }
+                        ApprovalRow(approval: a) { model.answer(a, approve: $0, allowForSecs: $1) }
                     }
                 }
             }

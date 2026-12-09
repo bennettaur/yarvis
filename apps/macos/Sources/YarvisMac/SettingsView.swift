@@ -71,18 +71,7 @@ private struct ApprovalsSection: View {
                 Text("Nothing is waiting.").foregroundStyle(.secondary)
             }
             ForEach(model.approvals) { approval in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(approval.summary)
-                        Text(approval.kind).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Group {
-                        Button("Deny") { model.answer(approval, approve: false) }
-                        Button("Approve") { model.answer(approval, approve: true) }.buttonStyle(.borderedProminent)
-                    }
-                    .armedAfterAppearing(id: approval.id)
-                }
+                ApprovalRow(approval: approval) { model.answer(approval, approve: $0, allowForSecs: $1) }
                 Divider()
             }
         }

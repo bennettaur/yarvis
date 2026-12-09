@@ -3,7 +3,6 @@ package dev.yarvis.android.ui.attention
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.AgentQuestion
-import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.AttentionApi
 import dev.yarvis.android.api.AttentionItem
 import dev.yarvis.android.api.HeadsDownAnswer
@@ -187,15 +186,8 @@ class AttentionViewModel(
         close()
     }
 
-    fun answerApproval(approval: ServerApproval, approve: Boolean) = runExclusive {
-        try {
-            api.answerApproval(approval.id, approve)
-        } catch (e: ApiException) {
-            // 409: another device answered first, or it timed out.
-            if (e.status != 409) throw e
-            _message.value = e.detail ?: "It was already answered."
-        }
-        repository.forgetApproval(approval.id)
+    fun answerApproval(approval: ServerApproval, approve: Boolean, allowForSecs: Int? = null) = runExclusive {
+        repository.answerApproval(approval, approve, allowForSecs)?.let { _message.value = it }
     }
 
     /** Runs one action at a time, so a double tap can't answer twice. */

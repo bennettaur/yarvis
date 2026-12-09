@@ -124,14 +124,14 @@ describe("ApprovalsLock", () => {
     expect(padlock(host)?.getAttribute("aria-label")).toBe("1 approval waiting");
 
     // Held at first, since it opened under wherever the pointer was.
-    expect(buttonNamed("15 min")?.disabled).toBe(true);
-    await waitFor(() => buttonNamed("15 min")?.disabled === false, "the buttons to arm");
-    buttonNamed("15 min")?.click();
+    expect(buttonNamed("1 hour")?.disabled).toBe(true);
+    await waitFor(() => buttonNamed("1 hour")?.disabled === false, "the buttons to arm");
+    buttonNamed("1 hour")?.click();
 
     await waitFor(() => !popoverOpen(host), "the popover to close once answered");
     expect(server.calls.find((c) => c.route === "POST /api/approvals/ap-1")?.body).toEqual({
       approve: true,
-      allowForSecs: 900,
+      allowForSecs: 60 * 60,
     });
     await waitFor(
       () =>
