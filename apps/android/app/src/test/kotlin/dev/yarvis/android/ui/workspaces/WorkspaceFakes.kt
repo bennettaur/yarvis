@@ -34,6 +34,7 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
     var sessions = mutableListOf<PtySession>()
     var createFailure: Exception? = null
     var startFailure: Exception? = null
+    var configFailure: Exception? = null
 
     var archiveFailure: Exception? = null
 
@@ -107,7 +108,10 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
 
     override suspend fun openTasks(): List<WorkspaceTask> = tasks
 
-    override suspend fun agentConfig(): AgentConfig = config
+    override suspend fun agentConfig(): AgentConfig {
+        configFailure?.let { throw it }
+        return config
+    }
 
     override suspend fun startAgent(workspace: WorkspaceDetail, harness: String?) {
         calls += "startAgent:${workspace.id}:$harness"

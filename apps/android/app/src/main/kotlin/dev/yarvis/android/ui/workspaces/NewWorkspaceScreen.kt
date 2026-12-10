@@ -105,6 +105,7 @@ fun NewWorkspaceScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (state.tasks.isNotEmpty()) TaskChoice(state, viewModel::setTask)
+        if (state.agentConfig.harnesses.size > 1) AgentChoice(state, viewModel::pickHarness)
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onCancel) { Text("Cancel") }
@@ -136,6 +137,30 @@ private fun TaskChoice(state: NewWorkspaceState, onChoose: (String?) -> Unit) {
             }
         }
         Text("Archiving the workspace will mark a linked task done.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** The agent the workspace's session starts on: the user's default until picked. */
+@Composable
+private fun AgentChoice(state: NewWorkspaceState, onChoose: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val chosen = chosenHarness(state.agentConfig, state.pickedHarness)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Agent", style = MaterialTheme.typography.labelMedium)
+        Box {
+            OutlinedButton(onClick = { open = true }) {
+                Text(chosen?.name ?: state.agentConfig.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                for (harness in state.agentConfig.harnesses) {
+                    DropdownMenuItem(text = { Text(harness.name) }, onClick = {
+                        open = false
+                        onChoose(harness.id)
+                    })
+                }
+            }
+        }
+        Text("The workspace's agent session starts on this harness.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
