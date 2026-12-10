@@ -328,9 +328,7 @@ describe("WorkspacesPanel agent tab", () => {
         await waitFor(() => host.querySelector('select[aria-label="Agent harness"]') !== null);
         return host.querySelector<HTMLSelectElement>('select[aria-label="Agent harness"]')!;
       })();
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-      setter?.call(picker, "pi");
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      pickOption(picker, "pi");
       await waitFor(() => host.textContent?.includes("Start Pi session") ?? false);
       Array.from(host.querySelectorAll("button"))
         .find((b) => b.textContent === "Start Pi session")
@@ -417,6 +415,30 @@ describe("WorkspacesPanel agent tab", () => {
     } finally {
       extraHarnesses = [];
       agentLive = true;
+    }
+  });
+
+  it("sends no harness when the form's picker is left on the default", async () => {
+    extraHarnesses = [{ id: "pi", name: "Pi", kind: "pi", command: "pi" }];
+    lastCreationBody = null;
+    try {
+      const host = await openNewWorkspaceForm();
+      const name = host.querySelector<HTMLInputElement>('input[placeholder="rename the API"]')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(name, "Fix the focus bug");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      // The picker shows the default selected, but nothing was picked.
+      await waitFor(() => host.querySelector('select[aria-label="Agent"]') !== null);
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent === "Create")
+        ?.click();
+      await waitFor(() => lastCreationBody !== null);
+      // No harness rides the create, so the workspace opens on the user's
+      // default rather than pinning one into the row.
+      const body = lastCreationBody!;
+      expect("harness" in body).toBe(false);
+    } finally {
+      extraHarnesses = [];
     }
   });
 });

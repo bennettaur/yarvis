@@ -153,6 +153,25 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(chosenHarness(config, picked: nil)?.id == "pi")
     }
 
+    @Test func aStartUsesThePickAndResolvesItOnlyOnceTheConfigHasAnswered() {
+        let two = AgentConfig(name: "Claude", harnesses: [AgentHarness(id: "claude", name: "Claude"),
+                                                          AgentHarness(id: "pi", name: "Pi")],
+                              defaultHarness: "claude")
+        #expect(startHarness(two, picked: "pi") == "pi")
+        #expect(startHarness(two, picked: "gone") == "claude")
+        #expect(startHarness(two, picked: nil) == "claude")
+
+        let one = AgentConfig(name: "Claude", harnesses: [AgentHarness(id: "claude", name: "Claude")],
+                              defaultHarness: "claude")
+        // One harness: the default runs, and there is nothing to name.
+        #expect(startHarness(one, picked: nil) == nil)
+
+        // The config hasn't answered: a carried pick goes straight through,
+        // rather than resolving to the default out of an empty list.
+        #expect(startHarness(.fallback, picked: "pi") == "pi")
+        #expect(startHarness(.fallback, picked: nil) == nil)
+    }
+
     @Test func theProvisionLogShowsReposAndErrors() {
         let events: [ProvisionEvent] = [
             .repoStart(workspaceRepoId: "a", repo: "api"), .log(workspaceRepoId: "a", text: "cloning\n"),

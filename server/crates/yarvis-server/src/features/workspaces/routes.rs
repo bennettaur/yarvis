@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
-use super::harnesses::harness_user_launchable;
+use super::harnesses::{harness_user_launchable, is_valid_harness_id};
 use super::playbooks::{PlaybookInput, normalize_playbooks};
 use super::service::{
     self, ArchiveWorkspaceInput, CreateRepoInput, CreateWorkspaceInput, LinkIssueInput, PrLocator,
@@ -415,9 +415,19 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
         .as_deref()
         .map(|id| parse_uuid(id).ok_or_else(|| bad_id("task id")))
         .transpose()?;
-    // Refused before the workspace is built, so a stale client's id fails
-    // here with a clear error instead of falling back to the default at
-    // kick-off or at a later session start.
+    // Refused before the workspace is built, so a harness removed since the
+    // client listed it fails here with a clear error instead of falling back
+    // to the default at kick-off or at a later session start. A malformed id
+    // is refused on its shape first — the way the assistant's tool schema
+    // does — so the name echoed back is always a bounded, format-valid one,
+    // never the raw body.
+    if body
+        .harness
+        .as_deref()
+        .is_some_and(|h| !is_valid_harness_id(h))
+    {
+        return Err(ApiError::bad_request("harness id has an invalid format"));
+    }
     if let Some(harness) = body
         .harness
         .as_deref()
