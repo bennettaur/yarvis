@@ -137,6 +137,24 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("- **[missing] Expires** (from ABC-1) (`c.ts:2`)\n  > No TTL."))
     }
 
+    @Test func namesTheOtherSectionsThatReportedAProblem() {
+        var report = VerificationReport()
+        report.claims = VerificationClaims(items: [
+            VerificationClaim(claim: "Blocked turns are skipped", source: "description", status: "partial", evidence: "e",
+                              path: "a.py", line: 248, coveredBy: "tests"),
+        ], gaps: [])
+        report.tests = VerificationCheck(status: "issues", findings: [
+            VerificationFinding(title: "Blocked turn scores 0", detail: "d", severity: "high", path: "a.py", line: 237,
+                                alsoIn: ["gaps", "concerns"]),
+        ])
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(md.contains("- **[partial] Blocked turns are skipped** (from description) (`a.py:248`) (see Test quality)"))
+        #expect(md.contains("- **[high] Blocked turn scores 0** (`a.py:237`) (also reported by Unfinished work, Risk)"))
+
+        let drafts = draftComments(report: report, evidence: nil, currentSections: ["claims", "tests"])
+        #expect(drafts.map(\.title) == ["Blocked turn scores 0"])
+    }
+
     @Test func includesAFinishedMutationPassAndSkipsOneThatDidnt() {
         let summary = MutationSummary(killed: 3, survived: 1, timeouts: 0, errors: 0, uncovered: 0, equivalent: 0, valid: 4,
                                       killRate: 0.75, verdict: "mixed", notes: ["Slow tests"])

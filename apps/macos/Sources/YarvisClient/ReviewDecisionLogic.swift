@@ -173,7 +173,9 @@ public func draftComments(report: VerificationReport?, evidence: [EvidenceItem]?
     }
 
     if let report {
-        for c in report.claims?.items ?? [] where c.status != "verified" && c.status != "unverifiable" {
+        // Skip a covered claim: its finding is drafted from its own list.
+        for c in report.claims?.items ?? []
+        where c.status != "verified" && c.status != "unverifiable" && c.coveredBy == nil {
             let severity = c.status == "partial" ? "medium" : "high"
             add(section: "claims", source: "Claims: \(c.status)", title: c.claim, detail: c.evidence,
                 severity: severity, path: c.path, line: c.line, pickedByDefault: severity == "high")

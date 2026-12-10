@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { assessReview } from "./decision";
+import { assessReview, draftComments } from "./decision";
 import { type ReportExportInput, verificationReportMarkdown } from "./exportReport";
 import type { MutationRun } from "./mutation";
 import type { ChecklistItem, ChecklistRun, EvidenceItem, VerificationReport } from "./verification";
@@ -124,6 +124,54 @@ function input(over: Partial<ReportExportInput> = {}): ReportExportInput {
     ...over,
   };
 }
+
+describe("a problem several sections reported", () => {
+  const deduped: VerificationReport = {
+    mustRead: [],
+    claims: {
+      items: [
+        {
+          claim: "Blocked turns are skipped",
+          source: "description",
+          status: "partial",
+          evidence: "e",
+          path: "a.py",
+          line: 248,
+          coveredBy: "bugs",
+        },
+      ],
+      gaps: [],
+    },
+    bugs: {
+      status: "issues",
+      findings: [
+        {
+          title: "Blocked turn scores 0",
+          detail: "d",
+          severity: "high",
+          path: "a.py",
+          line: 237,
+          alsoIn: ["gaps", "concerns"],
+        },
+      ],
+    },
+  };
+
+  it("is exported once, naming the other sections", () => {
+    const md = verificationReportMarkdown(input({ report: deduped }), "n");
+    expect(md).toContain(
+      "- **[partial] Blocked turns are skipped** (from description) (`a.py:248`) (see Bugs)",
+    );
+    expect(md).toContain(
+      "- **[high] Blocked turn scores 0** (`a.py:237`) (also reported by Unfinished work, Risk)",
+    );
+  });
+
+  it("is drafted once, under the finding rather than the claim", () => {
+    const drafts = draftComments(deduped, [], new Set(["claims", "bugs"]));
+    expect(drafts.map((d) => d.title)).toEqual(["Blocked turn scores 0"]);
+  });
+});
 
 describe("verificationReportMarkdown", () => {
   it("puts the report inside nonce-named tags, after a warning that it is data", () => {

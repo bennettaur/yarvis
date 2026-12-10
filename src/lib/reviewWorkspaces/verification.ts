@@ -17,6 +17,8 @@ export interface VerificationFinding {
   severity: Severity;
   path?: string;
   line?: number;
+  /** The other lists that reported the same problem; see `findingListLabel`. */
+  alsoIn?: string[];
 }
 
 /** One check's verdict; `pass` exactly when it has no findings. */
@@ -71,6 +73,8 @@ export interface VerificationConcern {
   fix?: string;
   path?: string;
   line?: number;
+  /** The other lists that reported the same problem; see `findingListLabel`. */
+  alsoIn?: string[];
 }
 
 /**
@@ -255,6 +259,11 @@ export interface VerificationClaim {
   evidence: string;
   path?: string;
   line?: number;
+  /**
+   * For an unmet claim, the list holding a finding about the same problem
+   * (see `findingListLabel`). That finding is the one drafted as a comment.
+   */
+  coveredBy?: string;
 }
 
 /** The PR's claims checked against the code, and what they were checked against. */
@@ -358,6 +367,28 @@ export const CHECK_LABEL: Record<VerificationCheckKey, string> = {
   repoVerify: "Repo verification",
   playbookVerify: "Playbook verification",
 };
+
+/**
+ * What the report calls each list a problem can be reported in: a check's
+ * findings, unfinished work (`gaps`) or risk concerns (`concerns`). Mirrors
+ * the server's `FindingList::key`, the names `alsoIn` and `coveredBy` use.
+ */
+export function findingListLabel(key: string | undefined): string | undefined {
+  if (!key) return undefined;
+  if (key === "gaps") return "Unfinished work";
+  if (key === "concerns") return "Risk";
+  return (VERIFICATION_CHECKS as readonly string[]).includes(key)
+    ? CHECK_LABEL[key as VerificationCheckKey]
+    : undefined;
+}
+
+/** The other sections that reported a problem, by name, or "" when none did. */
+export function alsoInLabels(alsoIn: string[] | undefined): string {
+  return (alsoIn ?? [])
+    .map(findingListLabel)
+    .filter((l): l is string => !!l)
+    .join(", ");
+}
 
 /**
  * The sections a reviewer can run, in report order; mirrors the server's

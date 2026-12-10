@@ -88,6 +88,17 @@ export async function postReviewDrafts(
 /** The text a draft posts with. */
 export const draftText = (d: Pick<ReviewDraft, "body" | "editedBody">) => d.editedBody ?? d.body;
 
+/** Drafts grouped by the line they hang under, in line order, each group in the order given. */
+export function draftsByLine(drafts: readonly ReviewDraft[]): [number, ReviewDraft[]][] {
+  const groups = new Map<number, ReviewDraft[]>();
+  for (const d of drafts) {
+    const group = groups.get(d.line);
+    if (group) group.push(d);
+    else groups.set(d.line, [d]);
+  }
+  return [...groups].sort(([a], [b]) => a - b);
+}
+
 /**
  * Drafts shown on their line in a file's diff: still undecided or accepted,
  * and made at the head on screen, since a line from another commit may point

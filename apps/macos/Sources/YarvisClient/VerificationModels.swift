@@ -12,6 +12,8 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var severity: String
     public var path: String?
     public var line: Int?
+    /// The other lists that reported the same problem; see `findingListLabel`.
+    public var alsoIn: [String]?
 }
 
 /// One check's verdict: "pass" exactly when it has no findings, else "issues".
@@ -41,6 +43,8 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var detail: String
     public var path: String?
     public var line: Int?
+    /// The other lists that reported the same problem; see `findingListLabel`.
+    public var alsoIn: [String]?
 }
 
 /// A scored change from the server's `verify/impact.rs`. `band` is 1–5.
@@ -174,6 +178,9 @@ public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     public var evidence: String
     public var path: String?
     public var line: Int?
+    /// For an unmet claim, the list holding a finding about the same problem
+    /// (see `findingListLabel`). That finding is the one drafted as a comment.
+    public var coveredBy: String?
 }
 
 public struct VerificationClaims: Codable, Sendable, Equatable {
@@ -558,6 +565,26 @@ public let verificationCheckLabels: [String: String] = [
     "quality": "Code quality",
 ]
 
+/// What the report calls each list a problem can be reported in: a check's
+/// findings, unfinished work (`gaps`) or risk concerns (`concerns`). Mirrors
+/// the web's `findingListLabel`; the keys are the server's `FindingList::key`.
+public func findingListLabel(_ key: String) -> String? {
+    switch key {
+    case "gaps": return "Unfinished work"
+    case "concerns": return "Risk"
+    case "bugs": return "Bugs"
+    case "improvements": return "Improvements"
+    case "repoVerify": return "Repo verification"
+    case "playbookVerify": return "Playbook verification"
+    default: return verificationCheckLabels[key]
+    }
+}
+
+/// The other sections that reported a problem, by name, or "" when none did.
+public func alsoInLabels(_ alsoIn: [String]?) -> String {
+    (alsoIn ?? []).compactMap(findingListLabel).joined(separator: ", ")
+}
+
 public let claimStatusLabels: [String: String] = [
     "verified": "Verified",
     "partial": "Partial",
@@ -601,7 +628,8 @@ public func fileNotes(_ report: VerificationReport?, path: String) -> [FileNote]
     for c in report.risk?.concerns ?? [] where c.path == path {
         if let line = c.line, line > 0 { notes.append(FileNote(source: "Risk", title: c.title, detail: c.detail, line: line)) }
     }
-    for c in report.claims?.items ?? [] where c.path == path && isUnmetClaim(c.status) {
+    // Skip a covered claim: its finding is already a note, so it would show twice.
+    for c in report.claims?.items ?? [] where c.path == path && isUnmetClaim(c.status) && c.coveredBy == nil {
         if let line = c.line, line > 0 {
             let label = (claimStatusLabels[c.status] ?? c.status).lowercased()
             notes.append(FileNote(source: "Claim \(label)", title: c.claim, detail: c.evidence, line: line))

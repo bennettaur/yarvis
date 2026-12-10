@@ -127,9 +127,15 @@ since that is all the providers accept.
 Each item in the verification report that cites a line becomes a draft
 comment on that line of the diff: must-read flags, risk concerns, unmet
 claims, unfinished work and check findings. Only results for the PR's current
-head make drafts. A draft has a dashed violet border, so it can't be taken
-for a posted thread, and is labelled with where it came from: the check's
-name, **Risk** or **Looks off**. Its text is written the way **Post to PR**
+head make drafts. A problem several sections reported is one draft, labelled
+with the other sections too.
+
+The drafts on a line show as one closed violet row under it: how many there
+are, their titles and where they came from. The row is a fixed height, so the
+code doesn't move when drafts load or scroll into view. Click it to open the
+drafts. Each has a dashed violet border, so it can't be taken for a posted
+thread, and is labelled with where it came from: the check's name, **Risk**
+or **Looks off**. Its text is written the way **Post to PR**
 writes a finding: the title, then what the report said, quoted, with `@`
 mentions turned into plain text so nobody is notified. It renders as
 markdown, the same way comments do.
@@ -512,9 +518,20 @@ The assistant can start a report too, and creates the review workspace when
 there isn't one. See
 [Start a review or report from the assistant](pr-review.md#start-a-review-or-report-from-the-assistant).
 
-The report shows only the checks that have a result. When two checks found
-the same problem in results for the same head, it is shown once, under the
-check that comes first: test quality before code quality, for example.
+The report shows only the checks that have a result. When two sections found
+the same problem in results for the same head, it is shown once. Check
+findings, unfinished work and risk concerns are all compared. The problem
+stays under the first of: malicious intent, bugs, unfinished work, the other
+checks in report order, then risk. Risk comes last because the suggested
+decision counts findings by severity but not risk concerns, so folding a
+finding into a concern would stop it holding the PR. It is marked **also
+reported by** with the other sections, and keeps the highest severity any of
+them gave it. A claim the code doesn't fully meet stays in the claims list.
+When a finding in the same file says the same thing and is at least as
+serious as the claim (medium for a partial claim, high for a missing or
+contradicted one), the claim is marked **see** with that finding's section and
+isn't drafted as a comment of its own. An improvement idea never stands in
+for a claim.
 
 Each must-read file comes with a question to answer while reading it, and
 why it matters: what goes wrong, and for whom, if the answer is no. **Show
