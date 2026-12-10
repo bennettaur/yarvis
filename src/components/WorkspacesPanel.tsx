@@ -219,7 +219,8 @@ export default function WorkspacesPanel({
   const [newWorkspacePrefill, setNewWorkspacePrefill] = useState<NewWorkspaceRequest | null>(null);
   // The workspace this session just created, with the agent the form picked for
   // it, so the detail view's auto-start uses that agent rather than the
-  // default. Only applies while that workspace's detail view is on screen.
+  // default. Sticks until another workspace is created; the guard where it's
+  // passed only applies it to the workspace it names.
   const [justCreated, setJustCreated] = useState<{ id: string; harness?: string } | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(
     () => localStorage.getItem(SHOW_ARCHIVED_KEY) === "1",
@@ -1235,12 +1236,13 @@ function WorkspaceDetailView({
     });
     if (!start) return;
     autoStartAgentRef.current = true;
-    // The pick goes straight to the core rather than being checked against the
-    // loaded config: the config may not have answered yet, and the id came from
-    // the same core's listing. One that has since been removed surfaces as the
-    // launch error below.
-    void startAgent(initialHarness);
-  }, [agentDismissed, detail?.status, agentProbed, agentActive, startAgent, initialHarness]);
+    // The live pick, so a change the user made in the header before this fires
+    // is what runs. It goes straight to the core rather than being checked
+    // against the loaded config: the config may not have answered yet, and the
+    // id came from the same core's listing. One that has since been removed
+    // surfaces as the launch error below.
+    void startAgent(pickedHarness ?? undefined);
+  }, [agentDismissed, detail?.status, agentProbed, agentActive, startAgent, pickedHarness]);
 
   // Closing the agent tab means closing it: TerminalTabs kills the session, and
   // dropping it from `pinnedTabs` here is what removes the header. Until this

@@ -30,7 +30,7 @@ final class NewWorkspaceModel {
     /// The existing branch picked per repo id; empty or absent is a new branch.
     var chosenBranch: [String: String] = [:]
     /// The harness the picker settled on; nil is the user's default.
-    var harnessId: String?
+    var pickedHarness: String?
     /// The configured harnesses, for the picker. The fallback has none, so a
     /// config that can't be read hides the picker and the default runs.
     private(set) var agentConfig = AgentConfig.fallback
@@ -67,8 +67,6 @@ final class NewWorkspaceModel {
             reposError = error.localizedDescription
         }
         tasks = (try? await client.openTasks()) ?? []
-        // A config that can't be read leaves the fallback, whose empty harness
-        // list hides the picker: the default runs, as with a single harness.
         agentConfig = (try? await client.agentConfig()) ?? .fallback
     }
 
@@ -105,7 +103,7 @@ final class NewWorkspaceModel {
         let repoIds = repos.map(\.id).filter { ticked.contains($0) }
         let new = NewWorkspace(name: trimmed, repoIds: repoIds,
                                existingBranches: chosenBranch.filter { ticked.contains($0.key) },
-                               taskId: taskId, startWork: startWork, harness: harnessId)
+                               taskId: taskId, startWork: startWork, harness: pickedHarness)
         busy = true
         error = nil
         Task {
@@ -141,7 +139,7 @@ final class NewWorkspaceModel {
             if let failure {
                 self.error = failure
             } else {
-                await onCreated(ws.id, harnessId)
+                await onCreated(ws.id, pickedHarness)
             }
         }
     }

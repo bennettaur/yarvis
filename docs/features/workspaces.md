@@ -127,11 +127,12 @@ session doesn't launch right away, Yarvis retries it on the next start. If by
 then you've removed that harness or unticked it, the retry uses your default
 instead.
 
-A session the server launches itself — an issue's or task's **Start work**,
-including one started from the New Workspace form — goes through the same
-list: a pick that isn't on it runs on your default instead. The picker in the
-form offers every harness you configured, because a session you start from the
-workspace itself has no such limit.
+A session the server launches itself — any **Start work**, whether started
+straight from an issue or task or through the New Workspace form — goes
+through the assistant's list: a pick that isn't on it runs on your default
+instead.
+The picker in the form offers every harness you configured, because a session
+you start from the workspace itself has no such limit.
 
 A Claude Code harness whose command runs `claude` itself, or an OpenCode or
 Pi harness whose command runs `opencode` or `pi` itself, not through a wrapper such as

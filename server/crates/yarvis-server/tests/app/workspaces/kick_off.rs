@@ -546,6 +546,24 @@ async fn create_refuses_a_harness_the_user_has_never_saved() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.to_string().contains("nope"), "{body}");
+    // Refused before the workspace is built, so nothing is on the list either.
+    let (_, list) = api.call("GET", "/api/workspaces", None).await;
+    assert_eq!(list, json!([]), "{list}");
+}
+
+#[tokio::test]
+async fn create_falls_open_when_the_settings_cannot_be_read() {
+    let (api, _root) = kick_off_api().await;
+    let repo = widget(&api).await;
+    write_settings(&api, "{ not json");
+    // The same fail-open as the kick-off's harness check: an id that can't be
+    // verified is kept, and the launch path resolves it for real. With
+    // readable settings this id would be refused with a 400.
+    create_workspace(
+        &api,
+        json!({ "name": "explore", "repoIds": [repo["id"]], "harness": "pi" }),
+    )
+    .await;
 }
 
 /// Puts `contents` in the app's own settings file, which each test has to itself.

@@ -61,7 +61,7 @@ extension WorkspaceDetailModel {
             select(.terminals)
             return
         }
-        let harness = agentConfig.harnesses.count > 1 ? chosenHarness(agentConfig, picked: pickedHarness)?.id : nil
+        let harness = startHarness(agentConfig, picked: pickedHarness)
         startingAgent = true
         spawn {
             defer { self.startingAgent = false }

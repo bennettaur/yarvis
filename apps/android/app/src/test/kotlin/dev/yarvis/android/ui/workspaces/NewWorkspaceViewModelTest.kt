@@ -130,6 +130,17 @@ class NewWorkspaceViewModelTest {
     }
 
     @Test
+    fun `a config that cannot be read leaves the picker off`() = runTest {
+        api.configFailure = IllegalStateException("boom")
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+
+        // The empty config has no harnesses, which hides the picker.
+        assertEquals(AgentConfig(), vm.state.value.agentConfig)
+        assertNull(vm.state.value.pickedHarness)
+    }
+
+    @Test
     fun `a failed create shows why and can be sent again`() = runTest {
         api.createFailure = IOException("name taken")
         val vm = NewWorkspaceViewModel(api)

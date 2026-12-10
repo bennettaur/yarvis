@@ -258,6 +258,15 @@ public func chosenHarness(_ config: AgentConfig, picked: String?) -> AgentHarnes
     return config.harnesses.first { $0.id == config.defaultHarness } ?? config.harnesses.first
 }
 
+/// The harness id a start asks the core for. A config that hasn't answered yet
+/// carries an empty list, and resolving the pick through it would silently drop
+/// it to the default — so an empty list passes the pick straight through. Empty
+/// means not loaded: the config always carries the built-in harness.
+public func startHarness(_ config: AgentConfig, picked: String?) -> String? {
+    if config.harnesses.isEmpty { return picked }
+    return config.harnesses.count > 1 ? chosenHarness(config, picked: picked)?.id : nil
+}
+
 // MARK: - Archiving
 
 /// The Archive button's label.
