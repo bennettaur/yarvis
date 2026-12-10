@@ -329,6 +329,16 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         ]))
     }
 
+    @Test func createCarriesThePickedHarness() async throws {
+        let (c, id) = client(201, #"{"id":"w","name":"W","status":"creating","rootPath":"/w"}"#)
+        _ = try await c.createWorkspace(NewWorkspace(name: "W", repoIds: ["r1"], harness: "pi"))
+        // The harness rides along only when picked: the test above shows the
+        // key absent when it isn't.
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object([
+            "name": .string("W"), "repoIds": .array([.string("r1")]), "harness": .string("pi"),
+        ]))
+    }
+
     @Test func startingTheAgentNamesTheHarness() async throws {
         let (c, id) = client(204, "")
         try await c.startAgentSession(workspace: ws("w1", "W"), harness: "pi")

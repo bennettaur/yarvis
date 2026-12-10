@@ -153,6 +153,13 @@ export interface CreateWorkspaceInput {
    * whether or not this view is still around.
    */
   startWork?: boolean;
+  /**
+   * Id of the agent harness the workspace's session runs; omitted is the
+   * user's default. The server keeps it only for a kick-off it launches
+   * itself; for a workspace the user opens, the choice is carried to the
+   * session start the client makes.
+   */
+  harness?: string;
 }
 
 export interface ArchiveWorkspaceInput {

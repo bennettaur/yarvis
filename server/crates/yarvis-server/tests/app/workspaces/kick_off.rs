@@ -500,6 +500,54 @@ async fn keeps_a_harness_only_for_a_workspace_that_has_a_kick_off_to_run() {
     );
 }
 
+#[tokio::test]
+async fn create_keeps_the_picked_harness_for_the_kick_off_it_owes() {
+    let (api, _root) = kick_off_api().await;
+    // A harness the user saved but hasn't let the assistant start: the user's
+    // own creation may still name it — a kick-off that can't run it falls back
+    // to the default, the way a revoked one does.
+    write_settings(&api, &pi_saved(false));
+    let repo = widget(&api).await;
+    let task = create_task(
+        api.db(),
+        NewTask::new("Ship the delete button", TaskScope::Daily),
+    )
+    .await
+    .unwrap();
+
+    let created = create_workspace(
+        &api,
+        json!({
+            "name": task.title,
+            "repoIds": [repo["id"]],
+            "taskId": task.id,
+            "startWork": true,
+            "harness": "pi",
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        detail(&api, id(&created)).await.pending_harness.as_deref(),
+        Some("pi")
+    );
+}
+
+#[tokio::test]
+async fn create_refuses_a_harness_the_user_has_never_saved() {
+    let (api, _root) = kick_off_api().await;
+    let repo = widget(&api).await;
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/workspaces",
+            Some(json!({ "name": "explore", "repoIds": [repo["id"]], "harness": "nope" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("nope"), "{body}");
+}
+
 /// Puts `contents` in the app's own settings file, which each test has to itself.
 fn write_settings(api: &Api, contents: &str) {
     std::fs::write(api.state.settings.path(), contents).unwrap();

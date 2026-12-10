@@ -217,6 +217,10 @@ export default function WorkspacesPanel({
   // Workspace form, applied when another tab (Tasks) hands off a "create
   // workspace" or "start work" request. Cleared alongside `creating`.
   const [newWorkspacePrefill, setNewWorkspacePrefill] = useState<NewWorkspaceRequest | null>(null);
+  // The workspace this session just created, with the agent the form picked for
+  // it, so the detail view's auto-start uses that agent rather than the
+  // default. Only applies while that workspace's detail view is on screen.
+  const [justCreated, setJustCreated] = useState<{ id: string; harness?: string } | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(
     () => localStorage.getItem(SHOW_ARCHIVED_KEY) === "1",
   );
@@ -377,12 +381,13 @@ export default function WorkspacesPanel({
     setFocusSession(null);
   };
 
-  const onCreated = async (id: string) => {
+  const onCreated = async (id: string, harness?: string) => {
     // Fetch the list containing the new workspace before switching to it, so the
     // sidebar highlights it as we open its detail view.
     await refresh();
     setCreating(false);
     setNewWorkspacePrefill(null);
+    setJustCreated({ id, harness });
     setSelectedId(id);
   };
 
@@ -515,6 +520,7 @@ export default function WorkspacesPanel({
           onChanged={refresh}
           focusSession={focusSession?.id === selectedId ? focusSession.sessionKey : undefined}
           onFocusSessionHandled={() => setFocusSession(null)}
+          initialHarness={justCreated?.id === selectedId ? justCreated.harness : undefined}
         />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-zinc-500">
@@ -550,7 +556,9 @@ function NewWorkspaceForm({
   /** Pre-fill from a cross-tab handoff (Tasks): name, taskId, startWork. */
   prefill?: NewWorkspaceRequest | null;
   onCancel: () => void;
-  onCreated: (id: string) => void;
+  /** `harness` is the agent the form's picker settled on, for the detail
+   * view's auto-start; absent when the user's default runs. */
+  onCreated: (id: string, harness?: string) => void;
   onRepoAdded: (repo: Repo) => void;
 }) {
   const [name, setName] = useState(prefill?.name ?? "");
@@ -567,12 +575,23 @@ function NewWorkspaceForm({
   const [log, setLog] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showAddRepo, setShowAddRepo] = useState(false);
+  // The configured agent, for the picker below. Null until loaded, or when the
+  // core can't be reached: the picker stays hidden and the default runs.
+  const [agent, setAgent] = useState<AgentConfig | null>(null);
+  // The harness the picker settled on; null is the user's default.
+  const [pickedHarness, setPickedHarness] = useState<string | null>(null);
   const logRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
     listTasks({ status: "open" })
       .then(setOpenTasks)
       .catch(() => setOpenTasks([]));
+  }, []);
+
+  useEffect(() => {
+    getAgentConfig()
+      .then(setAgent)
+      .catch(() => setAgent(null));
   }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll on each append
@@ -622,6 +641,8 @@ function NewWorkspaceForm({
         // brief and launch on it, so the kick-off doesn't depend on this form
         // staying mounted.
         startWork: prefill?.startWork,
+        // Omitted when nothing was picked, and the user's default runs.
+        harness: pickedHarness ?? undefined,
       });
       setPhase("provisioning");
       const result = await consumeProvision(ws.id, (text) => setLog((prev) => prev + text));
@@ -630,7 +651,7 @@ function NewWorkspaceForm({
       // Otherwise — success or a repo whose setup failed — open the workspace:
       // its detail view auto-opens the failed repo's setup-log tab.
       if (result.error) setError(result.error);
-      else onCreated(ws.id);
+      else onCreated(ws.id, pickedHarness ?? undefined);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -770,6 +791,27 @@ function NewWorkspaceForm({
           </label>
         )}
 
+        {agent && agent.harnesses.length > 1 && (
+          <label className="block text-xs text-zinc-400">
+            <span className="mb-1 block uppercase tracking-wide">Agent</span>
+            <select
+              aria-label="Agent"
+              value={pickedHarness ?? agent.defaultHarness}
+              onChange={(e) => setPickedHarness(e.target.value)}
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+            >
+              {agent.harnesses.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block text-zinc-500">
+              The workspace's agent session starts on this harness.
+            </span>
+          </label>
+        )}
+
         <div className="flex justify-end gap-2">
           <button
             type="button"
@@ -868,6 +910,7 @@ function WorkspaceDetailView({
   onChanged,
   focusSession,
   onFocusSessionHandled,
+  initialHarness,
 }: {
   id: string;
   onChanged: () => void;
@@ -876,6 +919,9 @@ function WorkspaceDetailView({
   focusSession?: string;
   /** Called once the terminal surface has consumed `focusSession`. */
   onFocusSessionHandled?: () => void;
+  /** The harness the New Workspace form picked, for a workspace created in
+   * this session; the auto-started session runs on it instead of the default. */
+  initialHarness?: string;
 }) {
   const [detail, setDetail] = useState<WorkspaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -893,7 +939,9 @@ function WorkspaceDetailView({
     defaultHarness: BUILTIN_HARNESS_ID,
   });
   // The harness the next "Start session" launches; null means the default.
-  const [pickedHarness, setPickedHarness] = useState<string | null>(null);
+  // Seeded with what the New Workspace form picked, so a workspace created in
+  // this session opens on that agent.
+  const [pickedHarness, setPickedHarness] = useState<string | null>(initialHarness ?? null);
   // The name of the harness the live agent session runs, which titles its tab.
   // Null until the core answers, or when it couldn't say.
   const [sessionHarnessName, setSessionHarnessName] = useState<string | null>(null);
@@ -1187,8 +1235,12 @@ function WorkspaceDetailView({
     });
     if (!start) return;
     autoStartAgentRef.current = true;
-    void startAgent();
-  }, [agentDismissed, detail?.status, agentProbed, agentActive, startAgent]);
+    // The pick goes straight to the core rather than being checked against the
+    // loaded config: the config may not have answered yet, and the id came from
+    // the same core's listing. One that has since been removed surfaces as the
+    // launch error below.
+    void startAgent(initialHarness);
+  }, [agentDismissed, detail?.status, agentProbed, agentActive, startAgent, initialHarness]);
 
   // Closing the agent tab means closing it: TerminalTabs kills the session, and
   // dropping it from `pinnedTabs` here is what removes the header. Until this

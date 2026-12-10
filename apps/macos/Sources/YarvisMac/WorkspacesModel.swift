@@ -218,13 +218,16 @@ final class WorkspacesModel {
         newWorkspaceForms += 1
         let form = newWorkspaceForms
         newWorkspace = NewWorkspaceModel(app: app, client: client, name: name ?? "", taskId: taskId,
-                                         startWork: startWork) { [weak self] id in
+                                         startWork: startWork) { [weak self] id, harness in
             guard let self else { return }
             await self.refresh(background: true)
             // The user may have opened something else while the list loaded.
             guard self.newWorkspaceForms == form, self.newWorkspace != nil else { return }
             self.newWorkspace = nil
             self.selectedId = id
+            // The agent the form picked runs the session the detail view
+            // auto-starts, the carry-over the web form makes.
+            if let harness { self.detail?.pickedHarness = harness }
         }
     }
 

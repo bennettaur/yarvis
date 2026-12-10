@@ -13,7 +13,9 @@ final class NewWorkspaceModel {
 
     private unowned let app: AppModel
     private let client: YarvisClient
-    private let onCreated: @MainActor (String) async -> Void
+    /// `harness` is what the form's picker settled on, so the opened workspace's
+    /// auto-started session runs on it; nil is the user's default.
+    private let onCreated: @MainActor (String, String?) async -> Void
     /// From another page's "Start work": the server writes the brief and
     /// starts the agent itself.
     let startWork: Bool?
@@ -27,6 +29,11 @@ final class NewWorkspaceModel {
     private(set) var branches: [String: Branches] = [:]
     /// The existing branch picked per repo id; empty or absent is a new branch.
     var chosenBranch: [String: String] = [:]
+    /// The harness the picker settled on; nil is the user's default.
+    var harnessId: String?
+    /// The configured harnesses, for the picker. The fallback has none, so a
+    /// config that can't be read hides the picker and the default runs.
+    private(set) var agentConfig = AgentConfig.fallback
     var error: String?
     private(set) var busy = false
 
@@ -38,7 +45,7 @@ final class NewWorkspaceModel {
     private var stopped = false
 
     init(app: AppModel, client: YarvisClient, name: String, taskId: String?, startWork: Bool?,
-         onCreated: @escaping @MainActor (String) async -> Void) {
+         onCreated: @escaping @MainActor (String, String?) async -> Void) {
         self.app = app
         self.client = client
         self.name = name
@@ -60,6 +67,9 @@ final class NewWorkspaceModel {
             reposError = error.localizedDescription
         }
         tasks = (try? await client.openTasks()) ?? []
+        // A config that can't be read leaves the fallback, whose empty harness
+        // list hides the picker: the default runs, as with a single harness.
+        agentConfig = (try? await client.agentConfig()) ?? .fallback
     }
 
     func toggle(_ repo: Repo) {
@@ -95,7 +105,7 @@ final class NewWorkspaceModel {
         let repoIds = repos.map(\.id).filter { ticked.contains($0) }
         let new = NewWorkspace(name: trimmed, repoIds: repoIds,
                                existingBranches: chosenBranch.filter { ticked.contains($0.key) },
-                               taskId: taskId, startWork: startWork)
+                               taskId: taskId, startWork: startWork, harness: harnessId)
         busy = true
         error = nil
         Task {
@@ -131,7 +141,7 @@ final class NewWorkspaceModel {
             if let failure {
                 self.error = failure
             } else {
-                await onCreated(ws.id)
+                await onCreated(ws.id, harnessId)
             }
         }
     }

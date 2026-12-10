@@ -147,6 +147,17 @@ struct NewWorkspaceView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                if model.agentConfig.harnesses.count > 1 {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("Agent", selection: Binding(
+                            get: { chosenHarness(model.agentConfig, picked: model.harnessId)?.id ?? "" },
+                            set: { model.harnessId = $0 })) {
+                            ForEach(model.agentConfig.harnesses) { Text($0.name).tag($0.id) }
+                        }
+                        Text("The workspace's agent session starts on this harness.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let error = model.error { Text(error).font(.caption).foregroundStyle(.red) }
                 HStack {
                     Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)

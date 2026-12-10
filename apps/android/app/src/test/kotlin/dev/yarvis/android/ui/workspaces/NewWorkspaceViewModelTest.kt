@@ -1,6 +1,8 @@
 package dev.yarvis.android.ui.workspaces
 
 import dev.yarvis.android.MainDispatcherRule
+import dev.yarvis.android.api.AgentConfig
+import dev.yarvis.android.api.AgentHarness
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.WorkspaceTask
 import java.io.IOException
@@ -98,6 +100,33 @@ class NewWorkspaceViewModelTest {
         advanceUntilIdle()
 
         assertEquals("create:${NewWorkspace(name = "explore", repoIds = emptyList())}", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `the create request carries the harness the picker settled on`() = runTest {
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+        vm.setName("explore")
+        vm.pickHarness("pi")
+
+        vm.create()
+        advanceUntilIdle()
+
+        val sent = NewWorkspace(name = "explore", repoIds = emptyList(), harness = "pi")
+        assertEquals("create:$sent", api.calls.single { it.startsWith("create") })
+    }
+
+    @Test
+    fun `it loads the configured harnesses for the picker`() = runTest {
+        api.config = AgentConfig(
+            harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),
+        )
+        val vm = NewWorkspaceViewModel(api)
+        advanceUntilIdle()
+
+        assertEquals(2, vm.state.value.agentConfig.harnesses.size)
+        // Nothing is picked until the user chooses: the default runs.
+        assertNull(vm.state.value.pickedHarness)
     }
 
     @Test

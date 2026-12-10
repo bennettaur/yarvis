@@ -37,6 +37,7 @@ extension YarvisClient {
         if !branches.isEmpty { body["existingBranches"] = .object(branches.mapValues(JSONValue.string)) }
         if let taskId = new.taskId, !taskId.isEmpty { body["taskId"] = .string(taskId) }
         if let startWork = new.startWork { body["startWork"] = .bool(startWork) }
+        if let harness = new.harness { body["harness"] = .string(harness) }
         return try await post(WorkspaceSummary.self, Self.sidecar("/api/workspaces"), body: .object(body))
     }
 

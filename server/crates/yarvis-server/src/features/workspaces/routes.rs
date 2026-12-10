@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::harnesses::harness_user_launchable;
 use super::playbooks::{PlaybookInput, normalize_playbooks};
 use super::service::{
     self, ArchiveWorkspaceInput, CreateRepoInput, CreateWorkspaceInput, LinkIssueInput, PrLocator,
@@ -386,6 +387,11 @@ struct CreateWorkspaceBody {
     /// front of an auto-approved session.
     #[serde(default)]
     start_work: bool,
+    /// Id of the agent harness the workspace's session runs; `None` is the
+    /// user's default. Kept on the row only while a kick-off is owed, since
+    /// that is the one launch the server makes itself.
+    #[serde(default)]
+    harness: Option<String>,
 }
 
 async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
@@ -409,6 +415,18 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
         .as_deref()
         .map(|id| parse_uuid(id).ok_or_else(|| bad_id("task id")))
         .transpose()?;
+    // Refused before the workspace is built, so a stale client's id fails
+    // here with a clear error instead of falling back to the default at
+    // kick-off or at a later session start.
+    if let Some(harness) = body
+        .harness
+        .as_deref()
+        .filter(|h| !harness_user_launchable(&state, h))
+    {
+        return Err(ApiError::bad_request(format!(
+            "no agent harness named \"{harness}\""
+        )));
+    }
     let brief = resolve_workspace_brief(
         db(&state)?,
         ResolveBriefInput {
@@ -428,7 +446,7 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             existing_branches,
             task_id,
             brief,
-            harness: None,
+            harness: body.harness,
         },
     )
     .await

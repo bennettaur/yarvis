@@ -165,9 +165,10 @@ internal sealed interface Route {
     @Serializable
     data object WorkspaceList : Route
 
-    /** [name] titles the screen before the workspace loads. */
+    /** [name] titles the screen before the workspace loads. [harness] is the
+     * agent the New Workspace form picked, for the detail's first start. */
     @Serializable
-    data class Workspace(val id: String, val name: String) : Route
+    data class Workspace(val id: String, val name: String, val harness: String? = null) : Route
 
     @Serializable
     data object NewWorkspace : Route
@@ -409,7 +410,7 @@ private fun RouteContent(
         }
         is Route.Workspace -> {
             val vm = viewModel(key = "workspace:${session.id}:${top.id}") {
-                WorkspaceDetailViewModel(session.client, session.client, top.id)
+                WorkspaceDetailViewModel(session.client, session.client, top.id, top.harness)
             }
             WorkspaceDetailScreen(vm, onOpenTerminal = openTerminal)
         }
@@ -417,7 +418,11 @@ private fun RouteContent(
             val vm = viewModel(key = "new-workspace:${session.id}") { NewWorkspaceViewModel(session.client) }
             NewWorkspaceScreen(
                 vm,
-                onCreated = { ws -> navigate { it.replaceTop(Route.Workspace(ws.id, ws.name)) } },
+                // The form's pick rides along on the route, so the detail's
+                // first start uses it instead of the default.
+                onCreated = { ws ->
+                    navigate { it.replaceTop(Route.Workspace(ws.id, ws.name, vm.state.value.pickedHarness)) }
+                },
                 onCancel = { navigate { it.pop() } },
             )
         }

@@ -337,14 +337,18 @@ public struct NewWorkspace: Sendable, Equatable {
     public var existingBranches: [String: String]
     public var taskId: String?
     public var startWork: Bool?
+    /// Id of the agent harness the workspace's session runs; nil is the user's
+    /// default. The server keeps it only for a kick-off it launches itself.
+    public var harness: String?
 
     public init(name: String, repoIds: [String], existingBranches: [String: String] = [:],
-                taskId: String? = nil, startWork: Bool? = nil) {
+                taskId: String? = nil, startWork: Bool? = nil, harness: String? = nil) {
         self.name = name
         self.repoIds = repoIds
         self.existingBranches = existingBranches
         self.taskId = taskId
         self.startWork = startWork
+        self.harness = harness
     }
 }
 
