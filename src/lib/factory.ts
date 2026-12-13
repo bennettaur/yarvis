@@ -8,6 +8,56 @@ import { ensureOk, sidecarFetch } from "./api";
 
 export type FactoryRunStatus = "queued" | "building" | "pr_open" | "failed" | "cancelled";
 
+export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
+
+/** What a step's session reported with `factory_complete_step`. */
+export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
+
+/** One agent session doing one job for a run. Phase 1 has only `build`. */
+export interface FactoryStep {
+  id: string;
+  runId: string;
+  kind: string;
+  status: FactoryStepStatus;
+  /** Null until the session reports, and on a step the app settled. */
+  outcome: FactoryStepOutcome | null;
+  /** The session's own words, or the app's when it settled the step. */
+  summary: string | null;
+  data: Record<string, unknown> | null;
+  workspaceId: string | null;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string | null;
+  updatedAt: string;
+}
+
+export interface FactoryRequestOption {
+  label: string;
+  recommended: boolean;
+}
+
+/** Something a run is waiting on the user for. */
+export interface FactoryRequest {
+  id: string;
+  runId: string;
+  stepId: string | null;
+  kind: "question" | "escalation";
+  status: "open" | "answered" | "cancelled";
+  /** Written by the app. */
+  title: string;
+  /** The builder's words for a question; the app's for an escalation. */
+  body: string | null;
+  options: FactoryRequestOption[];
+  answer: string | null;
+  choice: string | null;
+  createdAt: string;
+  answeredAt: string | null;
+  repoOwner: string;
+  repoName: string;
+  sourceNumber: number;
+  sourceTitle: string;
+}
+
 export interface FactoryRun {
   id: string;
   repoId: string;
@@ -32,6 +82,8 @@ export interface FactoryRun {
   startedAt: string | null;
   finishedAt: string | null;
   updatedAt: string;
+  /** Oldest first. */
+  steps: FactoryStep[];
 }
 
 export interface FactoryEvent {
@@ -51,6 +103,7 @@ export interface FactoryConfig {
 
 export const FACTORY_CACHE_KEYS = {
   runs: "factory:runs",
+  requests: "factory:requests",
   config: "factory:config",
   repos: "factory:repos",
   /** The core settings, for the lines and the warning threshold. Settings'
@@ -109,4 +162,17 @@ export async function getFactoryConfig(): Promise<FactoryConfig> {
 
 export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryConfig> {
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
+}
+
+export async function listFactoryRequests(): Promise<FactoryRequest[]> {
+  const { requests } = await request<{ requests: FactoryRequest[] }>("/api/factory/requests");
+  return requests;
+}
+
+/** Answers a request with one of its options, the user's own words, or both. */
+export async function answerFactoryRequest(
+  id: string,
+  answer: { choice?: string; answer?: string },
+): Promise<{ delivered?: boolean; cancelled?: boolean }> {
+  return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

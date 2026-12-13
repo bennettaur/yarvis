@@ -22,11 +22,11 @@ use crate::issues::offline_workspaces;
 
 /// Turns off the tick a route starts in the background, so a test's own
 /// `tick` is the only one claiming runs.
-fn no_background_ticks(api: &mut Api) {
+pub(crate) fn no_background_ticks(api: &mut Api) {
     api.state.instance.background_workers = false;
 }
 
-async fn add_repo(api: &Api) -> Uuid {
+pub(crate) async fn add_repo(api: &Api) -> Uuid {
     add_repo_named(api, "widget").await
 }
 
@@ -74,7 +74,7 @@ async fn one_line(api: &Api, repo: Uuid) -> FactoryLine {
         .remove(0)
 }
 
-async fn queue(api: &Api, repo_id: Uuid, number: i32) -> FactoryRun {
+pub(crate) async fn queue(api: &Api, repo_id: Uuid, number: i32) -> FactoryRun {
     queue_at(api, repo_id, number, 0).await
 }
 
@@ -118,7 +118,7 @@ async fn queue_on(
     .expect("queued")
 }
 
-async fn run(api: &Api, id: Uuid) -> FactoryRun {
+pub(crate) async fn run(api: &Api, id: Uuid) -> FactoryRun {
     get_run(api.db(), id).await.unwrap().unwrap()
 }
 
@@ -474,6 +474,14 @@ async fn a_build_past_its_time_limit_fails() {
         .execute(api.db())
         .await
         .unwrap();
+    // The limit counts from when the build step last started running.
+    sqlx::query(
+        "UPDATE factory_steps SET running_since = now() - interval '3 hours' WHERE run_id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
 
     assert_eq!(tick(&api.state).await.unwrap().failed, 1);
     let failed = run(&api, queued.id).await;

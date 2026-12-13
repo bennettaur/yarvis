@@ -12,6 +12,8 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::lines::current_lines;
+use super::requests::{Answer, AnswerError, Answered, answer_request};
+use super::steps::open_requests;
 use super::store::{
     Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
 };
@@ -32,6 +34,8 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/events", get(events_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
+        .route("/requests", get(requests_route))
+        .route("/requests/{id}/answer", post(answer_route))
         .route("/config", get(get_config_route).put(put_config_route))
 }
 
@@ -205,4 +209,49 @@ async fn put_config_route(
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))
+}
+
+/// The requests waiting on the user, oldest first.
+async fn requests_route(State(state): State<AppState>) -> ApiResult<Response> {
+    let requests = open_requests(state.db.pool()?).await?;
+    Ok(Json(json!({ "requests": requests })).into_response())
+}
+
+#[derive(Deserialize)]
+struct AnswerBody {
+    /// One of the request's option labels.
+    choice: Option<String>,
+    /// The user's own words.
+    answer: Option<String>,
+}
+
+/// Answers a request and unblocks what it held up. Answering takes the same
+/// scope as answering an agent's question.
+async fn answer_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let id = run_id(&id)?;
+    let input: AnswerBody = json_body(&body)?;
+    let answered = answer_request(
+        &state,
+        id,
+        Answer {
+            choice: input.choice,
+            text: input.answer,
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        AnswerError::NotFound => ApiError::not_found(),
+        AnswerError::Closed => ApiError::conflict("that request was already answered"),
+        AnswerError::Invalid(message) => ApiError::bad_request(message),
+        AnswerError::Db(e) => e.into(),
+    })?;
+    Ok(Json(match answered {
+        Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+        Answered::Cancelled => json!({ "ok": true, "cancelled": true }),
+    })
+    .into_response())
 }

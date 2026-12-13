@@ -584,7 +584,13 @@ async fn settled_route(
                 store.settle(&origin.session_key, Some((tool_name, &input)));
             }
         }
-        "Stop" | "UserPromptSubmit" => store.settle(&origin.session_key, None),
+        "Stop" => {
+            store.settle(&origin.session_key, None);
+            // A factory step's session that stopped without reporting is
+            // reminded, then escalated.
+            crate::features::factory::report::turn_ended(&state, &origin.session_key);
+        }
+        "UserPromptSubmit" => store.settle(&origin.session_key, None),
         _ => {}
     }
     StatusCode::NO_CONTENT.into_response()

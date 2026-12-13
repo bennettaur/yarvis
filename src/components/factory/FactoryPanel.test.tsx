@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { FactoryRun } from "../../lib/factory";
+import type { FactoryRequest, FactoryRun } from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
@@ -52,11 +52,38 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     startedAt: null,
     finishedAt: null,
     updatedAt: "2026-12-13T10:00:00Z",
+    steps: [],
+    ...over,
+  };
+}
+
+function request(over: Partial<FactoryRequest>): FactoryRequest {
+  return {
+    id: "q1",
+    runId: "f1",
+    stepId: "s1",
+    kind: "question",
+    status: "open",
+    title: "Factory question: acme/widget#7",
+    body: "Keep the old table?",
+    options: [
+      { label: "Keep it", recommended: true },
+      { label: "Drop it", recommended: false },
+    ],
+    answer: null,
+    choice: null,
+    createdAt: "2026-12-13T10:00:00Z",
+    answeredAt: null,
+    repoOwner: "acme",
+    repoName: "widget",
+    sourceNumber: 7,
+    sourceTitle: "Fix the thing",
     ...over,
   };
 }
 
 let runs: FactoryRun[] = [];
+let requests: FactoryRequest[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
 
@@ -75,8 +102,10 @@ stubSidecarApi({
     const method = init?.method ?? "GET";
     if (method === "POST") {
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path.startsWith("/api/factory/requests/")) requests = [];
       return json({ ok: true, run: run({}) });
     }
+    if (path === "/api/factory/requests") return json({ requests });
     if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
     runsReads += 1;
     return json({ runs });
@@ -94,6 +123,7 @@ beforeEach(() => {
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
+  requests = [];
 });
 
 describe("FactoryPanel", () => {
@@ -194,6 +224,88 @@ describe("FactoryPanel", () => {
     );
     const submit = host.querySelector<HTMLButtonElement>("button[type='submit']");
     expect(submit?.disabled).toBe(true);
+    unmount();
+  });
+
+  it("shows each run's steps with their outcome and summary", async () => {
+    runs = [
+      run({
+        status: "pr_open",
+        steps: [
+          {
+            id: "s1",
+            runId: "f1",
+            kind: "build",
+            status: "done",
+            outcome: "done",
+            summary: "Added the index and a test.",
+            data: { prNumber: 41 },
+            workspaceId: "w1",
+            createdAt: "2026-12-13T10:00:00Z",
+            startedAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T11:00:00Z",
+            updatedAt: "2026-12-13T11:00:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Added the index and a test.") ?? false,
+      "the step's summary",
+    );
+    expect(host.textContent).toContain("build");
+    expect(host.textContent).toContain("done");
+    unmount();
+  });
+
+  it("answers an open request with one of its options", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    expect(host.textContent).toContain("The builder asks:");
+    expect(host.textContent).toContain("Keep the old table?");
+    const keep = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Keep it"),
+    );
+    keep?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Keep it" },
+    });
+    await waitFor(
+      () => !(host.textContent?.includes("Waiting on you") ?? true),
+      "the request gone after answering",
+    );
+    unmount();
+  });
+
+  it("sends a free-text answer to a question", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({ options: [] })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    const answerBox = () => host.querySelector<HTMLInputElement>("input[aria-label='Your answer']");
+    await waitFor(() => answerBox() !== null, "the answer box");
+    const input = answerBox();
+    if (!input) throw new Error("no answer box");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, "Drop it, nothing reads it");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => input.value === "Drop it, nothing reads it", "the typed answer");
+    input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { answer: "Drop it, nothing reads it" },
+    });
     unmount();
   });
 });

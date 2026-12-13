@@ -338,6 +338,9 @@ export default function App() {
         case "heads-down":
           setTab("heads-down");
           break;
+        case "factory":
+          setTab("factory");
+          break;
         case "artifact":
           handleOpenArtifact(target.id);
           break;

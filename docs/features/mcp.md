@@ -280,6 +280,15 @@ So Yarvis runs it, at `<workspace>/<repo folder>-<branch>` (a `/` in the
 branch becomes `-`), and then lets the sandbox commit, rebase and push in that
 worktree. See [Workspaces](workspaces.md#other-worktrees-in-the-workspace).
 
+### Factory steps
+
+The agent terminal of a running [factory](factory.md#steps-and-reports) step
+also gets `factory_get_context`, `factory_complete_step` and
+`factory_ask_human`. The step comes from the terminal's session token, so no
+other session can report for it. While its step runs, that terminal doesn't
+get `remember`, `take_note`, `forget`, `ask_user` or `wait_for_answer`. It gets
+them back once the step is done or failed.
+
 | Argument | What it is |
 | --- | --- |
 | `repo` | The repo's folder in the workspace, or its name |
@@ -365,7 +374,8 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-review comment, question, `add_worktree` and `link_pull_request` tools, and it
+review comment, question, `add_worktree`, `link_pull_request` and factory
+step tools, and it
 changes every time
 the server restarts.
 
@@ -378,7 +388,7 @@ after a restart.
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree` and `link_pull_request` tools and nothing else. The rest of
+  `add_worktree`, `link_pull_request` and factory step tools and nothing else. The rest of
   the server's API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and
