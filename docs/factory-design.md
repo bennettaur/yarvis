@@ -700,7 +700,8 @@ answers. These features aim at that wait:
 - `source: ticket`. Refine judges completeness and writes criteria. No
   criteria review and no breakdown. Run gates A and B are `auto`, and the line
   holds at 1 run in flight.
-- `merge: ask`. The yarvis bot opens each PR and you approve it with one tap.
+- `merge: ask`, the only option on yarvis while sessions can reach your login.
+  The yarvis bot opens each PR and you approve it with one tap.
   See [GitHub identity and merging](#github-identity-and-merging).
 - Heads-down runs always-on with the same Qwen model, so it drives the ship
   streams.
@@ -764,8 +765,7 @@ model can produce the thing that allows a merge.
 
 This replaces `verify.yml`'s approve-and-auto-merge flow (see
 [Retiring the verify gate](#retiring-the-verify-gate)). It costs the
-self-improve line one tap per PR, which it was going to need anyway until the
-gate was hardened.
+self-improve line one tap per PR.
 
 To keep that tap quick, **Approve** on the factory's request (in the app, or
 from the "on you" list) submits a GitHub approval as you through your saved
@@ -773,23 +773,50 @@ token. Only you can answer it, through the UI, under the usual rule for gates.
 Agent tools, chat tools and heads-down can't, and Telegram needs its one-time
 code.
 
-The engine counts only approvals it submitted from that tap, matched by the
-GitHub review id it recorded. A session running with your `gh` login could
-approve a bot PR as you, and on GitHub that looks the same as your own click.
-If you approve on GitHub instead, the engine sees the approval and asks you to
-confirm it in Yarvis before merging.
+An approval counts only when all of these hold:
 
-#### Per-repo identity
+- the engine submitted it from your tap, matched by the GitHub review id it
+  recorded;
+- the review is still `APPROVED` and wasn't dismissed;
+- its `commit_id` is the PR's current head;
+- that head is a commit the engine published itself.
+
+A session running with your `gh` login could approve a bot PR as you, and on
+GitHub that looks the same as your own click. That's why approvals from
+anywhere else don't count. If you approve on GitHub instead, the engine sees
+the approval and asks you to confirm it in Yarvis before merging. The merge
+call passes the approved SHA, so a push after your approval fails the merge.
+
+#### Your own PRs
+
+Today `verify.yml` is also how your own PRs merge. The bot approves them on a
+`/approve`, since GitHub won't let you approve your own PR. Retiring it takes
+that path away from PRs that you, or your ordinary workspace sessions, open as
+you.
+
+The proposal is an **Approve and merge** action in Yarvis for a PR you
+authored on an `app` repo. The engine has the bot approve the PR's current
+head and merge it through the app, under the same rules as above: only from a
+UI tap, pinned to the head SHA you saw. It's the same idea as `/approve`. The
+difference is that a PR comment can't trigger it, so a session using your login
+can't.
+
+The alternative is making yourself a bypass actor on main's ruleset. That's
+simpler, but then any session using your login can merge anything.
+
+#### What each identity offers
 
 `repos.githubIdentity` decides how factory sessions reach GitHub:
 
-- `user` (the default): sessions use your `gh` login, as every workspace session
-  does today. This is the only option where the app can't be installed, such as
-  the work org. There the factory can't be the PR author separate from you, so
-  `human_pr_approval` has to come from another maintainer, or the repo uses
-  `chat_approval` instead.
+- `user` (the default): sessions use your `gh` login, as every workspace
+  session does today. This is the only option where the app can't be
+  installed, such as the work org. The factory can't be a PR author separate
+  from you, so `human_pr_approval` has to come from another maintainer.
+  `merge: auto` isn't offered.
 - `app`: the engine opens PRs and pushes as the app. In practice this means the
-  yarvis repo.
+  yarvis repo. Main's ruleset requires a review and the bot can't approve its
+  own PR, so `merge: ask` is the only option here too, until credential hiding
+  lands.
 
 #### How `app` works
 
@@ -797,25 +824,43 @@ Builders hold no write credential. The engine does all writing.
 
 - **The server holds the key.** The app's client ID goes in settings and its
   private key in the secret store. No session ever sees the key or a write
-  token.
+  token. The engine's own tokens get `contents: write` and
+  `pull_requests: write`, and never `workflows`.
 - **The builder commits locally.** The engine sets `commit.gpgsign` off in the
   ticket worktree, so your 1Password key never signs a builder's commits. The
   builder doesn't push.
 - **The engine publishes signed commits.** The yarvis repo requires signed
   commits, and an app can't register a signing key. GitHub signs commits that
   an app creates through its API. So when the builder finishes a step, the
-  engine reads the change between the PR branch's head and the builder's local
-  head from git objects, under `hardened_git_env` and `symlink_refusal`. It
-  then makes one commit on the PR branch with `createCommitOnBranch`, using the
-  builder's commit messages and an installation token. GitHub signs that commit
-  as the bot. After that, the engine resets the worktree's branch to the
-  published commit, so the next step starts from what's on GitHub.
+  engine makes one commit on the PR branch with `createCommitOnBranch`, using
+  an installation token. It passes `expectedHeadOid`, the head it last
+  published, so anything pushed to the branch in between makes the call fail
+  and the step escalate to you. GitHub signs the commit as the bot. The engine
+  then resets the worktree's branch to the published commit, so the next step
+  starts from what's on GitHub.
+- **Reading the change safely.** The session controls its worktree, including
+  the `.git` file that says where its git data lives. It can also write parts
+  of the shared clone's git folder. So the engine never lets git discover the
+  repo from the worktree:
+  - It runs git with `--git-dir` pinned to the main clone's common git folder,
+    with global and system config off, under `hardened_git_env`.
+  - It reads the builder's branch ref from there, not through the worktree.
+  - It uses plumbing only: `diff-tree -r -z --raw --no-renames` with
+    `--no-ext-diff --no-textconv`, then `cat-file --batch` for the contents.
+  - It caps the number of files, each file's size and the total.
+  - It refuses the change if the builder's head doesn't descend from the head
+    the engine published.
 - **What the API can't carry.** `createCommitOnBranch` only adds and deletes
-  file contents. It can't change a file's mode (the executable bit) or write a
-  symlink, and request size limits rule out large binaries. The engine refuses
-  a change with any of these and asks you. You can push that one by hand.
+  file contents. The engine refuses these changes and asks you, and you push
+  that one by hand:
+  - a file mode change (the executable bit);
+  - a symlink, or a submodule (gitlink);
+  - anything over the size caps;
+  - anything under `.github/workflows/`, which the token can't write.
 - **One commit per hand-off.** A builder's several local commits become one
-  signed commit. The PR history shows one commit per build or fix step.
+  signed commit. Its message is the builder's commit subjects. The engine
+  strips trailers such as `Co-authored-by` and `Signed-off-by`, so the bot
+  doesn't vouch for names the builder wrote.
 - **The engine opens and updates the PR**, as the bot, from the builder's
   summary.
 - **Review replies.** The builder answers review comments through a factory
@@ -827,50 +872,67 @@ Builders hold no write credential. The engine does all writing.
   read-only installation token: `contents`, `pull_requests`, `checks`,
   `statuses` and `actions`, all read. These tokens last an hour, so the wrapper
   asks each time rather than holding one.
+- **Merging.** The engine squash-merges through the app, passing the approved
+  SHA. I believe GitHub signs squash and merge commits made through the API,
+  and that rebase-merge isn't allowed when signed commits are required. I
+  haven't checked either.
 - **Fallback.** If minting fails, the step fails and escalates to you. It never
   quietly falls back to your login.
 
 Since write tokens never leave the server, the app's power to approve or push
-to other PRs is limited to what the engine's code does. Main's ruleset should
-still require a review and status checks. You should not be a bypass actor
-either, or your own sessions could merge without review.
+to other PRs is limited to what the engine's code does. Main's ruleset should:
+
+- require a review and status checks;
+- dismiss stale approvals when new commits are pushed;
+- require approval of the most recent push;
+- have no bypass actors (unless you choose the bypass option under
+  [Your own PRs](#your-own-prs)).
 
 What this doesn't buy: a hostile session still runs as your Unix user. It could
-skip the wrapper and use the `gh` login in your keychain to approve its bot PR
-as you and merge it directly, without going through the engine. GitHub can't
-tell that apart from you doing it. Only hiding your credentials from factory
-sessions closes this, which Yarvis doesn't do today. Retiring `verify.yml`
-removes the easiest route, a bare `/approve`, which is open to every session
-on the yarvis repo today.
+skip the wrapper and use your `gh` login or SSH key to push to a bot PR's
+branch as you, or approve the PR as you and merge it directly, without going
+through the engine. GitHub can't tell that apart from you doing it. The
+engine's head and approval checks catch the first case for merges it does
+itself, but not a merge done outside it. Only hiding your credentials from
+factory sessions closes this, which Yarvis doesn't do today. Retiring
+`verify.yml` removes the easiest route, a bare `/approve`, which is open to
+every session on the yarvis repo today.
 
 #### Retiring the verify gate
 
 The factory takes over what `verify.yml` did, so these go:
 
-- `verify.yml`, `scripts/verify/gate.ts` and its signed-report checks;
-- the signing flow: `signing.ts`, `signers.ts`, `VERIFY_ALLOWED_SIGNERS` and
-  the server's `features/verify/sshsig.rs`;
-- the `merge-reviewer` specialist and `post_merge_review`, with
-  `agentReview.ts` and `agentKey.ts`;
-- `verify-revert.yml` and `revert.ts`. Backing out a merge that breaks main
-  becomes the ship stream's `monitor_deploy` stage, which already watches
-  after a merge.
+- `verify.yml` and `scripts/verify/gate.ts`;
+- the signing flow: `signing.ts`, `signers.ts`, `shared/sshsig.ts`,
+  `VERIFY_ALLOWED_SIGNERS`, and the server's `features/verify/sshsig.rs`;
+- the `merge-reviewer` specialist, `post_merge_review` (`features/verify/tools.rs`),
+  `features/verify/agent_review.rs`, `agentReview.ts` and `agentKey.ts`;
+- the `verify:signers` and `verify:agent-key` scripts in `package.json`;
+- `verify-revert.yml` and `revert.ts`. You approve every merge now, so an
+  automatic revert matters less. If you want one, it needs a `monitorDeploy`
+  playbook step for yarvis, and a revert still waits for you there.
 
 These stay, used by the factory's PR review step:
 
-- `/verify-pr`'s analysis: `collect.ts`, diff coverage, mutation testing and the
-  review agents. The report becomes evidence on the run and a comment on the
-  PR, unsigned, since nothing merges on it any more.
+- `/verify-pr`'s analysis: `collect.ts`, `baseline.ts`, `reach.ts`,
+  `diffCoverage.ts`, `mutation.ts`, `exec.ts` and the review agents. The report
+  becomes evidence on the run and a comment on the PR, unsigned, since nothing
+  merges on it any more.
+- `report.ts` and `calibrate.ts`, with their signing code removed.
 - `tier.ts`'s risk classification, which marks high-risk PRs in your approval
   request.
+- `features/verify/impact.rs`, which `report.ts` and
+  `review_workspaces::verification` both use.
 
-`AGENTS.md`'s "Finishing a pull request" steps and the `verify-pr` skill change
-too. Agents stop marking PRs ready for the gate, and `/verify-pr` stops talking
-about auto-merge. `docs/verification.md`, `docs/development.md` and
-`docs/features/pr-review.md` describe the gate and need the same update.
+`AGENTS.md` changes in two places: the "Finishing a pull request" steps, and the
+paragraph in "Commands" saying `verify.yml` holds write access. The `verify-pr`
+skill changes too. Agents stop marking PRs ready for the gate, and `/verify-pr`
+stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
+and `docs/features/pr-review.md` describe the gate and need the same update.
 
 Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, so there's no gap with neither.
+and merge PRs on the yarvis repo, and after **Approve and merge** for your own
+PRs exists, so there's no gap with neither.
 
 ### Protected paths on the yarvis repo
 
@@ -1087,12 +1149,15 @@ Each phase is usable on its own.
    - **Approve** in Yarvis, submitting your GitHub approval, and merging
      through the app.
 2. **Retire the verify gate.**
+   - **Approve and merge** in Yarvis for your own PRs, before anything is
+     removed.
+   - Main's ruleset: dismiss stale approvals, require approval of the most
+     recent push, no bypass actors.
    - Remove `verify.yml`, `verify-revert.yml`, the signing flow and the
      `merge-reviewer` specialist, as listed in
      [Retiring the verify gate](#retiring-the-verify-gate).
-   - Update `AGENTS.md`'s finishing steps, the `verify-pr` skill and the docs
-     that describe the gate.
-   - Revert-on-red-main moves to the ship stream's `monitor_deploy` stage.
+   - Update `AGENTS.md`, the `verify-pr` skill and the docs that describe the
+     gate.
 3. **Descriptions and multi-ticket runs.**
    - Refine with questions, criteria review and run gate A.
    - Breakdown and its review, the check plan and run gate B.
