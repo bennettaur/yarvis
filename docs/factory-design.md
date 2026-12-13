@@ -2,24 +2,28 @@
 
 Status: draft for review. Nothing here is built yet.
 
-The factory turns a description or a ticket into merged code. Agents refine the
-work into acceptance criteria, split it into tickets, build each ticket as a
-pull request in a workspace you can watch, and check it. Then they push it
-through CI, review, merge and deploy. You decide at a few gates. You can drive
-all of it from a chat with the assistant, and anything blocked on you reaches
-the attention bell.
+The factory turns a description or a tracker ticket into merged code. Agents
+turn the work into acceptance criteria, split it into tickets, build each
+ticket as a pull request in a workspace you can watch, and check it. Then the
+PR moves through CI, review, merge and deploy, under the repo's rules. You
+decide at a few gates. You can drive all of it from a chat with the assistant,
+and anything blocked on you reaches the attention bell.
+
+Yarvis is single-user, and so is this design: "you" is the one person who owns
+the Yarvis install. The example lines (self-improve, EcoVadis, Wealthsimple) are
+the owner's own setups, used to test the design.
 
 This doc covers:
 
 - [Goals](#goals)
-- [Where it comes from](#where-it-comes-from)
+- [Yarvis pieces this builds on](#yarvis-pieces-this-builds-on)
 - [Concepts](#concepts)
 - [How a run flows](#how-a-run-flows)
 - [Who drives what](#who-drives-what)
 - [Sessions and workspaces](#sessions-and-workspaces)
 - [Per-repo configuration](#per-repo-configuration)
 - [Lines](#lines)
-- [The queue and concurrency](#the-queue-and-concurrency)
+- [The queue and limits](#the-queue-and-limits)
 - [Gates and requests](#gates-and-requests)
 - [Tickets and trackers](#tickets-and-trackers)
 - [What you see](#what-you-see)
@@ -27,6 +31,7 @@ This doc covers:
 - [The three example lines](#the-three-example-lines)
 - [Safety](#safety)
 - [Data model](#data-model)
+- [Compared with the slack-intake factory](#compared-with-the-slack-intake-factory)
 - [What we reuse, change and add](#what-we-reuse-change-and-add)
 - [Build order](#build-order)
 - [Open questions](#open-questions)
@@ -35,236 +40,301 @@ This doc covers:
 
 - Start a run from a description, a tracker ticket (GitHub issue, Azure Boards
   work item, JIRA issue) or existing PRs.
-- Run each step with a coding agent you choose per line (Claude Code, a Claude
-  Code harness pointed at another provider, OpenCode, Pi), in workspaces you can
-  open and watch.
-- Let the orchestrating model be any configured provider, including a local
-  Qwen model, without that model being on the critical path for every step.
-- Keep a queue of work with priorities you can reorder, and admit work into the
-  factory according to configurable limits.
-- Per repo: describe how to test against real environments, which tools exist,
-  how to deploy, and which gates must pass.
-- Keep pushing work to merged: answer its questions, chase reviewers, fix
+- Run each step with a coding agent picked per line: Claude Code, a Claude Code
+  harness pointed at another provider, OpenCode or Pi. Run it in a workspace
+  you can open and watch.
+- Let any configured provider be the orchestrator model, including a local Qwen
+  model. Keep that model off the critical path for routine stage changes.
+- Keep a queue of work, with priorities you can reorder, and limits you set.
+- Per repo, describe how to test against real environments, which tools exist,
+  how to deploy, and which checks must pass before merge.
+- Keep pushing work to merged. Answer its questions, chase reviewers and fix
   feedback, and bring you only what needs you.
-- Make it portable: everything the factory needs is Yarvis config you can export
-  from one environment and import into another.
+- Make the config portable: export it from one Yarvis and import it into
+  another.
 
-Non-goals for the first version: per-PR environments, cross-repo coordinated
-deploys, feature-flag control, multi-user approval roles.
+Non-goals for the first version: multiple users, per-PR environments,
+cross-repo coordinated deploys, feature-flag control.
 
-## Where it comes from
+## Yarvis pieces this builds on
 
-The design ports the slack-intake factory (`slack-intake/factory/`, "Lucia
-Caminos") onto Yarvis. What carries over is the shape of the pipeline:
+The rest of the doc uses these existing Yarvis terms:
 
-- Stages: requirements → review → gate → breakdown → review → verification plan
-  → gate → build per ticket → review → CI → verify → approve → merge → deploy →
-  integration check → retro.
-- **Elephants** plan and keep their session, resumed with feedback. **Goldfish**
-  check and start fresh, so they can't be talked into agreeing with the work
-  they review.
-- Agents report through tools (`complete_task`, `ask_human`, `upsert_ticket`),
-  and sessions never wait on a person: they ask, end, and get resumed with the
-  answer.
-- Tickets carry `depends_on` and `expected_paths`, so tickets whose files don't
-  overlap build in parallel.
-- Gates have rounds. A rejection with a comment starts a new round. Approval
-  with a comment has the authors amend without another review round.
+- **Workspace:** a folder holding a git worktree per repo, with a coding-agent
+  session in a terminal tab. Provisioning creates the worktrees, runs setup
+  scripts and writes the session's hooks and MCP config.
+- **Harness:** a saved way to start a coding agent (Claude Code, OpenCode, Pi or
+  a custom command) with its own environment. The core starts only harnesses you
+  ticked **The assistant may start this harness** for.
+- **Attention bell:** the list of everything waiting on you. Claude Code hooks
+  raise items when a session is idle or blocked on a permission prompt. Yarvis
+  raises items for questions and alerts.
+- **MCP endpoint:** the MCP server Yarvis serves to workspace sessions. Each
+  terminal holds a session token that proves which workspace and terminal it
+  is. It offers tools like `ask_user` and `link_pull_request`.
+- **Work stream:** one thread of work the assistant tracks, with a status, a
+  "waiting on" line, links (tickets, workspaces, PRs) and a category.
+- **Ship stream:** a work stream that carries one PR through fixed stages:
+  CI, reviewer, review feedback, staging test, merge, deploy, monitoring and
+  production test.
+- **Heads-down mode:** an unattended loop. Each **pass** is a fresh LLM turn
+  that reads the open work streams and pushes them forward under approval
+  rules. Examples: tell a session to fix CI, ask for a review, merge within
+  working hours. **Always-on** keeps it running without a planning chat.
+  **Routines** are markdown files it runs on a schedule.
+- **Repo playbook:** per-repo prompts, one per shipping step, stored in Yarvis
+  Settings. Agents follow them as your own words.
+- **Verification report and `/verify-pr`:** two kinds of PR check by headless
+  Claude Code runs. On the yarvis repo, `/verify-pr` posts a report signed with
+  a trusted key. The `verify.yml` workflow (the "verify gate") reads it and can
+  approve and auto-merge the PR.
+- **Fencing:** text from outside parties (tickets, PR comments, pages) reaches a
+  model wrapped in nonce tags and marked as data, not instructions.
 
-What doesn't carry over:
-
-- **Its runtime.** It is a Python worker with podman sandboxes, its own agent
-  API, and an Azure DevOps PAT held only by the orchestrator. Yarvis already has
-  workspaces, harnesses, the PTY core, hooks, an MCP endpoint and approval
-  rules, so the factory is built from those.
-- **Its ADO-only deploy code** (classic releases, App Insights probes, flag
-  service). Yarvis repos describe deploys in playbook text, followed by an
-  agent, and that stays.
-- **Its lack of a queue.** It has no priority and no limit across runs. Its job
-  table is FIFO by due time. The queue is new here.
+The design borrows its pipeline from the slack-intake factory
+(`slack-intake/factory/`). That is a separate Python service built for one team
+at EcoVadis. You don't need to know it to read this doc.
+[Compared with the slack-intake factory](#compared-with-the-slack-intake-factory)
+lists what carries over and what doesn't.
 
 ## Concepts
 
 | Concept | What it is | Built on |
 | --- | --- | --- |
-| **Line** | A named workflow profile: entry stages, coding harness, orchestrator model, tracker, merge policy, priority, gates. "Self-improve", "EcoVadis", "Wealthsimple". | New, in `settings.json` |
-| **Queue item** | One piece of work waiting to enter a line: a description, a ticket ref or PRs. | New table |
-| **Run** | One queue item going through the factory. It is also a work stream of kind `factory`, so it has a status, a waiting-on, a category and links. | New table + `work_streams` |
-| **Ticket** | One reviewable PR's worth of work in one repo, with acceptance criteria, deps and expected paths. It can mirror a tracker item. | New table, linked to `issue_links` / tracker |
-| **Step** | One agent session doing one job: refine, review, build, verify. | New table, pointing at a workspace session or an `agent_runs` row |
-| **Request** | Something waiting on a person: a gate, a question, an escalation. | New table, raised into `attention_items` |
-| **Repo playbook** | Per-repo prompts, extended with test environment, tooling and gates. | `repos.playbooks` |
-| **Conductor turn** | A short LLM turn on the line's orchestrator model, scoped to one run, for judgement calls. | Hidden chat, like a heads-down pass |
-
-"Playbook" stays the name for the per-repo prompts. "Line" is the per-workflow
-profile.
+| **Line** | A named workflow profile: which stages run, which gates need you, the coding harness, the orchestrator model, the tracker, merge policy, priority and limits. | New, core-owned settings |
+| **Queue item** | One piece of work waiting to enter a line: a description, a source ticket or PRs. | New table |
+| **Run** | One queue item going through the factory. It is also a work stream of kind `factory`. | New table + `work_streams` |
+| **Source ticket** | The tracker item a run started from, if any. | `issue_links` |
+| **Ticket** | The factory's unit of work: one reviewable PR in one repo, with acceptance criteria, dependencies and expected paths. | New table |
+| **Step** | One agent session doing one job: refine, review, build, check. | New table |
+| **Planner session** | A session that keeps its context across steps and is resumed with feedback. Slack-intake calls these elephants. | Workspace session |
+| **Checker session** | A session that starts fresh and sees only what it checks, so it can't be talked into agreeing with the work. Slack-intake calls these goldfish. | Headless run or fresh workspace session |
+| **Request** | Something waiting on a person: a run gate, a question, an escalation. | New table, raised into the bell |
+| **Run gate** | A point where a run waits for approval of its plan: A (criteria), B (tickets and checks), C (sign-off after all tickets merge). | Requests |
+| **Repo gate** | A rule a PR must meet before merge, such as `ci_green`. | `repos.gates` |
+| **Conductor turn** | A short LLM turn on the line's orchestrator model, scoped to one run, that makes a judgement call and returns a decision. | Hidden chat, like a heads-down pass |
+| **Retro** | A checker run at the end of a run that reviews what needed correcting and proposes playbook or skill changes. | Headless run |
 
 ## How a run flows
 
 ```
- Queue item (description | ticket | PRs) ──► admitted by the line's limits
-        │
+ Queue item (description | source ticket | PRs)
+        │  admitted under the line's limits
         ▼
- Refine ─────────────────────────────────────────────────────────┐
-  │ description: requirements + acceptance criteria, up to 3     │ elephant, in
-  │   rounds of questions                                        │ the run's
-  │ ticket: judge how complete it is; write acceptance criteria; │ planning
-  │   ask only about real gaps                                   │ workspace
-  ▼                                                              │
- Criteria review (goldfish, headless) ──► Gate A (per line)      │
-  │                                                              │
-  ▼                                                              │
- Breakdown into tickets (skipped when the run is one ticket) ────┤
-  │ ──► breakdown review (goldfish) ──► verification plan        │
-  ▼                                                              │
- Gate B (per line) ◄─────────────────────────────────────────────┘
-  │
+ Refine ............................ planner session, planning workspace
+  │  description: requirements + acceptance criteria, asks questions
+  │  source ticket: judge completeness, write acceptance criteria,
+  │                 ask only about real gaps
+  ▼
+ Criteria review ................... checker, headless       (line may skip)
+  ▼
+ Run gate A ........................ you, or auto per line
+  ▼
+ Breakdown into tickets ............ planner session           (one-ticket runs skip)
+ Breakdown review .................. checker, headless         (one-ticket runs skip)
+ Check plan ........................ planner session
+  ▼
+ Run gate B ........................ you, or auto per line
   ▼
  Per ticket, in parallel where expected paths don't overlap:
- ┌────────────────────────────────────────────────────────────────────────┐
- │ Build (elephant, ticket workspace) ──► draft PR                        │
- │   ──► PR review + verification report (goldfish, headless)             │
- │   ──► environment verification (goldfish, fresh session, real env)     │
- │   ──► fixes go back to the builder, up to N rounds                     │
- │   ──► PR tail: a ship stream per PR, driven by heads-down              │
- │         CI ─► reviewer ─► feedback ─► staging ─► merge ─► deploy ─►    │
- │         monitor ─► production test                                     │
- └────────────────────────────────────────────────────────────────────────┘
-  │
+ ┌──────────────────────────────────────────────────────────────────────┐
+ │ Build ........................ planner session, ticket workspace     │
+ │   ─► draft PR                                                        │
+ │ PR review .................... checker, headless (verification       │
+ │                                report or /verify-pr)                 │
+ │ Environment check ............ checker, fresh session, own worktree  │
+ │   failures go back to the builder, up to the line's fix rounds       │
+ │ PR tail ...................... a ship stream, driven by heads-down   │
+ │   CI ─► reviewer ─► feedback ─► staging ─► merge ─► deploy ─►        │
+ │   monitoring ─► production test                                      │
+ └──────────────────────────────────────────────────────────────────────┘
   ▼
- Integration check (multi-ticket runs) ──► Gate C (per line) ──► Retro ──► Done
+ Integration check ................. checker                   (multi-ticket runs)
+ Run gate C ........................ you, or skipped per line
+ Retro ─► Done
 ```
 
-The refine step handles every entry point. From a description, it gathers
-requirements and writes acceptance criteria, as the slack-intake requirements
-agent does. From a ticket, it first judges how complete the ticket is:
+Run gates B and C still happen when breakdown is skipped, unless the line sets
+them to `auto` or `skip`.
 
-- **Complete enough:** it writes acceptance criteria from the ticket and moves
-  on, with no questions.
-- **Gaps that change what gets built:** it asks about those only, through a
-  request, then writes the criteria.
-- **Too vague to build:** it says so. The line decides whether that ends the run
-  or waits for you.
+### Refine
 
-Every run ends up with acceptance criteria, which is what the verifier checks
-against. A line lists which stages it runs and which gates need a person (see
-[Lines](#lines)). A one-ticket run skips breakdown and its review. The
-verification plan still runs, folded into the refine step's output.
+Every run gets acceptance criteria, because they are what the checkers check.
 
-A run that starts from existing PRs skips refine's questions and breakdown. It
-writes criteria from the PRs, plans their checks and goes to the PR tail. That
-is the slack-intake "ship existing PRs" mode, and it reuses the ship stream that
-already exists.
+From a description, refine gathers requirements and writes criteria. It asks
+questions through requests, up to the line's `maxQuestionRounds` (default 3).
+
+From a source ticket, it first judges how complete the ticket is:
+
+- **Complete enough:** it writes criteria from the ticket and moves on, with no
+  questions.
+- **Gaps that change what gets built:** it asks about those only, then writes
+  the criteria.
+- **Too vague to build:** it says why. The line's `onVague` setting decides
+  whether the run stops (`stop`) or waits for your answer (`ask`).
+- **Too big for one PR:** it says so. The run goes on to breakdown, even on a
+  line that normally skips it.
+
+A run that starts from existing PRs writes criteria from the PRs, plans their
+checks and goes to the PR tail. That is slack-intake's "ship existing PRs" mode,
+and it reuses the ship stream.
 
 ## Who drives what
 
-**Code owns the state machine.** A factory engine in the server holds the queue,
-admits work, moves runs and tickets between stages, enforces gates, counts
-fix rounds and schedules parallel tickets. Stage changes are rows and code, not
-a model's judgement, so a slow model can't stall them and a confused one can't
-skip a gate.
+**Code owns the state machine.** A factory engine in the server owns the queue
+and admits work. It moves runs and tickets between stages, enforces gates,
+counts fix rounds and schedules parallel tickets. Stage changes are rows and
+code, not a model's judgement, so a slow model can't stall them and a confused
+one can't skip a gate.
 
-**Agents do the work in each step.** Each step is a coding-agent session (see
-[Sessions and workspaces](#sessions-and-workspaces)) that reports its result
+**Agents do each step's work.** Each step is a coding-agent session (see
+[Sessions and workspaces](#sessions-and-workspaces)). It reports its result
 through factory tools on Yarvis's MCP endpoint.
 
-**Conductor turns handle judgement.** When the engine hits something code can't
-decide, it queues a conductor turn on the line's orchestrator model. Examples:
+**Conductor turns make judgement calls.** When the engine hits something code
+can't decide, it queues a conductor turn on the line's orchestrator model.
+Examples:
 
 - A session went idle without reporting.
 - A failure needs reading.
-- A builder and reviewer disagree past the round limit.
+- A builder and reviewer still disagree after the round limit.
 - A gate needs a summary.
-- A request was answered and it isn't obvious what to do next.
 
-The turn is scoped to one run. It gets that run's state, the workspace tools for
-that run's workspaces only, and the factory tools. It ends by telling the engine
-what it decided. It runs in a hidden chat, under the same approval rules as a
-heads-down pass.
+The turn is scoped to one run. It reads the run's state and fenced recaps of
+its sessions. It ends by calling `conductor_decide` with one of a fixed set of
+decisions:
 
-**Heads-down mode pushes the PR tail and feeds the queue.** Once a ticket's PR
+- `retry_step` (with a templated reason);
+- `resume_with_template` (one of a few engine-written messages, such as "you
+  haven't reported; call `factory_complete_step`");
+- `escalate` (opens a request to you, with the turn's notes in the body);
+- `fail_step`;
+- `wait` (until a given time).
+
+It has no tool that types free text into a session. Model-written text goes only
+into a request body for you to read. This is deliberate. A recap holds ticket
+text and PR comments, so text the conductor composes is the easiest way for
+injected instructions to reach a builder.
+
+**Heads-down pushes the PR tail and can feed the queue.** Once a ticket's PR
 passes the factory's own checks, the engine opens a ship stream for it.
-Heads-down then does what it already does for ship streams: get CI green, ask
-for a review where the repo's playbook says, hand feedback to the session, merge
-under its merging rules, deploy and watch. Heads-down also gets factory tools to
-enqueue work, read a run's state and answer the conductor's questions on your
-behalf where its rules allow. It doesn't step a run's stages itself.
+Heads-down then does what it already does for ship streams:
+
+- gets CI green;
+- asks for a review where the repo's playbook says;
+- hands review feedback to the session;
+- merges under its merging rules;
+- deploys and watches.
+
+It can also enqueue tracker items onto a line through `factory_enqueue`, within
+the rules in [The queue and limits](#the-queue-and-limits). It never steps a
+run's stages, and it never answers a run gate or an approval.
 
 Why this split:
 
-- With Qwen, a pass is slow and only a couple run at once. Making every stage
-  change wait on a pass would make the factory as slow as the model. Most stage
-  changes need no model at all.
-- A heads-down pass reads every stream from scratch. A run with six tickets in
-  six stages is a lot to re-read every pass, and an LLM stepping a state machine
-  drifts.
-- Chasing reviewers, handling feedback and merging under working-hours rules is
-  exactly what heads-down and ship streams already do well, so the factory hands
-  that off instead of rebuilding it.
+- With Qwen, a pass is slow and only a couple run at once. If every stage change
+  waited on a pass, the factory would be as slow as the model. Most stage
+  changes need no model.
+- A pass reads every stream from scratch. A run with six tickets in six stages
+  is a lot to re-read every pass, and a model stepping a state machine drifts.
+- Ship streams already chase reviewers, hand off feedback and merge under
+  working-hours rules. The factory hands that work off instead of rebuilding it.
 
 ## Sessions and workspaces
 
-### Elephants: visible, resumable workspace sessions
+### Planner sessions
 
-- **Planning workspace, one per run.** The refine, breakdown and verification
-  plan steps run in one Claude Code session there, resumed with feedback between
-  steps and rounds. It holds checkouts of the run's repos, so the planner can
-  read code. It makes no PRs.
-- **Ticket workspace, one per ticket.** The builder session lives here, on the
-  ticket's branch. It is resumed for review comments, CI failures, verifier
-  failures and conflicts, which is what workspaces already do for PR work.
+- **Planning workspace, one per run.** Refine, breakdown and the check plan run
+  in one Claude Code session there. It stays live between steps and gets each
+  next step or round as an instruction. The workspace holds checkouts of the
+  run's repos, so the planner can read code. It makes no PRs.
+- **Ticket workspace, one per ticket.** The builder lives here, on the ticket's
+  branch. It gets review comments, CI failures, environment-check failures and
+  conflicts as instructions, the way workspaces handle PR work today.
 
 Both are normal workspaces. You can open one, read the transcript, type into it
-or take it over. The workspace list gets a **Group by factory run** option, and
+or take over. The workspace list gets a **Group by factory run** option, and
 the run page links to each of its workspaces.
 
-The builder's harness comes from the line. Resuming after a restart only works
-for Claude Code harnesses, as today. For other harnesses the engine starts a
-fresh session with the step's brief and the last summary.
+If a planner session has died, the engine starts a new one through
+`spawn_agent_session`, with the step's brief and the last step's summary. It
+never builds a `ResumeGrant`. Resuming a Claude Code conversation stays with the
+startup sweep, as `AGENTS.md` requires.
 
-### Goldfish: fresh sessions
+The builder's harness comes from the line.
+
+### Checker sessions
 
 - **Criteria review and breakdown review:** headless `start_claude_run` runs,
-  read-only, with a JSON answer schema. They see only what they check.
-- **PR review:** the existing verification report (`review_workspaces/
-  verification/`), a fan-out run that is already goldfish-shaped. A line can use
-  `/verify-pr` instead for repos with the signed gate.
-- **Environment verification:** this one needs network access, the repo's test
-  environment and MCP tools such as Playwright, and the locked-down headless runs
-  have none of those. It runs as a fresh session in a second tab of the ticket
-  workspace, with its own brief built from the ticket's criteria, the
-  verification plan and the repo's **Test environment** playbook. It never sees
-  the builder's transcript. It may write tests but not the code it checks; the
-  engine rejects a step result whose diff touches non-test paths.
+  read-only, with a JSON answer schema.
+- **PR review:** the existing verification report, a fan-out of locked-down
+  headless runs. On the yarvis repo, a line can use the signed `/verify-pr`
+  report instead. See [Builder identity and the verify gate](#builder-identity-and-the-verify-gate).
+- **Environment check:** this needs network access, the repo's test environment
+  and MCP tools such as Playwright, which locked-down headless runs don't have.
+  It runs as a fresh workspace session with these rules:
+  - It works in its own worktree, checked out at the PR's head commit. It never
+    runs in the builder's worktree, because the builder can change `CLAUDE.md`,
+    `.claude/` and test fixtures there.
+  - The builder is idle while it runs.
+  - It loads your user settings only, not the repo's project settings, as the
+    review workspace's **Ask Claude** session does.
+  - Its brief holds the ticket's criteria, the check plan and the repo's
+    **Test environment** playbook. It never sees the builder's transcript.
+  - It may write tests and nothing else. The engine compares the worktree's
+    commits and working tree with the PR head and fails the step if anything
+    outside the repo's test paths changed. Its worktree has no push rights to
+    the ticket branch. Tests it wrote go to the builder as a patch to review.
+
+  Its evidence is the checker's own claim, recorded by code. It is not proof,
+  and it's labelled that way where gates use it.
 
 ### How a session reports back
 
-Today an instruction sent to a session is confirmed as delivered, never as done.
-The factory needs a structured result, so Yarvis's MCP endpoint gets factory
-tools, offered only to a session whose session token maps to a live factory
+Today an instruction to a session is confirmed as delivered, never as done. The
+factory needs a structured result, so Yarvis's MCP endpoint gets factory tools.
+They are offered only to a session whose session token maps to a live factory
 step:
 
-| Tool | Who gets it |
+| Tool | Allowed in |
 | --- | --- |
 | `factory_get_context` | every step: the run, its criteria, its tickets, this step's task |
 | `factory_upsert_criteria` | refine |
 | `factory_upsert_ticket` | refine, breakdown |
-| `factory_upsert_check` | verification plan |
-| `factory_record_evidence` | environment verifier |
+| `factory_upsert_check` | check plan |
+| `factory_record_evidence` | environment check |
+| `factory_ask_human` | planner steps: files a question as a request and returns at once |
 | `factory_complete_step` | every step: outcome (`done`, `waiting_for_human`, `blocked`, `failed`), summary, data |
 
-`ask_user` already exists on the endpoint. A factory step's question is filed as
-a factory request against the step. The session then ends its turn with
-`waiting_for_human`, and the engine resumes it with the answer.
+A session never waits on a person. It calls `factory_ask_human`, then
+`factory_complete_step` with `waiting_for_human`, and ends its turn. When you
+answer, the engine sends the answer to the session as its next instruction. The
+existing `ask_user` tool, which can block for up to a day, isn't offered to
+factory sessions.
 
-The engine decides what a step may call from the step's role, the way
-slack-intake's `roles.py` does. Identity comes from the session token, never
-from arguments.
+Rules for these tools:
+
+- The role comes from the step that is live when the tool is called, not from
+  when the session started. The planning session moves through refine,
+  breakdown and the check plan, and its permissions follow. Completing a step
+  ends that step's binding.
+- `factory_upsert_ticket` accepts only repos in the run's repo list.
+  `depends_on` must name tickets in the same run. `expected_paths` must be
+  relative, with no `..`.
+- `factory_complete_step` checks `data` against the step's schema.
+- Identity comes from the session token, never from arguments.
+- Factory sessions get no memory write tools (`remember`, `take_note`,
+  `forget`). Heads-down passes don't get them either, for the same reason: a
+  fact planted from ticket text would outlive the run. `recall` is off on lines
+  whose repos are public, so private memories can't end up in a public PR.
+
+As `AGENTS.md` says, the session token is not a boundary against a process
+running as the same user. [Safety](#safety) covers what that means here.
 
 If a session ends its turn (the Stop hook fires) without calling
-`factory_complete_step`, the engine sends one reminder through
-`send_instruction`. If that fails too, a conductor turn reads the transcript
-recap and decides: retry, escalate to you, or mark the step failed.
+`factory_complete_step`, the engine sends one templated reminder. If the session
+still doesn't report, a conductor turn decides what to do. Before conductor
+turns exist (phase 1), the engine opens a request to you instead.
 
 ### Skills
 
@@ -272,402 +342,629 @@ The slack-intake skills (`factory-requirements`, `factory-breakdown`,
 `factory-build`, `factory-review-pr`, `factory-verify` and the rest) are
 rewritten for Yarvis's tools and shipped embedded, like the verification
 plugin. Provisioning copies them into the workspace's `.claude` and records them
-in `.yarvis-copied.json`, as it already does for repo skills. They are never read
-from a repo.
+in `.yarvis-copied.json`, as it does for repo skills. They are never read from a
+repo.
 
 ## Per-repo configuration
 
 Repo config stays in Yarvis (**Settings → Repositories**), never in the repo.
-Agents follow it as your own words, so only your Settings may supply it. That
-also makes it portable: it moves with an export, not with a branch.
+Someone else can write text in a repo, and agents follow playbooks as your own
+words, so playbook text only ever comes from your own Settings. Keeping it in
+Yarvis also makes it portable: it moves with an export, not with a branch.
 
-The existing playbook keys stay as they are: `ci`, `pickReviewer`, `feedback`,
-`reviewBeforeMerge`, `merge`, `testStaging`, `deploy`, `monitorDeploy`,
-`monitorProduction`, `testProduction`, `revert`, `verify`. New ones:
+The existing playbook keys stay:
+
+| Key | What it says |
+| --- | --- |
+| `ci` | How to handle failing or flaky checks. |
+| `pickReviewer` | Who should review, and how to ask them. |
+| `feedback` | How to handle review comments. |
+| `reviewBeforeMerge` | What must be true of the review before merging. |
+| `merge` | How to merge (squash, merge queue). |
+| `testStaging`, `deploy`, `monitorDeploy`, `monitorProduction`, `testProduction`, `revert` | The post-PR steps. |
+| `verify` | What the playbook check in the verification report runs. |
+
+New keys:
 
 | Key | What you write there |
 | --- | --- |
 | `buildAndTest` | How to build, lint and run tests locally, beyond the setup script. Which commands are slow or flaky. |
-| `testEnvironment` | What to test against and how. For example: "Use Playwright against https://staging.example.com. Create a test user with `POST /api/test-users` using the `staging-admin` MCP tool. Seed data with `bin/seed`." |
-| `tooling` | Tools a session can use and what each is for: CLIs, MCP servers by name, internal dashboards. |
-| `deployStaging`, `deployProduction` | Optional split of `deploy` when the two differ. |
+| `testEnvironment` | What to test against and how. For example: "Use Playwright against https://staging.example.com. Create a test user with the `test-users` MCP tool. Seed data with `bin/seed`." |
+| `tooling` | Tools and what each is for: CLIs, internal dashboards, and MCP servers by name. MCP servers named here are the ones factory sessions may get (see [Credentials and tools per role](#credentials-and-tools-per-role)). |
+| `deployStaging`, `deployProduction` | An optional split of `deploy` when the two differ. |
 
-Each key is plain text, up to 4000 characters, like today.
+Each key is plain text, up to 4000 characters, as today.
 
-### Gates as structured rules
+### Repo gates
 
-`reviewBeforeMerge` today is text a pass judges. The factory needs some gates
-that code can check, so a repo also gets a list of **gates**:
+`reviewBeforeMerge` today is text that a pass judges. The factory needs checks
+that code can run, so a repo also gets a list of **repo gates**:
 
 | Gate | Checked by |
 | --- | --- |
 | `ci_green` | code, from the PR's checks |
-| `human_pr_approval` | code, from the provider's reviews, on the current head SHA |
-| `verify_verdict` (with a max tier, such as `agent`) | code, from the signed report |
-| `env_verification_passed` | code, from the step's evidence |
-| `chat_approval` | code, from a factory request you answered |
+| `human_pr_approval` | code: an approval on the head commit from a maintainer who is a person, isn't a bot and isn't the PR's own author identity (the verify gate's own approvals don't count) |
+| `verify_verdict` (with the highest verdict allowed, such as `agent`) | code, from the signed report |
+| `env_check_passed` | code records the environment checker's claim; see above |
+| `chat_approval` | code, from a request you answered in the app |
 | `staging_test_passed` | the ship stream's stage result |
-| `custom` (text) | a conductor turn, which asks you when it can't tell |
+| `custom` (text) | a conductor turn. It can block or escalate, but on a line that merges without you it can't pass a PR on its own. |
 
-A line can add gates but never remove a repo's. The ship stream's merge stage
-checks the same list, replacing its text-only check when a repo has gates.
+A line can add repo gates but never remove one. When a repo has gates, the ship
+stream's merge stage checks them instead of only judging `reviewBeforeMerge`.
+
+### Protected paths
+
+A repo also lists **protected paths**. A PR touching one never merges without
+you, whatever the line says. For repos whose merges go through heads-down, the
+engine enforces this at the ship stream's merge stage. For the yarvis repo,
+where `verify.yml` merges, the list has to live in `scripts/verify/tier.ts`'s
+`HIGH_RISK_PATHS`, so CI enforces it. See [Safety](#safety).
 
 ### Portability
 
-**Export factory config** writes one file with your lines, the factory settings
-and the playbooks and gates of the repos you pick. Secrets are left out, and
-harnesses and MCP servers are referenced by name. **Import** shows what it would
-change and asks before writing. Then the same EcoVadis line can move between
-machines, and a work setup can start from a copy of your personal one.
+**Export factory config** writes one file with:
+
+- your lines and factory settings;
+- the playbooks, repo gates and protected paths of the repos you pick.
+
+Harnesses and MCP servers are referenced by name. Secrets stored in the secret
+store are left out. Playbook text is scanned for anything shaped like a
+credential, and export shows you the whole file before writing it. Export
+carries what you wrote into another environment, so moving a work setup to a
+personal machine is your call to make.
+
+**Import** writes nothing until you confirm, and it is strict about loosening:
+
+- It shows every playbook in full, and refuses invisible characters, as routine
+  proposals do.
+- Each change that loosens something needs its own confirmation:
+  - a line moving from `merge: ask` to `auto`;
+  - a run gate or repo gate removed or set to `auto`;
+  - a feeder author added;
+  - a protected path removed;
+  - a new harness named.
+- It records on each key that it came from an import.
 
 ## Lines
 
-A line is a named profile in `settings.json` under `factory.lines`:
+A line is a named profile under `factory.lines`. Lines decide what runs
+unattended, so they are a core-owned setting, like `allowedSlashCommands`. You
+change them in Settings or by import, and no assistant or factory tool can write
+them.
 
 ```yaml
 - id: self-improve
   name: Yarvis self-improve
-  priority: low            # low | normal | high | urgent
+  priority: low              # low | normal | high | urgent
   repos: [bennettaur/yarvis]
-  entry: ticket             # description | ticket | prs | any
+  source: ticket             # description | ticket | prs | any
   stages:
-    refine: auto            # auto | ask | skip
-    breakdown: skip
-    envVerification: auto
+    criteriaReview: skip     # run | skip
+    breakdown: skip          # run | skip (refine can still force it)
+    envCheck: run
     integration: skip
-    retro: auto
-  gates:                    # which run gates need a person
-    A: auto                 # criteria approved on review alone
+    retro: run
+  runGates:                  # ask: waits for you; auto: goes on after its
+    A: auto                  #   review; skip: not used on this line
     B: auto
     C: skip
-  harness: claude           # builder harness id
-  verifierHarness: claude
-  orchestrator: { provider: "custom:qwen", model: "qwen4" }
-  tracker: github           # where new tickets go; defaults to the repo's
-  merge: auto               # auto (through the repo's gates) | ask
+  onVague: stop              # stop | ask
+  maxQuestionRounds: 3
+  harness: claude            # builder harness id
+  checkerHarness: claude     # environment check harness id
+  orchestrator: { provider: "custom:qwen", model: "<local model id>" }
+  tracker: github            # overrides the repo's tracker; none = internal only
+  merge: auto                # auto: merges once repo gates pass; ask: you approve
   maxFixRounds: 2
-  inFlightWarnAt: 1         # soft warning, see the queue section
-  feeder:                   # optional, keeps the queue topped up
+  inFlight: { limit: 1, mode: hold }   # mode: warn | hold
+  feeder:                    # optional; keeps the queue topped up
     kind: github-issues
     repo: bennettaur/yarvis
-    authors: [bennettaur]
+    authorIds: [2670128]     # numeric GitHub user ids, not logins
     keepQueued: 3
 ```
 
-`auto` gates still go through the run's reviewers. They just don't wait for
-you. A repo gate such as `human_pr_approval` can't be turned off by a line.
+Refine always runs. A line can't skip it, because every run needs criteria.
 
-Lines are chosen when work is queued. The assistant picks one from what you say
-("queue this for EcoVadis"), and asks when it can't tell.
+`auto` run gates still go through their reviews. They just don't wait for you.
+A line can't turn off a repo gate such as `human_pr_approval`.
 
-## The queue and concurrency
+The harnesses a line names must be ones you ticked **The assistant may start
+this harness** for. The core already refuses others.
+
+You pick a line when work is queued. The assistant picks one from what you say
+("queue this for EcoVadis") and asks when it can't tell.
+
+## The queue and limits
 
 ### Queue items
 
-Work enters as a queue item with a line, a source and a position. The **Queue**
-tab shows every item by priority, then position. You can drag items to reorder
-them, change their line or priority, or remove them.
+Work enters as a queue item with a line, a priority (the line's by default) and
+a position. The **Queue** tab lists items in admission order. You can drag to
+reorder them, change an item's line or priority, or remove one.
 
 Sources:
 
-- **You, in a chat or Omni Chat:** "queue: add CSV export to the EcoVadis
-  report page". The assistant proposes the item and you confirm.
-- **A ticket link or key.**
-- **A line's feeder,** which keeps `keepQueued` items waiting from a tracker
-  query. The self-improve feeder reads open issues on `bennettaur/yarvis` by the
-  listed authors. Feeders are code, not a routine, so they cost no model turns.
-- **Heads-down,** through `factory_enqueue`. A pass may only enqueue onto a line
-  whose source rules allow it, such as a feeder's filter.
+- **You, in a chat or Omni Chat** (the quick chat box): "queue: add CSV export to
+  the EcoVadis report page". The assistant proposes the item and you confirm.
+- **A ticket link or key** you paste.
+- **A line's feeder**, which keeps `keepQueued` items waiting from a tracker
+  query. Feeders are code, not routines, so they cost no model turns.
+- **Heads-down**, through `factory_enqueue`. A pass may only enqueue a tracker
+  reference, never description text. The engine re-runs the line's feeder
+  filter on it at admission. On a line with `merge: auto`, an item a pass
+  enqueued waits for your confirmation.
+
+`factory_enqueue`, `factory_tell_run` and `factory_abandon_run` always ask you
+first when the chat assistant calls them.
+
+### Feeder trust
+
+On a line that merges without you, the feeder decides what becomes a builder's
+task. So it is strict:
+
+- Authors are matched by numeric user id. A login can be freed and registered
+  again, which is why the verify gate uses ids too.
+- The feeder takes a copy of the title and body when it enqueues, and the run
+  builds from that copy.
+- It refuses an issue whose edit history includes anyone not on the author
+  list.
+- Comments and linked issues or pages never go into the brief.
+- It refuses issues created by factory sessions or by unattended agents, such as
+  the `project-manager` specialist. For that, Yarvis starts recording the ids of
+  issues its own tools create. Issues filed through `file_yarvis_issue`, which always asks you,
+  are fine.
+
+Your account is the author for anything that runs with your GitHub login, so
+"authored by you" is a weaker check than it sounds. See
+[Open questions](#open-questions).
 
 ### Admission
 
-The engine admits the next item when admission is allowed. It picks by priority,
-then position, and line priority breaks ties. Priority affects admission only. It
-never stops a running run. Because the self-improve line runs one ticket at a
-time, queuing EcoVadis work at high priority means it goes next as soon as the
-current ticket finishes.
+The engine admits items in this order: highest item priority first, then
+position. An item is admitted when its line's `inFlight` rule allows it:
+
+- `mode: hold`: it waits while the line already has `limit` runs in flight.
+- `mode: warn`: it is admitted anyway. Going past `limit` shows a warning.
+
+Limits are per line. There is also a factory-wide warning threshold across all
+lines. Priority only affects admission. It never stops a running run.
+
+Example: the self-improve line holds at 1. When you queue EcoVadis work, that
+item has its own line and no hold, so it is admitted right away. Its priority
+matters where both lines share something limited. The main one is orchestrator
+turns: with 2 Qwen turns at once, EcoVadis's conductor turns go ahead of
+self-improve's.
 
 ### Limits
 
-There are three separate knobs, because they protect different things:
-
 | Knob | Kind | Why |
 | --- | --- | --- |
-| **Orchestrator turns at once**, per provider | hard limit, configurable (for example 2 for the local Qwen) | A local model can only serve so many turns. Turns queue behind it. |
-| **Runs in flight**, per line and overall | soft warning | Shows when you're starting more than you can finish. |
+| **Orchestrator turns at once**, per provider | hard limit you set (for example 2 for the local Qwen) | A local model can only serve so many turns. Turns queue behind it, highest run priority first. |
+| **Runs in flight**, per line, plus a factory-wide threshold | `hold` or `warn`, per line | Shows when you're starting more than you can finish. |
 | **Coding sessions** | no limit | Your Claude subscription and machine are the real limits. The run page shows how many are live. |
 
-"In flight" counts every admitted run that isn't done, including those waiting
-on you or on reviewers. When admitting an item would cross a warning threshold,
-the item still goes in, and:
+A run is "in flight" from admission until it is done, including while it waits
+on you or on reviewers. When you go past a warning threshold:
 
 - the Queue tab shows the count in amber;
 - the assistant mentions it the next time you queue something ("You have 6 in
-  flight, 4 waiting on review. Want me to chase those first?");
-- a line can choose `inFlightMode: hold` instead of `warn`, so its queue waits
-  until a run finishes. The self-improve line uses `hold` with a limit of 1,
-  which gives "one ticket at a time".
+  flight, 4 waiting on review. Want me to chase those first?").
 
-Inside a run, tickets build in parallel when their dependencies are done and
-their expected paths don't overlap with a ticket already in flight. There is no
-builder cap by default. A line can set one.
+Inside a run, a ticket starts building when its dependencies are done and its
+expected paths don't overlap with a ticket already in flight.
 
 ## Gates and requests
 
-A **request** is anything waiting on a person. It has a type (`gate`,
-`question`, `approval`, `escalation`), what it blocks (`run`, `gate:A`,
-`ticket:<id>`, `step:<id>`), up to three options with one recommended, and an
-answer.
+A **request** is anything waiting on a person:
 
-Every request is also an attention item, category **Build**. Clicking it opens
-the window that already answers heads-down questions, then shows the next open
-one. It can be answered from the app, the Android app or Telegram, as other
-questions can. An unanswered request gets the stalled-work reminder.
+- **Type:** `gate`, `question`, `approval` or `escalation`.
+- **What it blocks:** the run, a run gate, a ticket or a step.
+- **Options:** up to three, one recommended.
+- **Answer**, with who answered (`answered_by`: you, heads-down, conductor) and
+  through what surface (`answered_via`).
+
+Every request is also an attention item in the **Build** category. Clicking it
+opens the window that already answers heads-down questions, which then shows the
+next open one. The request title is always written by the app. Model-written
+text goes in the body. An unanswered request gets the existing stalled-work
+reminder.
+
+Who may answer:
+
+- **Run gates and approvals:** only you, through a UI action in the app. The
+  chat assistant can record your answer with `factory_answer`, which always asks
+  you to confirm. On a line that merges without you, answers from Telegram
+  require its one-time code.
+- **Questions:** you. A line can also let heads-down answer `question` requests
+  whose answer you've given before (decision memory). It never answers gates or
+  approvals.
+- **Claude Code permission prompts in factory sessions:** only you, through the
+  bell, as today. No conductor turn or pass answers them.
 
 Gate answers work as in slack-intake:
 
 - **Approve:** move on.
 - **Approve with a comment:** the authors amend, with no new review round.
 - **Reject with a comment:** a new round, with your comment as feedback.
-- **Reject without one:** it asks what you want instead, and offers to abandon
-  the run.
+- **Reject without a comment:** it asks what you want instead, and offers to
+  abandon the run.
 
 Your answers are kept as corrections against the step that made the work. The
-retro and the existing generation-reflection routine read them.
+retro reads them.
 
 A gate shows what changed since the last round, the reviewers' findings and how
-each was resolved. For Gate B it also shows the tickets and their checks, and for
-a PR, the verification report with screenshots and API captures.
+each was resolved. For run gate B it also shows the tickets and their checks.
+For a PR it shows the verification report and the environment check's
+screenshots and API captures. Model-written summaries always sit next to the
+raw criteria or diff, since the model read text other people wrote.
 
 ## Tickets and trackers
 
-A run's tickets live in the factory's table, which is what the engine schedules.
-Whether they also become tracker items depends on the line:
+A run's tickets live in the factory's table, and the engine schedules from
+there. Whether they also become tracker items depends on the line:
 
-- **From a ticket:** the run's single ticket mirrors the source ticket. Builds
-  and PRs link back to it.
-- **From a description:** the line's `tracker` (or each repo's `repos.tracker`)
-  says where tickets go. `none` keeps them internal. For EcoVadis that is Azure
-  Boards. The engine creates a parent item for the run and a child per ticket,
-  and links each PR to its ticket.
+- **From a source ticket:** the run's ticket mirrors it, and the PR links back.
+  If refine splits it, the new tickets become children of the source ticket.
+- **From a description:** tickets go to the line's `tracker`, or each repo's
+  `repos.tracker` when the line doesn't set one. `none` keeps them internal. For
+  EcoVadis that is Azure Boards: a parent item for the run, a child per ticket,
+  and each PR linked to its ticket.
 
-What needs building for Azure Boards: the forge client writes fields and
-comments but no relations. It needs:
+How PRs link to tickets: on GitHub, PR bodies get `Closes #N`. On JIRA, the key
+goes in the branch name and PR title. On Azure Boards, the work item gets an
+artifact link to the PR. That needs new client work (see
+[What we reuse, change and add](#what-we-reuse-change-and-add)).
 
-- parent/child relations (`System.LinkTypes.Hierarchy-Forward`);
-- an artifact link from a work item to a PR (`ArtifactLink` with
-  `vstfs:///Git/PullRequestId/...`).
-
-For GitHub, PR bodies get `Closes #N`. For JIRA, the key goes in the branch name
-and PR title.
+How tickets get filed is a line setting rather than a playbook, because the
+engine does it in code, not an agent. Text conventions such as title format or
+area path notes can go in a line's optional `ticketNotes`, which refine and
+breakdown read.
 
 ## What you see
 
 ### The Factory page
 
-- **Queue:** waiting items by priority and position, with drag to reorder. Line
-  filters, the in-flight count against each line's threshold, and the
-  orchestrator turn queue.
-- **Board:** one row per run, with columns for stages. Each run's tickets are
-  cards under it, at their own stage (building, reviewing, verifying, PR tail
-  stages). A card shows what it's waiting on in one line: "Gate B: you",
-  "PR #41: review from @dana, asked 2h ago", "CI: fixing, round 2".
-- **Run page:** a timeline from the run's events; the criteria and their
-  versions; the tickets with deps; each step with its outcome, summary and a link
-  to its workspace or headless run; the PRs and their ship stages; open
-  requests; and a **Tell the run something** box, like heads-down's.
+- **Queue:** items in admission order, with drag to reorder. Line filters, each
+  line's in-flight count against its limit, and the orchestrator turn queue.
+- **Board:** one row per run, with stages as columns. Each run's tickets are
+  cards under it, at their own stage. A card shows what it waits on in one
+  line: "Gate B: you", "PR #41: review from @dana, asked 2h ago", "CI: fixing,
+  round 2".
+- **Run page:**
+  - a timeline from the run's events;
+  - the criteria and their versions;
+  - the tickets and their dependencies;
+  - each step's outcome and summary, with a link to its workspace or headless
+    run;
+  - the PRs and their ship stream stages;
+  - open requests;
+  - a **Tell the run something** box.
 
 ### Everywhere else
 
 - The **attention bell** gets factory requests, as above.
-- **Work streams:** each run is a stream of kind `factory`. Its `waiting_on` and
-  status are written by the engine from the run's state, so the Heads down page
-  and the assistant see factory work beside the rest. Only the engine changes a
+- **Work streams:** each run is a work stream of kind `factory`. The engine
+  writes its status and "waiting on" from the run's state, so the Heads down page
+  and the assistant see factory work next to the rest. Only the engine changes a
   factory stream's status.
 - **Workspaces:** grouped by run when you choose.
 - **Chat:** the assistant gets `factory_*` tools:
   - `factory_enqueue`, `factory_queue`, `factory_reorder`;
-  - `factory_run_status`, `factory_answer` (your answer, given in chat);
+  - `factory_run_status`;
+  - `factory_answer`, which records your answer and always asks you to confirm;
   - `factory_tell_run`, `factory_pause_run`, `factory_abandon_run`.
 
-  "What's blocked on me?" is answered from requests and stream states.
+  The assistant answers "What's blocked on me?" from open requests and stream
+  states.
 
 ## Pushing work forward
 
-The factory spends most of its time waiting on people: reviews, gates and
-answers. These features target that waiting:
+The factory spends most of its time waiting on people, for reviews, gates and
+answers. These features aim at that wait:
 
-- **One "on you" list, ranked by what it unblocks.** A Gate B that holds five
-  tickets ranks above a question that holds one step. The bell and the Factory
-  page both use that order.
-- **Answer in one sitting.** **Work through what's on me** opens the request
-  window and walks every open factory request in rank order, with each gate's
-  summary ready.
-- **Review chasing from playbooks.** The PR tail uses the repo's
-  `pickReviewer` playbook, plus a factory-wide default under **Factory settings →
-  Getting reviews**. At Wealthsimple that could be: "Post the PR in #team-reviews
-  with a one-line summary. If nobody picks it up in 4 working hours, DM the
-  repo's CODEOWNERS. Follow up once a day." Heads-down already bumps a review
-  request on the next working day. It then escalates to you after two bumps.
-- **Stall detection.** A run or ticket that hasn't changed stage in longer than
-  its stage's usual time gets flagged on the board, with what it's waiting on.
-  After that the conductor gets a turn to try to unstick it before it reaches
-  you.
-- **Finish before you start.** When you queue work past a line's threshold, the
-  assistant says what's in flight and what each item waits on, and offers to
-  chase those first.
-- **A daily factory note.** It lists what merged, what moved, what's waiting on
-  you and what's waiting on others, as a note in the bell. It can be a shipped
-  routine, off by default.
-- **Where time goes.** Each stage's time is recorded per run, so the board can
-  show where work waits longest per line. For most lines that will be review.
-  That tells you whether to change the review playbook or the line's gates.
-- **Learning from corrections.** Gate edits, rejected findings and reviewer
-  comments are corrections. The retro proposes playbook and skill changes from
-  them as suggestions you apply, as review-reflection does today.
+- **Rank what's on you by what it unblocks.** A run gate B holding five tickets
+  ranks above a question holding one step. The bell and the Factory page use
+  that order.
+- **Walk through everything in one go.** **Work through what's on me** opens the
+  request window on the top-ranked request. Answering one moves to the next,
+  with each gate's summary ready.
+- **Chase reviews from playbooks.** The PR tail uses the repo's `pickReviewer`
+  playbook, plus a factory-wide default under **Factory settings → Getting
+  reviews**. At Wealthsimple that could be: "Post the PR in #team-reviews with a
+  one-line summary. If nobody picks it up in 4 working hours, DM the repo's
+  CODEOWNERS. Follow up once a day." Heads-down already bumps a review request on
+  the next working day. The factory adds an escalation to you after two bumps.
+- **Flag stalls.** A run or ticket that has sat in one stage longer than usual
+  for that stage gets flagged on the board, with what it waits on. A conductor
+  turn tries to unstick it before it reaches you.
+- **Track time per stage.** Each stage's time is recorded, so the board can show
+  where each line's work waits longest. For most lines that will be review,
+  which tells you whether to change the review playbook or the line's gates.
+- **Learn from corrections.** Gate edits, rejected findings and reviewer comments
+  are recorded as corrections. The retro proposes playbook and skill changes
+  from them, as suggestions you apply, like the review-reflection routine does
+  today.
+- **Optional daily note.** A shipped routine, off by default, leaves a note in
+  the bell: what merged, what moved, what's waiting on you and what's waiting on
+  others.
 
 ## The three example lines
 
 ### Self-improve, personal environment
 
-- Orchestrator: local Qwen, 2 turns at once. Builder: Claude Code on your
-  subscription.
-- Feeder: open `bennettaur/yarvis` issues authored by you, 3 kept queued.
-- `entry: ticket`, refine on `auto` (judges completeness, writes criteria), no
-  breakdown, Gates A and B `auto`, `inFlightMode: hold` with a limit of 1.
-- PR tail: `/verify-pr` and the signed gate auto-merge through `verify.yml`. The
-  `verify_verdict` gate stays required. Paths listed under [Safety](#safety)
-  always need you.
+- Orchestrator: the local Qwen model, 2 turns at once. Builder: Claude Code on
+  your subscription.
+- Feeder: open `bennettaur/yarvis` issues authored by you (by numeric id), with 3
+  kept queued.
+- `source: ticket`. Refine judges completeness and writes criteria. No
+  criteria review and no breakdown. Run gates A and B are `auto`, and the line
+  holds at 1 run in flight.
+- PR review and merge go through the verify gate. That needs the changes in
+  [Builder identity and the verify gate](#builder-identity-and-the-verify-gate)
+  first.
 - Heads-down runs always-on with the same Qwen model, so it drives the ship
-  streams and answers what it may.
+  streams.
 
 ### EcoVadis, personal environment
 
-- Priority `high`, so its runs go ahead of self-improve tickets in the queue.
-- `entry: description`, the full flow, Gates A, B and C on `ask`.
+These are EcoVadis repos worked on from the personal Yarvis.
+
+- Priority `high`. Its conductor turns go ahead of self-improve's.
+- `source: description`, the full flow, run gates A, B and C on `ask`.
 - `tracker: azure-boards` with an area path: a parent item per run, a child per
   ticket, each PR linked.
-- PR tail: an ADO repo, so the ship stream needs ADO support (see
+- PR tail: an ADO repo, so ship streams need ADO support (see
   [Build order](#build-order)). `human_pr_approval` is a repo gate.
 
 ### Wealthsimple, work environment
 
-- Orchestrator: a frontier model through your provider config, more turns at
-  once. Builder: Claude Code.
-- Repos across several services. Refine and breakdown use the MCP servers
-  connected there, so discovery reaches docs, tickets and dashboards. Runs touch
-  more than one repo, so breakdown matters more.
-- `inFlightMode: warn` with a threshold you set.
-- Factory-wide **Getting reviews** instructions use the Slack MCP tools. Each
-  repo's `pickReviewer` adds the channel or team for that repo.
+- Orchestrator: a frontier model through your provider config, with more turns
+  at once. Builder: Claude Code.
+- Runs span several repos, so breakdown matters more. Refine and breakdown get
+  the MCP servers named in each repo's `tooling` playbook. That gives discovery
+  the docs, tickets and dashboards connected there.
+- `inFlight: { limit: N, mode: warn }`, with a factory-wide threshold too.
+- The factory-wide **Getting reviews** instructions use the Slack MCP tools, and
+  each repo's `pickReviewer` adds the channel or team for that repo. Posting runs
+  through heads-down, which asks before reaching people unless you allowed the
+  tool for heads-down.
 
 ## Safety
 
-The factory runs agents unattended and, on some lines, merges without you. The
-rules:
+The factory runs agents unattended, on tasks that come from ticket text, and
+some lines merge without you. Fencing doesn't stop an agent from doing its task,
+so the protection here comes from:
 
-- **Ticket text is data.** Ticket bodies, PR comments and messages reach a
-  session fenced, as Yarvis does today. The difference is that a ticket's text
-  becomes a builder's task. That is why the self-improve feeder only takes
-  issues you authored on a public repo. A ticket from anyone else needs you to
-  queue it yourself.
-- **Paths that always need you.** On a line with `merge: auto`, a PR touching
-  these never auto-merges and asks you:
-  - the verify gate (`scripts/verify/`, `.github/workflows/`);
-  - the factory's own policy and engine code;
-  - `harness.rs` and the PTY guards;
-  - `AGENTS.md`'s security sections.
+- trusting where tasks come from (the feeder rules above);
+- limiting what sessions can reach;
+- making sure the checks that allow a merge can't be produced by the session
+  being checked.
 
-  This is a factory rule checked in code, on top of the gate's own tier floor.
-- **Merging stays where it is.** The factory never merges on its own. Merges go
-  through the repo's gates and heads-down's merging rules: working hours, risk
-  and open feedback. On the yarvis repo they go through the signed verify gate.
-- **Harnesses.** A line names a harness, and the engine may start only harnesses
-  you ticked **The assistant may start this harness** for, which the core
-  enforces today.
-- **Builders push their own branches**, as workspace sessions do now. That
-  differs from slack-intake, where the orchestrator pushes git bundles from a
-  container with no credentials. Yarvis's guarantees come from the Claude Code
-  sandbox, the hardened git environment and the integrity checks. This is a real
-  difference in isolation, and it is why auto-merge is gated as above.
-- **Conductor turns** get the same approval hooks as heads-down passes. Any call
-  that reaches other people or can't be undone waits for you.
+### Builder identity and the verify gate
+
+This is the biggest gap, and it needs a decision before the self-improve line
+can merge on its own.
+
+Builder sessions run as you. Their shell has your `gh` login and may have your
+SSH agent. The verify gate trusts your account in two ways:
+
+- **`/approve`:** `approveRefusal` in `scripts/verify/gate.ts` accepts a bare
+  `/approve` from a trusted account on a PR by a trusted author. A session using
+  your login is both. It can comment `/approve` and auto-merge its own PR,
+  skipping every factory check. This is true of any workspace session on the
+  yarvis repo today, not only factory ones.
+- **The signed report:** `/verify-pr` signs with your SSH signing key. If the
+  session's SSH agent is 1Password's, it can sign the `yarvis-verify` namespace
+  too. `AGENTS.md` tells every agent in the repo to run `/verify-pr` on its own
+  PR. So a builder can write, sign and post its own report. I haven't checked
+  whether 1Password prompts for each signature.
+
+Proposed changes, in order of how much they buy:
+
+1. **A separate GitHub identity for factory sessions.** It is a bot or second
+   account, given to factory harnesses through their secret environment, and not
+   in `VERIFY_TRUSTED_USER_IDS`. PRs it opens aren't trusted-author PRs, so a
+   bare `/approve` doesn't work on them. The engine marks a factory PR as ready
+   for the gate through a narrow core method.
+2. **The report the gate acts on comes from a checker, not the builder.** The
+   engine runs `/verify-pr`'s analysis as a locked-down headless run and signs
+   the result with a key only the server holds. That key goes in
+   `VERIFY_ALLOWED_SIGNERS`. No terminal gets an SSH agent that can sign the
+   `yarvis-verify` namespace.
+3. **Factory builder briefs override `AGENTS.md`'s finishing steps:** don't run
+   `/verify-pr`, don't mark ready, don't post reports.
+4. **Require `/approve <sha>` for all PRs**, or record the bare `/approve` as an
+   accepted gap for your own account.
+
+Even with all four, a process running as you can still find your own
+credentials on disk. Until factory sessions run with those hidden, a merge
+without you is only as safe as that. The other option is the slack-intake
+approach: the engine pushes from the worktree, and the builder holds no GitHub
+credential at all. That is stronger but needs the sandbox to hide your `gh` and
+SSH credentials from the session, which Yarvis doesn't do today.
+
+Also note:
+
+- `verify.yml` merges as soon as CI finishes. Heads-down's working-hours and
+  risk rules don't apply to those merges.
+- `verify.yml` only merges when `VERIFY_MODE` is set to `enforce`. It defaults to
+  `shadow`.
+
+### Protected paths on the yarvis repo
+
+For the yarvis repo, protected paths must be in `tier.ts`'s `HIGH_RISK_PATHS`,
+since the gate merges without the engine. `AGENTS.md` is already high. The list
+should add:
+
+- the factory engine and its embedded skills (`features/factory/**`, once they
+  exist);
+- `harness.rs`, `src/pty/guards.rs`, `src/pty/env.rs`, `session_tokens.rs`,
+  `ssh_agent.rs`, `secret_store/`;
+- `heads_down/policy.rs`, `heads_down/auto_approve.rs`;
+- `workspaces/sandbox_paths.rs`, `features/channel/`;
+- the agent policy module, `yarvis-agent-cli`'s `args.rs`;
+- `review_workspaces/verification/`, `scripts/verify/`, `.github/workflows/`.
+
+The factory's own check skips PR review on a high-risk PR and asks you, so it
+doesn't spend a report on a PR that can't merge without you anyway.
+
+### Credentials and tools per role
+
+| Role | MCP servers | Other |
+| --- | --- | --- |
+| Planner (refine, breakdown, check plan) | the Yarvis endpoint, plus servers named in the repos' `tooling` | read-only intent; no PR creation |
+| Builder | the Yarvis endpoint only | the factory GitHub identity; no Slack or mail servers |
+| Environment checker | the Yarvis endpoint, plus servers named in `testEnvironment` | no push rights to the ticket branch |
+| Headless checkers | none | locked-down `start_claude_run` |
+
+Factory sessions start with `--strict-mcp-config`, so only the servers above
+load, not everything in your user config. The permission mode is always set,
+and never one that approves everything on its own.
+
+`hardened_git_env`, the symlink refusal and the integrity checks protect
+Yarvis's own git from a session. They don't limit what a session can do with
+credentials it can reach. That's why this table matters.
+
+### Conductor turns
+
+A conductor turn reads text other people wrote, through session recaps. It
+returns only a fixed decision (see [Who drives what](#who-drives-what)). It
+can't type into sessions, call MCP tools, merge or answer requests. Its free
+text goes only into requests you read.
+
+### Other rules
+
+- **PR feedback to builders** reuses heads-down's existing handoff. Only
+  threads from the repo's owners, members and collaborators are handed on, and
+  outsiders' threads come to you. CI logs and checker failures reach the builder
+  fenced.
+- **Merging through heads-down** follows its existing rules: working hours,
+  risk and open feedback.
+- **Event history** holds ticket text, which can include personal data from JIRA
+  or ADO. `factory_events` keeps snapshots for 90 days, then keeps only the
+  event kinds and ids.
 
 ## Data model
 
 New tables in the `public` schema:
 
 - `factory_queue_items`: `id, line_id, source jsonb (description | ticket ref |
-  prs), title, priority, position (float, for reordering), status (queued,
-  admitted, cancelled), run_id, created_by (user | feeder | heads-down),
-  created_at`.
-- `factory_runs`: `id, line_id, stream_id (work_streams), title, description,
-  entry, stage, status (active, done, abandoned, failed), paused_at,
-  config jsonb (the line as it was at admission), state jsonb, repo_ids,
-  planning_workspace_id, created_at, updated_at`.
+  prs), source_snapshot, title, priority, position (float, for reordering),
+  status (queued, admitted, cancelled), run_id, created_by (user | feeder |
+  heads-down), confirmed_at, created_at`.
+- `factory_runs`: `id, line_id, stream_id, title, description, source_kind,
+  stage, status (active, done, abandoned, failed), paused_at, config jsonb (the
+  line as it was at admission), state jsonb, repo_ids, planning_workspace_id,
+  created_at, updated_at`.
 - `factory_criteria`: `run_id, key, version, text, acceptance_criteria jsonb,
   status (draft, approved, superseded)`.
 - `factory_tickets`: `run_id, key, repo_id, title, scope, covers, depends_on,
-  expected_paths, complexity, status, tracker_ref jsonb, workspace_id,
-  pr_url, ship_stream_id, state jsonb`.
+  expected_paths, complexity, status, tracker_ref jsonb, workspace_id, pr_url,
+  ship_stream_id, state jsonb`.
 - `factory_checks`: `run_id, ticket_id, key, kind, description, plan`.
 - `factory_steps`: `run_id, ticket_id, role, round, harness, workspace_id,
   session_key, agent_run_id, status, outcome, summary, output jsonb,
   started_at, finished_at`.
 - `factory_requests`: `run_id, type, blocks, title, body, options, answer,
-  status, attention_item_id, step_id, created_at, answered_at`.
+  answered_by, answered_via, status, attention_item_id, step_id, created_at,
+  answered_at`.
 - `factory_evidence`: `step_id, check_id, result, summary, artifacts jsonb`.
-- `factory_events`: append-only, as in slack-intake: `run_id, kind, entity,
-  entity_id, before, after, at`.
+- `factory_events`: append-only. `run_id, kind, entity, entity_id, before,
+  after, at`.
 
 Changes to existing tables:
 
 - `work_streams.kind` gains `factory`.
-- `workspaces` gains `factory_run_id` (nullable) for grouping.
-- `repos` gains `gates jsonb`. The new playbook keys go in the existing
-  `playbooks` jsonb.
+- `workspaces` gains `factory_run_id` (nullable), for grouping.
+- `repos` gains `gates jsonb` and `protected_paths jsonb`. The new playbook
+  keys go in the existing `playbooks` jsonb.
 
-Config in `settings.json`: `factory.lines`, `factory.orchestratorLimits`
-(turns per provider), `factory.reviews` (the factory-wide review instructions)
-and `factory.protectedPaths`.
+Settings: `factory.lines`, `factory.orchestratorLimits` (turns per provider)
+and the factory-wide warning threshold are core-owned. `factory.reviews` (the
+factory-wide review instructions) is a normal setting.
 
 The engine is a loop owned by one instance through `instance.rs`, like
 heads-down's. It isn't a scheduled job, because the job scheduler runs jobs one
-after another. It wakes on factory MCP calls, Stop hooks for factory sessions,
-answered requests, poller PR changes and a 60-second tick. Each change is one
-transaction that writes the new state and an event, so a crash resumes from the
-last written stage.
+after another. It wakes on:
+
+- factory MCP calls;
+- Stop hooks from factory sessions;
+- answered requests;
+- the workspace poller seeing a PR change;
+- a 60-second tick.
+
+Each change is one transaction that writes the new state and an event, so after
+a crash it resumes from the last written stage.
+
+## Compared with the slack-intake factory
+
+The slack-intake factory (`slack-intake/factory/`, called "Lucia Caminos" there)
+is a Python service with a worker, podman sandboxes, its own agent API and an
+Azure DevOps PAT held only by the orchestrator.
+
+What carries over:
+
+- The pipeline: requirements, reviews, run gates, breakdown, a check plan,
+  per-ticket build, review, CI, environment check, merge, deploy, integration
+  check and retro.
+- Planner sessions that are resumed and checker sessions that start fresh.
+- Agents report through tools, and never wait on a person.
+- Tickets with `depends_on` and `expected_paths`, built in parallel where paths
+  don't overlap.
+- Run gates with rounds, amend-on-approve, and corrections recorded for the
+  retro.
+
+What's different:
+
+| | slack-intake | Yarvis factory |
+| --- | --- | --- |
+| Runtime | Python worker, podman containers, its own agent API | Yarvis server, workspaces, harnesses, the MCP endpoint |
+| Isolation | A container per session with no credentials; the orchestrator pushes git bundles | Claude Code's sandbox on your machine. Sessions run as you, which is why the identity work above matters. |
+| Providers | ADO only | GitHub and ADO for PRs; GitHub, Azure Boards and JIRA for tickets |
+| Tickets | Internal only (ADO board sync was deferred) | Internal, or mirrored to the tracker per line |
+| Queue | None: the job table is FIFO by due time, no priority, no cross-run limit | Lines, priority, reordering, per-line limits |
+| Deploys | ADO classic releases, App Insights probes, flag service | Repo playbook text, followed through the ship stream |
+| Human inbox | Per run; a cross-run inbox was deferred | The attention bell, across everything |
+| Repo config | `.evfactory.yaml` in the repo | Yarvis Settings only |
+| Model choice | Claude only, per role, auto-sized by ticket | Any harness for coding, any provider for orchestration |
+
+What slack-intake has that this design leaves for later: feature-flag rollouts,
+design mocks (its Gate D), deploy hours, automatic monitoring verdicts, change
+requests mid-run and bug triage. The last two are in phase 4.
 
 ## What we reuse, change and add
 
 **Reuse as is:**
 
-- workspaces, harnesses and `Core::spawn_agent_session` / `send_instruction`;
+- workspaces, harnesses, `Core::spawn_agent_session` and `send_instruction`;
 - Claude Code hooks for idle, stopped and permission signals;
-- `ask_user` on the MCP endpoint;
-- `start_claude_run` and the fan-out verification report for goldfish;
-- `/verify-pr` and the signed gate;
-- attention items and the request window;
-- stalled-work reminders;
+- `start_claude_run` and the fan-out verification report for headless checkers;
+- attention items, the request window and stalled-work reminders;
 - custom providers for the orchestrator model;
-- heads-down's approval hooks for conductor turns.
+- heads-down's merge rules and feedback handoff for the PR tail.
 
 **Change:**
 
 - **Ship streams:** let the engine open one (today only you can). Check repo
-  gates at merge. Add Azure DevOps support for the merge check, which is
+  gates and protected paths at merge. Add an Azure DevOps merge check, which is
   GitHub-only today.
 - **Work streams:** a `factory` kind whose status only the engine writes.
-- **Repo playbooks:** the new keys, plus structured gates.
+- **Repo settings:** the new playbook keys, repo gates and protected paths.
 - **Workspace list:** group by run.
-- **Azure Boards client:** write relations and PR artifact links.
-- **Yarvis MCP endpoint:** factory tools, scoped by step role through the session
-  token.
+- **Azure Boards client:** write parent/child relations and PR artifact links.
+  It writes fields and comments only today.
+- **Yarvis MCP endpoint:** factory tools, scoped by step role through the
+  session token. No memory write tools for factory sessions.
+- **Verify gate:** the identity and signing changes in
+  [Builder identity and the verify gate](#builder-identity-and-the-verify-gate),
+  and the protected paths in `tier.ts`.
 
 **Add:**
 
 - the factory engine;
-- queue, lines and feeders;
+- the queue, lines and feeders;
 - conductor turns;
 - the factory tables;
 - the Factory page;
@@ -677,12 +974,12 @@ last written stage.
 
 **Consolidate:**
 
-- Review prep's slot queue (backlog, slots, max ready) and the factory queue
-  have the same shape. Build the factory's admission as a small shared queue
-  module, then move review prep onto it later.
-- `claude_tasks` (a headless task in an empty folder) overlaps with a one-ticket
-  factory run on a scratch workspace. Leave it, since it serves quick jobs with
-  no repo.
+- Review prep, which keeps a few PRs ready for you to review and backlogs the
+  rest, has the same shape as the factory queue: a backlog, slots and a limit.
+  Build admission as a small shared queue module, and move review prep onto it
+  later.
+- `claude_tasks`, the assistant's headless task in an empty folder, overlaps a
+  one-ticket run on a scratch workspace. Keep it for quick jobs with no repo.
 - The ROADMAP's "Claude Code delegation" item is mostly covered by workspaces
   today and fully by this. Update the roadmap when phase 1 lands.
 
@@ -690,48 +987,68 @@ last written stage.
 
 Each phase is usable on its own.
 
-1. **Ticket to merged PR, one line.** Lines (no UI beyond Settings JSON), queue
-   and admission with `hold`, the self-improve feeder, runs as work streams, the
-   refine step for tickets (completeness judgement + criteria), the builder in a
-   ticket workspace, the factory MCP tools and `factory_complete_step`, the
-   verification report as PR review, hand-off to a ship stream, auto-merge
-   through the yarvis gate, protected paths. A basic Factory page with the queue
-   and board. Assistant tools to enqueue and read status. This is the
-   self-improve line end to end.
-2. **Descriptions and multi-ticket runs.** Refine with questions, criteria
-   review, Gate A, breakdown and its review, verification plan, Gate B,
-   parallel tickets with path overlap, Gate C. Planning workspace. Tracker
-   ticket creation for GitHub and Azure Boards, with the ADO relation writes.
-   Group workspaces by run.
-3. **Environments and reviews.** The new playbook keys and structured gates,
-   the environment verifier with evidence and captures, ADO support in ship
-   streams, factory-wide review instructions, conductor turns for stalls and
-   escalations, orchestrator turn limits per provider, the ranked "on you" list.
-4. **Learning and polish.** Change requests mid-run, bug reports against a run,
-   retro and corrections, stage timing, the daily note, export and import, drag
-   reordering on the Queue tab.
+1. **Source ticket to PR, one line.**
+   - Lines (configured in Settings), the queue and admission with `hold`, the
+     self-improve feeder with its trust rules.
+   - Runs as work streams.
+   - Refine for source tickets, in a planning workspace.
+   - The builder in a ticket workspace.
+   - The factory MCP tools, with role scoping and no memory writes.
+   - The verification report as PR review, then hand-off to a ship stream.
+   - A missing report escalates to you (conductor turns come in phase 3).
+   - A basic Factory page with the queue and board, and assistant tools to
+     enqueue, reorder and read status.
+
+   Merging without you stays off until the verify gate changes are in. Until
+   then the self-improve line runs with `merge: ask`.
+2. **Verify gate changes.**
+   - The factory GitHub identity, the server-held signing key, `/approve`
+     tightening and protected paths in `tier.ts`.
+   - Then the self-improve line can use `merge: auto`.
+3. **Descriptions and multi-ticket runs.**
+   - Refine with questions, criteria review and run gate A.
+   - Breakdown and its review, the check plan and run gate B.
+   - Parallel tickets with path overlap, the integration check and run gate C.
+   - Tracker ticket creation for GitHub and Azure Boards, with ADO relation
+     writes.
+   - Group workspaces by run.
+4. **Environments and reviews.**
+   - The new playbook keys, repo gates and protected paths for other repos.
+   - The environment checker, with its own worktree, evidence and captures.
+   - ADO support in ship streams, and factory-wide review instructions.
+   - Conductor turns and orchestrator turn limits.
+   - The ranked "on you" list.
+5. **Learning and portability.**
+   - Change requests mid-run and bug reports against a run.
+   - Retro and corrections, and stage timing.
+   - Export and import, and the daily note.
 
 Export and import could move earlier if you want the Wealthsimple setup soon.
 
 ## Open questions
 
+- **How much to trust "authored by you".** Anything running with your GitHub
+  login creates issues as you. The feeder rules above narrow it. A stricter
+  option is to need one tap in Yarvis before a fed item runs on a `merge: auto`
+  line, which costs some of the "continuous" part.
+- **Which identity design.** A bot account for factory sessions (option 1 above)
+  is the smallest change. Hiding your credentials from factory sessions entirely
+  is stronger and bigger.
 - **Qwen's tool calling.** Conductor turns and heads-down passes need reliable
   tool calls. I haven't tested the local Qwen model on Yarvis's tool sets. If it
-  struggles, conductor turns can fall back to asking you, since code owns the
+  struggles, conductor turns can fall back to escalating, since code owns the
   stages.
-- **Line-level orchestrator vs heads-down's model.** Heads-down has one model
-  per machine. If the self-improve and EcoVadis lines want different
-  orchestrators on the same machine, conductor turns follow the line, but the PR
-  tail follows heads-down's model.
-- **Non-Claude builders.** Resume, hooks and the attention bell only work for
-  Claude Code harnesses today. A line with an OpenCode or Pi builder would rely
-  on the engine's nudge-then-conductor path to notice a finished step, which is
-  slower and less exact.
-- **Wealthsimple multi-repo runs.** Cross-repo tickets with ordering (deploy the
-  API before the client) need the slack-intake "coordinated deploys" work, which
-  isn't built there either. Phase 2 handles dependencies between tickets but not
-  deploy ordering.
-- **Deploys.** The factory follows the repo's deploy playbook through the ship
-  stream and never deploys on its own, as heads-down does today. If you want
-  scripted deploys (an Azure release or a GitHub Actions dispatch) later, that
-  is a new playbook kind.
+- **Line-level orchestrator vs heads-down's model.** Heads-down uses one model
+  per machine. If two lines on the same machine want different orchestrators,
+  their conductor turns follow the line, but their PR tails follow heads-down's
+  model.
+- **Non-Claude builders.** Hooks and the attention bell only work for Claude
+  Code harnesses today. A line with an OpenCode or Pi builder can only notice a
+  finished step through the reminder-then-escalate path, which is slower and less
+  exact.
+- **Wealthsimple multi-repo runs.** Cross-repo deploy ordering (deploy the API
+  before the client) needs coordinated deploys, which slack-intake hasn't built
+  either. Phase 3 handles dependencies between tickets, not deploy ordering.
+- **Scripted deploys.** The factory follows the repo's deploy playbook through
+  the ship stream, as heads-down does today. Scripted deploys (an Azure release,
+  a GitHub Actions dispatch) would be a new playbook kind.
