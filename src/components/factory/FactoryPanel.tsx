@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import {
+  type CriteriaProblem,
+  type CriteriaReview,
   cancelFactoryRun,
   enqueueFactoryRun,
   FACTORY_CACHE_KEYS,
@@ -52,6 +54,7 @@ const STATUS_CLASS: Record<FactoryRunStatus, string> = {
 /** A building run's label says where it is. */
 const STAGE_LABEL: Record<FactoryStage, string> = {
   refine: "Refining",
+  criteria_review: "Checking criteria",
   gate_a: "Criteria to approve",
   build_queued: "Starting build",
   build: "Building",
@@ -97,6 +100,71 @@ function Criteria({ run }: { run: FactoryRun }) {
   );
 }
 
+const PROBLEM_LABEL: Record<CriteriaProblem["kind"], string> = {
+  missing: "missing",
+  untestable: "untestable",
+  contradicts_ticket: "contradicts the ticket",
+  beyond_ticket: "beyond the ticket",
+  other: "other",
+};
+
+/** What the criteria checker said each round, labelled as its words. Failed
+ *  attempts show only that they failed: the run's error text stays on the
+ *  agent run. */
+function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
+  if (reviews.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-1 text-xs">
+      {reviews.map((review) => (
+        <li key={review.id} className="text-zinc-400">
+          <span className="font-medium text-zinc-300">Criteria check, round {review.round}</span>
+          {": "}
+          {review.verdict === "pass"
+            ? "the checker passed them"
+            : review.verdict === "revise"
+              ? "the checker asked for changes"
+              : review.error
+                ? "the check failed"
+                : "checking"}
+          {review.checkoutDirty ? (
+            <span className="text-amber-400">
+              {" "}
+              (the planner's checkout had uncommitted changes)
+            </span>
+          ) : null}
+          {review.problems?.length ? (
+            <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-zinc-400">
+              {review.problems.map((problem, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a review's problems never reorder
+                <li key={i}>
+                  <span className="text-zinc-500">
+                    The checker says ({PROBLEM_LABEL[problem.kind]}
+                    {problem.criterion ? `, criterion ${problem.criterion}` : ""}):{" "}
+                  </span>
+                  {problem.detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const STEP_KIND_LABEL: Record<string, string> = {
+  refine: "Refine",
+  criteria_review: "Criteria check",
+  build: "Build",
+};
+
+/** Whose words a step's report is. The criteria check has no session, so
+ *  its summary is always the app's. */
+const STEP_SPEAKER: Record<string, string> = {
+  refine: "planner",
+  build: "builder",
+};
+
 const STEP_LABEL: Record<FactoryStep["status"], string> = {
   running: "running",
   waiting: "waiting on you",
@@ -109,7 +177,7 @@ const STEP_LABEL: Record<FactoryStep["status"], string> = {
 function StepLine({ step }: { step: FactoryStep }) {
   return (
     <li className="text-xs text-zinc-400">
-      <span className="font-medium capitalize text-zinc-300">{step.kind}</span>{" "}
+      <span className="font-medium text-zinc-300">{STEP_KIND_LABEL[step.kind] ?? step.kind}</span>{" "}
       <span>{STEP_LABEL[step.status]}</span>
       {/* "done" and "failed" share their status's name, so only a report that
           differs from where the step ended says something new. */}
@@ -118,7 +186,7 @@ function StepLine({ step }: { step: FactoryStep }) {
       ) : null}
       {step.summary ? (
         <span className="text-zinc-500">
-          : {step.outcome ? `the ${step.kind === "refine" ? "planner" : "builder"} says ` : ""}
+          : {step.outcome && STEP_SPEAKER[step.kind] ? `the ${STEP_SPEAKER[step.kind]} says ` : ""}
           {step.summary}
         </span>
       ) : null}
@@ -467,6 +535,7 @@ export default function FactoryPanel({
                 </ul>
               ) : null}
               <Criteria run={run} />
+              <CriteriaReviews reviews={run.criteriaReviews ?? []} />
               {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
             </li>
           );

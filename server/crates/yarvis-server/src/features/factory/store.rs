@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::criteria_review::{CriteriaReview, reviews_for_runs};
 use super::requests::{cancel_open_requests, request_dedupe_key};
 use super::steps::{
     FactoryStep, StepKind, StepStatus, end_live_step, lock_run, start_step, steps_for_runs,
@@ -49,7 +50,7 @@ pub struct FactoryRun {
     /// `failed`. `cancelled` can come from either of the first two.
     /// `building` means in flight; `stage` says where.
     pub status: String,
-    /// Where a building run is: `refine`, `gate_a`, `build_queued` or
+    /// Where a building run is: `refine`, `criteria_review`, `gate_a`, `build_queued` or
     /// `build` ([`Stage`]). Null outside `building`.
     pub stage: Option<String>,
     #[serde(skip)]
@@ -76,6 +77,10 @@ pub struct FactoryRun {
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub updated_at: Timestamp,
+    /// The criteria checker's attempts, oldest first. Filled by
+    /// [`list_runs`]; empty elsewhere.
+    #[sqlx(skip)]
+    pub criteria_reviews: Vec<CriteriaReview>,
     /// Filled by [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
     pub steps: Vec<FactoryStep>,
@@ -102,6 +107,8 @@ impl FactoryRun {
 pub enum Stage {
     /// The planner is writing the criteria.
     Refine,
+    /// The criteria checker reviews the criteria.
+    CriteriaReview,
     /// The criteria wait for the user's approval.
     GateA,
     /// Approved; the next tick starts the build. A separate stage so only
@@ -114,6 +121,7 @@ impl Stage {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "refine" => Some(Self::Refine),
+            "criteria_review" => Some(Self::CriteriaReview),
             "gate_a" => Some(Self::GateA),
             "build_queued" => Some(Self::BuildQueued),
             "build" => Some(Self::Build),
@@ -124,6 +132,7 @@ impl Stage {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Refine => "refine",
+            Self::CriteriaReview => "criteria_review",
             Self::GateA => "gate_a",
             Self::BuildQueued => "build_queued",
             Self::Build => "build",
@@ -225,11 +234,16 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     live.extend(finished);
     let ids: Vec<Uuid> = live.iter().map(|r| r.id).collect();
     let mut steps: HashMap<Uuid, Vec<FactoryStep>> = HashMap::new();
+    let mut reviews: HashMap<Uuid, Vec<CriteriaReview>> = HashMap::new();
+    for review in reviews_for_runs(db, &ids).await? {
+        reviews.entry(review.run_id).or_default().push(review);
+    }
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
     }
     for run in &mut live {
         run.steps = steps.remove(&run.id).unwrap_or_default();
+        run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
     }
     Ok(live)
 }
@@ -746,7 +760,7 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
                         WHERE q.run_id = f.id AND q.status = 'open') AS open_request
          FROM factory_runs f
          CROSS JOIN LATERAL (
-            SELECT CASE WHEN f.stage = 'refine' THEN f.planning_workspace_id
+            SELECT CASE WHEN f.stage IN ('refine', 'criteria_review') THEN f.planning_workspace_id
                         ELSE f.workspace_id END AS workspace_id
          ) sw
          LEFT JOIN workspaces w ON w.id = sw.workspace_id

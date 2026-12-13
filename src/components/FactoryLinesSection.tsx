@@ -8,6 +8,7 @@ import {
   type FactoryLineInFlightMode,
   type FactoryLinePriority,
   getSettings,
+  MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_LINE_IN_FLIGHT,
   MAX_QUESTION_ROUNDS,
   type Settings,
@@ -59,6 +60,8 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     maxQuestionRounds: 3,
     onVague: "stop",
     gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
   };
 }
 
@@ -196,6 +199,31 @@ function LineEditor({
             <option value="auto">Auto: build once written</option>
             <option value="ask">Ask: I approve first</option>
           </select>
+        </Field>
+        <Field label="Criteria checker">
+          <select
+            aria-label="Criteria checker"
+            value={line.criteriaReview}
+            onChange={(e) =>
+              onChange({ ...line, criteriaReview: e.target.value as FactoryLine["criteriaReview"] })
+            }
+            className={inputClass}
+          >
+            <option value="on">On: review the criteria</option>
+            <option value="skip">Skip</option>
+          </select>
+        </Field>
+        <Field label="Checker rounds">
+          <input
+            aria-label="Checker rounds"
+            type="number"
+            min={1}
+            max={MAX_CRITERIA_REVIEW_ROUNDS}
+            value={line.criteriaReviewRounds}
+            disabled={line.criteriaReview === "skip"}
+            onChange={(e) => onChange({ ...line, criteriaReviewRounds: Number(e.target.value) })}
+            className={inputClass}
+          />
         </Field>
         <div className="text-xs text-zinc-400">
           <span className="mb-1 block">Merge</span>

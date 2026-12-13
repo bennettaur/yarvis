@@ -18,17 +18,26 @@ use crate::mcp_server::Mcp;
 
 /// A run refining in its planning workspace, on a line with `settings`
 /// added, and the endpoint, with no background tick.
-struct Refine {
-    mcp: Mcp,
-    run_id: Uuid,
-    planning: Uuid,
+pub(crate) struct Refine {
+    pub(crate) mcp: Mcp,
+    pub(crate) run_id: Uuid,
+    pub(crate) planning: Uuid,
     _root: tempfile::TempDir,
 }
 
 impl Refine {
-    async fn start(settings: Value) -> Self {
+    pub(crate) async fn start(settings: Value) -> Self {
+        Self::start_with(settings, offline_workspaces).await
+    }
+
+    /// [`Refine::start`] with workspaces set up by `workspaces`, which
+    /// returns the workspaces folder to keep.
+    pub(crate) async fn start_with(
+        settings: Value,
+        workspaces: impl FnOnce(&mut Api) -> tempfile::TempDir,
+    ) -> Self {
         let mut api = Api::new().await;
-        let root = offline_workspaces(&mut api);
+        let root = workspaces(&mut api);
         no_background_ticks(&mut api);
         let repo = add_repo(&api).await;
         let mut line = json!({
@@ -39,6 +48,8 @@ impl Refine {
             "harness": "claude",
             "merge": "ask",
             "inFlight": { "limit": 1, "mode": "hold" },
+            // The checker's own tests turn it on.
+            "criteriaReview": "skip",
         });
         for (key, value) in settings.as_object().unwrap() {
             line[key] = value.clone();
@@ -61,23 +72,23 @@ impl Refine {
         }
     }
 
-    fn api(&self) -> &Api {
+    pub(crate) fn api(&self) -> &Api {
         &self.mcp.api
     }
 
-    fn terminal(&self) -> Vec<(&'static str, String)> {
+    pub(crate) fn terminal(&self) -> Vec<(&'static str, String)> {
         self.mcp.terminal_of(&self.planning.to_string())
     }
 
-    async fn run(&self) -> FactoryRun {
+    pub(crate) async fn run(&self) -> FactoryRun {
         run(self.api(), self.run_id).await
     }
 
-    async fn tick(&self) {
+    pub(crate) async fn tick(&self) {
         tick(&self.api().state).await.unwrap();
     }
 
-    async fn steps(&self) -> Vec<FactoryStep> {
+    pub(crate) async fn steps(&self) -> Vec<FactoryStep> {
         sqlx::query_as("SELECT * FROM factory_steps WHERE run_id = $1 ORDER BY created_at, id")
             .bind(self.run_id)
             .fetch_all(self.api().db())
@@ -85,7 +96,7 @@ impl Refine {
             .unwrap()
     }
 
-    async fn report(&self, data: Value) -> (bool, String) {
+    pub(crate) async fn report(&self, data: Value) -> (bool, String) {
         let reply = self
             .mcp
             .call(
@@ -97,12 +108,12 @@ impl Refine {
         (reply.is_error(), reply.text())
     }
 
-    async fn report_ok(&self, data: Value) {
+    pub(crate) async fn report_ok(&self, data: Value) {
         let (error, text) = self.report(data).await;
         assert!(!error, "the report was refused: {text}");
     }
 
-    async fn ask(&self, question: &str) -> (bool, String) {
+    pub(crate) async fn ask(&self, question: &str) -> (bool, String) {
         let reply = self
             .mcp
             .call(
@@ -114,25 +125,25 @@ impl Refine {
         (reply.is_error(), reply.text())
     }
 
-    async fn context(&self) -> Value {
+    pub(crate) async fn context(&self) -> Value {
         self.mcp
             .ok("factory_get_context", json!({}), &self.terminal())
             .await
     }
 
-    async fn open_requests(&self) -> Vec<Value> {
+    pub(crate) async fn open_requests(&self) -> Vec<Value> {
         let (status, body) = self.api().get("/api/factory/requests").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body["requests"].as_array().unwrap().clone()
     }
 
-    async fn only_request(&self) -> Value {
+    pub(crate) async fn only_request(&self) -> Value {
         let requests = self.open_requests().await;
         assert_eq!(requests.len(), 1, "{requests:?}");
         requests[0].clone()
     }
 
-    async fn answer(&self, request: &Value, body: Value) -> (StatusCode, Value) {
+    pub(crate) async fn answer(&self, request: &Value, body: Value) -> (StatusCode, Value) {
         self.api()
             .call(
                 "POST",
@@ -145,7 +156,7 @@ impl Refine {
             .await
     }
 
-    async fn workspace_status(&self, id: Uuid) -> String {
+    pub(crate) async fn workspace_status(&self, id: Uuid) -> String {
         sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
             .bind(id)
             .fetch_one(self.api().db())
@@ -155,7 +166,7 @@ impl Refine {
 
     /// Holds the planning workspace active once its offline provisioning has
     /// given up, so only the factory's own rules can end the run.
-    async fn hold_planning_active(&self) {
+    pub(crate) async fn hold_planning_active(&self) {
         until("provisioning to finish", || async {
             (self.workspace_status(self.planning).await != "creating").then_some(())
         })
@@ -168,7 +179,7 @@ impl Refine {
     }
 
     /// Ticks until the ended run's planning workspace is being archived.
-    async fn wait_for_planning_archive(&self) {
+    pub(crate) async fn wait_for_planning_archive(&self) {
         until("the planning workspace to be archived", || async {
             self.tick().await;
             let status = self.workspace_status(self.planning).await;
@@ -177,7 +188,7 @@ impl Refine {
         .await;
     }
 
-    async fn cancel(&self) {
+    pub(crate) async fn cancel(&self) {
         let (status, _) = self
             .api()
             .call(
@@ -190,7 +201,7 @@ impl Refine {
     }
 }
 
-fn complete(criteria: &[&str]) -> Value {
+pub(crate) fn complete(criteria: &[&str]) -> Value {
     json!({ "verdict": "complete", "criteria": criteria })
 }
 

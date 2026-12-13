@@ -32,3 +32,36 @@ WHERE status = 'building';
 
 -- A run gate: the user approves the run's plan before it goes on.
 ALTER TYPE factory_request_kind ADD VALUE 'gate';
+
+-- The criteria checker: after refine, a read-only Claude Code run judges the
+-- planner's criteria against the ticket and the repo. One row per attempt;
+-- `round` counts the reviews that answered, so a retried attempt keeps its
+-- round. The run's stage is `criteria_review` while one is in flight.
+CREATE TABLE factory_criteria_reviews (
+    id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+    run_id uuid NOT NULL REFERENCES factory_runs(id) ON DELETE CASCADE,
+    step_id uuid NOT NULL REFERENCES factory_steps(id) ON DELETE CASCADE,
+    round integer NOT NULL,
+    -- Null until the agent run is registered.
+    agent_run_id uuid REFERENCES agent_runs(id) ON DELETE SET NULL,
+    -- `pass` or `revise`; null while the review runs and when it failed.
+    verdict text,
+    -- What the checker found, the checker's words: a JSON array of
+    -- {kind, criterion, detail}.
+    problems jsonb,
+    -- The criteria it reviewed, as they were when it started.
+    criteria jsonb NOT NULL,
+    -- Whether the planner's checkout had uncommitted changes when the review
+    -- started. Null when it couldn't be told. Recorded only; nothing waits on it.
+    checkout_dirty boolean,
+    -- Why the attempt failed: the run crashed, timed out or answered badly.
+    error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    finished_at timestamp with time zone
+);
+
+CREATE INDEX factory_criteria_reviews_run_id ON factory_criteria_reviews (run_id);
+
+CREATE TRIGGER factory_criteria_reviews_notify_change
+AFTER INSERT OR UPDATE OR DELETE ON factory_criteria_reviews
+FOR EACH ROW EXECUTE FUNCTION notify_change();

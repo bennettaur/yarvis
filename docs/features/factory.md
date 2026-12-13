@@ -21,11 +21,16 @@ Every ticket is queued on a line. A line is a named profile that says:
   ask**, 0 to 10, 3 to start with);
 - what happens to a ticket refine finds too vague (**Too vague to build**):
   **Stop** fails the run, **Ask** waits for you to fill it in;
+- whether the criteria checker reviews the criteria (**Criteria checker**,
+  on to start with), and how many times it may send them back to the
+  planner (**Checker rounds**, 1 to 5, 2 to start with);
 - whether you approve the criteria before the build (**Criteria approval**):
-  **Auto** starts the build once they are written, **Ask** waits for you;
+  **Auto** starts the build once they are written and checked, **Ask** waits
+  for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
 
-See [Refine](#refine) for what the three refine settings do.
+See [Refine](#refine) and [The criteria checker](#the-criteria-checker) for
+what the refine settings do.
 
 Add, edit and delete lines under **Settings → Repositories → Factory
 lines**, and press **Save lines**. Settings refuses the whole list when a line
@@ -81,12 +86,43 @@ The planner also judges the ticket:
   why. With **Ask**, the run waits on you (see [Waiting on you](#waiting-on-you)).
 
 The criteria and the planner's notes show on the run's row, labelled as the
-planner's words. With **Criteria approval** set to **Ask**, they wait for you
-at gate A. With **Auto**, the build starts on the next check.
+planner's words. With the criteria checker on, they go to it next. Once they
+are through, with **Criteria approval** set to **Ask**, they wait for you at
+gate A. With **Auto**, the build starts on the next check.
 
 Refine has the same time limit as a build, and the same reminders when the
 planner ends a turn without reporting. Press **Planner** on a refining run's
 row to watch it.
+
+## The criteria checker
+
+After the planner reports its criteria, a separate Claude Code run reviews
+them before gate A. It reads the ticket and the planner's checkout and says
+whether the criteria are right for the ticket. It looks for something the
+ticket asks for that no criterion covers, a criterion nobody could check, one
+that goes against the ticket, and one that asks for more than the ticket
+does. It doesn't rewrite the criteria. It is told to judge them against the
+repo's committed code. If the planner's checkout had uncommitted changes when
+the check started, the run's row says so, and the check still runs.
+
+The checker can only read, search and list files in the checkout. It gets no
+MCP servers, so no Yarvis memory or other tools, and no plugins or settings
+files. Each check has 15 minutes.
+
+- **Pass**: the criteria go on to gate A or the build, as **Criteria
+  approval** says.
+- **Revise**: the planner gets what the checker found, quoted as material to
+  weigh rather than instructions, in the same session. It revises the
+  criteria, and they are checked again. After **Checker rounds** revisions,
+  the criteria wait for you at gate A even on an **Auto** line. The request
+  is titled "Factory criteria to approve, the checker still has concerns".
+
+Each round shows on the run's row. What the checker found is labelled as the
+checker's words. A check that crashes, times out or answers in the wrong
+shape runs once more. If that fails too, the run waits on you ("Factory
+criteria review failed") with **Review again** and **Fail the run**.
+
+Set **Criteria checker** to **Skip** to go from refine straight to gate A.
 
 ## What a build does
 
@@ -195,6 +231,8 @@ run closes its open requests and clears their bell items.
 
 - **Queued**: waiting its turn. Use the arrows to reorder the queue.
 - **Refining**: the planner is writing its criteria, or waiting on you.
+- **Checking criteria**: the criteria checker is reviewing them, or the run
+  waits on you after the check failed twice.
 - **Criteria to approve**: the criteria wait for you at gate A.
 - **Starting build**: the criteria are through and the build starts on the
   next check. This happens even while the factory is paused, since the run is

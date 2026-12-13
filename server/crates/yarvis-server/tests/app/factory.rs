@@ -55,7 +55,9 @@ fn line_json(id: &str, repos: &[Uuid], mode: &str, limit: u32) -> Value {
         "repos": repos,
         "harness": "claude",
         "merge": "ask",
-        "inFlight": { "limit": limit, "mode": mode }
+        "inFlight": { "limit": limit, "mode": mode },
+        // The checker has tests of its own; here it would start a real claude.
+        "criteriaReview": "skip",
     })
 }
 

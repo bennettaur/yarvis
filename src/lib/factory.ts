@@ -14,7 +14,8 @@ export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "can
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
 /** One agent session doing one job for a run: `refine` (the planner writes
- *  the acceptance criteria) or `build`. */
+ *  the acceptance criteria), `criteria_review` (the checker reviews them; no
+ *  session, so it never reports) or `build`. */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -33,9 +34,37 @@ export interface FactoryStep {
 
 export type FactoryBodySource = "builder" | "planner" | "app";
 
-/** Where a building run is: the planner writing criteria, the criteria
- *  waiting at gate A, approved and about to build, or building. */
-export type FactoryStage = "refine" | "gate_a" | "build_queued" | "build";
+/** Where a building run is: the planner writing criteria, the checker
+ *  reviewing them, the criteria waiting at gate A, approved and about to
+ *  build, or building. */
+export type FactoryStage = "refine" | "criteria_review" | "gate_a" | "build_queued" | "build";
+
+/** One thing the criteria checker found, in its words. */
+export interface CriteriaProblem {
+  kind: "missing" | "untestable" | "contradicts_ticket" | "beyond_ticket" | "other";
+  /** The 1-based criterion it is about; null for the criteria as a whole. */
+  criterion: number | null;
+  detail: string;
+}
+
+/** One attempt by the criteria checker at reviewing a run's criteria. */
+export interface CriteriaReview {
+  id: string;
+  runId: string;
+  stepId: string;
+  round: number;
+  agentRunId: string | null;
+  /** Null while it runs and when it failed. */
+  verdict: "pass" | "revise" | null;
+  problems: CriteriaProblem[] | null;
+  /** The criteria it reviewed, as they were then. */
+  criteria: string[];
+  /** Whether the planner's checkout had uncommitted changes; null if unknown. */
+  checkoutDirty: boolean | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
 
 /** How complete refine judged the ticket. */
 export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
@@ -45,6 +74,8 @@ export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
 export const APPROVE_OPTION = "Approve";
 export const SEND_BACK_OPTION = "Send back";
 export const REFINE_AGAIN_OPTION = "Answer and refine again";
+/** The option on the escalation after the criteria checker failed twice. */
+export const REVIEW_AGAIN_OPTION = "Review again";
 
 export interface FactoryRequestOption {
   label: string;
@@ -115,6 +146,8 @@ export interface FactoryRun {
   updatedAt: string;
   /** Oldest first. */
   steps: FactoryStep[];
+  /** The criteria checker's attempts, oldest first. */
+  criteriaReviews: CriteriaReview[];
 }
 
 export interface FactoryEvent {
@@ -204,6 +237,6 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
 export async function answerFactoryRequest(
   id: string,
   answer: { choice?: string; answer?: string },
-): Promise<{ delivered?: boolean; failed?: boolean; approved?: boolean }> {
+): Promise<{ delivered?: boolean; failed?: boolean; approved?: boolean; restarted?: boolean }> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

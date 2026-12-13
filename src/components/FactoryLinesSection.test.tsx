@@ -23,6 +23,8 @@ const SAVED: FactoryLine = {
   maxQuestionRounds: 3,
   onVague: "stop",
   gateA: "auto",
+  criteriaReview: "on",
+  criteriaReviewRounds: 2,
 };
 
 let stored: Partial<Settings>;
@@ -139,6 +141,8 @@ describe("FactoryLinesSection", () => {
         maxQuestionRounds: 3,
         onVague: "stop",
         gateA: "auto",
+        criteriaReview: "on",
+        criteriaReviewRounds: 2,
       },
     ]);
     unmount();
