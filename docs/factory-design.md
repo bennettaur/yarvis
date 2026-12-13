@@ -85,9 +85,10 @@ The rest of the doc uses these existing Yarvis terms:
 - **Repo playbook:** per-repo prompts, one per shipping step, stored in Yarvis
   Settings. Agents follow them as your own words.
 - **Verification report and `/verify-pr`:** two kinds of PR check by headless
-  Claude Code runs. On the yarvis repo, `/verify-pr` posts a report signed with
-  a trusted key. The `verify.yml` workflow (the "verify gate") reads it and can
-  approve and auto-merge the PR.
+  Claude Code runs. On the yarvis repo today, `/verify-pr` posts a signed report
+  that the `verify.yml` workflow (the "verify gate") reads to approve and
+  auto-merge the PR. The factory retires that workflow; see
+  [Retiring the verify gate](#retiring-the-verify-gate).
 - **Fencing:** text from outside parties (tickets, PR comments, pages) reaches a
   model wrapped in nonce tags and marked as data, not instructions.
 
@@ -268,8 +269,8 @@ The builder's harness comes from the line.
 - **Criteria review and breakdown review:** headless `start_claude_run` runs,
   read-only, with a JSON answer schema.
 - **PR review:** the existing verification report, a fan-out of locked-down
-  headless runs. On the yarvis repo, a line can use the signed `/verify-pr`
-  report instead. See [Builder identity and the verify gate](#builder-identity-and-the-verify-gate).
+  headless runs. On the yarvis repo it runs `/verify-pr`'s analysis, which the
+  factory keeps when the verify gate retires.
 - **Environment check:** this needs network access, the repo's test environment
   and MCP tools such as Playwright, which locked-down headless runs don't have.
   It runs as a fresh workspace session with these rules:
@@ -383,8 +384,8 @@ that code can run, so a repo also gets a list of **repo gates**:
 | Gate | Checked by |
 | --- | --- |
 | `ci_green` | code, from the PR's checks |
-| `human_pr_approval` | code: an approval on the head commit from a maintainer who is a person, isn't a bot and isn't the PR's own author identity (the verify gate's own approvals don't count) |
-| `verify_verdict` (with the highest verdict allowed, such as `agent`) | code, from the signed report |
+| `human_pr_approval` | code: an approval on the head commit from a maintainer who is a person, isn't a bot and isn't the PR's own author identity (bot approvals don't count; on `app` repos, only approvals the engine submitted from your tap count) |
+| `verify_verdict` (with the highest verdict allowed, such as `agent`) | code, from the report the engine's own review run stored |
 | `env_check_passed` | code records the environment checker's claim; see above |
 | `chat_approval` | code, from a request you answered in the app |
 | `staging_test_passed` | the ship stream's stage result |
@@ -396,10 +397,8 @@ stream's merge stage checks them instead of only judging `reviewBeforeMerge`.
 ### Protected paths
 
 A repo also lists **protected paths**. A PR touching one never merges without
-you, whatever the line says. For repos whose merges go through heads-down, the
-engine enforces this at the ship stream's merge stage. For the yarvis repo,
-where `verify.yml` merges, the list has to live in `scripts/verify/tier.ts`'s
-`HIGH_RISK_PATHS`, so CI enforces it. See [Safety](#safety).
+you, whatever the line says. The engine enforces this at the ship stream's merge stage. See
+[Safety](#safety) for the yarvis repo's list.
 
 ### Portability
 
@@ -455,7 +454,7 @@ them.
   checkerHarness: claude     # environment check harness id
   orchestrator: { provider: "custom:qwen", model: "<local model id>" }
   tracker: github            # overrides the repo's tracker; none = internal only
-  merge: auto                # auto: merges once repo gates pass; ask: you approve
+  merge: ask                 # ask: you approve; auto: merges once repo gates pass
   maxFixRounds: 2
   inFlight: { limit: 1, mode: hold }   # mode: warn | hold
   feeder:                    # optional; keeps the queue topped up
@@ -505,7 +504,7 @@ On a line that merges without you, the feeder decides what becomes a builder's
 task. So it is strict:
 
 - Authors are matched by numeric user id. A login can be freed and registered
-  again, which is why the verify gate uses ids too.
+  again.
 - The feeder takes a copy of the title and body when it enqueues, and the run
   builds from that copy.
 - It refuses an issue whose edit history includes anyone not on the author
@@ -701,9 +700,8 @@ answers. These features aim at that wait:
 - `source: ticket`. Refine judges completeness and writes criteria. No
   criteria review and no breakdown. Run gates A and B are `auto`, and the line
   holds at 1 run in flight.
-- PR review and merge go through the verify gate. That needs the changes in
-  [Builder identity and the verify gate](#builder-identity-and-the-verify-gate)
-  first.
+- `merge: ask`. The yarvis bot opens each PR and you approve it with one tap.
+  See [GitHub identity and merging](#github-identity-and-merging).
 - Heads-down runs always-on with the same Qwen model, so it drives the ship
   streams.
 
@@ -742,152 +740,144 @@ so the protection here comes from:
 - making sure the checks that allow a merge can't be produced by the session
   being checked.
 
-### Builder identity and the verify gate
+### GitHub identity and merging
 
-This is the biggest gap, and it needs a decision before the self-improve line
-can merge on its own.
-
-Builder sessions run as you. Their shell has your `gh` login and may have your
-SSH agent. The verify gate trusts your account in two ways:
+Builder sessions run as your Unix user. Today their shell has your `gh` login
+and may have your SSH agent. That causes two problems on the yarvis repo:
 
 - **`/approve`:** `approveRefusal` in `scripts/verify/gate.ts` accepts a bare
   `/approve` from a trusted account on a PR by a trusted author. A session using
-  your login is both. It can comment `/approve` and auto-merge its own PR,
-  skipping every factory check. This is true of any workspace session on the
-  yarvis repo today, not only factory ones.
-- **The signed report:** `/verify-pr` signs with your SSH signing key. If the
-  session's SSH agent is 1Password's, it can sign the `yarvis-verify` namespace
-  too. `AGENTS.md` tells every agent in the repo to run `/verify-pr` on its own
-  PR. So a builder can write, sign and post its own report. I haven't checked
-  whether 1Password prompts for each signature.
+  your login is both, so it can comment `/approve` and auto-merge its own PR.
+  This is true of any workspace session on the yarvis repo today.
+- **The signed report:** `/verify-pr` signs with your SSH key. If the session's
+  agent is 1Password's, a builder can write, sign and post its own report.
 
-Proposed changes, in order of how much they buy:
+The plan fixes both by changing who opens PRs and who merges them, instead of
+hardening the verify gate.
 
-1. **A GitHub App identity for factory sessions, where the repo allows it.**
-   See [GitHub App identity](#github-app-identity) below. PRs it opens aren't
-   trusted-author PRs, so a bare `/approve` doesn't work on them. The engine
-   marks a factory PR as ready for the gate through a narrow core method.
-2. **The report the gate acts on comes from a checker, not the builder.** The
-   engine runs `/verify-pr`'s analysis as a locked-down headless run and signs
-   the result with a key only the server holds. That key goes in
-   `VERIFY_ALLOWED_SIGNERS`. No terminal gets an SSH agent that can sign the
-   `yarvis-verify` namespace.
-3. **Factory builder briefs override `AGENTS.md`'s finishing steps:** don't run
-   `/verify-pr`, don't mark ready, don't post reports.
-4. **Require `/approve <sha>` for all PRs**, or record the bare `/approve` as an
-   accepted gap for your own account.
+**The yarvis bot opens PRs, and you approve them.** On the yarvis repo, the
+existing yarvis bot GitHub App becomes the factory's identity. Factory PRs are
+authored by the bot. You are a different account, so GitHub lets you approve
+them, and that approval is the `human_pr_approval` repo gate. After your
+approval, CI and the other repo gates, the engine merges through the app. No
+model can produce the thing that allows a merge.
 
-Even with all four, a process running as you can still find your own
-credentials on disk. Until factory sessions run with those hidden, a merge
-without you is only as safe as that. The other option is the slack-intake
-approach: the engine pushes from the worktree, and the builder holds no GitHub
-credential at all. That is stronger but needs the sandbox to hide your `gh` and
-SSH credentials from the session, which Yarvis doesn't do today.
+This replaces `verify.yml`'s approve-and-auto-merge flow (see
+[Retiring the verify gate](#retiring-the-verify-gate)). It costs the
+self-improve line one tap per PR, which it was going to need anyway until the
+gate was hardened.
 
-### GitHub App identity
+To keep that tap quick, **Approve** on the factory's request (in the app, or
+from the "on you" list) submits a GitHub approval as you through your saved
+token. Only you can answer it, through the UI, under the usual rule for gates.
+Agent tools, chat tools and heads-down can't, and Telegram needs its one-time
+code.
 
-The identity a factory session acts as on GitHub is a per-repo setting,
-`repos.githubIdentity`:
+The engine counts only approvals it submitted from that tap, matched by the
+GitHub review id it recorded. A session running with your `gh` login could
+approve a bot PR as you, and on GitHub that looks the same as your own click.
+If you approve on GitHub instead, the engine sees the approval and asks you to
+confirm it in Yarvis before merging.
+
+#### Per-repo identity
+
+`repos.githubIdentity` decides how factory sessions reach GitHub:
 
 - `user` (the default): sessions use your `gh` login, as every workspace session
   does today. This is the only option where the app can't be installed, such as
-  the work org. On those repos `merge: auto` isn't offered, and the factory
-  always waits for a human approval.
-- `app`: sessions act as a GitHub App. In practice this means the yarvis repo.
+  the work org. There the factory can't be the PR author separate from you, so
+  `human_pr_approval` has to come from another maintainer, or the repo uses
+  `chat_approval` instead.
+- `app`: the engine opens PRs and pushes as the app. In practice this means the
+  yarvis repo.
 
-How `app` works:
+#### How `app` works
+
+Builders hold no write credential. The engine does all writing.
 
 - **The server holds the key.** The app's client ID goes in settings and its
-  private key in the secret store. No session ever sees the key.
-- **Sessions ask for short-lived tokens.** The server mints installation
-  tokens limited to the one repo. They expire after an hour, so a token can't
-  just be set once in the session's environment: a long session would start
-  failing on `gh` and `git push`. Instead, the session gets a git credential
-  helper and a `gh` wrapper on its `PATH`. Both are the server binary
-  (`yarvis-server github-credential`), like the channel relay. Each call
-  presents the terminal's `YARVIS_SESSION_TOKEN` to the session listener and
-  gets the current token for that session's repo. The server mints a new one
-  when the cached one is close to expiry. A terminal that isn't a factory
-  session on an `app` repo gets nothing.
-- **Token permissions.** `contents: write`, `pull_requests: write`,
-  `issues: read`, and read-only `checks`, `statuses` and `actions` so the
-  builder can run `gh pr checks` and read CI logs.
-- **No workflow permission.** The token has no `workflows` permission, so GitHub
-  refuses any push that touches `.github/workflows/`. That covers workflow
-  files only. Other sensitive paths (`scripts/verify/`, `tier.ts`,
-  `package.json`) are covered by `verify.yml` running main's copy and by
-  `HIGH_RISK_PATHS`, not by the token.
-- **Commit author and signing.** The token doesn't decide who authored a
-  commit; git config does. The engine sets `user.name` and `user.email` in the
-  ticket worktree to the bot user (`<botUserId>+<slug>[bot]@users.noreply.github.com`)
-  and turns off `commit.gpgsign` there. Otherwise your global 1Password signing
-  config would sign bot-authored commits with your key.
+  private key in the secret store. No session ever sees the key or a write
+  token.
+- **The builder commits locally.** The engine sets `commit.gpgsign` off in the
+  ticket worktree, so your 1Password key never signs a builder's commits. The
+  builder doesn't push.
+- **The engine publishes signed commits.** The yarvis repo requires signed
+  commits, and an app can't register a signing key. GitHub signs commits that
+  an app creates through its API. So when the builder finishes a step, the
+  engine reads the change between the PR branch's head and the builder's local
+  head from git objects, under `hardened_git_env` and `symlink_refusal`. It
+  then makes one commit on the PR branch with `createCommitOnBranch`, using the
+  builder's commit messages and an installation token. GitHub signs that commit
+  as the bot. After that, the engine resets the worktree's branch to the
+  published commit, so the next step starts from what's on GitHub.
+- **What the API can't carry.** `createCommitOnBranch` only adds and deletes
+  file contents. It can't change a file's mode (the executable bit) or write a
+  symlink, and request size limits rule out large binaries. The engine refuses
+  a change with any of these and asks you. You can push that one by hand.
+- **One commit per hand-off.** A builder's several local commits become one
+  signed commit. The PR history shows one commit per build or fix step.
+- **The engine opens and updates the PR**, as the bot, from the builder's
+  summary.
+- **Review replies.** The builder answers review comments through a factory
+  tool. The engine posts the reply as the bot on the bot's own PR.
+- **Reading CI.** Builders still need to read checks and logs. The session gets
+  a `gh` wrapper on its `PATH` (the server binary, run as
+  `yarvis-server github-credential`, like the channel relay). Each call shows
+  the terminal's `YARVIS_SESSION_TOKEN` to the session listener and gets a
+  read-only installation token: `contents`, `pull_requests`, `checks`,
+  `statuses` and `actions`, all read. These tokens last an hour, so the wrapper
+  asks each time rather than holding one.
 - **Fallback.** If minting fails, the step fails and escalates to you. It never
-  quietly falls back to your login, because a PR opened as you would be a
-  trusted-author PR.
+  quietly falls back to your login.
 
-Tools that need to change:
+Since write tokens never leave the server, the app's power to approve or push
+to other PRs is limited to what the engine's code does. Main's ruleset should
+still require a review and status checks. You should not be a bypass actor
+either, or your own sessions could merge without review.
 
-- **The harness env.** The engine adds the credential helper, the `gh` wrapper
-  and the git identity only for factory sessions on `app` repos. Other
-  workspace sessions are unchanged.
-- **The verify gate.** The app's bot user must be trusted as a PR author but
-  never as a commenter. `gate.ts` gets a second list,
-  `VERIFY_TRUSTED_AUTHOR_IDS`. The author check exists in two places,
-  `autoMergeBlockers` and `decideAgentReview`, so it moves into one shared
-  helper that reads both lists. `approveRefusal` still treats these authors as
-  outside authors, so only `/approve <sha>` works on their PRs. The
-  report-signing and commenter checks keep using `VERIFY_TRUSTED_USER_IDS`
-  only.
-- **The verify-pr skill and `AGENTS.md`.** Their finishing steps say "commit,
-  push, open a draft PR". These work as-is through the wrapper. The builder
-  brief only needs to drop `/verify-pr` (change 3 above).
-- **Server-side GitHub calls.** `features/github` keeps using your saved token
-  to read PRs, checks and reviews. Only actions taken as the factory (opening
-  PRs, pushing, replying to review comments on its own PRs) use the app.
+What this doesn't buy: a hostile session still runs as your Unix user. It could
+skip the wrapper and use the `gh` login in your keychain to approve its bot PR
+as you and merge it directly, without going through the engine. GitHub can't
+tell that apart from you doing it. Only hiding your credentials from factory
+sessions closes this, which Yarvis doesn't do today. Retiring `verify.yml`
+removes the easiest route, a bare `/approve`, which is open to every session
+on the yarvis repo today.
 
-Constraints to plan around:
+#### Retiring the verify gate
 
-- **A second app.** `verify.yml` already uses the yarvis bot app to approve
-  PRs and turn on auto-merge. GitHub doesn't let a PR's author approve it. If
-  factory PRs were opened by that same app, the gate couldn't approve them. So
-  the factory needs its own app, separate from the one the gate uses.
-  `VERIFY_TRUSTED_AUTHOR_IDS` takes its bot user's ID (from
-  `gh api users/<slug>%5Bbot%5D`), not the App ID. The gate compares
-  `pr.user.id`, and the two numbers differ.
-- **The app can approve other PRs.** With `pull_requests: write` and
-  `contents: write`, its approval could count as the required review on a PR
-  it didn't open, including PRs your other sessions open as you. Main's
-  ruleset has to stop that, for example with a required CODEOWNERS review the
-  factory app isn't an owner for.
-- **Ruleset assumptions.** `contents: write` can also push to or delete other
-  branches and tags, and merge through the API if rules allow it. The design
-  assumes main's ruleset requires a review and status checks, and that neither
-  app is a bypass actor.
-- **Signed commits.** Signing happens when a commit is created. Commits a
-  builder creates locally with signing off are unsigned. If the repo's ruleset
-  requires signed commits, the builder has to create commits through the
-  GitHub API with the app token (`createCommitOnBranch`), which GitHub signs.
-  I haven't checked whether yarvis's ruleset requires them.
+The factory takes over what `verify.yml` did, so these go:
 
-What the app does and doesn't buy: it makes factory PRs untrusted by default, it
-attributes their activity to the bot, and it limits what a well-behaved session
-can do. It doesn't stop a hostile session. That session still runs as your Unix
-user, and could skip the wrapper and use the `gh` login in your keychain.
-Closing that needs the credential hiding described above.
+- `verify.yml`, `scripts/verify/gate.ts` and its signed-report checks;
+- the signing flow: `signing.ts`, `signers.ts`, `VERIFY_ALLOWED_SIGNERS` and
+  the server's `features/verify/sshsig.rs`;
+- the `merge-reviewer` specialist and `post_merge_review`, with
+  `agentReview.ts` and `agentKey.ts`;
+- `verify-revert.yml` and `revert.ts`. Backing out a merge that breaks main
+  becomes the ship stream's `monitor_deploy` stage, which already watches
+  after a merge.
 
-### Verify workflow notes
+These stay, used by the factory's PR review step:
 
-- `verify.yml` merges as soon as CI finishes. Heads-down's working-hours and
-  risk rules don't apply to those merges.
-- `verify.yml` only merges when `VERIFY_MODE` is set to `enforce`. It defaults to
-  `shadow`.
+- `/verify-pr`'s analysis: `collect.ts`, diff coverage, mutation testing and the
+  review agents. The report becomes evidence on the run and a comment on the
+  PR, unsigned, since nothing merges on it any more.
+- `tier.ts`'s risk classification, which marks high-risk PRs in your approval
+  request.
+
+`AGENTS.md`'s "Finishing a pull request" steps and the `verify-pr` skill change
+too. Agents stop marking PRs ready for the gate, and `/verify-pr` stops talking
+about auto-merge. `docs/verification.md`, `docs/development.md` and
+`docs/features/pr-review.md` describe the gate and need the same update.
+
+Retiring the gate is its own PR. It goes in after the factory can open, review
+and merge PRs on the yarvis repo, so there's no gap with neither.
 
 ### Protected paths on the yarvis repo
 
-For the yarvis repo, protected paths must be in `tier.ts`'s `HIGH_RISK_PATHS`,
-since the gate merges without the engine. `AGENTS.md` is already high. The list
-should add:
+Every factory PR on the yarvis repo needs your approval, so protected paths
+don't block merges there. They raise the PR's risk in your approval request, so
+you know to read it closely. The list lives in `repos.protected_paths` like any
+repo's, and should include:
 
 - the factory engine and its embedded skills (`features/factory/**`, once they
   exist);
@@ -896,17 +886,14 @@ should add:
 - `heads_down/policy.rs`, `heads_down/auto_approve.rs`;
 - `workspaces/sandbox_paths.rs`, `features/channel/`;
 - the agent policy module, `yarvis-agent-cli`'s `args.rs`;
-- `review_workspaces/verification/`, `scripts/verify/`, `.github/workflows/`.
-
-The factory's own check skips PR review on a high-risk PR and asks you, so it
-doesn't spend a report on a PR that can't merge without you anyway.
+- `review_workspaces/verification/`, `.github/workflows/`, `AGENTS.md`.
 
 ### Credentials and tools per role
 
 | Role | MCP servers | Other |
 | --- | --- | --- |
 | Planner (refine, breakdown, check plan) | the Yarvis endpoint, plus servers named in the repos' `tooling` | read-only intent; no PR creation |
-| Builder | the Yarvis endpoint only | on `app` repos, a short-lived app token; on `user` repos, your login. No Slack or mail servers |
+| Builder | the Yarvis endpoint only | on `app` repos, a read-only app token and no push rights (the engine publishes); on `user` repos, your login. No Slack or mail servers |
 | Environment checker | the Yarvis endpoint, plus servers named in `testEnvironment` | no push rights to the ticket branch |
 | Headless checkers | none | locked-down `start_claude_run` |
 
@@ -1051,9 +1038,8 @@ requests mid-run and bug triage. The last two are in phase 4.
   It writes fields and comments only today.
 - **Yarvis MCP endpoint:** factory tools, scoped by step role through the
   session token. No memory write tools for factory sessions.
-- **Verify gate:** the identity and signing changes in
-  [Builder identity and the verify gate](#builder-identity-and-the-verify-gate),
-  and the protected paths in `tier.ts`.
+- **Verify gate:** retired once the factory can merge on the yarvis repo. See
+  [Retiring the verify gate](#retiring-the-verify-gate).
 
 **Add:**
 
@@ -1093,14 +1079,20 @@ Each phase is usable on its own.
    - A basic Factory page with the queue and board, and assistant tools to
      enqueue, reorder and read status.
 
-   Merging without you stays off until the verify gate changes are in. Until
-   then the self-improve line runs with `merge: ask`.
-2. **Verify gate changes.**
-   - A second GitHub App for factory PRs, `repos.githubIdentity`, token minting
-     in the harness env, and `VERIFY_TRUSTED_AUTHOR_IDS` in the gate.
-   - The server-held signing key, `/approve` tightening and protected paths in
-     `tier.ts`.
-   - Then the self-improve line can use `merge: auto`.
+   On the yarvis repo this phase includes the app identity, since the yarvis
+   repo requires signed commits:
+   - `repos.githubIdentity`, publishing signed commits with
+     `createCommitOnBranch`, opening PRs as the bot, and the read-only `gh`
+     wrapper.
+   - **Approve** in Yarvis, submitting your GitHub approval, and merging
+     through the app.
+2. **Retire the verify gate.**
+   - Remove `verify.yml`, `verify-revert.yml`, the signing flow and the
+     `merge-reviewer` specialist, as listed in
+     [Retiring the verify gate](#retiring-the-verify-gate).
+   - Update `AGENTS.md`'s finishing steps, the `verify-pr` skill and the docs
+     that describe the gate.
+   - Revert-on-red-main moves to the ship stream's `monitor_deploy` stage.
 3. **Descriptions and multi-ticket runs.**
    - Refine with questions, criteria review and run gate A.
    - Breakdown and its review, the check plan and run gate B.
@@ -1125,11 +1117,16 @@ Export and import could move earlier if you want the Wealthsimple setup soon.
 
 - **How much to trust "authored by you".** Anything running with your GitHub
   login creates issues as you. The feeder rules above narrow it. A stricter
-  option is to need one tap in Yarvis before a fed item runs on a `merge: auto`
-  line, which costs some of the "continuous" part.
-- **Credential hiding.** The GitHub App identity is the plan for yarvis. Hiding
-  your own `gh` login and SSH agent from factory sessions is still needed before
-  a hostile session is contained, and is a bigger piece of work.
+  option is to need one tap in Yarvis before a fed item starts. With every
+  yarvis PR already needing your approval, this matters less: a bad ticket
+  costs a build, not a merge.
+- **Credential hiding.** With the bot opening PRs, a session using your `gh`
+  login could approve and merge its own PR as you. Hiding your `gh` login and
+  SSH agent from factory sessions closes that. It's bigger work, and it's what
+  would let a line merge without you on the yarvis repo later.
+- **Signed-commit limits.** `createCommitOnBranch` can't carry executable bits,
+  symlinks or large binaries. Those changes need you to push by hand. I expect
+  them to be rare on yarvis, but I haven't measured it.
 - **Qwen's tool calling.** Conductor turns and heads-down passes need reliable
   tool calls. I haven't tested the local Qwen model on Yarvis's tool sets. If it
   struggles, conductor turns can fall back to escalating, since code owns the
