@@ -32,13 +32,17 @@ pub fn jobs() -> Vec<JobDefinition> {
         run: Arc::new(|ctx| {
             async move {
                 let summary = engine::tick(&ctx.state).await?;
+                // No detail on an idle tick, so the log isn't a line a minute.
+                let detail = (!summary.is_empty()).then(|| {
+                    format!(
+                        "started {}, {} PR(s) ready, {} failed",
+                        summary.started, summary.pr_open, summary.failed
+                    )
+                });
                 Ok(JobResult {
                     cursor: None,
                     skipped: summary.is_empty(),
-                    detail: Some(format!(
-                        "started {}, {} PR(s) ready, {} failed",
-                        summary.started, summary.pr_open, summary.failed
-                    )),
+                    detail,
                 })
             }
             .boxed()
