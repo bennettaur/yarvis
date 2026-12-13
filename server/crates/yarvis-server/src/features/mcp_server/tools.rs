@@ -149,7 +149,9 @@ pub struct CompleteStepArgs {
     #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
     pub summary: String,
     /// The step's own result fields. For a build step: prNumber, the pull
-    /// request you opened and linked
+    /// request you opened and linked. For a refine step reporting done:
+    /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
+    /// acceptance criteria, needed unless the verdict is vague) and notes
     pub data: Option<serde_json::Map<String, Value>>,
 }
 

@@ -481,7 +481,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the memory writes and the blocking asks, and on a repo not known to be
   private `recall` and `list_memories` go too, since a ticket can be written
   by anyone. The text those tools show the agent lives in
-  `factory/protocol.rs`.
+  `factory/protocol.rs`. A run's planner works in a planning workspace that
+  only its brief keeps read-only, so the factory never reads a PR or commit
+  from it (`factory/refine.rs`).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

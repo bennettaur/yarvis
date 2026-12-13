@@ -41,16 +41,26 @@ use crate::features::workspaces::poller::MAX_PR_NUMBER;
 /// Longest summary a session may report. It shows on the run's row.
 pub const MAX_SUMMARY_CHARS: usize = 2000;
 
+/// The most acceptance criteria refine may write for one run.
+pub const MAX_CRITERIA: usize = 20;
+/// Longest single criterion. Each is one checkable outcome on one line.
+pub const MAX_CRITERION_CHARS: usize = 500;
+/// Longest note refine may leave beside its criteria.
+pub const MAX_REFINE_NOTES_CHARS: usize = 2000;
+
 /// What a step does. Each kind has its own schema for the `data` a session
 /// reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
+    /// The planner writes the run's acceptance criteria.
+    Refine,
     Build,
 }
 
 impl StepKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
+            "refine" => Some(Self::Refine),
             "build" => Some(Self::Build),
             _ => None,
         }
@@ -58,18 +68,112 @@ impl StepKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Refine => "refine",
             Self::Build => "build",
         }
     }
 
     /// Checks the `data` a session reported for a step of this kind.
     pub fn check_data(self, data: &Value) -> Result<(), String> {
-        let validator = match self {
-            Self::Build => &*BUILD_DATA,
-        };
-        validator.validate(data)
+        match self {
+            Self::Refine => RefineData::parse(data).map(|_| ()),
+            Self::Build => BUILD_DATA.validate(data),
+        }
     }
 }
+
+/// How complete refine judged the ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefineVerdict {
+    /// Complete enough to write criteria from, with no questions.
+    Complete,
+    /// It had gaps that change what gets built; refine asked about them.
+    Gaps,
+    /// Too vague to build. The line's `onVague` decides what happens.
+    Vague,
+    /// Too big for one PR. Recorded on the run, which still builds.
+    TooBig,
+}
+
+impl RefineVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Gaps => "gaps",
+            Self::Vague => "vague",
+            Self::TooBig => "too_big",
+        }
+    }
+}
+
+/// What a refine step reports with done.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefineData {
+    pub verdict: RefineVerdict,
+    #[serde(default)]
+    pub criteria: Vec<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl RefineData {
+    /// Checks the shape, then what a schema can't say: criteria are needed
+    /// unless the ticket is too vague, and each one is a single line.
+    /// Criteria and notes come back trimmed.
+    pub fn parse(data: &Value) -> Result<Self, String> {
+        REFINE_DATA.validate(data)?;
+        let mut parsed: Self = serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
+        parsed.criteria = parsed
+            .criteria
+            .iter()
+            .map(|c| c.trim().to_string())
+            .collect();
+        if parsed.criteria.iter().any(|c| c.is_empty()) {
+            return Err("a criterion can't be empty".into());
+        }
+        if parsed
+            .criteria
+            .iter()
+            .any(|c| c.chars().any(char::is_control))
+        {
+            return Err("each criterion is one line, with no line breaks".into());
+        }
+        parsed.notes = parsed
+            .notes
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        match parsed.verdict {
+            RefineVerdict::Vague if parsed.notes.is_none() => {
+                Err("a vague verdict needs notes saying what is missing".into())
+            }
+            RefineVerdict::Vague => Ok(parsed),
+            _ if parsed.criteria.is_empty() => {
+                Err("write at least one acceptance criterion".into())
+            }
+            _ => Ok(parsed),
+        }
+    }
+}
+
+static REFINE_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
+    InputValidator::new(&json!({
+        "type": "object",
+        "required": ["verdict"],
+        "properties": {
+            "verdict": { "enum": ["complete", "gaps", "vague", "too_big"] },
+            "criteria": {
+                "type": "array",
+                "maxItems": MAX_CRITERIA,
+                "items": { "type": "string", "maxLength": MAX_CRITERION_CHARS },
+            },
+            "notes": { "type": "string", "maxLength": MAX_REFINE_NOTES_CHARS },
+        },
+        "propertyNames": { "enum": ["verdict", "criteria", "notes"] },
+    }))
+    .expect("the refine data schema compiles")
+});
 
 static BUILD_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
     InputValidator::new(&json!({
@@ -187,22 +291,24 @@ pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<O
         .await
 }
 
-/// Starts a run's build step, bound to its workspace's agent terminal.
-pub async fn start_build_step(
+/// Starts a step of `kind`, bound to `workspace_id`'s agent terminal.
+pub async fn start_step(
     conn: &mut PgConnection,
     run_id: Uuid,
+    kind: StepKind,
     workspace_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
         "INSERT INTO factory_steps (run_id, kind, workspace_id, session_key)
-         VALUES ($1, 'build', $2, $3)",
+         VALUES ($1, $2, $3, $4)
+         RETURNING id",
     )
     .bind(run_id)
+    .bind(kind.as_str())
     .bind(workspace_id)
     .bind(agent_session_key(workspace_id))
-    .execute(conn)
-    .await?;
-    Ok(())
+    .fetch_one(conn)
+    .await
 }
 
 /// The live step `session_key` is bound to.
@@ -416,6 +522,32 @@ mod tests {
         );
         assert!(StepKind::Build.check_data(&json!({ "other": 1 })).is_err());
         assert!(StepKind::Build.check_data(&json!([1])).is_err());
+    }
+
+    #[test]
+    fn refine_data_needs_criteria_unless_the_ticket_is_vague() {
+        let ok = RefineData::parse(&json!({
+            "verdict": "complete",
+            "criteria": ["  The README lists the Devices page  "],
+        }))
+        .unwrap();
+        assert_eq!(ok.criteria, ["The README lists the Devices page"]);
+        assert!(RefineData::parse(&json!({ "verdict": "gaps", "criteria": [] })).is_err());
+        assert!(
+            RefineData::parse(&json!({ "verdict": "vague", "notes": "No expected behaviour." }))
+                .is_ok()
+        );
+        assert!(RefineData::parse(&json!({ "verdict": "vague" })).is_err());
+        let bad = [
+            json!({ "verdict": "complete", "criteria": ["two\nlines"] }),
+            json!({ "verdict": "complete", "criteria": ["  "] }),
+            json!({ "verdict": "maybe", "criteria": ["x"] }),
+            json!({ "verdict": "complete", "criteria": ["x"], "extra": 1 }),
+            json!({ "verdict": "complete", "criteria": vec!["x"; MAX_CRITERIA + 1] }),
+        ];
+        for data in bad {
+            assert!(RefineData::parse(&data).is_err(), "{data} was accepted");
+        }
     }
 
     #[test]

@@ -13,11 +13,14 @@ use yarvis_server::features::factory::config::{
     FactoryConfig, get_factory_config, save_factory_config,
 };
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::report::{CompleteInput, complete_step};
+use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
 use yarvis_server::features::factory::turn_end::on_turn_end;
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
+use crate::common::until;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 
@@ -124,6 +127,64 @@ pub(crate) async fn run(api: &Api, id: Uuid) -> FactoryRun {
     get_run(api.db(), id).await.unwrap().unwrap()
 }
 
+/// Reports the run's live refine step with `data`, through the same code the
+/// planner's MCP call reaches.
+pub(crate) async fn report_refine(api: &Api, run_id: Uuid, data: Value) -> Value {
+    let planning = run(api, run_id)
+        .await
+        .planning_workspace_id
+        .expect("a planning workspace");
+    let key = format!("ws-claude:{planning}");
+    let step = bound_step(api.db(), &key)
+        .await
+        .unwrap()
+        .expect("a live refine step");
+    complete_step(
+        &api.state,
+        step,
+        &key,
+        CompleteInput {
+            outcome: StepOutcome::Done,
+            summary: "Wrote the criteria.".into(),
+            data: Some(data),
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// Ticks a queued run through refine to its build, with one criterion and
+/// the line's default auto gate, and returns the build's workspace.
+pub(crate) async fn tick_to_build(api: &Api, run_id: Uuid) -> Uuid {
+    tick(&api.state).await.unwrap();
+    tick_to_build_from_refine(api, run_id).await
+}
+
+/// [`tick_to_build`] for a run whose refine has already started.
+async fn tick_to_build_from_refine(api: &Api, run_id: Uuid) -> Uuid {
+    report_refine(
+        api,
+        run_id,
+        json!({ "verdict": "complete", "criteria": ["It works"] }),
+    )
+    .await;
+    tick(&api.state).await.unwrap();
+    // Without `no_background_ticks`, the report's own tick may be the one
+    // that starts the build.
+    until("the build's workspace", || async {
+        run(api, run_id).await.workspace_id
+    })
+    .await
+}
+
+async fn pending_brief(api: &Api, workspace_id: Uuid) -> String {
+    sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_ticket_can_only_be_queued_once_while_live() {
     let api = Api::new().await;
@@ -159,20 +220,25 @@ async fn a_tick_starts_only_as_many_builds_as_the_limit() {
 
     let summary = tick(&api.state).await.unwrap();
     assert_eq!(summary.started, 1);
-    let first = run(&api, first.id).await;
-    assert_eq!(first.status, "building");
-    let workspace_id = first.workspace_id.expect("a workspace");
+    let refining = run(&api, first.id).await;
+    assert_eq!(refining.status, "building");
+    assert_eq!(refining.stage.as_deref(), Some("refine"));
+    assert_eq!(refining.workspace_id, None);
+    let planner = pending_brief(&api, refining.planning_workspace_id.unwrap()).await;
+    assert!(planner.contains("Ticket 1"));
+    assert!(planner.contains("You are the planner"));
+    assert!(planner.contains("3 question round(s)"));
     assert_eq!(run(&api, second.id).await.status, "queued");
 
-    let brief: String =
-        sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_one(api.db())
-            .await
-            .unwrap();
+    // Refining holds the line's one slot, and so does the build after it.
+    let workspace_id = tick_to_build_from_refine(&api, first.id).await;
+    assert_eq!(run(&api, second.id).await.status, "queued");
+    let brief = pending_brief(&api, workspace_id).await;
     assert!(brief.contains("Ticket 1"));
     assert!(brief.contains("Closes #1"));
     assert!(brief.contains("link_pull_request"));
+    assert!(brief.contains("## The acceptance criteria"));
+    assert!(brief.contains("1. It works"));
 }
 
 #[tokio::test]
@@ -200,8 +266,7 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, queued.id).await;
 
     sqlx::query(
         "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url)
@@ -472,11 +537,13 @@ async fn queueing_refuses_a_closed_issue() {
 async fn a_failed_workspace_fails_the_run_and_frees_its_slot() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
+    // Only this test's ticks settle the run, so it fails with the error set
+    // below rather than the offline provisioning's own.
+    no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let first = queue(&api, repo, 1).await;
     let second = queue(&api, repo, 2).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, first.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, first.id).await;
     sqlx::query("UPDATE workspaces SET status = 'error', error = 'clone failed' WHERE id = $1")
         .bind(workspace_id)
         .execute(api.db())
@@ -497,9 +564,19 @@ async fn a_build_past_its_time_limit_fails() {
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 1).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
-    // Held active, so only the clock can end the build.
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    // Held active once offline provisioning has given up, so only the clock
+    // can end the build.
+    until("provisioning to finish", || async {
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                .bind(workspace_id)
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        (status != "creating").then_some(())
+    })
+    .await;
     sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
         .bind(workspace_id)
         .execute(api.db())
@@ -535,8 +612,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 1).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let workspace_id = tick_to_build(&api, queued.id).await;
 
     let (status, _) = api
         .call(
@@ -738,15 +814,22 @@ async fn a_run_keeps_the_line_it_was_queued_on() {
     assert_eq!(kept.line_name.as_deref(), Some("Line main"));
     assert_eq!(kept.line().unwrap().harness, "claude");
 
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
-    let harness: Option<String> =
-        sqlx::query_scalar("SELECT pending_harness FROM workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_one(api.db())
-            .await
-            .unwrap();
-    assert_eq!(harness.as_deref(), Some("claude"));
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let planning = run(&api, queued.id).await.planning_workspace_id.unwrap();
+    for workspace in [planning, workspace_id] {
+        assert_eq!(
+            pending_harness(&api, workspace).await.as_deref(),
+            Some("claude")
+        );
+    }
+}
+
+async fn pending_harness(api: &Api, workspace_id: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT pending_harness FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -956,15 +1039,14 @@ async fn a_deleted_lines_run_builds_with_the_snapshots_harness() {
     let queued = queue_on(&api, &lines[0], repo, 1, 0).await;
     set_lines(&api, vec![]).await;
 
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
-    let harness: Option<String> =
-        sqlx::query_scalar("SELECT pending_harness FROM workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_one(api.db())
-            .await
-            .unwrap();
-    assert_eq!(harness.as_deref(), Some("other-agent"));
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let planning = run(&api, queued.id).await.planning_workspace_id.unwrap();
+    for workspace in [planning, workspace_id] {
+        assert_eq!(
+            pending_harness(&api, workspace).await.as_deref(),
+            Some("other-agent")
+        );
+    }
 }
 
 #[tokio::test]
@@ -1019,14 +1101,8 @@ async fn the_brief_carries_the_repos_build_and_test_playbook() {
         .await
         .unwrap();
     let queued = queue(&api, repo, 1).await;
-    tick(&api.state).await.unwrap();
-    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
-    let brief: String =
-        sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
-            .bind(workspace_id)
-            .fetch_one(api.db())
-            .await
-            .unwrap();
+    let workspace_id = tick_to_build(&api, queued.id).await;
+    let brief = pending_brief(&api, workspace_id).await;
     assert!(
         brief.contains("## How to build and test this repo"),
         "{brief}"

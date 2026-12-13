@@ -167,12 +167,16 @@ async fn cancel_route(
     let Some(cancelled) = cancel_run(db, id).await? else {
         return Err(ApiError::conflict("not found, or already finished"));
     };
-    // A cancelled build's session is stopped, or it would carry on, open a PR
-    // nobody is waiting for, and run beside the next build past the limit.
-    if let Some(workspace_id) = cancelled.workspace_id
-        && let Err(e) = stop_claude_session(&state, workspace_id).await
+    // A cancelled run's sessions are stopped, or the builder would carry on,
+    // open a PR nobody is waiting for, and run beside the next build past the
+    // limit. The engine archives the planning workspace.
+    for workspace_id in [cancelled.workspace_id, cancelled.planning_workspace_id]
+        .into_iter()
+        .flatten()
     {
-        tracing::warn!("[factory] couldn't stop the cancelled build's session: {e}");
+        if let Err(e) = stop_claude_session(&state, workspace_id).await {
+            tracing::warn!("[factory] couldn't stop the cancelled run's session: {e}");
+        }
     }
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
@@ -264,6 +268,7 @@ async fn answer_route(
     })?;
     Ok(Json(match answered {
         Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+        Answered::Approved => json!({ "ok": true, "approved": true }),
         Answered::Failed => json!({ "ok": true, "failed": true }),
     })
     .into_response())

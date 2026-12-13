@@ -16,7 +16,7 @@ use super::protocol::{
 };
 use super::report::ReportError;
 use super::requests::{
-    NewRequest, RequestKind, escalation_options, insert_request, ring_for, ticket_label,
+    BodySource, NewRequest, RequestKind, escalation_options, insert_request, ring_for, ticket_label,
 };
 use super::steps::{
     FactoryStep, StepStatus, close_held_turn, count_unreported_turn, hold_step,
@@ -96,7 +96,8 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
         return Ok(TurnEnd::NotBound);
     }
     let title = format!(
-        "Factory build needs you: {}",
+        "Factory {} needs you: {}",
+        step.kind,
         ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
     );
     let body = unreported_escalation_body();
@@ -108,7 +109,7 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
             kind: RequestKind::Escalation,
             title: &title,
             body: &body,
-            body_from_builder: false,
+            body_source: BodySource::App,
             options: &escalation_options(),
         },
     )

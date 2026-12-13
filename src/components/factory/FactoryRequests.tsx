@@ -4,10 +4,38 @@ import {
   FACTORY_CACHE_KEYS,
   type FactoryRequest,
   listFactoryRequests,
+  REFINE_AGAIN_OPTION,
+  SEND_BACK_OPTION,
 } from "../../lib/factory";
 import { useCachedResource } from "../../lib/resourceCache";
 
 const NO_REQUESTS: FactoryRequest[] = [];
+
+/** Options the server refuses without the user's own words. */
+const NEEDS_TEXT = new Set([SEND_BACK_OPTION, REFINE_AGAIN_OPTION]);
+
+/** Who wrote a request's body, as its label says. The title is the app's. */
+function bodyLabel(request: FactoryRequest): string | null {
+  const speaker =
+    request.bodySource === "builder"
+      ? "The builder"
+      : request.bodySource === "planner"
+        ? "The planner"
+        : null;
+  if (!speaker) return null;
+  if (request.kind === "question") return `${speaker} asks:`;
+  if (request.kind === "gate") return `${speaker} wrote:`;
+  return `${speaker} says:`;
+}
+
+function notePlaceholder(request: FactoryRequest): string {
+  if (request.kind === "question") return "Write your own answer";
+  if (request.kind === "gate") return "What the planner should change (needed to send back)";
+  if (request.options.some((o) => o.label === REFINE_AGAIN_OPTION)) {
+    return "What the ticket is missing (needed to refine again)";
+  }
+  return "Optional note, sent with your choice";
+}
 
 /** Builders ask in the background, so the list re-reads on its own. */
 const POLL_MS = 10_000;
@@ -52,10 +80,8 @@ function RequestCard({
       <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
       {request.body ? (
         <div className="space-y-1">
-          {request.bodySource === "builder" ? (
-            <p className="text-xs text-zinc-500">
-              {isQuestion ? "The builder asks:" : "The builder says:"}
-            </p>
+          {bodyLabel(request) ? (
+            <p className="text-xs text-zinc-500">{bodyLabel(request)}</p>
           ) : null}
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
         </div>
@@ -66,7 +92,7 @@ function RequestCard({
             <button
               key={option.label}
               type="button"
-              disabled={busy}
+              disabled={busy || (NEEDS_TEXT.has(option.label) && !text.trim())}
               className={`rounded-lg border px-2 py-1 text-xs disabled:opacity-50 ${
                 option.recommended
                   ? "border-indigo-700 text-indigo-200 hover:border-indigo-500"
@@ -90,11 +116,9 @@ function RequestCard({
         }}
       >
         <input
-          aria-label={isQuestion ? "Your answer" : "A note for the builder"}
+          aria-label={isQuestion ? "Your answer" : "A note for the session"}
           className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
-          placeholder={
-            isQuestion ? "Write your own answer" : "Optional note, sent with your choice"
-          }
+          placeholder={notePlaceholder(request)}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
@@ -114,9 +138,9 @@ function RequestCard({
 }
 
 /**
- * What the factory is waiting on the user for: a builder's question, or an
- * escalation. The title is the app's; a body the builder wrote is labelled as
- * the builder's words.
+ * What the factory is waiting on the user for: a session's question, an
+ * escalation, or gate A's criteria to approve. The title is the app's; a body
+ * a session wrote is labelled as that session's words.
  */
 export default function FactoryRequests({ onAnswered }: { onAnswered: () => Promise<unknown> }) {
   const res = useCachedResource<FactoryRequest[]>(FACTORY_CACHE_KEYS.requests, listFactoryRequests);

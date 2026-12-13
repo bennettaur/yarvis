@@ -25,6 +25,10 @@ pub const WARN_MAX_IN_FLIGHT: u32 = MAX_LINE_IN_FLIGHT;
 /// The most builds running at once across every line, to protect the machine.
 pub const MAX_FACTORY_IN_FLIGHT: u32 = 16;
 
+/// The most question rounds a line lets refine ask. Each one waits on the
+/// user, so a line that needs more is better refined by hand.
+pub const MAX_QUESTION_ROUNDS: u32 = 10;
+
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
 
@@ -70,6 +74,32 @@ pub enum InFlightMode {
     Warn,
 }
 
+/// What happens when refine finds a ticket too vague to build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnVague {
+    /// The run fails with the planner's reason.
+    #[default]
+    Stop,
+    /// The run waits for the user to fill the gap.
+    Ask,
+}
+
+/// Run gate A: whether the user approves the criteria before the build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    /// The build starts once the criteria are written and reviewed.
+    #[default]
+    Auto,
+    /// The run waits for the user to approve the criteria.
+    Ask,
+}
+
+fn default_max_question_rounds() -> u32 {
+    3
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InFlight {
@@ -92,6 +122,15 @@ pub struct FactoryLine {
     pub harness: String,
     pub merge: LineMerge,
     pub in_flight: InFlight,
+    /// How many questions refine may ask the user before it has to write
+    /// criteria from what it has. The fields below default, so lines saved
+    /// before refine existed still parse.
+    #[serde(default = "default_max_question_rounds")]
+    pub max_question_rounds: u32,
+    #[serde(default)]
+    pub on_vague: OnVague,
+    #[serde(default, rename = "gateA")]
+    pub gate_a: GateMode,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -169,6 +208,12 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
+        if line.max_question_rounds > MAX_QUESTION_ROUNDS {
+            return Err(format!(
+                "line \"{}\": refine may ask at most {MAX_QUESTION_ROUNDS} question rounds",
+                line.id
+            ));
+        }
         if !(1..=MAX_LINE_IN_FLIGHT).contains(&line.in_flight.limit) {
             return Err(format!(
                 "line \"{}\": the in-flight limit must be between 1 and {MAX_LINE_IN_FLIGHT}",
@@ -218,6 +263,10 @@ mod tests {
             ("merge must be", Box::new(|l| l.merge = LineMerge::Auto)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 9)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 0)),
+            (
+                "at most 10 question rounds",
+                Box::new(|l| l.max_question_rounds = 11),
+            ),
         ];
         for (message, edit) in cases {
             let mut bad = line();
@@ -225,6 +274,18 @@ mod tests {
             let error = validate_shape(&mut [bad]).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_line_saved_before_refine_gets_the_refine_defaults() {
+        let line = line();
+        assert_eq!(line.max_question_rounds, 3);
+        assert_eq!(line.on_vague, OnVague::Stop);
+        assert_eq!(line.gate_a, GateMode::Auto);
+        let saved = serde_json::to_value(&line).unwrap();
+        assert_eq!(saved["gateA"], "auto");
+        assert_eq!(saved["onVague"], "stop");
+        assert_eq!(saved["maxQuestionRounds"], 3);
     }
 
     #[test]

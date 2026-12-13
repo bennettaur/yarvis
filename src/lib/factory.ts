@@ -13,7 +13,8 @@ export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "can
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
-/** One agent session doing one job for a run. Only `build` steps exist so far. */
+/** One agent session doing one job for a run: `refine` (the planner writes
+ *  the acceptance criteria) or `build`. */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -21,7 +22,7 @@ export interface FactoryStep {
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
   outcome: FactoryStepOutcome | null;
-  /** The builder's own words when `outcome` is set, else the app's. */
+  /** The session's own words when `outcome` is set, else the app's. */
   summary: string | null;
   data: Record<string, unknown> | null;
   workspaceId: string | null;
@@ -29,6 +30,21 @@ export interface FactoryStep {
   finishedAt: string | null;
   updatedAt: string;
 }
+
+export type FactoryBodySource = "builder" | "planner" | "app";
+
+/** Where a building run is: the planner writing criteria, the criteria
+ *  waiting at gate A, approved and about to build, or building. */
+export type FactoryStage = "refine" | "gate_a" | "build_queued" | "build";
+
+/** How complete refine judged the ticket. */
+export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
+
+/** Gate A's options, and the one on the escalation for a vague ticket. The
+ *  server needs the user's words with the two that refine again. */
+export const APPROVE_OPTION = "Approve";
+export const SEND_BACK_OPTION = "Send back";
+export const REFINE_AGAIN_OPTION = "Answer and refine again";
 
 export interface FactoryRequestOption {
   label: string;
@@ -40,14 +56,16 @@ export interface FactoryRequest {
   id: string;
   runId: string;
   stepId: string | null;
-  kind: "question" | "escalation";
+  /** `gate` is run gate A: the user approves the criteria before the build. */
+  kind: "question" | "escalation" | "gate";
   status: "open" | "answered" | "cancelled";
   /** Written by the app. */
   title: string;
   /** Written by whoever `bodySource` names. */
   body: string | null;
-  /** `builder` when the body is model-written, `app` when Yarvis wrote it. */
-  bodySource: "builder" | "app";
+  /** `builder` or `planner` when a session wrote the body, `app` when Yarvis
+   *  wrote it. */
+  bodySource: FactoryBodySource;
   options: FactoryRequestOption[];
   answer: string | null;
   choice: string | null;
@@ -73,8 +91,20 @@ export interface FactoryRun {
   /** The line's name when the run was queued, kept after a rename or delete. */
   lineName: string | null;
   status: FactoryRunStatus;
+  /** Where a building run is; null outside `building`. */
+  stage: FactoryStage | null;
+  /** Where the planner reads the repo. It makes no PRs. */
+  planningWorkspaceId: string | null;
+  /** The acceptance criteria, the planner's words. */
+  criteria: string[] | null;
+  refineVerdict: RefineVerdict | null;
+  /** The planner's notes beside its criteria. */
+  refineNotes: string | null;
+  /** Refine said the ticket is too big for one PR. */
+  tooBig: boolean;
   priority: number;
   position: number;
+  /** The build's workspace, once the build starts. */
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
@@ -174,6 +204,6 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
 export async function answerFactoryRequest(
   id: string,
   answer: { choice?: string; answer?: string },
-): Promise<{ delivered?: boolean; failed?: boolean }> {
+): Promise<{ delivered?: boolean; failed?: boolean; approved?: boolean }> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }
