@@ -763,11 +763,10 @@ SSH agent. The verify gate trusts your account in two ways:
 
 Proposed changes, in order of how much they buy:
 
-1. **A separate GitHub identity for factory sessions.** It is a bot or second
-   account, given to factory harnesses through their secret environment, and not
-   in `VERIFY_TRUSTED_USER_IDS`. PRs it opens aren't trusted-author PRs, so a
-   bare `/approve` doesn't work on them. The engine marks a factory PR as ready
-   for the gate through a narrow core method.
+1. **A GitHub App identity for factory sessions, where the repo allows it.**
+   See [GitHub App identity](#github-app-identity) below. PRs it opens aren't
+   trusted-author PRs, so a bare `/approve` doesn't work on them. The engine
+   marks a factory PR as ready for the gate through a narrow core method.
 2. **The report the gate acts on comes from a checker, not the builder.** The
    engine runs `/verify-pr`'s analysis as a locked-down headless run and signs
    the result with a key only the server holds. That key goes in
@@ -785,7 +784,74 @@ approach: the engine pushes from the worktree, and the builder holds no GitHub
 credential at all. That is stronger but needs the sandbox to hide your `gh` and
 SSH credentials from the session, which Yarvis doesn't do today.
 
-Also note:
+### GitHub App identity
+
+The identity a factory session acts as on GitHub is a per-repo setting,
+`repos.githubIdentity`:
+
+- `user` (the default): sessions use your `gh` login, as every workspace session
+  does today. This is the only option where the app can't be installed, such as
+  the work org. On those repos `merge: auto` isn't offered, and the factory
+  always waits for a human approval.
+- `app`: sessions act as a GitHub App. In practice this means the yarvis repo.
+
+How `app` works:
+
+- **The server holds the key.** The app's client ID goes in settings and its
+  private key in the secret store. No session ever sees the key.
+- **Sessions get short-lived tokens.** When the engine starts a builder, it
+  mints an installation token limited to that one repo. The token gets
+  `contents: write`, `pull_requests: write` and `issues: read`, and expires after
+  an hour. The engine passes it in the harness's secret environment as
+  `GH_TOKEN` and mints a fresh one before the old one runs out.
+- **No workflow permission.** The token has no `workflows` permission, so GitHub
+  refuses any push that touches `.github/workflows/`. This backs up the
+  protected-paths rule.
+- **Git uses the same token.** The ticket worktree's git config points the
+  credential helper at `gh auth git-credential`. Pushes then go out over HTTPS
+  as the app. Commits are authored as `<app-name>[bot]` with its noreply
+  address.
+- **Fallback.** If minting fails, the step fails and escalates to you. It never
+  quietly falls back to your login, because a PR opened as you would be a
+  trusted-author PR.
+
+Tools that need to change:
+
+- **The harness env.** The engine sets `GH_TOKEN` and the git credential helper
+  only for factory sessions on `app` repos. Other workspace sessions are
+  unchanged.
+- **The verify gate.** The app must be trusted as a PR author but never as a
+  commenter. `gate.ts` gets a second list, `VERIFY_TRUSTED_AUTHOR_IDS`. An
+  author on that list passes `autoMergeBlockers`'s "PR author is not a
+  maintainer" check. `approveRefusal` still treats them as an outside author, so
+  only `/approve <sha>` works on their PRs. The report-signing and commenter
+  checks keep using `VERIFY_TRUSTED_USER_IDS` only.
+- **The verify-pr skill and `AGENTS.md`.** Their finishing steps say "commit,
+  push, open a draft PR". These work as-is with `GH_TOKEN` set. The builder
+  brief only needs to drop `/verify-pr` (change 3 above).
+- **Server-side GitHub calls.** `features/github` keeps using your saved token
+  to read PRs, checks and reviews. Only actions taken as the factory (opening
+  PRs, pushing, replying to review comments on its own PRs) use the app.
+
+Two constraints to plan around:
+
+- **A second app.** `verify.yml` already uses the yarvis bot app to approve
+  PRs and turn on auto-merge. GitHub doesn't let a PR's author approve it. If
+  factory PRs were opened by that same app, the gate couldn't approve them. So
+  the factory needs its own app, separate from the one the gate uses. Its
+  numeric ID goes in `VERIFY_TRUSTED_AUTHOR_IDS`.
+- **Signed commits.** Commits pushed with an installation token over git aren't
+  signed. If the repo's ruleset requires signed commits, the builder has to
+  create commits through the GitHub API instead, which GitHub signs. I haven't
+  checked whether yarvis's ruleset requires them.
+
+What the app does and doesn't buy: it makes factory PRs untrusted by default, it
+attributes their activity to the bot, and it limits what a well-behaved session
+can do. It doesn't stop a hostile session. That session still runs as your Unix
+user, and could unset `GH_TOKEN` and use the `gh` login in your keychain.
+Closing that needs the credential hiding described above.
+
+### Verify workflow notes
 
 - `verify.yml` merges as soon as CI finishes. Heads-down's working-hours and
   risk rules don't apply to those merges.
@@ -815,7 +881,7 @@ doesn't spend a report on a PR that can't merge without you anyway.
 | Role | MCP servers | Other |
 | --- | --- | --- |
 | Planner (refine, breakdown, check plan) | the Yarvis endpoint, plus servers named in the repos' `tooling` | read-only intent; no PR creation |
-| Builder | the Yarvis endpoint only | the factory GitHub identity; no Slack or mail servers |
+| Builder | the Yarvis endpoint only | on `app` repos, a short-lived app token; on `user` repos, your login. No Slack or mail servers |
 | Environment checker | the Yarvis endpoint, plus servers named in `testEnvironment` | no push rights to the ticket branch |
 | Headless checkers | none | locked-down `start_claude_run` |
 
@@ -878,12 +944,15 @@ Changes to existing tables:
 
 - `work_streams.kind` gains `factory`.
 - `workspaces` gains `factory_run_id` (nullable), for grouping.
-- `repos` gains `gates jsonb` and `protected_paths jsonb`. The new playbook
-  keys go in the existing `playbooks` jsonb.
+- `repos` gains `gates jsonb`, `protected_paths jsonb` and `github_identity`
+  (`user` or `app`, default `user`). The new playbook keys go in the existing
+  `playbooks` jsonb.
 
 Settings: `factory.lines`, `factory.orchestratorLimits` (turns per provider)
-and the factory-wide warning threshold are core-owned. `factory.reviews` (the
-factory-wide review instructions) is a normal setting.
+and the factory-wide warning threshold are core-owned. So is
+`factory.githubApp`, the app's client ID. Its private key goes in the secret
+store. `factory.reviews` (the factory-wide review instructions) is a normal
+setting.
 
 The engine is a loop owned by one instance through `instance.rs`, like
 heads-down's. It isn't a scheduled job, because the job scheduler runs jobs one
@@ -921,7 +990,7 @@ What's different:
 | | slack-intake | Yarvis factory |
 | --- | --- | --- |
 | Runtime | Python worker, podman containers, its own agent API | Yarvis server, workspaces, harnesses, the MCP endpoint |
-| Isolation | A container per session with no credentials; the orchestrator pushes git bundles | Claude Code's sandbox on your machine. Sessions run as you, which is why the identity work above matters. |
+| Isolation | A container per session with no credentials; the orchestrator pushes git bundles | Claude Code's sandbox on your machine. Sessions run as your Unix user. On repos set to `app` they act on GitHub as a GitHub App. |
 | Providers | ADO only | GitHub and ADO for PRs; GitHub, Azure Boards and JIRA for tickets |
 | Tickets | Internal only (ADO board sync was deferred) | Internal, or mirrored to the tracker per line |
 | Queue | None: the job table is FIFO by due time, no priority, no cross-run limit | Lines, priority, reordering, per-line limits |
@@ -1002,8 +1071,10 @@ Each phase is usable on its own.
    Merging without you stays off until the verify gate changes are in. Until
    then the self-improve line runs with `merge: ask`.
 2. **Verify gate changes.**
-   - The factory GitHub identity, the server-held signing key, `/approve`
-     tightening and protected paths in `tier.ts`.
+   - A second GitHub App for factory PRs, `repos.githubIdentity`, token minting
+     in the harness env, and `VERIFY_TRUSTED_AUTHOR_IDS` in the gate.
+   - The server-held signing key, `/approve` tightening and protected paths in
+     `tier.ts`.
    - Then the self-improve line can use `merge: auto`.
 3. **Descriptions and multi-ticket runs.**
    - Refine with questions, criteria review and run gate A.
@@ -1031,9 +1102,9 @@ Export and import could move earlier if you want the Wealthsimple setup soon.
   login creates issues as you. The feeder rules above narrow it. A stricter
   option is to need one tap in Yarvis before a fed item runs on a `merge: auto`
   line, which costs some of the "continuous" part.
-- **Which identity design.** A bot account for factory sessions (option 1 above)
-  is the smallest change. Hiding your credentials from factory sessions entirely
-  is stronger and bigger.
+- **Credential hiding.** The GitHub App identity is the plan for yarvis. Hiding
+  your own `gh` login and SSH agent from factory sessions is still needed before
+  a hostile session is contained, and is a bigger piece of work.
 - **Qwen's tool calling.** Conductor turns and heads-down passes need reliable
   tool calls. I haven't tested the local Qwen model on Yarvis's tool sets. If it
   struggles, conductor turns can fall back to escalating, since code owns the
