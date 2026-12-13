@@ -11,8 +11,14 @@ import { useCachedResource } from "../../lib/resourceCache";
 
 const NO_REQUESTS: FactoryRequest[] = [];
 
-/** Options the server refuses without the user's own words. */
-const NEEDS_TEXT = new Set([SEND_BACK_OPTION, REFINE_AGAIN_OPTION]);
+/** The option the server refuses without the user's own words, by the app's
+ *  purpose for the request. A label alone never counts: a session's question
+ *  may offer a button called "Send back". */
+function needsText(request: FactoryRequest, label: string): boolean {
+  if (request.purpose === "gate") return label === SEND_BACK_OPTION;
+  if (request.purpose === "vague_refine") return label === REFINE_AGAIN_OPTION;
+  return false;
+}
 
 /** Who wrote a request's body, as its label says. The title is the app's. */
 function bodyLabel(request: FactoryRequest): string | null {
@@ -24,17 +30,21 @@ function bodyLabel(request: FactoryRequest): string | null {
         : null;
   if (!speaker) return null;
   if (request.kind === "question") return `${speaker} asks:`;
-  if (request.kind === "gate") return `${speaker} wrote:`;
+  if (request.purpose === "gate") return `${speaker} wrote:`;
   return `${speaker} says:`;
 }
 
 function notePlaceholder(request: FactoryRequest): string {
-  if (request.kind === "question") return "Write your own answer";
-  if (request.kind === "gate") return "What the planner should change (needed to send back)";
-  if (request.options.some((o) => o.label === REFINE_AGAIN_OPTION)) {
-    return "What the ticket is missing (needed to refine again)";
+  switch (request.purpose) {
+    case "question":
+      return "Write your own answer";
+    case "gate":
+      return "What the planner should change (needed to send back)";
+    case "vague_refine":
+      return "What the ticket is missing (needed to refine again)";
+    default:
+      return "Optional note, sent with your choice";
   }
-  return "Optional note, sent with your choice";
 }
 
 /** Builders ask in the background, so the list re-reads on its own. */
@@ -55,6 +65,7 @@ function RequestCard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isQuestion = request.kind === "question";
+  const label = bodyLabel(request);
 
   const send = async (choice?: string) => {
     setBusy(true);
@@ -80,10 +91,14 @@ function RequestCard({
       <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
       {request.body ? (
         <div className="space-y-1">
-          {bodyLabel(request) ? (
-            <p className="text-xs text-zinc-500">{bodyLabel(request)}</p>
-          ) : null}
+          {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
+        </div>
+      ) : null}
+      {request.checkerNotes ? (
+        <div className="space-y-1">
+          <p className="text-xs text-zinc-500">The criteria checker says:</p>
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}
       {request.options.length > 0 ? (
@@ -92,7 +107,7 @@ function RequestCard({
             <button
               key={option.label}
               type="button"
-              disabled={busy || (NEEDS_TEXT.has(option.label) && !text.trim())}
+              disabled={busy || (needsText(request, option.label) && !text.trim())}
               className={`rounded-lg border px-2 py-1 text-xs disabled:opacity-50 ${
                 option.recommended
                   ? "border-indigo-700 text-indigo-200 hover:border-indigo-500"

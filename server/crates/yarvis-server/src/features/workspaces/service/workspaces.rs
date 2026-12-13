@@ -47,6 +47,9 @@ pub struct CreateWorkspaceInput {
     /// The agent harness the brief's session runs; `None` is the default.
     /// Ignored without a brief.
     pub harness: Option<String>,
+    /// Claude Code tools the workspace's sessions start without (see
+    /// [`Workspace::denied_tools`]).
+    pub denied_tools: Vec<String>,
 }
 
 /// Finds a slug not used by any non-archived workspace, suffixing if needed.
@@ -137,14 +140,16 @@ pub async fn create_workspace(
     // One transaction so a failure part-way never leaves a half-built workspace.
     let mut tx = db.begin().await?;
     let workspace: Workspace = sqlx::query_as(
-        "INSERT INTO workspaces (name, slug, root_path, status, pending_issue_prompt, pending_harness)
-         VALUES ($1, $2, $3, 'creating', $4, $5) RETURNING *",
+        "INSERT INTO workspaces
+            (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools)
+         VALUES ($1, $2, $3, 'creating', $4, $5, $6) RETURNING *",
     )
     .bind(input.name.trim())
     .bind(&slug)
     .bind(root_path.to_string_lossy().as_ref())
     .bind(&pending_brief)
     .bind(&pending_harness)
+    .bind(&input.denied_tools)
     .fetch_one(&mut *tx)
     .await?;
     for (repo, existing) in &rows {

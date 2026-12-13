@@ -53,6 +53,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     refineVerdict: null,
     refineNotes: null,
     tooBig: false,
+    gateAPassedBy: null,
     criteriaReviews: [],
     priority: 0,
     position: 1,
@@ -79,6 +80,8 @@ function request(over: Partial<FactoryRequest>): FactoryRequest {
     title: "Factory question: acme/widget#7",
     body: "Keep the old table?",
     bodySource: "builder",
+    purpose: "question",
+    checkerNotes: null,
     options: [
       { label: "Keep it", recommended: true },
       { label: "Drop it", recommended: false },
@@ -392,6 +395,7 @@ describe("FactoryPanel", () => {
         title: "Factory build needs you: acme/widget#7",
         body: "The builder ended 2 turns without reporting.",
         bodySource: "app",
+        purpose: "unreported",
         options: [
           { label: "Continue the build", recommended: true },
           { label: "Fail the run", recommended: false },
@@ -430,6 +434,7 @@ describe("FactoryPanel", () => {
         kind: "escalation",
         title: "Factory build blocked: acme/widget#7",
         body: "CI secrets are missing.",
+        purpose: "blocked",
         options: [{ label: "Continue the build", recommended: true }],
       }),
     ];
@@ -515,6 +520,9 @@ describe("FactoryPanel", () => {
             verdict: "revise",
             problems: [{ kind: "missing", criterion: 1, detail: "Nothing covers an empty list." }],
             criteria: ["The page lists devices"],
+            needsHuman: null,
+            needsHumanReason: null,
+            evidence: null,
             checkoutDirty: true,
             error: null,
             createdAt: "2026-12-13T10:00:00Z",
@@ -529,6 +537,9 @@ describe("FactoryPanel", () => {
             verdict: null,
             problems: null,
             criteria: ["The page lists devices"],
+            needsHuman: null,
+            needsHumanReason: null,
+            evidence: null,
             checkoutDirty: false,
             error: "timed out after 900s",
             createdAt: "2026-12-13T10:05:00Z",
@@ -566,6 +577,7 @@ describe("FactoryPanel", () => {
         title: "Factory criteria to approve: acme/widget#7",
         body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
         bodySource: "planner",
+        purpose: "gate",
         options: [
           { label: "Approve", recommended: true },
           { label: "Send back", recommended: false },
@@ -593,6 +605,153 @@ describe("FactoryPanel", () => {
       path: "/api/factory/requests/q1/answer",
       body: { choice: "Send back", answer: "Cover the empty state" },
     });
+    unmount();
+  });
+
+  it("gives a session's question with a 'Send back' button no gate behaviour", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        options: [
+          { label: "Send back", recommended: false },
+          { label: "Answer and refine again", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    const buttonNamed = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(buttonNamed("Send back")?.disabled).toBe(false);
+    expect(buttonNamed("Answer and refine again")?.disabled).toBe(false);
+    buttonNamed("Send back")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "Send back" });
+    unmount();
+  });
+
+  it("refines again on a vague ticket only with the user's words", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "vague_refine",
+        bodySource: "app",
+        title: "Factory ticket too vague: acme/widget#7",
+        body: "The planner could not tell what to build.",
+        options: [
+          { label: "Answer and refine again", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
+    await waitFor(() => note() !== null, "the escalation");
+    const refine = () =>
+      [...host.querySelectorAll("button")].find((b) =>
+        b.textContent?.startsWith("Answer and refine again"),
+      );
+    expect(refine()?.disabled).toBe(true);
+    const input = note();
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to refine again");
+    await typeInto(input, "It is the devices page");
+    await waitFor(() => refine()?.disabled === false, "refine again enabled");
+    refine()?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({
+      choice: "Answer and refine again",
+      answer: "It is the devices page",
+    });
+    unmount();
+  });
+
+  it("shows the checker's notes on a gate, apart from the planner's body", async () => {
+    runs = [run({ status: "building", stage: "gate_a" })];
+    requests = [
+      request({
+        kind: "gate",
+        purpose: "gate",
+        bodySource: "planner",
+        body: "Acceptance criteria:\n1. The page lists devices",
+        checkerNotes: "Criterion 1 is covered by the existing list view.",
+        options: [{ label: "Approve", recommended: true }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("The criteria checker says:") ?? false,
+      "the checker's notes",
+    );
+    expect(host.textContent).toContain("The planner wrote:");
+    expect(host.textContent).toContain("Criterion 1 is covered by the existing list view.");
+    unmount();
+  });
+
+  it("shows the checker's call for a person and its evidence, also on a pass", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "gate_a",
+        sourceTitle: "Being checked",
+        criteriaReviews: [
+          {
+            id: "r1",
+            runId: "f1",
+            stepId: "s2",
+            round: 1,
+            agentRunId: "a1",
+            verdict: "pass",
+            problems: [{ kind: "other", criterion: null, detail: "Wording is loose." }],
+            criteria: ["A", "B"],
+            needsHuman: true,
+            needsHumanReason: "Criterion 2 depends on a product choice.",
+            evidence: [
+              { n: 1, ok: true, evidence: "The list view renders devices." },
+              { n: 2, ok: false, evidence: "Nothing in the code decides this." },
+            ],
+            checkoutDirty: false,
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the runs");
+    expect(host.textContent).toContain("the checker passed them");
+    expect(host.textContent).toContain(
+      "The checker wants a person to look: Criterion 2 depends on a product choice.",
+    );
+    expect(host.textContent).toContain("Criterion 1: met — The list view renders devices.");
+    expect(host.textContent).toContain("Criterion 2: not met — Nothing in the code decides this.");
+    expect(host.textContent).toContain("The checker says (other): Wording is loose.");
+    unmount();
+  });
+
+  it("says who let the criteria through gate A", async () => {
+    runs = [
+      run({ id: "a", sourceTitle: "A", criteria: ["x"], gateAPassedBy: "user" }),
+      run({ id: "b", sourceTitle: "B", criteria: ["x"], gateAPassedBy: "auto" }),
+      run({ id: "c", sourceTitle: "C", criteria: ["x"], gateAPassedBy: "auto_after_checker" }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Approved by you") ?? false, "the runs");
+    expect(host.textContent).toContain("Let through by the line");
+    expect(host.textContent).toContain("Let through by the line after the checker passed them");
     unmount();
   });
 

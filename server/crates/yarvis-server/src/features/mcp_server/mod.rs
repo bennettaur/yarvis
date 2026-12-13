@@ -28,7 +28,7 @@ use self::actions::Backends;
 use self::handler::{Caller, YarvisMcp};
 use self::origin::{is_uuid_shaped, question_origin};
 use crate::AppState;
-use crate::features::factory::steps::bound_step;
+use crate::features::factory::steps::{bound_step, in_flight_run_workspace, session_key_workspace};
 
 /// Identifies the server to clients, and names it in a workspace's `.mcp.json`.
 pub const MCP_SERVER_NAME: &str = "yarvis";
@@ -147,11 +147,35 @@ async fn serve(
         },
         _ => None,
     };
+    // A terminal of a run in flight keeps its tool limits between steps. Both
+    // the verified session key's workspace and the header's count, since
+    // this only hides tools.
+    let factory_run_private = match state.db.pool() {
+        Ok(db) => {
+            let ids: Vec<Uuid> = origin
+                .session_key
+                .as_deref()
+                .and_then(session_key_workspace)
+                .into_iter()
+                .chain(workspace_header.and_then(|v| Uuid::parse_str(v).ok()))
+                .collect();
+            match in_flight_run_workspace(db, &ids).await {
+                Ok(private) => private,
+                Err(e) => {
+                    tracing::warn!("[mcp] couldn't read the caller's factory run: {e}");
+                    // Unknown counts as a public repo's run, the stricter case.
+                    (!ids.is_empty()).then_some(false)
+                }
+            }
+        }
+        Err(_) => None,
+    };
     let caller = Caller {
         workspace_id: workspace_header.and_then(|v| Uuid::parse_str(v).ok()),
         origin,
         proven_terminal,
         factory_step,
+        factory_run_private,
         state,
     };
     request.extensions_mut().insert(caller);

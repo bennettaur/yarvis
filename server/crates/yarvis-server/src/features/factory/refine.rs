@@ -1,43 +1,51 @@
 //! Refine and run gate A. Before a run builds, a planner session reads the
 //! ticket and the repo in a planning workspace of its own and writes the
-//! run's acceptance criteria. Then the user approves them at gate A, or the
-//! line lets the build start on its own.
+//! run's acceptance criteria. Then the criteria checker may review them
+//! (`criteria_review`), and the user approves them at gate A, or the line
+//! lets the build start on its own.
 //!
 //! The planning workspace is an ordinary workspace whose brief says it only
-//! reads. Nothing else enforces that, so the factory never reads a PR or a
-//! commit from it, and archives it with `force` once the run ends.
+//! reads. A Claude Code planner also starts with Bash, the edit tools and the
+//! web tools denied ([`PLANNER_DENIED_TOOLS`]); another harness has only its
+//! brief. Either way the factory never reads a PR or a commit from it, and
+//! archives it with `force` once the run ends.
 //!
 //! Each round of refining is its own step bound to the planner's terminal:
-//! the first, one per send-back from the gate, and one after the user fills
-//! in a ticket that was too vague. Between steps the run waits on a request
-//! that has no live step ([`insert_run_request`]).
+//! the first, one per send-back from the checker or the gate, and one after
+//! the user fills in a ticket that was too vague. Between steps the run waits
+//! on a request that has no live step ([`insert_run_request`]).
 
 use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::criteria_review::cancel_checker;
-use super::engine::tick_soon;
+use super::engine::{Started, tick_soon};
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
     OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message, send_to_builder,
+    send_back_message, send_to_session,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
-    AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest, NewRunRequest,
-    RequestKind, RequestOption, choose_one_of, insert_run_request, open_request_for_step,
-    record_answer, ring_for,
+    APPROVE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest,
+    NewRunRequest, REFINE_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
+    SEND_BACK_OPTION, choose_one_of, insert_run_request, open_request_for_step, record_answer,
+    ring_for,
 };
 use super::steps::{
     BoundStep, RefineData, RefineVerdict, Report, StepKind, record_report, start_step,
 };
 use super::store::{
-    FactoryRun, RefineResult, Stage, clear_request_bells, fail_run_in, lock_and_get_run,
-    record_event, record_refine_result, set_planning_workspace, set_stage,
+    FactoryRun, GateAPassedBy, RefineResult, Stage, clear_request_bells, fail_run_in,
+    lock_and_get_run, pass_gate_a, record_event, record_refine_result, set_planning_workspace,
+    set_stage,
 };
 use crate::AppState;
-use crate::factory_lines::{CriteriaReviewMode, GateMode, OnVague};
+use crate::factory_lines::{
+    CriteriaReviewMode, DEFAULT_CRITERIA_REVIEW_ROUNDS, DEFAULT_MAX_QUESTION_ROUNDS, GateMode,
+    OnVague,
+};
 use crate::features::issues::service::TicketTextFence;
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -45,11 +53,16 @@ use crate::features::workspaces::service::{
     start_archive_workspace, start_kick_off,
 };
 
-/// Gate A's options.
-pub const APPROVE_OPTION: &str = "Approve";
-pub const SEND_BACK_OPTION: &str = "Send back";
-/// The first option on the escalation for a ticket too vague to refine.
-pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
+/// Claude Code tools the planner starts without. It keeps Read, Grep, Glob
+/// and the factory's MCP tools, which are all refine needs.
+pub const PLANNER_DENIED_TOOLS: [&str; 6] = [
+    "Bash",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+];
 
 /// The run's error when refine finds the ticket too vague and the line says
 /// to stop. The planner's notes show beside it, labelled as its words.
@@ -78,11 +91,11 @@ impl RefineSettings {
                 criteria_review_rounds: line.criteria_review_rounds,
             },
             None => Self {
-                max_question_rounds: 3,
+                max_question_rounds: DEFAULT_MAX_QUESTION_ROUNDS,
                 on_vague: OnVague::default(),
                 gate_a: GateMode::default(),
                 criteria_review: CriteriaReviewMode::default(),
-                criteria_review_rounds: 2,
+                criteria_review_rounds: DEFAULT_CRITERIA_REVIEW_ROUNDS,
             },
         }
     }
@@ -110,7 +123,7 @@ pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) ->
 /// Opens the run's planning workspace and starts the planner in it, the way
 /// a build starts its builder. False when the user cancelled the run while
 /// the workspace was being created.
-pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<bool, String> {
+pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let settings = RefineSettings::of(run);
     let workspace = create_workspace(
@@ -120,6 +133,7 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<b
             repo_ids: vec![run.repo_id],
             brief: Some(planner_brief(run, settings.max_question_rounds)),
             harness: run.line().map(|line| line.harness),
+            denied_tools: PLANNER_DENIED_TOOLS.map(String::from).into(),
             ..CreateWorkspaceInput::default()
         },
     )
@@ -140,9 +154,9 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<b
     match recorded {
         Ok(true) => {
             start_kick_off(state, workspace.id);
-            Ok(true)
+            Ok(Started::Started)
         }
-        Ok(false) => Ok(false),
+        Ok(false) => Ok(Started::Cancelled),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -179,8 +193,8 @@ Title: {title}
 }
 
 /// A refine step reported done. Its criteria go on the run, then what the
-/// verdict and the line say happens next: gate A, the build, or for a vague
-/// ticket, the run failing or waiting on the user.
+/// verdict and the line say happens next: the criteria checker, gate A or the
+/// build, or for a vague ticket, the run failing or waiting on the user.
 pub(super) async fn report_refine_done(
     state: &AppState,
     step: BoundStep,
@@ -203,17 +217,12 @@ pub(super) async fn report_refine_done(
     if !record_report(&mut tx, report).await? {
         return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
     }
-    record_refine_result(
-        &mut tx,
-        run.id,
-        &RefineResult {
-            verdict: refined.verdict.as_str(),
-            criteria: &refined.criteria,
-            notes: refined.notes.as_deref(),
-            too_big: refined.verdict == RefineVerdict::TooBig,
-        },
-    )
-    .await?;
+    let result = RefineResult {
+        verdict: refined.verdict,
+        criteria: &refined.criteria,
+        notes: refined.notes.as_deref(),
+    };
+    record_refine_result(&mut tx, run.id, &result).await?;
     record_event(&mut *tx, run.id, "refined", Some(refined.verdict.as_str())).await?;
     let settings = RefineSettings::of(run);
 
@@ -239,14 +248,15 @@ pub(super) async fn report_refine_done(
                         title: &title,
                         body: refined.notes.as_deref().unwrap_or_default(),
                         body_source: BodySource::Planner,
+                        purpose: RequestPurpose::VagueRefine,
+                        checker_notes: None,
                         options: &vague_options(),
                     },
                 )
-                .await?;
+                .await?
+                .ok_or_else(|| ReportError::Caller(NO_LONGER_LIVE.into()))?;
                 tx.commit().await?;
-                if let Some(id) = request {
-                    ring_for(db, id).await;
-                }
+                ring_for(db, request).await;
                 Ok(json!({ "status": "done", "next": NEXT_AFTER_VAGUE }))
             }
         };
@@ -266,17 +276,12 @@ pub(super) async fn report_refine_done(
         return Ok(json!({ "status": "done", "next": NEXT_AFTER_REFINE }));
     }
 
-    let criteria = WrittenCriteria {
-        verdict: refined.verdict.as_str(),
-        criteria: &refined.criteria,
-        notes: refined.notes.as_deref(),
-    };
     let next = gate_or_build(
         &mut tx,
         run,
         Stage::Refine,
-        &criteria,
-        GateReason::Line,
+        &result,
+        &GateReason::Line,
         Some(step.id),
     )
     .await?
@@ -286,27 +291,43 @@ pub(super) async fn report_refine_done(
     Ok(json!({ "status": "done", "next": NEXT_AFTER_REFINE }))
 }
 
-/// The criteria a run carries into gate A.
-pub(super) struct WrittenCriteria<'a> {
-    pub verdict: &'a str,
-    pub criteria: &'a [String],
-    pub notes: Option<&'a str>,
-}
-
-/// Why the run is at gate A, or might be.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Why the criteria are at gate A, or might be.
 pub(super) enum GateReason {
-    /// The line's `gateA` setting decides.
+    /// The checker didn't run; the line's `gateA` decides.
     Line,
+    /// The checker passed them; the line's `gateA` decides. The checker's
+    /// words still go on the gate if one opens.
+    CheckerPassed { notes: Option<String> },
     /// The checker still asked for changes after its last round, so the user
     /// decides whatever the line says.
-    CheckerUnsatisfied,
+    CheckerUnsatisfied { notes: String },
+    /// The checker flagged a criterion a person must look at (CI, secrets,
+    /// auth, dependencies, weaker tests, outside the repo), so the user
+    /// decides whatever the line says and whatever the verdict.
+    NeedsHuman { notes: String },
+}
+
+impl GateReason {
+    fn forces_gate(&self) -> bool {
+        matches!(
+            self,
+            Self::CheckerUnsatisfied { .. } | Self::NeedsHuman { .. }
+        )
+    }
+
+    fn checker_notes(&self) -> Option<&str> {
+        match self {
+            Self::Line => None,
+            Self::CheckerPassed { notes } => notes.as_deref(),
+            Self::CheckerUnsatisfied { notes } | Self::NeedsHuman { notes } => Some(notes),
+        }
+    }
 }
 
 /// Where the criteria went once they were through.
 pub(super) enum Next {
-    /// To gate A, with the request to ring for (`None` when one was open).
-    Gate(Option<Uuid>),
+    /// To gate A, with the request to ring for.
+    Gate(Uuid),
     BuildQueued,
 }
 
@@ -314,8 +335,7 @@ impl Next {
     /// Rings the gate's bell, or nudges the tick that starts the build.
     pub(super) async fn announce(self, state: &AppState, db: &PgPool) {
         match self {
-            Self::Gate(Some(id)) => ring_for(db, id).await,
-            Self::Gate(None) => {}
+            Self::Gate(id) => ring_for(db, id).await,
             Self::BuildQueued => tick_soon(state),
         }
     }
@@ -323,19 +343,24 @@ impl Next {
 
 /// Moves a run whose criteria are through, from `from`, to gate A or to the
 /// build queue, under the caller's run lock. `None` when the run isn't
-/// building in `from`.
+/// building in `from`. An error when the gate's request couldn't be filed,
+/// so the caller rolls back rather than leave the run at gate A with nothing
+/// to answer.
 pub(super) async fn gate_or_build(
     conn: &mut sqlx::PgConnection,
     run: &FactoryRun,
     from: Stage,
-    criteria: &WrittenCriteria<'_>,
-    reason: GateReason,
+    refined: &RefineResult<'_>,
+    reason: &GateReason,
     step_id: Option<Uuid>,
 ) -> sqlx::Result<Option<Next>> {
-    let ask =
-        reason == GateReason::CheckerUnsatisfied || RefineSettings::of(run).gate_a == GateMode::Ask;
+    let ask = reason.forces_gate() || RefineSettings::of(run).gate_a == GateMode::Ask;
     if !ask {
-        return Ok(set_stage(&mut *conn, run.id, from, Stage::BuildQueued)
+        let by = match reason {
+            GateReason::Line => GateAPassedBy::Auto,
+            _ => GateAPassedBy::AutoAfterChecker,
+        };
+        return Ok(pass_gate_a(&mut *conn, run.id, from, by)
             .await?
             .then_some(Next::BuildQueued));
     }
@@ -343,13 +368,19 @@ pub(super) async fn gate_or_build(
         return Ok(None);
     }
     let title = match reason {
-        GateReason::Line => format!("Factory criteria to approve: {}", ticket(run)),
-        GateReason::CheckerUnsatisfied => format!(
+        GateReason::Line | GateReason::CheckerPassed { .. } => {
+            format!("Factory criteria to approve: {}", ticket(run))
+        }
+        GateReason::CheckerUnsatisfied { .. } => format!(
             "Factory criteria to approve, the checker still has concerns: {}",
             ticket(run)
         ),
+        GateReason::NeedsHuman { .. } => format!(
+            "Factory criteria to approve, the checker wants a person to look: {}",
+            ticket(run)
+        ),
     };
-    let body = gate_body(criteria);
+    let body = gate_body(refined);
     let request = insert_run_request(
         conn,
         &NewRunRequest {
@@ -359,10 +390,18 @@ pub(super) async fn gate_or_build(
             title: &title,
             body: &body,
             body_source: BodySource::Planner,
+            purpose: RequestPurpose::Gate,
+            checker_notes: reason.checker_notes(),
             options: &gate_options(),
         },
     )
-    .await?;
+    .await?
+    .ok_or_else(|| {
+        sqlx::Error::Protocol(format!(
+            "couldn't file gate A for run {}: it already has an open request or a live step",
+            run.id
+        ))
+    })?;
     Ok(Some(Next::Gate(request)))
 }
 
@@ -398,8 +437,11 @@ fn vague_options() -> Vec<RequestOption> {
 
 /// The gate's body: the planner's verdict, criteria and notes. Shown labelled
 /// as the planner's words.
-fn gate_body(refined: &WrittenCriteria<'_>) -> String {
-    let mut body = format!("Verdict: {}\n\nAcceptance criteria:\n", refined.verdict);
+fn gate_body(refined: &RefineResult<'_>) -> String {
+    let mut body = format!(
+        "Verdict: {}\n\nAcceptance criteria:\n",
+        refined.verdict.as_str()
+    );
     for (i, criterion) in refined.criteria.iter().enumerate() {
         body.push_str(&format!("{}. {criterion}\n", i + 1));
     }
@@ -409,126 +451,200 @@ fn gate_body(refined: &WrittenCriteria<'_>) -> String {
     body.trim_end().to_string()
 }
 
-/// Answers a request held between steps: gate A, or the escalation for a
-/// vague ticket when the user fills in what's missing. The escalation's
-/// "Fail the run" goes through the ordinary escalation path.
-pub(super) async fn answer_between_steps(
+/// The user's answer at gate A: approve, send the criteria back to the
+/// planner with what to change, or fail the run.
+pub(super) async fn answer_gate(
     state: &AppState,
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
 ) -> Result<Answered, AnswerError> {
-    let db = state
-        .db
-        .pool()
-        .map_err(|e| AnswerError::Invalid(e.to_string()))?;
-    let Some(choice) = choice else {
-        return Err(AnswerError::Invalid(choose_one_of(request)));
-    };
-    let gate = request.kind == RequestKind::Gate;
-    let refines = choice == SEND_BACK_OPTION || choice == REFINE_AGAIN_OPTION;
-    if refines && text.is_none() {
-        return Err(AnswerError::Invalid(
-            if gate {
-                "write what the planner should change"
-            } else {
-                "write the details the ticket is missing"
-            }
-            .into(),
-        ));
+    match choice {
+        Some(APPROVE_OPTION) => approve_gate(state, request, text).await,
+        Some(SEND_BACK_OPTION) => {
+            let note = text.ok_or_else(|| {
+                AnswerError::Invalid("write what the planner should change".into())
+            })?;
+            refine_again(state, request, Stage::GateA, note).await
+        }
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_AT_GATE).await,
+        _ => Err(AnswerError::Invalid(choose_one_of(request))),
     }
+}
 
+/// The user's answer to the escalation for a ticket too vague to refine:
+/// fill in what's missing and refine again, or fail the run.
+pub(super) async fn answer_vague(
+    state: &AppState,
+    request: &FactoryRequest,
+    choice: Option<&str>,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    match choice {
+        Some(REFINE_AGAIN_OPTION) => {
+            let note = text.ok_or_else(|| {
+                AnswerError::Invalid("write the details the ticket is missing".into())
+            })?;
+            refine_again(state, request, Stage::Refine, note).await
+        }
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
+        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+    }
+}
+
+async fn approve_gate(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    let db = pool(state)?;
+    let mut tx = db.begin().await?;
+    lock_and_get_run(&mut tx, request.run_id)
+        .await?
+        .ok_or(AnswerError::NotFound)?;
+    if !record_answer(&mut tx, request.id, text, Some(APPROVE_OPTION)).await? {
+        return Err(AnswerError::Closed);
+    }
+    if !pass_gate_a(&mut tx, request.run_id, Stage::GateA, GateAPassedBy::User).await? {
+        return Err(AnswerError::Closed);
+    }
+    tx.commit().await?;
+    clear_request_bells(db, &[request.id]).await;
+    tick_soon(state);
+    Ok(Answered::Approved)
+}
+
+/// Starts another refine step in the planner's session with the user's
+/// words: a send-back from gate A (`from` is `GateA`), or the details a vague
+/// ticket was missing (the run stays in `Refine`).
+async fn refine_again(
+    state: &AppState,
+    request: &FactoryRequest,
+    from: Stage,
+    note: &str,
+) -> Result<Answered, AnswerError> {
+    let db = pool(state)?;
+    let send_back = from == Stage::GateA;
+    let choice = if send_back {
+        SEND_BACK_OPTION
+    } else {
+        REFINE_AGAIN_OPTION
+    };
     let mut tx = db.begin().await?;
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(choice)).await? {
+    let Some(planning) = run.planning_workspace_id else {
+        return Err(AnswerError::Invalid(
+            "the planning workspace is gone, so refine can't run again; fail the run instead"
+                .into(),
+        ));
+    };
+    if !record_answer(&mut tx, request.id, Some(note), Some(choice)).await? {
         return Err(AnswerError::Closed);
     }
-
-    if choice == APPROVE_OPTION {
-        if !set_stage(&mut tx, run.id, Stage::GateA, Stage::BuildQueued).await? {
-            return Err(AnswerError::Closed);
-        }
-        tx.commit().await?;
-        clear_request_bells(db, &[request.id]).await;
-        tick_soon(state);
-        return Ok(Answered::Approved);
+    let in_refine = if send_back {
+        set_stage(&mut tx, run.id, Stage::GateA, Stage::Refine).await?
+    } else {
+        run.status == "building" && run.stage() == Some(Stage::Refine)
+    };
+    if !in_refine {
+        return Err(AnswerError::Closed);
     }
-
-    if refines {
-        let Some(planning) = run.planning_workspace_id else {
-            return Err(AnswerError::Invalid(
-                "the planning workspace is gone, so refine can't run again; fail the run instead"
-                    .into(),
-            ));
-        };
-        let in_refine = if gate {
-            set_stage(&mut tx, run.id, Stage::GateA, Stage::Refine).await?
-        } else {
-            run.status == "building" && run.stage() == Some(Stage::Refine)
-        };
-        if !in_refine {
-            return Err(AnswerError::Closed);
-        }
-        start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
-        tx.commit().await?;
-        clear_request_bells(db, &[request.id]).await;
-        let note = text.unwrap_or_default();
-        let message = if gate {
-            send_back_message(note)
-        } else {
-            refine_again_message(note)
-        };
-        let delivered = send_to_builder(state, planning, &message).await;
-        let kind = if gate { "sent_back" } else { "refine_again" };
-        let detail = if delivered {
-            "delivered"
-        } else {
-            "not delivered"
-        };
-        if let Err(e) = record_event(db, run.id, kind, Some(detail)).await {
-            tracing::warn!("[factory] couldn't record the answer's delivery: {e}");
-        }
-        return Ok(Answered::Resumed { delivered });
+    start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
+    tx.commit().await?;
+    clear_request_bells(db, &[request.id]).await;
+    let message = if send_back {
+        send_back_message(note)
+    } else {
+        refine_again_message(note)
+    };
+    let delivered = send_to_session(state, planning, &message).await;
+    let kind = if send_back {
+        "sent_back"
+    } else {
+        "refine_again"
+    };
+    let detail = if delivered {
+        "delivered"
+    } else {
+        "not delivered"
+    };
+    if let Err(e) = record_event(db, run.id, kind, Some(detail)).await {
+        tracing::warn!("[factory] couldn't record the answer's delivery: {e}");
     }
+    Ok(Answered::Resumed { delivered })
+}
 
-    // The only other option either request offers is failing the run.
-    let error = if gate { FAILED_AT_GATE } else { FAILED_BY_USER };
+/// "Fail the run" on a request held between steps.
+pub(super) async fn fail_from_request(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+    error: &str,
+) -> Result<Answered, AnswerError> {
+    let db = pool(state)?;
+    let mut tx = db.begin().await?;
+    let run = lock_and_get_run(&mut tx, request.run_id)
+        .await?
+        .ok_or(AnswerError::NotFound)?;
+    if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION)).await? {
+        return Err(AnswerError::Closed);
+    }
     let mut bells = fail_run_in(&mut tx, run.id, error)
         .await?
         .unwrap_or_default();
     tx.commit().await?;
     bells.push(request.id);
     clear_request_bells(db, &bells).await;
-    stop_run_sessions(state, &run).await;
+    stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
     tick_soon(state);
     Ok(Answered::Failed)
 }
 
+fn pool(state: &AppState) -> Result<&PgPool, AnswerError> {
+    state
+        .db
+        .pool()
+        .map_err(|e| AnswerError::Invalid(e.to_string()))
+}
+
 /// Stops every agent session a run started, so nothing carries on for a run
-/// the user ended. The workspaces stay.
-pub async fn stop_run_sessions(state: &AppState, run: &FactoryRun) {
-    cancel_checker(state, run.id).await;
-    for workspace_id in [run.workspace_id, run.planning_workspace_id]
-        .into_iter()
-        .flatten()
-    {
+/// the user ended: the checker, then the sessions in `workspaces` (its build
+/// and planning workspaces). The workspaces stay.
+pub async fn stop_run_sessions(state: &AppState, run_id: Uuid, workspaces: [Option<Uuid>; 2]) {
+    cancel_checker(state, run_id).await;
+    for workspace_id in workspaces.into_iter().flatten() {
         if let Err(e) = stop_claude_session(state, workspace_id).await {
             tracing::warn!("[factory] couldn't stop the session in workspace {workspace_id}: {e}");
         }
     }
 }
 
+/// Times the factory tries to archive one planning workspace before leaving
+/// it for the user. Each try waits twice as long as the last.
+const MAX_ARCHIVE_ATTEMPTS: i32 = 5;
+
 /// Archives the planning workspaces of runs that have ended. Forced, since
 /// the planner only read: anything it left uncommitted isn't the run's work.
-/// Archiving stops the planner's session too.
+/// Archiving stops the planner's session too. A workspace that keeps failing
+/// to archive is retried with backoff, then left alone.
 pub(super) async fn archive_finished_planning(state: &AppState, db: &PgPool) -> sqlx::Result<()> {
+    // Claimed in the same statement, so two ticks don't both start one.
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT w.id FROM factory_runs f
-         JOIN workspaces w ON w.id = f.planning_workspace_id
-         WHERE f.status NOT IN ('queued', 'building') AND w.status IN ('active', 'error')",
+        "UPDATE factory_runs f
+         SET planning_archive_attempts = f.planning_archive_attempts + 1,
+             planning_archive_after = now()
+                 + make_interval(mins => power(2, f.planning_archive_attempts)::int)
+         FROM workspaces w
+         WHERE w.id = f.planning_workspace_id
+           AND f.status NOT IN ('queued', 'building')
+           AND w.status IN ('active', 'error')
+           AND f.planning_archive_attempts < $1
+           AND (f.planning_archive_after IS NULL OR f.planning_archive_after <= now())
+         RETURNING w.id",
     )
+    .bind(MAX_ARCHIVE_ATTEMPTS)
     .fetch_all(db)
     .await?;
     for id in ids {
@@ -550,8 +666,8 @@ mod tests {
 
     #[test]
     fn the_gate_body_numbers_the_criteria_and_keeps_the_notes() {
-        let body = gate_body(&WrittenCriteria {
-            verdict: "gaps",
+        let body = gate_body(&RefineResult {
+            verdict: RefineVerdict::Gaps,
             criteria: &["One".into(), "Two".into()],
             notes: Some("Asked about the colour."),
         });
@@ -559,5 +675,13 @@ mod tests {
             body,
             "Verdict: gaps\n\nAcceptance criteria:\n1. One\n2. Two\n\nNotes: Asked about the colour."
         );
+    }
+
+    #[test]
+    fn only_the_checker_s_concerns_force_the_gate() {
+        assert!(!GateReason::Line.forces_gate());
+        assert!(!GateReason::CheckerPassed { notes: None }.forces_gate());
+        assert!(GateReason::CheckerUnsatisfied { notes: "x".into() }.forces_gate());
+        assert!(GateReason::NeedsHuman { notes: "x".into() }.forces_gate());
     }
 }

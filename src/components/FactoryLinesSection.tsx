@@ -165,7 +165,7 @@ function LineEditor({
             <option value="warn">Warn: start anyway</option>
           </select>
         </Field>
-        <Field label="Questions refine may ask">
+        <Field label="Questions the planner may ask">
           <input
             aria-label="Question rounds"
             type="number"
@@ -225,6 +225,12 @@ function LineEditor({
             className={inputClass}
           />
         </Field>
+        {line.criteriaReview === "skip" && line.gateA === "auto" ? (
+          <p role="alert" className="col-span-full text-xs text-amber-400">
+            With the checker off and gate A automatic, the build follows whatever criteria the
+            planner writes from the ticket, so whoever writes the ticket defines the spec.
+          </p>
+        ) : null}
         <div className="text-xs text-zinc-400">
           <span className="mb-1 block">Merge</span>
           <span className="block py-1 text-sm text-zinc-300">You merge every PR</span>

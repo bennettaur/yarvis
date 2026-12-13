@@ -1,5 +1,28 @@
-//! A run's steps. A step is one agent session doing one job; requests, what a
-//! run waits on the user for, are in `requests.rs`.
+//! A run's steps. A step is one job in a run: a planner or builder session's
+//! turn at refining or building, bound to that session's terminal, or one
+//! review by the criteria checker, which has no session. Requests, what a run
+//! waits on the user for, are in `requests.rs`.
+//!
+//! A building run's `stage` says where it is. Gate A is the user's approval
+//! of the criteria before anything is built; it is "A" because the factory's
+//! design adds gates B and C later in a run.
+//!
+//! | Stage           | Next                | When                                        |
+//! |-----------------|---------------------|---------------------------------------------|
+//! | refine          | criteria_review     | refine done, the line's checker on          |
+//! | refine          | gate_a/build_queued | refine done, the checker off                |
+//! | refine          | (run fails or waits)| the ticket too vague (`onVague`)            |
+//! | criteria_review | refine              | the checker revised, rounds left            |
+//! | criteria_review | gate_a              | the checker wants a person, ran out of      |
+//! |                 |                     | rounds, or passed on an `ask` line          |
+//! | criteria_review | build_queued        | the checker passed on an `auto` line        |
+//! | gate_a          | build_queued        | the user approved                           |
+//! | gate_a          | refine              | the user sent the criteria back             |
+//! | build_queued    | build               | the tick created the build workspace        |
+//!
+//! A run can wait on a request with no live step: at gate A, on the
+//! escalation for a vague ticket, and on the one after the checker failed
+//! twice. Those requests are filed with `insert_run_request`.
 //!
 //! Who moves each status:
 //!
@@ -114,6 +137,16 @@ impl RefineVerdict {
             Self::Gaps => "gaps",
             Self::Vague => "vague",
             Self::TooBig => "too_big",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "complete" => Some(Self::Complete),
+            "gaps" => Some(Self::Gaps),
+            "vague" => Some(Self::Vague),
+            "too_big" => Some(Self::TooBig),
+            _ => None,
         }
     }
 }
@@ -280,9 +313,11 @@ pub struct BoundStep {
     pub private_repo: bool,
 }
 
+const AGENT_SESSION_PREFIX: &str = "ws-claude:";
+
 /// The session key a build step's workspace agent runs under.
 pub fn agent_session_key(workspace_id: Uuid) -> String {
-    format!("ws-claude:{workspace_id}")
+    format!("{AGENT_SESSION_PREFIX}{workspace_id}")
 }
 
 /// Locks a run's row for the rest of the transaction and returns its status.
@@ -343,6 +378,38 @@ pub async fn bound_step(db: &PgPool, session_key: &str) -> sqlx::Result<Option<B
             private_repo: private == Some(true),
         })
     }))
+}
+
+/// Whether any of `workspace_ids` is the planning or build workspace of a run
+/// still in flight, and if so whether every such run's repo is known to be
+/// private. A planner's terminal keeps its session between steps (at gate A,
+/// in review), so its tool limits follow the run, not only a live step.
+pub async fn in_flight_run_workspace(
+    db: &PgPool,
+    workspace_ids: &[Uuid],
+) -> sqlx::Result<Option<bool>> {
+    if workspace_ids.is_empty() {
+        return Ok(None);
+    }
+    let private: Vec<Option<bool>> = sqlx::query_scalar(
+        "SELECT repo_private FROM factory_runs
+         WHERE status = 'building'
+           AND (planning_workspace_id = ANY($1) OR workspace_id = ANY($1))",
+    )
+    .bind(workspace_ids)
+    .fetch_all(db)
+    .await?;
+    if private.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(private.iter().all(|p| *p == Some(true))))
+}
+
+/// The workspace a session key names, for an agent terminal's key.
+pub fn session_key_workspace(session_key: &str) -> Option<Uuid> {
+    session_key
+        .strip_prefix(AGENT_SESSION_PREFIX)
+        .and_then(|id| Uuid::parse_str(id).ok())
 }
 
 /// The live step `session_key` is bound to, as a full row.

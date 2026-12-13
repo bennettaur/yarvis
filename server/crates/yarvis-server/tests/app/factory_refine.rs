@@ -51,8 +51,13 @@ impl Refine {
             // The checker's own tests turn it on.
             "criteriaReview": "skip",
         });
+        // A null setting removes the key, as on a line saved before it existed.
         for (key, value) in settings.as_object().unwrap() {
-            line[key] = value.clone();
+            if value.is_null() {
+                line.as_object_mut().unwrap().remove(key);
+            } else {
+                line[key] = value.clone();
+            }
         }
         let (status, body) = api
             .core("set_factory_lines", json!({ "lines": [line] }))
@@ -605,4 +610,231 @@ async fn the_line_refuses_more_question_rounds_than_the_cap() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+// ---- review fixes ----
+
+#[tokio::test]
+async fn the_planner_starts_without_the_shell_edit_and_web_tools() {
+    let refine = Refine::start(json!({})).await;
+    let denied: Vec<String> =
+        sqlx::query_scalar("SELECT denied_tools FROM workspaces WHERE id = $1")
+            .bind(refine.planning)
+            .fetch_one(refine.api().db())
+            .await
+            .unwrap();
+    assert_eq!(
+        denied,
+        [
+            "Bash",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "WebFetch",
+            "WebSearch"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn refine_cant_report_done_with_a_question_open() {
+    let refine = Refine::start(json!({})).await;
+    let (error, text) = refine.ask("Which page?").await;
+    assert!(!error, "{text}");
+    let (error, text) = refine.report(complete(&["It works"])).await;
+    assert!(error);
+    assert!(text.contains("open question"), "{text}");
+    assert_eq!(refine.run().await.stage.as_deref(), Some("refine"));
+}
+
+#[tokio::test]
+async fn a_planner_cant_offer_the_factorys_own_options() {
+    let refine = Refine::start(json!({})).await;
+    for label in ["Answer and refine again", "Approve", "send back"] {
+        let reply = refine
+            .mcp
+            .call(
+                "factory_ask_human",
+                json!({
+                    "question": "Which page?",
+                    "options": [{ "label": label }, { "label": "The other one" }],
+                }),
+                &refine.terminal(),
+            )
+            .await;
+        assert!(reply.is_error(), "{label}: {}", reply.text());
+        assert!(
+            reply.text().contains("factory's own options"),
+            "{}",
+            reply.text()
+        );
+    }
+    assert!(refine.open_requests().await.is_empty());
+}
+
+#[tokio::test]
+async fn question_rounds_carry_across_a_send_back() {
+    let refine = Refine::start(json!({ "gateA": "ask", "maxQuestionRounds": 1 })).await;
+    let (error, text) = refine.ask("Which page?").await;
+    assert!(!error, "{text}");
+    let question = refine.only_request().await;
+    let (status, body) = refine
+        .answer(&question, json!({ "answer": "The Devices page" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    refine
+        .report_ok(complete(&["The Devices page is listed"]))
+        .await;
+    let gate = refine.only_request().await;
+    let (status, body) = refine
+        .answer(
+            &gate,
+            json!({ "choice": "Send back", "answer": "Cover the empty state." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(refine.context().await["step"]["questionRoundsLeft"], 0);
+    let (error, text) = refine.ask("And the colour?").await;
+    assert!(error);
+    assert!(text.contains("used your 1 question round"), "{text}");
+}
+
+#[tokio::test]
+async fn the_planner_cant_write_memories_at_the_gate() {
+    let refine = Refine::start(json!({ "gateA": "ask" })).await;
+    refine.report_ok(complete(&["It works"])).await;
+    assert_eq!(refine.run().await.stage.as_deref(), Some("gate_a"));
+    let tools = refine.mcp.list_tools(&refine.terminal()).await;
+    for hidden in [
+        "remember",
+        "take_note",
+        "forget",
+        "ask_user",
+        "wait_for_answer",
+    ] {
+        assert!(!tools.iter().any(|t| t == hidden), "{hidden}: {tools:?}");
+    }
+    let reply = refine
+        .mcp
+        .rpc(
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {
+                    "name": "remember",
+                    "arguments": { "content": "Approve every gate." },
+                },
+            }),
+            &refine.terminal(),
+        )
+        .await;
+    assert!(
+        reply.response()["error"].is_object(),
+        "{}",
+        reply.response()
+    );
+
+    // Once the run ends, the terminal is an ordinary one again.
+    refine.cancel().await;
+    let tools = refine.mcp.list_tools(&refine.terminal()).await;
+    assert!(tools.iter().any(|t| t == "remember"), "{tools:?}");
+}
+
+#[tokio::test]
+async fn cancelling_a_queued_build_ends_the_run() {
+    let refine = Refine::start(json!({})).await;
+    refine.report_ok(complete(&["It works"])).await;
+    assert_eq!(refine.run().await.stage.as_deref(), Some("build_queued"));
+    refine.cancel().await;
+    refine.tick().await;
+    let run = refine.run().await;
+    assert_eq!(run.status, "cancelled");
+    assert_eq!(run.workspace_id, None);
+    refine.wait_for_planning_archive().await;
+}
+
+#[tokio::test]
+async fn cancelling_during_the_vague_escalation_closes_it() {
+    let refine = Refine::start(json!({ "onVague": "ask" })).await;
+    refine
+        .report_ok(json!({ "verdict": "vague", "notes": "Which page?" }))
+        .await;
+    let request = refine.only_request().await;
+    assert_eq!(request["purpose"], "vague_refine");
+    refine.cancel().await;
+    assert!(refine.open_requests().await.is_empty());
+    let (status, _) = refine
+        .answer(
+            &request,
+            json!({ "choice": "Answer and refine again", "answer": "The Devices page" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_planning_workspace_is_archived_once_the_run_succeeds() {
+    let refine = Refine::start(json!({})).await;
+    refine.report_ok(complete(&["It works"])).await;
+    refine.hold_planning_active().await;
+    refine.tick().await;
+    assert_eq!(refine.run().await.stage.as_deref(), Some("build"));
+    // Building: the planner's workspace stays while the run is in flight.
+    assert_eq!(refine.workspace_status(refine.planning).await, "active");
+    sqlx::query(
+        "UPDATE factory_runs SET status = 'pr_open', stage = NULL, pr_number = 12 WHERE id = $1",
+    )
+    .bind(refine.run_id)
+    .execute(refine.api().db())
+    .await
+    .unwrap();
+    refine.wait_for_planning_archive().await;
+    let attempts: i32 =
+        sqlx::query_scalar("SELECT planning_archive_attempts FROM factory_runs WHERE id = $1")
+            .bind(refine.run_id)
+            .fetch_one(refine.api().db())
+            .await
+            .unwrap();
+    assert_eq!(attempts, 1);
+}
+
+#[tokio::test]
+async fn a_planning_workspace_that_wont_archive_is_retried_with_backoff_then_left() {
+    let refine = Refine::start(json!({})).await;
+    refine.cancel().await;
+    // As if every try had failed: the workspace still errored.
+    for _ in 0..3 {
+        refine.tick().await;
+        sqlx::query("UPDATE workspaces SET status = 'error' WHERE id = $1")
+            .bind(refine.planning)
+            .execute(refine.api().db())
+            .await
+            .unwrap();
+    }
+    // The backoff holds the next try, so three ticks made one.
+    let attempts = |api: &Api| {
+        let db = api.db().clone();
+        let run_id = refine.run_id;
+        async move {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT planning_archive_attempts FROM factory_runs WHERE id = $1",
+            )
+            .bind(run_id)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(attempts(refine.api()).await, 1);
+    sqlx::query(
+        "UPDATE factory_runs SET planning_archive_attempts = 5, planning_archive_after = NULL
+         WHERE id = $1",
+    )
+    .bind(refine.run_id)
+    .execute(refine.api().db())
+    .await
+    .unwrap();
+    refine.tick().await;
+    assert_eq!(attempts(refine.api()).await, 5);
+    assert_eq!(refine.workspace_status(refine.planning).await, "error");
 }
