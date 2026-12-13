@@ -44,6 +44,8 @@ function defaultSettings(): Settings {
     allowedSlashCommands: null,
     defaultAllowedSlashCommands: ["compact"],
     channelMessaging: null,
+    factoryLines: null,
+    factoryInFlightWarning: null,
   };
 }
 

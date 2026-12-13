@@ -89,6 +89,8 @@ let settings: Settings = {
   allowedSlashCommands: null,
   defaultAllowedSlashCommands: ["compact"],
   channelMessaging: null,
+  factoryLines: null,
+  factoryInFlightWarning: null,
 };
 
 const presentSecrets = new Set(config.presentSecrets);

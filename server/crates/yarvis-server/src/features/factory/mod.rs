@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod engine;
+pub mod lines;
 pub mod routes;
 pub mod store;
 

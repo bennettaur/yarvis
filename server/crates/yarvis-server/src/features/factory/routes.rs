@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
+use super::lines::current_lines;
 use super::store::{
     Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
 };
@@ -45,19 +46,36 @@ async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EnqueueBody {
+    line_id: String,
     repo_id: String,
     number: i64,
-    #[serde(default)]
-    priority: i32,
+    /// The line's priority when left out.
+    priority: Option<i32>,
 }
 
-/// Queues a GitHub issue. The issue's title and body are copied now, and the
-/// builder works from that copy.
+/// Queues a GitHub issue on a line. The issue's title and body, and the line
+/// as it is now, are copied, and the builder works from those copies.
 async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
     let db = state.db.pool()?;
     let input: EnqueueBody = json_body(&body)?;
+    let lines = current_lines(&state);
+    if lines.is_empty() {
+        return Err(ApiError::bad_request(
+            "the factory has no lines yet: add one in Settings → Repositories → Factory lines",
+        ));
+    }
+    let line = lines
+        .iter()
+        .find(|l| l.id == input.line_id)
+        .ok_or_else(|| ApiError::bad_request(format!("no line named \"{}\"", input.line_id)))?;
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
+    if !line.repos.contains(&repo_id) {
+        return Err(ApiError::bad_request(format!(
+            "the {} line doesn't build in that repo",
+            line.name
+        )));
+    }
     let number = i32::try_from(input.number)
         .ok()
         .filter(|n| *n > 0)
@@ -85,7 +103,10 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
             source_title: &issue.summary.title,
             source_body: &issue.body,
             source_url: &issue.summary.url,
-            priority: input.priority,
+            priority: input
+                .priority
+                .unwrap_or_else(|| line.priority.run_priority()),
+            line,
         },
     )
     .await?;

@@ -27,6 +27,8 @@ use crate::AppState;
 use crate::auth::fresh::Fresh;
 use crate::auth::{Admin, Authed, Read, Scope, Terminal};
 use crate::error::ApiError;
+use crate::factory_lines::FactoryLine;
+use crate::features::factory::lines::check_repos_registered;
 use crate::harness::AgentHarness;
 use crate::settings::{BackendSwitchError, TextField};
 use crate::{custom_providers, embeddings_secrets, mcp, pty};
@@ -68,6 +70,8 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_color_theme", Scope::Admin),
     ("set_terminal_font_size", Scope::Admin),
     ("set_channel_messaging", Scope::Admin),
+    ("set_factory_lines", Scope::Admin),
+    ("set_factory_in_flight_warning", Scope::Admin),
     ("set_attention_animation", Scope::Admin),
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
@@ -126,6 +130,14 @@ async fn handle(
         }
     }
     let args = read_args(body).await?;
+    // The settings layer can't reach the database, so a line's repos are
+    // checked here, before the blocking save.
+    if command == "set_factory_lines" {
+        let Lines { lines } = parse(args.clone())?;
+        check_repos_registered(state.db.pool()?, &lines)
+            .await
+            .map_err(failed)?;
+    }
     tokio::task::spawn_blocking(move || run(&state, &command, args))
         .await
         .map_err(ApiError::internal)?
@@ -263,6 +275,11 @@ struct Commands {
 #[derive(Deserialize)]
 struct Enabled {
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+struct Lines {
+    lines: Vec<FactoryLine>,
 }
 
 #[derive(Deserialize)]
@@ -436,6 +453,16 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_channel_messaging" => {
             let Enabled { enabled } = parse(args)?;
             settings.set_channel_messaging(enabled).map_err(failed)?;
+            value(view())
+        }
+        "set_factory_lines" => {
+            let Lines { lines } = parse(args)?;
+            settings.set_factory_lines(lines).map_err(failed)?;
+            value(view())
+        }
+        "set_factory_in_flight_warning" => {
+            let Optional::<u32> { value: v } = parse(args)?;
+            settings.set_factory_in_flight_warning(v).map_err(failed)?;
             value(view())
         }
         "set_attention_animation" => {

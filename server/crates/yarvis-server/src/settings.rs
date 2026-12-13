@@ -50,6 +50,7 @@ use serde_json::{Map, Value};
 
 use crate::agent_policy::{self, non_blank};
 use crate::config::SecretBackendKind;
+use crate::factory_lines::{self, FactoryLine};
 use crate::harness::{self, AgentHarness};
 use crate::secret_blob::{self, SecretBlob, Store, WriteGuard};
 use crate::secret_store::onepassword::{self, ItemRef};
@@ -118,6 +119,16 @@ pub struct Settings {
     /// channel. Experimental, so unset means off. Kept
     /// here for the same reason as `allowed_slash_commands`.
     pub channel_messaging: Option<bool>,
+    /// The factory's lines. They decide what the factory builds unattended
+    /// and with which harness, so, like `allowed_slash_commands`, only the
+    /// admin `set_factory_lines` core command writes them: no feature route
+    /// or agent tool can, so neither the assistant nor a factory session can
+    /// change what runs unattended.
+    #[serde(default, deserialize_with = "factory_lines::deserialize_lenient")]
+    pub factory_lines: Option<Vec<FactoryLine>>,
+    /// Runs building across every line past which the Factory page warns.
+    /// Kept beside `factory_lines` for the same reason.
+    pub factory_in_flight_warning: Option<u32>,
     /// Set once the Keychain migration has run, so steady-state startup never
     /// re-reads the Keychain to look for values that can no longer be there.
     keychain_settings_migrated: Option<bool>,
@@ -566,6 +577,42 @@ impl SettingsStore {
         self.update(|s| s.channel_messaging = enabled.then_some(true))
     }
 
+    /// Replaces the factory's lines, or clears them with an empty list. The
+    /// whole list is refused when any line is invalid, including one naming a
+    /// harness the assistant may not start: a line's builder runs with nobody
+    /// watching. The caller checks the repos against the database first.
+    pub fn set_factory_lines(&self, mut lines: Vec<FactoryLine>) -> Result<(), String> {
+        factory_lines::validate_shape(&mut lines)?;
+        let settings = self.snapshot();
+        let stored = settings.agent_harnesses.clone().unwrap_or_default();
+        for line in &lines {
+            let builtin = harness::builtin(
+                agent_policy::resolve_agent_name(settings.agent_name.clone()),
+                agent_policy::resolve_agent_command(
+                    agent_policy::agent_command_env(),
+                    settings.agent_command.clone(),
+                ),
+            );
+            harness::check_assistant_may_launch(
+                builtin,
+                &stored,
+                settings.default_agent_harness.as_deref(),
+                Some(&line.harness),
+                false,
+            )
+            .map_err(|e| format!("line \"{}\": {e}", line.id))?;
+        }
+        self.update(|s| s.factory_lines = (!lines.is_empty()).then_some(lines))
+    }
+
+    /// Stores the factory-wide in-flight warning, or clears it with `None`.
+    pub fn set_factory_in_flight_warning(&self, value: Option<u32>) -> Result<(), String> {
+        if value == Some(0) {
+            return Err("the warning threshold must be at least 1".to_string());
+        }
+        self.update(|s| s.factory_in_flight_warning = value)
+    }
+
     /// Stores whether the top bar's attention animation runs, or clears it
     /// back to the default (on) with `None`.
     pub fn set_attention_animation(&self, value: Option<bool>) -> Result<(), String> {
@@ -880,6 +927,8 @@ const SERVER_FIELDS: &[&str] = &[
     "attentionAnimation",
     "allowedSlashCommands",
     "channelMessaging",
+    "factoryLines",
+    "factoryInFlightWarning",
     "keychainSettingsMigrated",
 ];
 
@@ -1302,6 +1351,8 @@ mod tests {
             "attentionAnimation",
             "allowedSlashCommands",
             "channelMessaging",
+            "factoryLines",
+            "factoryInFlightWarning",
             "configuredSecretBackend",
         ] {
             assert!(json[key].is_null(), "{key}");
