@@ -935,6 +935,17 @@ async fn a_pr_linked_without_a_report_finishes_the_build_after_the_turn_ends() {
 }
 
 #[tokio::test]
+async fn a_pr_linked_by_a_step_still_running_past_its_limit_fails_for_time() {
+    let build = Build::start().await;
+    build.hold_workspace_active().await;
+    build.link_pr(41, None).await;
+    build.age_step_clock(30).await;
+    assert_eq!(tick(&build.api().state).await.unwrap().failed, 1);
+    assert_eq!(build.run_status().await, "failed");
+    assert_eq!(build.step().await.status, StepStatus::Failed);
+}
+
+#[tokio::test]
 async fn a_pr_linked_then_reported_keeps_the_sessions_summary() {
     let build = Build::start().await;
     build.link_pr(41, None).await;
