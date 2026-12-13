@@ -18,8 +18,9 @@ use super::protocol::{
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
-    BodySource, MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, check_options,
-    escalation_options, insert_request, open_request_for_step, ring_for, ticket_label,
+    BodySource, MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, RequestPurpose,
+    check_options, escalation_options, insert_request, open_request_for_step, ring_for,
+    ticket_label,
 };
 use super::steps::{
     BoundStep, MAX_SUMMARY_CHARS, RefineData, Report, StepKind, StepOutcome, StepStatus, lock_run,
@@ -361,6 +362,7 @@ async fn report_blocked(
             title: &title,
             body: report.summary,
             body_source: session_source(step.kind),
+            purpose: RequestPurpose::Blocked,
             options: &escalation_options(),
         },
     )
@@ -415,6 +417,7 @@ pub async fn ask_human(
             title: &title,
             body: question,
             body_source: session_source(step.kind),
+            purpose: RequestPurpose::Question,
             options: &input.options,
         },
     )

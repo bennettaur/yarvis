@@ -17,7 +17,7 @@ Every ticket is queued on a line. A line is a named profile that says:
 - its priority (low, normal, high or urgent), which tickets queued on it get;
 - how many of its tickets build at once, and what happens at that limit
   (see [How many at once](#how-many-at-once));
-- how many questions refine may ask you per ticket (**Questions refine may
+- how many questions refine may ask you per ticket (**Questions the planner may
   ask**, 0 to 10, 3 to start with);
 - what happens to a ticket refine finds too vague (**Too vague to build**):
   **Stop** fails the run, **Ask** waits for you to fill it in;
@@ -66,18 +66,22 @@ When a ticket reaches the front of the queue and there's room, the factory
 opens a planning workspace for it, named "Plan: " and the ticket's title, and
 starts a planner session there. The planner reads the ticket and the code and
 writes acceptance criteria: 1 to 20 one-line outcomes someone could check
-against the finished change. It doesn't build anything. Its brief tells it not
-to change files, commit, push or open a PR. Only the brief says so, so the
-factory never reads a PR or a commit from the planning workspace. The factory
-archives the planning workspace, discarding anything left in it, once the run
-ends.
+against the finished change. It doesn't build anything. A Claude Code planner
+starts with Bash, the edit tools (Edit, Write, NotebookEdit) and the web tools
+(WebFetch, WebSearch) denied in its workspace's settings, so it can only read,
+search, list files and use the factory's tools. A planner on another harness
+has only its brief telling it not to change files, commit, push or open a PR.
+Either way, the factory never reads a PR or a commit from the planning
+workspace, and archives it, discarding anything left in it, once the run ends.
+A planning workspace that won't archive is tried again with growing waits,
+five times in all, then left for you.
 
 The planner also judges the ticket:
 
 - **complete**: it could write criteria without asking anything.
 - **had gaps**: something missing changed what gets built, so it asked you.
   It asks with `factory_ask_human`, one question at a time, up to the line's
-  **Questions refine may ask** across the whole run. After that, it has to
+  **Questions the planner may ask** across the whole run, send-backs included. After that, it has to
   write criteria from what it has.
 - **too big for one PR**: the run is flagged on the Factory page and still
   builds as one PR. The planner's notes say how it would split the ticket.
@@ -101,28 +105,55 @@ them before gate A. It reads the ticket and the planner's checkout and says
 whether the criteria are right for the ticket. It looks for something the
 ticket asks for that no criterion covers, a criterion nobody could check, one
 that goes against the ticket, and one that asks for more than the ticket
-does. It doesn't rewrite the criteria. It is told to judge them against the
-repo's committed code. If the planner's checkout had uncommitted changes when
-the check started, the run's row says so, and the check still runs.
+does. For each criterion it says whether it holds up and what in the ticket or
+the code it rests on. It doesn't rewrite the criteria.
 
-The checker can only read, search and list files in the checkout. It gets no
+It sees the ticket the way the planner and you did, with hidden text such as
+HTML comments taken out. It is told to judge the criteria against the repo's
+committed code. If the planner's checkout had uncommitted changes, or commits
+that aren't on the remote, when the check started, the run's row says so, the
+checker is told to ignore them, and the check still runs.
+
+The checker has only Read, Grep and Glob, kept to the checkout. It gets no
 MCP servers, so no Yarvis memory or other tools, and no plugins or settings
 files. Each check has 15 minutes.
 
 - **Pass**: the criteria go on to gate A or the build, as **Criteria
-  approval** says.
-- **Revise**: the planner gets what the checker found, quoted as material to
-  weigh rather than instructions, in the same session. It revises the
-  criteria, and they are checked again. After **Checker rounds** revisions,
-  the criteria wait for you at gate A even on an **Auto** line. The request
-  is titled "Factory criteria to approve, the checker still has concerns".
+  approval** says. Anything the checker noted on a pass is kept, shown on
+  the row, and shown at gate A if the gate opens.
+- **Revise**: the planner gets what the checker found, fenced and labelled as
+  the checker's words, as material to weigh rather than instructions, in the
+  same session. It revises the criteria, and they are checked again.
+  **Checker rounds** is how many times the checker may send them back: with
+  2, a third revise goes to you. Then the criteria wait for you at gate A
+  even on an **Auto** line, titled "Factory criteria to approve, the checker
+  still has concerns". When you send criteria back from gate A, or answer a
+  ticket that was too vague, the checker gets its full rounds again.
+- **Needs a person**: whatever its verdict, the checker flags criteria that
+  would have the build touch CI or workflow files, secrets or credentials,
+  authentication or permissions, add a dependency or a network endpoint,
+  delete or weaken a test or check, or change anything outside the repo.
+  Then the criteria wait for you at gate A, even on an **Auto** line and
+  even on a pass, titled "Factory criteria to approve, the checker wants a
+  person to look". A flagged revise goes to you, not back to the planner.
 
-Each round shows on the run's row. What the checker found is labelled as the
-checker's words. A check that crashes, times out or answers in the wrong
-shape runs once more. If that fails too, the run waits on you ("Factory
-criteria review failed") with **Review again** and **Fail the run**.
+At gate A, what the checker said shows below the planner's criteria,
+labelled as the checker's words. Each round shows on the run's row. A check
+that crashes, times out or answers in the wrong shape runs once more. If that
+fails too, the run waits on you ("Factory criteria review failed") with
+**Review again** and **Fail the run**.
 
 Set **Criteria checker** to **Skip** to go from refine straight to gate A.
+With the checker skipped and **Criteria approval** on **Auto**, the build
+follows whatever criteria the planner writes from the ticket, so whoever can
+write the repo's tickets defines the spec. The line editor warns about that
+pairing.
+
+The build's brief says who let the criteria through: you, the line, or the
+line after the checker passed them. When nobody approved them, the builder
+is told to report blocked rather than satisfy a criterion that would weaken
+security, touch secrets or CI, or go beyond what the ticket plausibly asks
+for.
 
 ## What a build does
 

@@ -10,6 +10,7 @@ import {
   type FactoryRunStatus,
   type FactoryStage,
   type FactoryStep,
+  type FactoryStepKind,
   getFactoryConfig,
   listFactoryRuns,
   moveFactoryRun,
@@ -75,9 +76,12 @@ function statusLabel(run: FactoryRun): string {
 /** The criteria refine wrote and its notes, all labelled as the planner's. */
 function Criteria({ run }: { run: FactoryRun }) {
   const criteria = run.criteria ?? [];
-  if (criteria.length === 0 && !run.refineNotes) return null;
+  if (criteria.length === 0 && !run.refineNotes && !run.gateAPassedBy) return null;
   return (
     <div className="mt-2 space-y-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs">
+      {run.gateAPassedBy ? (
+        <p className="text-zinc-400">{GATE_A_PASSED_BY[run.gateAPassedBy]}</p>
+      ) : null}
       <p className="text-zinc-500">
         Acceptance criteria, as the planner wrote them
         {run.refineVerdict ? ` (it judged the ticket ${VERDICT_LABEL[run.refineVerdict]})` : ""}:
@@ -108,6 +112,18 @@ const PROBLEM_LABEL: Record<CriteriaProblem["kind"], string> = {
   other: "other",
 };
 
+function reviewOutcome(review: CriteriaReview): string {
+  if (review.verdict === "pass") return "the checker passed them";
+  if (review.verdict === "revise") return "the checker asked for changes";
+  return review.error ? "the check failed" : "checking";
+}
+
+const GATE_A_PASSED_BY: Record<NonNullable<FactoryRun["gateAPassedBy"]>, string> = {
+  user: "Approved by you",
+  auto: "Let through by the line",
+  auto_after_checker: "Let through by the line after the checker passed them",
+};
+
 /** What the criteria checker said each round, labelled as its words. Failed
  *  attempts show only that they failed: the run's error text stays on the
  *  agent run. */
@@ -119,18 +135,31 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
         <li key={review.id} className="text-zinc-400">
           <span className="font-medium text-zinc-300">Criteria check, round {review.round}</span>
           {": "}
-          {review.verdict === "pass"
-            ? "the checker passed them"
-            : review.verdict === "revise"
-              ? "the checker asked for changes"
-              : review.error
-                ? "the check failed"
-                : "checking"}
+          {reviewOutcome(review)}
           {review.checkoutDirty ? (
             <span className="text-amber-400">
               {" "}
               (the planner's checkout had uncommitted changes)
             </span>
+          ) : null}
+          {review.needsHuman ? (
+            <p className="mt-0.5 text-amber-400">
+              <span className="text-zinc-500">The checker's words: </span>
+              The checker wants a person to look
+              {review.needsHumanReason ? `: ${review.needsHumanReason}` : ""}
+            </p>
+          ) : null}
+          {review.evidence?.length ? (
+            <div className="mt-0.5">
+              <p className="text-zinc-500">The checker's evidence, criterion by criterion:</p>
+              <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
+                {review.evidence.map((item) => (
+                  <li key={item.n}>
+                    Criterion {item.n}: {item.ok ? "met" : "not met"} — {item.evidence}
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {review.problems?.length ? (
             <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-zinc-400">
@@ -152,7 +181,7 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
   );
 }
 
-const STEP_KIND_LABEL: Record<string, string> = {
+const STEP_KIND_LABEL: Record<FactoryStepKind, string> = {
   refine: "Refine",
   criteria_review: "Criteria check",
   build: "Build",
@@ -160,7 +189,8 @@ const STEP_KIND_LABEL: Record<string, string> = {
 
 /** Whose words a step's report is. The criteria check has no session, so
  *  its summary is always the app's. */
-const STEP_SPEAKER: Record<string, string> = {
+const STEP_SPEAKER: Record<FactoryStepKind, string | null> = {
+  criteria_review: null,
   refine: "planner",
   build: "builder",
 };
@@ -177,7 +207,7 @@ const STEP_LABEL: Record<FactoryStep["status"], string> = {
 function StepLine({ step }: { step: FactoryStep }) {
   return (
     <li className="text-xs text-zinc-400">
-      <span className="font-medium text-zinc-300">{STEP_KIND_LABEL[step.kind] ?? step.kind}</span>{" "}
+      <span className="font-medium text-zinc-300">{STEP_KIND_LABEL[step.kind]}</span>{" "}
       <span>{STEP_LABEL[step.status]}</span>
       {/* "done" and "failed" share their status's name, so only a report that
           differs from where the step ended says something new. */}

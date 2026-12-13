@@ -354,6 +354,9 @@ pub struct WorkspaceForSettings {
     pub id: String,
     pub root_path: PathBuf,
     pub repos: Vec<RepoForSettings>,
+    /// Claude Code tools the sessions start without, merged into the
+    /// settings' `permissions.deny`.
+    pub denied_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,9 +474,39 @@ fn try_write_claude_settings(
         ensure_branch_ref_dirs(repo)?;
     }
     std::fs::create_dir_all(&dir)?;
-    write_json_file(
-        &file,
-        &build_claude_settings(&detail.id, &existing, &repos)?,
-    )?;
+    let mut settings = build_claude_settings(&detail.id, &existing, &repos)?;
+    add_denied_tools(&mut settings, &detail.denied_tools);
+    write_json_file(&file, &settings)?;
     Ok(())
+}
+
+/// Adds `denied` to the settings' `permissions.deny`, keeping what is
+/// already there. Deny rules win over any allow rule, in any settings file.
+fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {
+    if denied.is_empty() {
+        return;
+    }
+    let permissions = settings
+        .entry("permissions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !permissions.is_object() {
+        *permissions = Value::Object(Map::new());
+    }
+    let Some(permissions) = permissions.as_object_mut() else {
+        return;
+    };
+    let deny = permissions
+        .entry("deny")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    if !deny.is_array() {
+        *deny = Value::Array(Vec::new());
+    }
+    let Some(deny) = deny.as_array_mut() else {
+        return;
+    };
+    for tool in denied {
+        if !deny.iter().any(|d| d.as_str() == Some(tool.as_str())) {
+            deny.push(Value::String(tool.clone()));
+        }
+    }
 }

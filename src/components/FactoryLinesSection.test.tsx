@@ -205,6 +205,22 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  it("warns when the checker is off and gate A is automatic", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const select = () => host.querySelector<HTMLSelectElement>("[aria-label='Criteria checker']");
+    await waitFor(() => select() !== null, "the line");
+    expect(host.textContent).not.toContain("whoever writes the ticket defines the spec");
+    const checker = select();
+    if (!checker) throw new Error("no checker select");
+    checker.value = "skip";
+    checker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => host.textContent?.includes("whoever writes the ticket defines the spec") ?? false,
+      "the warning",
+    );
+    unmount();
+  });
+
   it("keeps a saved harness that is no longer offered, marked unavailable", async () => {
     stored = { ...stored, factoryLines: [{ ...SAVED, harness: "unticked" }] };
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));

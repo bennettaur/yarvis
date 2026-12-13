@@ -10,9 +10,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
-use super::criteria_review::cancel_checker;
 use super::engine::tick_soon;
 use super::lines::current_lines;
+use super::refine::stop_run_sessions;
 use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
 use super::store::{
     Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
@@ -21,7 +21,6 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
-use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::get_repo;
 use crate::features::{json_body, parse_uuid};
 
@@ -171,15 +170,12 @@ async fn cancel_route(
     // A cancelled run's sessions are stopped, or the builder would carry on,
     // open a PR nobody is waiting for, and run beside the next build past the
     // limit. The engine archives the planning workspace.
-    cancel_checker(&state, id).await;
-    for workspace_id in [cancelled.workspace_id, cancelled.planning_workspace_id]
-        .into_iter()
-        .flatten()
-    {
-        if let Err(e) = stop_claude_session(&state, workspace_id).await {
-            tracing::warn!("[factory] couldn't stop the cancelled run's session: {e}");
-        }
-    }
+    stop_run_sessions(
+        &state,
+        id,
+        [cancelled.workspace_id, cancelled.planning_workspace_id],
+    )
+    .await;
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
 }

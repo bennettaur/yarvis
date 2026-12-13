@@ -773,10 +773,39 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
         id: WORKSPACE_ID.into(),
         root_path: root.clone(),
         repos: vec![],
+        denied_tools: Vec::new(),
     });
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
             .unwrap();
     assert_eq!(written["permissions"], json!({ "allow": ["Bash"] }));
     assert!(written["hooks"]["SessionStart"].is_array());
+}
+
+#[test]
+fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(
+        root.join(".claude/settings.json"),
+        r#"{"permissions":{"allow":["Read"],"deny":["WebFetch"]}}"#,
+    )
+    .unwrap();
+    let settings = WorkspaceForSettings {
+        id: WORKSPACE_ID.into(),
+        root_path: root.clone(),
+        repos: vec![],
+        denied_tools: vec!["Bash".into(), "WebFetch".into()],
+    };
+    // Written twice, as a re-provision does.
+    write_claude_settings(&settings);
+    write_claude_settings(&settings);
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        written["permissions"],
+        json!({ "allow": ["Read"], "deny": ["WebFetch", "Bash"] })
+    );
 }

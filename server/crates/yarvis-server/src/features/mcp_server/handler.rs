@@ -81,6 +81,9 @@ pub struct Caller {
     /// The live factory step this terminal is bound to, read when the
     /// request arrived. Each factory write checks the step is still running.
     pub factory_step: Option<BoundStep>,
+    /// Whether the terminal's workspace belongs to a factory run in flight,
+    /// and if so whether its repo is known to be private. Hides tools only.
+    pub factory_run_private: Option<bool>,
 }
 
 impl Caller {
@@ -88,6 +91,9 @@ impl Caller {
         Access {
             workspace: self.workspace_id.is_some(),
             proven_terminal: self.proven_terminal,
+            factory_run: self
+                .factory_run_private
+                .map(|private_repo| FactoryAccess { private_repo }),
             factory_step: self.factory_step.map(|step| FactoryAccess {
                 private_repo: step.private_repo,
             }),

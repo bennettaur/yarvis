@@ -77,6 +77,7 @@ async fn create_with(
             task_id: None,
             brief: brief.map(str::to_string),
             harness: harness.map(str::to_string),
+            denied_tools: Vec::new(),
         },
     )
     .await

@@ -9,12 +9,12 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use super::criteria_review::{REVIEW_AGAIN_OPTION, answer_review_again};
+use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
-use super::protocol::{resume_message, send_to_builder};
-use super::refine::{REFINE_AGAIN_OPTION, answer_between_steps, stop_run_sessions};
+use super::protocol::{resume_message, send_to_session};
+use super::refine::{answer_gate, answer_vague, stop_run_sessions};
 use super::steps::{
-    StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
+    StepKind, StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
 use super::store::{clear_request_bells, fail_run_in, record_event};
 use crate::AppState;
@@ -36,6 +36,68 @@ pub const MAX_ANSWER_CHARS: usize = 4000;
 /// second ends the run as failed.
 pub const CONTINUE_OPTION: &str = "Continue the build";
 pub const FAIL_OPTION: &str = "Fail the run";
+/// Gate A's options, beside [`FAIL_OPTION`].
+pub const APPROVE_OPTION: &str = "Approve";
+pub const SEND_BACK_OPTION: &str = "Send back";
+/// The first option on the escalation for a ticket too vague to refine.
+pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
+/// The first option on the escalation after the criteria checker failed
+/// twice.
+pub const REVIEW_AGAIN_OPTION: &str = "Review again";
+
+/// Labels only the app's own requests offer. A session can't offer them, so
+/// a button with one of these labels is always the app's.
+const RESERVED_OPTIONS: [&str; 6] = [
+    CONTINUE_OPTION,
+    FAIL_OPTION,
+    APPROVE_OPTION,
+    SEND_BACK_OPTION,
+    REFINE_AGAIN_OPTION,
+    REVIEW_AGAIN_OPTION,
+];
+
+/// What a request is for. Set by the app when it files the request, so an
+/// answer is routed on this, never on the label of the option picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPurpose {
+    /// A session's question.
+    Question,
+    /// A session's blocked report.
+    Blocked,
+    /// The app's escalation after a session ended turns without reporting.
+    Unreported,
+    /// Run gate A.
+    Gate,
+    /// The escalation for a ticket too vague to refine.
+    VagueRefine,
+    /// The escalation after the criteria checker failed twice.
+    ReviewFailed,
+}
+
+impl RequestPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Question => "question",
+            Self::Blocked => "blocked",
+            Self::Unreported => "unreported",
+            Self::Gate => "gate",
+            Self::VagueRefine => "vague_refine",
+            Self::ReviewFailed => "review_failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "question" => Self::Question,
+            "blocked" => Self::Blocked,
+            "unreported" => Self::Unreported,
+            "gate" => Self::Gate,
+            "vague_refine" => Self::VagueRefine,
+            "review_failed" => Self::ReviewFailed,
+            _ => return None,
+        })
+    }
+}
 
 /// The run's error when the user fails it from an escalation.
 pub const FAILED_BY_USER: &str = "Failed by the user from an escalation";
@@ -112,6 +174,11 @@ pub struct FactoryRequest {
     /// question, or the criteria at a gate), and the app's when it is `app`.
     pub body: Option<String>,
     pub body_source: String,
+    /// What the request is for ([`RequestPurpose`]).
+    pub purpose: String,
+    /// On a gate the checker opened, the checker's words, shown labelled as
+    /// its own beside the planner's body.
+    pub checker_notes: Option<String>,
     pub options: Json<Vec<RequestOption>>,
     pub answer: Option<String>,
     pub choice: Option<String>,
@@ -129,6 +196,10 @@ pub struct FactoryRequest {
 impl FactoryRequest {
     fn body_source(&self) -> BodySource {
         BodySource::parse(&self.body_source)
+    }
+
+    fn purpose(&self) -> Option<RequestPurpose> {
+        RequestPurpose::parse(&self.purpose)
     }
 }
 
@@ -169,7 +240,8 @@ pub fn escalation_options() -> Vec<RequestOption> {
 }
 
 /// Checks the options a builder offered with its question. Labels show on
-/// buttons and come back in the resume message, so they are one short line.
+/// buttons and come back in the resume message, so they are one short line,
+/// and never one of the app's own labels.
 pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
     if options.len() > MAX_OPTIONS {
         return Err(format!("at most {MAX_OPTIONS} options"));
@@ -189,6 +261,14 @@ pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
         }
         if options[..i].iter().any(|o| o.label.trim() == label) {
             return Err("option labels must differ".into());
+        }
+        if RESERVED_OPTIONS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(label))
+        {
+            return Err(format!(
+                "\"{label}\" is one of the factory's own options; label yours differently"
+            ));
         }
     }
     Ok(())
@@ -230,6 +310,7 @@ pub struct NewRequest<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub body_source: BodySource,
+    pub purpose: RequestPurpose,
     pub options: &'a [RequestOption],
 }
 
@@ -242,8 +323,8 @@ pub async fn insert_request(
     let source = input.body_source.as_str();
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options)
-         SELECT $1, $2, $3, $4, $5, $6, $7
+            (run_id, step_id, kind, title, body, body_source, options, purpose)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8
          WHERE EXISTS (SELECT 1 FROM factory_steps
                        WHERE id = $2 AND status IN ('running', 'waiting'))
          ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
@@ -256,6 +337,7 @@ pub async fn insert_request(
     .bind(input.body)
     .bind(source)
     .bind(Json(input.options))
+    .bind(input.purpose.as_str())
     .fetch_optional(conn)
     .await
 }
@@ -270,6 +352,8 @@ pub struct NewRunRequest<'a> {
     pub title: &'a str,
     pub body: &'a str,
     pub body_source: BodySource,
+    pub purpose: RequestPurpose,
+    pub checker_notes: Option<&'a str>,
     pub options: &'a [RequestOption],
 }
 
@@ -283,8 +367,8 @@ pub async fn insert_run_request(
     // request per step index; the guard below holds one per run instead.
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options)
-         SELECT $1, $2, $3, $4, $5, $6, $7
+            (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
          WHERE EXISTS (SELECT 1 FROM factory_runs WHERE id = $1 AND status = 'building')
            AND NOT EXISTS (SELECT 1 FROM factory_requests
                            WHERE run_id = $1 AND status = 'open')
@@ -299,6 +383,8 @@ pub async fn insert_run_request(
     .bind(input.body)
     .bind(input.body_source.as_str())
     .bind(Json(input.options))
+    .bind(input.purpose.as_str())
+    .bind(input.checker_notes)
     .fetch_optional(conn)
     .await
 }
@@ -344,7 +430,7 @@ pub(super) async fn record_answer(
 /// The bell item's body: a session's words labelled as theirs.
 fn bell_body(request: &FactoryRequest) -> Option<String> {
     let body = request.body.as_deref()?;
-    Some(match request.body_source().speaker() {
+    let mut text = match request.body_source().speaker() {
         None => body.to_string(),
         Some(speaker) if request.kind == RequestKind::Question => {
             format!("{speaker} asks: {body}")
@@ -353,7 +439,11 @@ fn bell_body(request: &FactoryRequest) -> Option<String> {
             format!("{speaker} wrote: {body}")
         }
         Some(speaker) => format!("{speaker} says: {body}"),
-    })
+    };
+    if let Some(notes) = request.checker_notes.as_deref() {
+        text.push_str(&format!("\n\nThe criteria checker says: {notes}"));
+    }
+    Some(text)
 }
 
 async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::Result<()> {
@@ -483,12 +573,22 @@ pub async fn answer_request(
         )));
     }
     // Requests held between steps start the next step rather than resuming
-    // a live one.
-    if choice == Some(REVIEW_AGAIN_OPTION) {
-        return answer_review_again(state, &request, text).await;
-    }
-    if request.kind == RequestKind::Gate || choice == Some(REFINE_AGAIN_OPTION) {
-        return answer_between_steps(state, &request, choice, text).await;
+    // a live one. Routed on what the app filed them as, never on the label
+    // picked, which a session could otherwise have written.
+    let escalation = request.kind == RequestKind::Escalation;
+    match request.purpose() {
+        Some(RequestPurpose::Gate) if request.kind == RequestKind::Gate => {
+            return answer_gate(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::VagueRefine) if escalation => {
+            return answer_vague(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::ReviewFailed)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return answer_review_failed(state, &request, choice, text).await;
+        }
+        _ => {}
     }
     let question = request.kind == RequestKind::Question;
     if question && choice.is_none() && text.is_none() {
@@ -520,7 +620,7 @@ pub async fn answer_request(
         clear_request_bells(db, &bells).await;
         // Ended like Cancel, so the session doesn't carry on.
         if let Some(run) = super::store::get_run(db, request.run_id).await? {
-            stop_run_sessions(state, &run).await;
+            stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
         }
         tick_soon(state);
         return Ok(Answered::Failed);
@@ -543,10 +643,13 @@ pub async fn answer_request(
         Some(step_id) if live => get_step(db, step_id).await?,
         _ => None,
     };
-    let delivered = match step.as_ref().and_then(|s| Some((s.workspace_id?, &s.kind))) {
+    let delivered = match step
+        .as_ref()
+        .and_then(|s| Some((s.workspace_id?, StepKind::parse(&s.kind)?)))
+    {
         Some((workspace_id, work)) => {
             let message = resume_message(question, work, choice, text);
-            let delivered = send_to_builder(state, workspace_id, &message).await;
+            let delivered = send_to_session(state, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
             } else {

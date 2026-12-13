@@ -1,7 +1,7 @@
 //! Everything a builder session reads about reporting to the factory, kept in
 //! one place so the brief, the MCP instructions, the tool descriptions, the
 //! replies and the messages typed into the session agree. Also the one way
-//! the factory types into a builder's session ([`send_to_builder`]).
+//! the factory types into a session ([`send_to_session`]).
 //!
 //! The rules they all describe: report with factory_complete_step before
 //! ending a turn; ask only with factory_ask_human, which returns at once; a
@@ -11,6 +11,8 @@
 //! ends.
 
 use uuid::Uuid;
+
+use super::steps::StepKind;
 
 use crate::AppState;
 use crate::features::channel::send::channel_messaging_enabled;
@@ -173,16 +175,20 @@ pub fn pr_not_linked(number: i64) -> String {
 /// model's words reach the session through it.
 pub const REMINDER: &str = "You ended your turn without reporting to the Yarvis factory. If the build is finished, call factory_complete_step with outcome done and a short summary. If you need the user, call factory_ask_human, then factory_complete_step with outcome waiting_for_human. If you can't go on, report blocked or failed.";
 
-/// What the builder is told when the user answers. The lead-in is the app's.
-/// `choice` is one of the labels the builder itself wrote, and `text` is the
+/// What the session is told when the user answers. The lead-in is the app's.
+/// `choice` is one of the labels the session itself wrote, and `text` is the
 /// user's own words, so neither is fenced.
-/// `work` names what the step does: "build" or "refine".
 pub fn resume_message(
     question: bool,
-    work: &str,
+    kind: StepKind,
     choice: Option<&str>,
     text: Option<&str>,
 ) -> String {
+    let work = match kind {
+        StepKind::Build => "build",
+        StepKind::Refine => "refine",
+        StepKind::CriteriaReview => "review",
+    };
     let mut message = if question {
         "The user answered your question in Yarvis.".to_string()
     } else {
@@ -208,11 +214,11 @@ pub fn unreported_escalation_body() -> String {
     )
 }
 
-/// Types text into a build's agent session through the same core guards as
-/// any other send. True when it was delivered. The text is the app's own, the
-/// user's answer, or an option label the builder wrote and the user picked,
-/// so nothing from a third party reaches the session through it.
-pub async fn send_to_builder(state: &AppState, workspace_id: Uuid, text: &str) -> bool {
+/// Types text into a factory session, a builder's or a planner's, through the
+/// same core guards as any other send. True when it was delivered. The text
+/// is the app's own, the user's answer, an option label the session wrote and
+/// the user picked, or the criteria checker's words fenced as material.
+pub async fn send_to_session(state: &AppState, workspace_id: Uuid, text: &str) -> bool {
     let Ok(db) = state.db.pool() else {
         return false;
     };
@@ -255,7 +261,7 @@ mod tests {
     fn a_question_answer_carries_the_choice_and_the_text() {
         let message = resume_message(
             true,
-            "build",
+            StepKind::Build,
             Some("Use Postgres"),
             Some("and keep the old table"),
         );
@@ -267,7 +273,7 @@ mod tests {
 
     #[test]
     fn an_escalation_answer_names_no_option() {
-        let message = resume_message(false, "build", Some("Continue the build"), None);
+        let message = resume_message(false, StepKind::Build, Some("Continue the build"), None);
         assert!(!message.contains("Continue the build"));
         assert!(message.contains("carry on"));
     }

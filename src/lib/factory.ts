@@ -10,6 +10,8 @@ export type FactoryRunStatus = "queued" | "building" | "pr_open" | "failed" | "c
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 
+export type FactoryStepKind = "refine" | "criteria_review" | "build";
+
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
@@ -19,7 +21,7 @@ export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "fai
 export interface FactoryStep {
   id: string;
   runId: string;
-  kind: string;
+  kind: FactoryStepKind;
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
   outcome: FactoryStepOutcome | null;
@@ -59,6 +61,11 @@ export interface CriteriaReview {
   problems: CriteriaProblem[] | null;
   /** The criteria it reviewed, as they were then. */
   criteria: string[];
+  /** The checker asks for a person to look at the criteria. */
+  needsHuman: boolean | null;
+  needsHumanReason: string | null;
+  /** The checker's verdict on each criterion, in its words. */
+  evidence: { n: number; ok: boolean; evidence: string }[] | null;
   /** Whether the planner's checkout had uncommitted changes; null if unknown. */
   checkoutDirty: boolean | null;
   error: string | null;
@@ -69,13 +76,22 @@ export interface CriteriaReview {
 /** How complete refine judged the ticket. */
 export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
 
-/** Gate A's options, and the one on the escalation for a vague ticket. The
- *  server needs the user's words with the two that refine again. */
-export const APPROVE_OPTION = "Approve";
+/** The options of gate A and of the escalation for a vague ticket that the
+ *  server refuses without the user's words. They mean something only on a
+ *  request whose `purpose` is `gate` or `vague_refine`: a session may offer a
+ *  button of any name. */
 export const SEND_BACK_OPTION = "Send back";
 export const REFINE_AGAIN_OPTION = "Answer and refine again";
-/** The option on the escalation after the criteria checker failed twice. */
-export const REVIEW_AGAIN_OPTION = "Review again";
+
+/** Why the app made a request. Set only by the app, never by a session, so
+ *  it is what to key behaviour on, not an option's label. */
+export type FactoryRequestPurpose =
+  | "question"
+  | "blocked"
+  | "unreported"
+  | "gate"
+  | "vague_refine"
+  | "review_failed";
 
 export interface FactoryRequestOption {
   label: string;
@@ -97,6 +113,10 @@ export interface FactoryRequest {
   /** `builder` or `planner` when a session wrote the body, `app` when Yarvis
    *  wrote it. */
   bodySource: FactoryBodySource;
+  /** Set by the app only. */
+  purpose: FactoryRequestPurpose;
+  /** The criteria checker's words on a gate, apart from the planner's body. */
+  checkerNotes: string | null;
   options: FactoryRequestOption[];
   answer: string | null;
   choice: string | null;
@@ -131,6 +151,8 @@ export interface FactoryRun {
   refineVerdict: RefineVerdict | null;
   /** The planner's notes beside its criteria. */
   refineNotes: string | null;
+  /** Who let the criteria through gate A; null before it. */
+  gateAPassedBy: "user" | "auto" | "auto_after_checker" | null;
   /** Refine said the ticket is too big for one PR. */
   tooBig: boolean;
   priority: number;
@@ -237,6 +259,6 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
 export async function answerFactoryRequest(
   id: string,
   answer: { choice?: string; answer?: string },
-): Promise<{ delivered?: boolean; failed?: boolean; approved?: boolean; restarted?: boolean }> {
+): Promise<{ delivered?: boolean; failed?: boolean }> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

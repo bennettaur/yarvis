@@ -12,7 +12,8 @@ use yarvis_db::Timestamp;
 use super::criteria_review::{CriteriaReview, reviews_for_runs};
 use super::requests::{cancel_open_requests, request_dedupe_key};
 use super::steps::{
-    FactoryStep, StepKind, StepStatus, end_live_step, lock_run, start_step, steps_for_runs,
+    FactoryStep, RefineVerdict, StepKind, StepStatus, end_live_step, lock_run, start_step,
+    steps_for_runs,
 };
 use crate::factory_lines::{
     FactoryLine, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT, MAX_LINE_IN_FLIGHT,
@@ -67,6 +68,9 @@ pub struct FactoryRun {
     pub refine_notes: Option<String>,
     /// Refine said the ticket is too big for one PR.
     pub too_big: bool,
+    /// Who let the criteria through gate A ([`GateAPassedBy`]); `None` until
+    /// they passed it.
+    pub gate_a_passed_by: Option<String>,
     pub priority: i32,
     pub position: f64,
     pub workspace_id: Option<Uuid>,
@@ -99,6 +103,12 @@ impl FactoryRun {
 
     pub fn criteria(&self) -> &[String] {
         self.criteria.as_ref().map_or(&[], |c| c.0.as_slice())
+    }
+
+    pub fn gate_a_passed_by(&self) -> Option<GateAPassedBy> {
+        self.gate_a_passed_by
+            .as_deref()
+            .and_then(GateAPassedBy::parse)
     }
 }
 
@@ -434,14 +444,26 @@ pub async fn set_stage(
     Ok(rows == 1)
 }
 
-/// What refine decided, stored on the run under the caller's run lock.
+/// What refine decided: the planner's verdict, criteria and notes. Stored on
+/// the run, and carried into gate A.
 pub struct RefineResult<'a> {
-    pub verdict: &'a str,
+    pub verdict: RefineVerdict,
     pub criteria: &'a [String],
     pub notes: Option<&'a str>,
-    pub too_big: bool,
 }
 
+impl<'a> RefineResult<'a> {
+    /// What the run's last refine stored. `None` before refine reported.
+    pub fn of_run(run: &'a FactoryRun) -> Option<Self> {
+        Some(Self {
+            verdict: RefineVerdict::parse(run.refine_verdict.as_deref()?)?,
+            criteria: run.criteria(),
+            notes: run.refine_notes.as_deref(),
+        })
+    }
+}
+
+/// Stores what refine decided, under the caller's run lock.
 pub async fn record_refine_result(
     conn: &mut PgConnection,
     id: Uuid,
@@ -454,13 +476,63 @@ pub async fn record_refine_result(
          WHERE id = $1",
     )
     .bind(id)
-    .bind(result.verdict)
+    .bind(result.verdict.as_str())
     .bind((!result.criteria.is_empty()).then_some(Json(result.criteria)))
     .bind(result.notes)
-    .bind(result.too_big)
+    .bind(result.verdict == RefineVerdict::TooBig)
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Who let a run's criteria through gate A.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateAPassedBy {
+    /// The user approved them.
+    User,
+    /// The line's `gateA` is auto and the checker didn't run.
+    Auto,
+    /// The line's `gateA` is auto and the checker passed them.
+    AutoAfterChecker,
+}
+
+impl GateAPassedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Auto => "auto",
+            Self::AutoAfterChecker => "auto_after_checker",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "user" => Some(Self::User),
+            "auto" => Some(Self::Auto),
+            "auto_after_checker" => Some(Self::AutoAfterChecker),
+            _ => None,
+        }
+    }
+}
+
+/// Moves a run at gate A (or one passing it on its own) to the build queue
+/// and records who let it through, under the caller's run lock. False when
+/// it isn't building in `from`.
+pub async fn pass_gate_a(
+    conn: &mut PgConnection,
+    id: Uuid,
+    from: Stage,
+    by: GateAPassedBy,
+) -> sqlx::Result<bool> {
+    if !set_stage(&mut *conn, id, from, Stage::BuildQueued).await? {
+        return Ok(false);
+    }
+    sqlx::query("UPDATE factory_runs SET gate_a_passed_by = $2 WHERE id = $1")
+        .bind(id)
+        .bind(by.as_str())
+        .execute(conn)
+        .await?;
+    Ok(true)
 }
 
 /// Claims the start of one approved build, moving it from `build_queued` to

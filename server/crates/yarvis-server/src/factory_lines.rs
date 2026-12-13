@@ -109,12 +109,18 @@ pub enum CriteriaReviewMode {
     Skip,
 }
 
+/// Questions refine may ask when a line doesn't say.
+pub const DEFAULT_MAX_QUESTION_ROUNDS: u32 = 3;
+/// Times the criteria checker may send the criteria back when a line doesn't
+/// say.
+pub const DEFAULT_CRITERIA_REVIEW_ROUNDS: u32 = 2;
+
 fn default_max_question_rounds() -> u32 {
-    3
+    DEFAULT_MAX_QUESTION_ROUNDS
 }
 
 fn default_criteria_review_rounds() -> u32 {
-    2
+    DEFAULT_CRITERIA_REVIEW_ROUNDS
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

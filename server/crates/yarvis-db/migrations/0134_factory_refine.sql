@@ -4,10 +4,11 @@
 
 -- Where a run in flight (`building`) is. `status` stays the run's lifecycle,
 -- so everything that counts or ends in-flight runs keeps working:
---   refine       the planner is writing criteria
---   gate_a       the criteria wait for the user's approval
---   build_queued approved; the next tick starts the build
---   build        the builder works in its own workspace
+--   refine          the planner is writing criteria
+--   criteria_review the criteria checker is reviewing them
+--   gate_a          the criteria wait for the user's approval
+--   build_queued    approved; the next tick starts the build
+--   build           the builder works in its own workspace
 -- Null outside `building`.
 ALTER TABLE factory_runs ADD COLUMN stage text;
 -- When `stage` last changed, so a stage that never got its workspace (a
@@ -65,3 +66,48 @@ CREATE INDEX factory_criteria_reviews_run_id ON factory_criteria_reviews (run_id
 CREATE TRIGGER factory_criteria_reviews_notify_change
 AFTER INSERT OR UPDATE OR DELETE ON factory_criteria_reviews
 FOR EACH ROW EXECUTE FUNCTION notify_change();
+
+CREATE INDEX factory_criteria_reviews_step_id ON factory_criteria_reviews (step_id);
+
+-- The checker's safety flag: a criterion touches CI, secrets, auth, new
+-- dependencies or endpoints, weakens tests, or reaches outside the repo, so
+-- a person approves at gate A whatever the line says. Its words.
+ALTER TABLE factory_criteria_reviews ADD COLUMN needs_human boolean;
+ALTER TABLE factory_criteria_reviews ADD COLUMN needs_human_reason text;
+-- One entry per criterion, the checker's words: a JSON array of
+-- {n, ok, evidence}.
+ALTER TABLE factory_criteria_reviews ADD COLUMN evidence jsonb;
+
+-- Who let the criteria through gate A: `user`, `auto` (the line), or
+-- `auto_after_checker` (the line, after the checker passed them). The
+-- builder's brief says which, so it knows how far to trust them.
+ALTER TABLE factory_runs ADD COLUMN gate_a_passed_by text;
+
+-- Planning workspaces the factory tried to archive after their run ended,
+-- so one that keeps failing backs off and then stops being retried.
+ALTER TABLE factory_runs ADD COLUMN planning_archive_attempts integer DEFAULT 0 NOT NULL;
+ALTER TABLE factory_runs ADD COLUMN planning_archive_after timestamp with time zone;
+
+-- What a request is for. Set by the app, never by a session, so answering
+-- dispatches on it rather than on an option's label:
+--   question       a session's question
+--   blocked        a session's blocked report
+--   unreported     the app's escalation after turns ended without a report
+--   gate           run gate A
+--   vague_refine   the escalation for a ticket too vague to refine
+--   review_failed  the escalation after the criteria checker failed twice
+ALTER TABLE factory_requests ADD COLUMN purpose text;
+UPDATE factory_requests SET purpose = CASE
+    WHEN kind = 'question' THEN 'question'
+    WHEN body_source = 'app' THEN 'unreported'
+    ELSE 'blocked'
+END;
+ALTER TABLE factory_requests ALTER COLUMN purpose SET NOT NULL;
+-- On a gate the checker opened: the checker's words, shown labelled as its
+-- own beside the planner's criteria.
+ALTER TABLE factory_requests ADD COLUMN checker_notes text;
+
+-- Claude Code tools a workspace's sessions start without, written into its
+-- `.claude/settings.json` as `permissions.deny`. The factory's planning
+-- workspaces deny the shell, the edit tools and the web tools.
+ALTER TABLE workspaces ADD COLUMN denied_tools text[] DEFAULT '{}' NOT NULL;

@@ -1,13 +1,21 @@
 //! The criteria checker. After refine, a read-only Claude Code run in the
 //! planner's checkout judges the criteria against the ticket and the repo.
-//! A pass goes on to gate A. A revise sends the criteria back to the planner,
-//! up to the line's `criteriaReviewRounds`, and then the user decides at
-//! gate A whatever the line's `gateA` says.
+//! A pass goes on to gate A or the build, as the line says. A revise sends
+//! the criteria back to the planner, up to the line's `criteriaReviewRounds`
+//! times, and then the user decides at gate A whatever the line's `gateA`
+//! says. So does a checker that flags a criterion a person must look at
+//! (`needsHuman`), whatever its verdict.
 //!
-//! The run gets Read, Grep and Glob and nothing else: no MCP servers (so no
-//! Yarvis memory), no plugin, no settings files. The ticket and the criteria
-//! reach it fenced. What it says is labelled as the checker's words wherever
-//! it shows, and reaches the planner fenced.
+//! The run gets Read, Grep and Glob and nothing else: `--tools` removes the
+//! other built-ins, `--restricted` keeps the file tools in the checkout, and
+//! there are no MCP servers (so no Yarvis memory), no plugin and no settings
+//! files. The ticket and the criteria reach it fenced. What it says is
+//! labelled as the checker's words wherever it shows, and reaches the planner
+//! fenced.
+//!
+//! The planner's checkout is the one it read the repo in, so the checker is
+//! told to judge the committed code, and the review row records whether the
+//! checkout had uncommitted changes or local commits when it started.
 //!
 //! [`advance`] is the one driver and is idempotent: the tick calls it for
 //! every run in review, and each checker run calls it again when it ends.
@@ -15,10 +23,12 @@
 //! one that ended. A crash, a timeout or a bad answer is retried once; a
 //! second failure asks the user.
 
+mod checker;
+
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
@@ -26,39 +36,43 @@ use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
+pub use self::checker::{CheckerAnswer, Evidence, Problem, ProblemKind, ReviewVerdict};
+use self::checker::{answer_schema, checker_prompt, fenced_problems};
 use super::engine::tick_soon;
-use super::protocol::{checker_send_back_message, send_to_builder};
-use super::refine::{GateReason, RefineSettings, WrittenCriteria, gate_or_build};
+use super::protocol::{checker_send_back_message, send_to_session};
+use super::refine::{GateReason, RefineSettings, fail_from_request, gate_or_build};
 use super::report::ticket;
 use super::requests::{
-    AnswerError, Answered, BodySource, FAIL_OPTION, FactoryRequest, NewRunRequest, RequestKind,
-    RequestOption, insert_run_request, record_answer, ring_for,
+    AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest, NewRunRequest,
+    REFINE_AGAIN_OPTION, REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
+    SEND_BACK_OPTION, choose_one_of, insert_run_request, record_answer, ring_for,
 };
-use super::steps::{StepKind, start_step};
+use super::steps::{StepKind, StepStatus, start_step};
 use super::store::{
-    FactoryRun, Stage, clear_request_bells, lock_and_get_run, record_event, set_stage,
+    FactoryRun, RefineResult, Stage, clear_request_bells, fail_run_in, lock_and_get_run,
+    record_event, set_stage,
 };
 use crate::AppState;
 use crate::features::agent_runs::service::{
-    ClaudeRunOptions, OutputSpec, RunDeps, spotlight, start_claude_run,
+    ClaudeRunOptions, OutputSpec, RunDeps, start_claude_run,
 };
-use crate::features::issues::service::TicketTextFence;
-
-/// The escalation's option for running the checker again after it failed
-/// twice.
-pub const REVIEW_AGAIN_OPTION: &str = "Review again";
 
 pub const CRITERIA_REVIEW_RUN_KIND: &str = "factory-criteria-review";
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Enough to read the ticket's corner of the repo; the timeout bounds the rest.
 const REVIEW_MAX_TURNS: u32 = 60;
-const MAX_PROBLEMS: usize = 10;
-const MAX_DETAIL_CHARS: usize = 400;
 /// Attempts a round gets before the user is asked: the first and one retry.
 const ATTEMPTS_PER_ROUND: i64 = 2;
 /// An attempt whose agent run never got registered (the server died in
 /// between) counts as failed after this long.
 const START_GRACE: chrono::Duration = chrono::Duration::minutes(2);
+/// An attempt still running this long past its timeout lost its process (a
+/// server that died, or one on another instance that never settled it), so
+/// it counts as failed.
+const STALE_GRACE: chrono::Duration = chrono::Duration::minutes(5);
+
+/// The run's error when its planning workspace went away mid-review.
+pub const PLANNING_GONE: &str = "The planning workspace is gone, so the criteria can't be reviewed";
 
 /// The checker reads; it never writes, runs commands or reaches the network.
 const ALLOWED_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
@@ -71,116 +85,6 @@ const DISALLOWED_TOOLS: [&str; 7] = [
     "WebSearch",
     "Task",
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReviewVerdict {
-    Pass,
-    Revise,
-}
-
-impl ReviewVerdict {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pass => "pass",
-            Self::Revise => "revise",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProblemKind {
-    /// Something the ticket asks for that no criterion covers.
-    Missing,
-    /// A criterion nobody could check against the finished change.
-    Untestable,
-    ContradictsTicket,
-    /// A criterion asking for more than the ticket does.
-    BeyondTicket,
-    Other,
-}
-
-/// One thing the checker found, in its words.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Problem {
-    pub kind: ProblemKind,
-    /// The 1-based criterion it is about; `None` for the criteria as a whole,
-    /// or when the checker named one that doesn't exist.
-    pub criterion: Option<u32>,
-    pub detail: String,
-}
-
-/// The checker's answer, checked and trimmed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CheckerAnswer {
-    pub verdict: ReviewVerdict,
-    #[serde(default)]
-    pub problems: Vec<Problem>,
-}
-
-impl CheckerAnswer {
-    /// Checks an answer against the criteria it reviewed: at most
-    /// [`MAX_PROBLEMS`], each detail one trimmed line of at most
-    /// [`MAX_DETAIL_CHARS`], and a criterion number that exists. A revise
-    /// with nothing to revise isn't an answer.
-    fn checked(value: Value, criteria: usize) -> Result<Self, String> {
-        let mut answer: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        answer.problems = answer
-            .problems
-            .into_iter()
-            .filter_map(|mut problem| {
-                let detail: String = problem
-                    .detail
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if detail.is_empty() {
-                    return None;
-                }
-                problem.detail = detail.chars().take(MAX_DETAIL_CHARS).collect();
-                problem.criterion = problem
-                    .criterion
-                    .filter(|n| (1..=criteria).contains(&(*n as usize)));
-                Some(problem)
-            })
-            .take(MAX_PROBLEMS)
-            .collect();
-        if answer.verdict == ReviewVerdict::Revise && answer.problems.is_empty() {
-            return Err("a revise verdict needs at least one problem".into());
-        }
-        Ok(answer)
-    }
-}
-
-fn answer_schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["verdict", "problems"],
-        "properties": {
-            "verdict": { "type": "string", "enum": ["pass", "revise"] },
-            "problems": {
-                "type": "array",
-                "maxItems": MAX_PROBLEMS,
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["kind", "detail"],
-                    "properties": {
-                        "kind": {
-                            "type": "string",
-                            "enum": ["missing", "untestable", "contradicts_ticket", "beyond_ticket", "other"]
-                        },
-                        "criterion": { "type": ["integer", "null"], "minimum": 1 },
-                        "detail": { "type": "string", "maxLength": MAX_DETAIL_CHARS }
-                    }
-                }
-            }
-        }
-    })
-}
 
 /// One attempt at reviewing a run's criteria, as the Factory page shows it.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
@@ -198,6 +102,11 @@ pub struct CriteriaReview {
     pub criteria: Json<Vec<String>>,
     pub checkout_dirty: Option<bool>,
     pub error: Option<String>,
+    /// The checker's safety flag and its reason, its words.
+    pub needs_human: Option<bool>,
+    pub needs_human_reason: Option<String>,
+    /// One entry per criterion, the checker's words.
+    pub evidence: Option<Json<Vec<Evidence>>>,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
 }
@@ -237,7 +146,7 @@ enum Due {
 pub async fn advance(state: &AppState, run_id: Uuid) -> Result<(), String> {
     // A failed start settles as a failed attempt, which may start another.
     for _ in 0..ATTEMPTS_PER_ROUND + 1 {
-        match settle_or_claim(state, run_id)
+        match settle_latest_attempt(state, run_id)
             .await
             .map_err(|e| e.to_string())?
         {
@@ -268,9 +177,29 @@ struct Attempt {
     created_at: Timestamp,
 }
 
-/// Under the run lock: settles the latest attempt if it ended, and says
-/// whether a new one is due.
-async fn settle_or_claim(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
+/// How an attempt's agent run ended.
+#[derive(sqlx::FromRow)]
+struct EndedRun {
+    status: String,
+    result: Option<Value>,
+    error: Option<String>,
+}
+
+impl EndedRun {
+    fn failed(error: &str) -> Self {
+        Self {
+            status: "failed".into(),
+            result: None,
+            error: Some(error.into()),
+        }
+    }
+}
+
+/// Under the run lock: settles the review step's latest attempt if it ended,
+/// and says whether a new one is due. Recovers what a server that died left
+/// behind: an attempt whose run never registered, one whose run outlived its
+/// timeout, and one marked failed but never settled.
+async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
     let db = state
         .db
         .pool()
@@ -282,11 +211,18 @@ async fn settle_or_claim(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
     if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
         return Ok(Due::Nothing);
     }
-    let (Some(step_id), Some(planning)) = (
-        live_review_step(&mut tx, run_id).await?,
-        run.planning_workspace_id,
-    ) else {
+    let Some(step_id) = live_review_step(&mut tx, run_id).await? else {
         // Held for the user after the checker failed twice.
+        return Ok(Due::Nothing);
+    };
+    let Some(planning) = run.planning_workspace_id else {
+        let cancelled = fail_run_in(&mut tx, run.id, PLANNING_GONE)
+            .await?
+            .unwrap_or_default();
+        tx.commit().await?;
+        cancel_checker(state, run.id).await;
+        clear_request_bells(db, &cancelled).await;
+        tick_soon(state);
         return Ok(Due::Nothing);
     };
     let latest: Option<Attempt> = sqlx::query_as(
@@ -307,25 +243,42 @@ async fn settle_or_claim(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
         // A failed attempt left behind by a server that died mid-settle.
         return settle_failure(state, tx, &run, step_id, planning).await;
     }
-    let ended: Option<(String, Option<Value>, Option<String>)> = match attempt.agent_run_id {
-        None if chrono::Utc::now() - attempt.created_at.0 > START_GRACE => {
-            Some(("failed".into(), None, Some("the run never started".into())))
-        }
+    let age = chrono::Utc::now() - attempt.created_at.0;
+    let stale = chrono::Duration::from_std(REVIEW_TIMEOUT).unwrap_or_default() + STALE_GRACE;
+    let ended = match attempt.agent_run_id {
+        None if age > START_GRACE => Some(EndedRun::failed("the run never started")),
         None => None,
-        Some(agent_run) => sqlx::query_as(
-            "SELECT status, result, error FROM agent_runs WHERE id = $1 AND status <> 'running'",
-        )
-        .bind(agent_run)
-        .fetch_optional(&mut *tx)
-        .await?,
+        Some(agent_run) => {
+            let ended: Option<EndedRun> = sqlx::query_as(
+                "SELECT status, result, error FROM agent_runs WHERE id = $1 AND status <> 'running'",
+            )
+            .bind(agent_run)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match ended {
+                Some(ended) => Some(ended),
+                None if age > stale => {
+                    // A process still running here past its timeout is stopped.
+                    state.agent_runs.registry.cancel(&agent_run.to_string());
+                    Some(EndedRun::failed(
+                        "timed out: the run outlived its time limit",
+                    ))
+                }
+                None => None,
+            }
+        }
     };
-    let Some((status, result, error)) = ended else {
+    let Some(ended) = ended else {
         return Ok(Due::Nothing);
     };
-    let answer = (status == "succeeded")
-        .then_some(result)
+    let answer = (ended.status == "succeeded")
+        .then_some(ended.result)
         .flatten()
-        .ok_or_else(|| error.unwrap_or_else(|| format!("the run {status}")))
+        .ok_or_else(|| {
+            ended
+                .error
+                .unwrap_or_else(|| format!("the run {}", ended.status))
+        })
         .and_then(|value| CheckerAnswer::checked(value, run.criteria().len()));
     match answer {
         Ok(answer) => {
@@ -369,13 +322,24 @@ async fn fail_attempt_row(state: &AppState, review_id: Uuid, error: &str) -> Res
         .map_err(|e| e.to_string())
 }
 
-/// The run's reviews that answered: the round the next one belongs to is
-/// one past them.
+/// The reviews that answered since the user last restarted refine (a
+/// send-back from gate A, or the details for a vague ticket). The next
+/// review's round is one past them, so a user's send-back gives the checker
+/// its full rounds again.
 async fn answered_rounds(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<i32> {
     let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM factory_criteria_reviews WHERE run_id = $1 AND verdict IS NOT NULL",
+        "SELECT COUNT(*) FROM factory_criteria_reviews c
+         WHERE c.run_id = $1 AND c.verdict IS NOT NULL
+           AND c.created_at > COALESCE(
+               (SELECT max(q.answered_at) FROM factory_requests q
+                WHERE q.run_id = $1 AND q.status = 'answered'
+                  AND ((q.purpose = 'gate' AND q.choice = $2)
+                    OR (q.purpose = 'vague_refine' AND q.choice = $3))),
+               '-infinity')",
     )
     .bind(run_id)
+    .bind(SEND_BACK_OPTION)
+    .bind(REFINE_AGAIN_OPTION)
     .fetch_one(conn)
     .await?;
     Ok(i32::try_from(count).unwrap_or(i32::MAX))
@@ -428,6 +392,25 @@ async fn claim_attempt(
     claimed.map_err(|e| e.to_string())
 }
 
+/// What state the planner's checkout was in when a review started. `None`
+/// when git couldn't tell.
+async fn checkout_changed(state: &AppState, worktree: &str) -> Option<bool> {
+    let git = state.workspaces.git();
+    let path = std::path::Path::new(worktree);
+    let uncommitted = yarvis_git::repo::has_uncommitted_changes(git, path)
+        .await
+        .ok();
+    let local_commits = yarvis_git::repo::unpushed_commit_count(git, path, "HEAD", None)
+        .await
+        .ok()
+        .map(|n| n > 0);
+    match (uncommitted, local_commits) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
 /// Starts the checker's Claude Code run for attempt `review_id`, and settles
 /// it when the run ends.
 async fn launch(
@@ -451,13 +434,10 @@ async fn launch(
     .await
     .map_err(|e| e.to_string())?
     .ok_or("the planning workspace has no checkout")?;
-    let git = state.workspaces.git();
-    let dirty = yarvis_git::repo::has_uncommitted_changes(git, std::path::Path::new(&worktree))
-        .await
-        .ok();
+    let changed = checkout_changed(state, &worktree).await;
     sqlx::query("UPDATE factory_criteria_reviews SET checkout_dirty = $2 WHERE id = $1")
         .bind(review_id)
-        .bind(dirty)
+        .bind(changed)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
@@ -467,12 +447,19 @@ async fn launch(
         CheckerAnswer::checked(value, criteria)
             .and_then(|answer| serde_json::to_value(answer).map_err(|e| e.to_string()))
     });
+    let checkout_note = (changed == Some(true)).then_some(
+        "The checkout has uncommitted changes or commits that aren't on the remote, which \
+         the planner shouldn't have made. They aren't the repo's code: judge against what \
+         the base branch has, and don't count those edits as work already done.",
+    );
     let options = ClaudeRunOptions {
         kind: CRITERIA_REVIEW_RUN_KIND.into(),
         target_key: format!("factory-run:{run_id}"),
         cwd: worktree,
-        prompt: checker_prompt(&run, dirty == Some(true)),
+        prompt: checker_prompt(&run, checkout_note),
         policy: RunPolicy {
+            tools: Some(ALLOWED_TOOLS.map(String::from).into()),
+            restricted: true,
             allowed_tools: ALLOWED_TOOLS.map(String::from).into(),
             disallowed_tools: DISALLOWED_TOOLS.map(String::from).into(),
             max_turns: Some(REVIEW_MAX_TURNS),
@@ -485,12 +472,22 @@ async fn launch(
         meta: json!({ "factoryRunId": run_id, "reviewId": review_id }),
     };
     let handle = start_claude_run(state, options, RunDeps::default()).await?;
-    sqlx::query("UPDATE factory_criteria_reviews SET agent_run_id = $2 WHERE id = $1")
-        .bind(review_id)
-        .bind(handle.id)
-        .execute(db)
-        .await
-        .map_err(|e| e.to_string())?;
+    // The attempt may have been closed while the run started (the run was
+    // cancelled); then nothing would settle the run, so it is stopped.
+    let recorded = sqlx::query(
+        "UPDATE factory_criteria_reviews SET agent_run_id = $2
+         WHERE id = $1 AND verdict IS NULL AND error IS NULL",
+    )
+    .bind(review_id)
+    .bind(handle.id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .rows_affected();
+    if recorded == 0 {
+        state.agent_runs.registry.cancel(&handle.id.to_string());
+        return Ok(());
+    }
     let state = state.clone();
     tokio::spawn(async move {
         let _ = handle.done.await;
@@ -509,60 +506,10 @@ fn advance_boxed(state: AppState, run_id: Uuid) -> BoxFuture<'static, ()> {
     })
 }
 
-/// What the checker is asked. The ticket, the criteria and the planner's
-/// notes all come from text anyone could have written, so all three are
-/// fenced.
-fn checker_prompt(run: &FactoryRun, dirty: bool) -> String {
-    let body = if run.source_body.trim().is_empty() {
-        "(no description provided)"
-    } else {
-        &run.source_body
-    };
-    let numbered: String = run
-        .criteria()
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{}. {c}\n", i + 1))
-        .collect();
-    let dirty_note = if dirty {
-        "\n\nThe checkout has uncommitted changes, which the planner shouldn't have made. \
-         They aren't the repo's code: judge against what is committed, and don't count \
-         those edits as work already done."
-    } else {
-        ""
-    };
-    let notes = match run.refine_notes.as_deref() {
-        Some(notes) => format!("\n\n{}", spotlight("planner-notes", notes)),
-        None => String::new(),
-    };
-    format!(
-        "You are Yarvis's criteria checker. A planner read the ticket below and the repo in \
-         the working directory, then wrote acceptance criteria for the change. Judge whether \
-         those criteria are right for the ticket. You don't build anything and you don't \
-         rewrite the criteria.\n\n\
-         Judge the criteria against the ticket and the repo's committed code.{dirty_note}\n\n\
-         Look for:\n\
-         - missing: something the ticket asks for that no criterion covers;\n\
-         - untestable: a criterion nobody could check against the finished change;\n\
-         - contradicts_ticket: a criterion that goes against the ticket;\n\
-         - beyond_ticket: a criterion that asks for more than the ticket does;\n\
-         - other: anything else that would send the build the wrong way.\n\n\
-         Answer pass when the criteria are good enough to build to, even if you would word \
-         them differently. Answer revise with up to {MAX_PROBLEMS} problems. Give each one the \
-         number of the criterion it is about, if it is about one, and say what is wrong in at \
-         most {MAX_DETAIL_CHARS} characters.\n\n\
-         The ticket is {owner}/{repo} issue #{number}.\n\n{ticket}\n\n{criteria}{notes}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
-        ticket = spotlight("ticket", &format!("{}\n\n{body}", run.source_title)),
-        criteria = spotlight("criteria", numbered.trim_end()),
-    )
-}
-
-/// Settles an attempt that answered, then moves the run on: to gate A or the
-/// build on a pass, back to the planner on a revise with rounds left, and to
-/// the user at gate A when the rounds ran out.
+/// Settles an attempt that answered, then moves the run on: to gate A when
+/// the checker wants a person, back to the planner on a revise with rounds
+/// left, to gate A when the rounds ran out, and on a pass to gate A or the
+/// build as the line says.
 async fn settle_answer(
     state: &AppState,
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
@@ -577,12 +524,17 @@ async fn settle_answer(
         .pool()
         .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
     let settled = sqlx::query(
-        "UPDATE factory_criteria_reviews SET verdict = $2, problems = $3, finished_at = now()
+        "UPDATE factory_criteria_reviews
+         SET verdict = $2, problems = $3, needs_human = $4, needs_human_reason = $5,
+             evidence = $6, finished_at = now()
          WHERE id = $1 AND verdict IS NULL AND error IS NULL",
     )
     .bind(attempt.id)
     .bind(answer.verdict.as_str())
     .bind(Json(&answer.problems))
+    .bind(answer.needs_human)
+    .bind(answer.needs_human_reason.as_deref())
+    .bind(Json(&answer.evidence))
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -596,7 +548,15 @@ async fn settle_answer(
             answer.problems.len()
         ),
     };
-    end_review_step(&mut tx, step_id, "done", &summary).await?;
+    end_review_step(
+        &mut tx,
+        EndedStep {
+            id: step_id,
+            status: StepStatus::Done,
+            summary: &summary,
+        },
+    )
+    .await?;
     record_event(
         &mut *tx,
         run.id,
@@ -606,15 +566,16 @@ async fn settle_answer(
     .await?;
 
     let rounds = i32::try_from(RefineSettings::of(run).criteria_review_rounds).unwrap_or(i32::MAX);
-    let send_back = answer.verdict == ReviewVerdict::Revise && attempt.round < rounds;
-    if send_back {
+    let revise = answer.verdict == ReviewVerdict::Revise;
+    // Round N's revise is the Nth send-back, so N rounds allow N send-backs.
+    if revise && !answer.needs_human && attempt.round <= rounds {
         if !set_stage(&mut tx, run.id, Stage::CriteriaReview, Stage::Refine).await? {
             return Ok(());
         }
         start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
         tx.commit().await?;
         let message = checker_send_back_message(&fenced_problems(&answer.problems));
-        let delivered = send_to_builder(state, planning, &message).await;
+        let delivered = send_to_session(state, planning, &message).await;
         let detail = if delivered {
             "delivered"
         } else {
@@ -626,23 +587,28 @@ async fn settle_answer(
         return Ok(());
     }
 
-    let reason = if answer.verdict == ReviewVerdict::Pass {
-        GateReason::Line
-    } else {
-        GateReason::CheckerUnsatisfied
+    let notes = answer.gate_notes();
+    let reason = match (answer.needs_human, revise) {
+        (true, _) => GateReason::NeedsHuman {
+            notes: notes.unwrap_or_default(),
+        },
+        (false, true) => GateReason::CheckerUnsatisfied {
+            notes: notes.unwrap_or_default(),
+        },
+        (false, false) => GateReason::CheckerPassed { notes },
     };
-    let verdict = run.refine_verdict.clone().unwrap_or_default();
-    let criteria = WrittenCriteria {
-        verdict: &verdict,
-        criteria: run.criteria(),
-        notes: run.refine_notes.as_deref(),
+    let Some(refined) = RefineResult::of_run(run) else {
+        return Err(sqlx::Error::Protocol(format!(
+            "run {} reached review with no refine result",
+            run.id
+        )));
     };
     let Some(next) = gate_or_build(
         &mut tx,
         run,
         Stage::CriteriaReview,
-        &criteria,
-        reason,
+        &refined,
+        &reason,
         Some(step_id),
     )
     .await?
@@ -654,50 +620,22 @@ async fn settle_answer(
     Ok(())
 }
 
-/// The checker's problems as one fenced block for the planner's prompt.
-fn fenced_problems(problems: &[Problem]) -> String {
-    let fence = TicketTextFence::new();
-    let listed: Vec<String> = problems
-        .iter()
-        .map(|p| {
-            let about = p
-                .criterion
-                .map_or_else(|| "the criteria".to_string(), |n| format!("criterion {n}"));
-            format!("{} ({about}): {}", kind_label(p.kind), p.detail)
-        })
-        .collect();
-    format!(
-        "{} {}",
-        fence.warning(),
-        fence.fence_text(&listed.join("; "))
-    )
+/// How a review step ended.
+struct EndedStep<'a> {
+    id: Uuid,
+    status: StepStatus,
+    summary: &'a str,
 }
 
-fn kind_label(kind: ProblemKind) -> &'static str {
-    match kind {
-        ProblemKind::Missing => "missing",
-        ProblemKind::Untestable => "untestable",
-        ProblemKind::ContradictsTicket => "contradicts the ticket",
-        ProblemKind::BeyondTicket => "beyond the ticket",
-        ProblemKind::Other => "other",
-    }
-}
-
-async fn end_review_step(
-    conn: &mut PgConnection,
-    step_id: Uuid,
-    status: &str,
-    summary: &str,
-) -> sqlx::Result<()> {
+async fn end_review_step(conn: &mut PgConnection, step: EndedStep<'_>) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE factory_steps
-         SET status = $2::factory_step_status, summary = $3,
-             finished_at = now(), updated_at = now()
+         SET status = $2, summary = $3, finished_at = now(), updated_at = now()
          WHERE id = $1 AND status IN ('running', 'waiting')",
     )
-    .bind(step_id)
-    .bind(status)
-    .bind(summary)
+    .bind(step.id)
+    .bind(step.status)
+    .bind(step.summary)
     .execute(conn)
     .await?;
     Ok(())
@@ -731,11 +669,14 @@ async fn settle_failure(
     .await?
     .flatten();
     let why = failure_reason(last_error.as_deref().unwrap_or_default());
+    let summary = format!("The criteria checker failed twice: {why}.");
     end_review_step(
         &mut tx,
-        step_id,
-        "failed",
-        &format!("The criteria checker failed twice: {why}."),
+        EndedStep {
+            id: step_id,
+            status: StepStatus::Failed,
+            summary: &summary,
+        },
     )
     .await?;
     let title = format!("Factory criteria review failed: {}", ticket(run));
@@ -752,6 +693,8 @@ async fn settle_failure(
             title: &title,
             body: &body,
             body_source: BodySource::App,
+            purpose: RequestPurpose::ReviewFailed,
+            checker_notes: None,
             options: &[
                 RequestOption {
                     label: REVIEW_AGAIN_OPTION.into(),
@@ -764,15 +707,19 @@ async fn settle_failure(
             ],
         },
     )
-    .await?;
+    .await?
+    .ok_or_else(|| {
+        sqlx::Error::Protocol(format!(
+            "couldn't file the failed review's escalation for run {}",
+            run.id
+        ))
+    })?;
     tx.commit().await?;
-    if let Some(id) = request {
-        let db = state
-            .db
-            .pool()
-            .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
-        ring_for(db, id).await;
-    }
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    ring_for(db, request).await;
     Ok(Due::Nothing)
 }
 
@@ -782,10 +729,7 @@ async fn settle_failure(
 fn failure_reason(error: &str) -> &'static str {
     if error.starts_with("timed out") {
         "it ran out of time"
-    } else if error.contains("expected shape")
-        || error.contains("structured answer")
-        || error.contains("revise verdict")
-    {
+    } else if error.contains("expected shape") || error.contains("structured answer") {
         "its answer wasn't in the expected shape"
     } else if error.starts_with("couldn't start") || error == "the run never started" {
         "it couldn't start"
@@ -815,9 +759,23 @@ pub async fn cancel_checker(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// "Review again" on the escalation after the checker failed twice: a new
-/// review step, which the next [`advance`] starts.
-pub(super) async fn answer_review_again(
+/// The user's answer to the escalation after the checker failed twice: run
+/// it again, or fail the run.
+pub(super) async fn answer_review_failed(
+    state: &AppState,
+    request: &FactoryRequest,
+    choice: Option<&str>,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    match choice {
+        Some(REVIEW_AGAIN_OPTION) => review_again(state, request, text).await,
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
+        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+    }
+}
+
+/// A new review step, which the next [`advance`] starts.
+async fn review_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
@@ -830,14 +788,14 @@ pub(super) async fn answer_review_again(
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION)).await? {
-        return Err(AnswerError::Closed);
-    }
     let Some(planning) = run.planning_workspace_id else {
         return Err(AnswerError::Invalid(
             "the planning workspace is gone, so the checker can't run; fail the run instead".into(),
         ));
     };
+    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION)).await? {
+        return Err(AnswerError::Closed);
+    }
     if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
         return Err(AnswerError::Closed);
     }
@@ -853,47 +811,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_answer_is_trimmed_to_what_the_criteria_can_carry() {
-        let long = "x".repeat(500);
-        let answer = CheckerAnswer::checked(
-            json!({
-                "verdict": "revise",
-                "problems": [
-                    { "kind": "missing", "criterion": null, "detail": "  The empty\nstate  " },
-                    { "kind": "untestable", "criterion": 9, "detail": long },
-                    { "kind": "other", "criterion": 2, "detail": "   " },
-                ]
-            }),
-            2,
-        )
-        .unwrap();
-        assert_eq!(answer.problems.len(), 2);
-        assert_eq!(answer.problems[0].detail, "The empty state");
-        assert_eq!(answer.problems[1].criterion, None);
-        assert_eq!(answer.problems[1].detail.chars().count(), MAX_DETAIL_CHARS);
-    }
-
-    #[test]
-    fn a_revise_needs_a_problem_and_a_pass_needs_none() {
-        let error =
-            CheckerAnswer::checked(json!({ "verdict": "revise", "problems": [] }), 1).unwrap_err();
-        assert!(error.contains("at least one problem"), "{error}");
-        let pass = CheckerAnswer::checked(json!({ "verdict": "pass", "problems": [] }), 1).unwrap();
-        assert_eq!(pass.verdict, ReviewVerdict::Pass);
-        let too_many: Vec<Value> = (0..12)
-            .map(|i| json!({ "kind": "other", "detail": format!("p{i}") }))
-            .collect();
-        let capped =
-            CheckerAnswer::checked(json!({ "verdict": "revise", "problems": too_many }), 1)
-                .unwrap();
-        assert_eq!(capped.problems.len(), MAX_PROBLEMS);
-    }
-
-    #[test]
     fn the_escalation_names_the_kind_of_failure_not_the_runs_text() {
         assert_eq!(failure_reason("timed out after 900s"), "it ran out of time");
         assert_eq!(
-            failure_reason("the run's answer did not match the expected shape: x"),
+            failure_reason("the answer wasn't in the expected shape: x"),
             "its answer wasn't in the expected shape"
         );
         assert_eq!(
