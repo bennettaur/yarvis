@@ -107,6 +107,13 @@ fn judge(
     now: chrono::DateTime<Utc>,
     timeout: chrono::Duration,
 ) -> Judgement {
+    // A run with no start time is treated as long past every limit.
+    let older_than = |limit: chrono::Duration| {
+        progress
+            .started_at
+            .as_ref()
+            .is_none_or(|at| now - at.0 > limit)
+    };
     if let Some(number) = progress.pr_number {
         // The session reports done itself after linking its PR, so the PR
         // settles the run only once the session has ended a turn without
@@ -116,19 +123,18 @@ fn judge(
             Some(_) => false,
             None => true,
         };
+        // Until then a running step keeps its time limit, so linking any PR
+        // can't keep a looping builder going for good.
         return if settles {
             Judgement::PrOpen(number)
+        } else if progress.step_status == Some(StepStatus::Waiting) {
+            Judgement::StillBuilding
+        } else if older_than(timeout) {
+            Judgement::TimedOut
         } else {
             Judgement::StillBuilding
         };
     }
-    // A run with no start time is treated as long past every limit.
-    let older_than = |limit: chrono::Duration| {
-        progress
-            .started_at
-            .as_ref()
-            .is_none_or(|at| now - at.0 > limit)
-    };
     match (progress.workspace_id, progress.workspace_status.as_deref()) {
         // No workspace recorded: the server died between claiming the run and
         // creating it, or the workspace was deleted.
@@ -603,6 +609,22 @@ mod tests {
             ..progress()
         };
         assert_eq!(judge(&p, now, HOUR), Judgement::StillBuilding);
+    }
+
+    #[test]
+    fn a_linked_pr_doesnt_lift_a_running_steps_time_limit() {
+        let now = Utc::now();
+        let p = BuildProgress {
+            pr_number: Some(12),
+            started_at: Some(Timestamp(now - chrono::Duration::minutes(61))),
+            ..progress()
+        };
+        assert_eq!(judge(&p, now, HOUR), Judgement::TimedOut);
+        let waiting = BuildProgress {
+            step_status: Some(StepStatus::Waiting),
+            ..p
+        };
+        assert_eq!(judge(&waiting, now, HOUR), Judgement::StillBuilding);
     }
 
     #[test]
