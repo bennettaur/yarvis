@@ -3,12 +3,31 @@ import { createElement } from "react";
 import type { FactoryRun } from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
+import type { FactoryLine } from "../../lib/settings";
+import { resetCore, stubCore } from "../../test/coreApi";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReposApi, stubReposApi } from "../../test/reposApi";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import FactoryPanel from "./FactoryPanel";
 
 const REPO = { id: "r1", owner: "acme", repo: "widget" } as Repo;
+const OTHER_REPO = { id: "r2", owner: "acme", repo: "gadget" } as Repo;
+
+function line(over: Partial<FactoryLine>): FactoryLine {
+  return {
+    id: "main",
+    name: "Main",
+    priority: "normal",
+    repos: ["r1"],
+    harness: "claude",
+    merge: "ask",
+    inFlight: { limit: 1, mode: "hold" },
+    ...over,
+  };
+}
+
+let lines: FactoryLine[] = [];
+let warningAt: number | null = null;
 
 function run(over: Partial<FactoryRun>): FactoryRun {
   return {
@@ -20,6 +39,8 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     sourceNumber: 7,
     sourceTitle: "Fix the thing",
     sourceUrl: "https://github.com/acme/widget/issues/7",
+    lineId: "main",
+    lineName: "Main",
     status: "queued",
     priority: 0,
     position: 1,
@@ -42,7 +63,13 @@ let runsReads = 0;
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
 
-stubReposApi({ listRepos: async () => [REPO] });
+stubReposApi({ listRepos: async () => [REPO, OTHER_REPO] });
+stubCore({
+  core: (async (command: string) => {
+    if (command !== "get_settings") throw new Error(`unexpected ${command}`);
+    return { factoryLines: lines.length ? lines : null, factoryInFlightWarning: warningAt };
+  }) as never,
+});
 stubSidecarApi({
   sidecarFetch: async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -50,8 +77,7 @@ stubSidecarApi({
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
       return json({ ok: true, run: run({}) });
     }
-    if (path === "/api/factory/config")
-      return json({ maxInFlight: 1, paused: false, buildTimeoutMinutes: 120 });
+    if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
     runsReads += 1;
     return json({ runs });
   },
@@ -60,11 +86,14 @@ stubSidecarApi({
 afterAll(() => {
   resetSidecarApi();
   resetReposApi();
+  resetCore();
 });
 
 beforeEach(() => {
   clearResourceCache();
   posts.length = 0;
+  lines = [line({})];
+  warningAt = null;
 });
 
 describe("FactoryPanel", () => {
@@ -96,12 +125,23 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("queues the issue number for the chosen repo", async () => {
+  it("queues the issue number on the chosen line, offering only that line's repos", async () => {
     runs = [];
+    lines = [line({}), line({ id: "gadgets", name: "Gadgets", repos: ["r2"] })];
     const { host, unmount } = await mountForInteraction(
       createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
     );
-    await waitFor(() => host.querySelector("option") !== null, "the repo list");
+    const selects = () => [...host.querySelectorAll("select")];
+    await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
+    const [linePicker, repoPicker] = selects();
+    if (!linePicker || !repoPicker) throw new Error("no pickers");
+    expect([...repoPicker.options].map((o) => o.textContent)).toEqual(["acme/widget"]);
+    linePicker.value = "gadgets";
+    linePicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => [...(selects()[1]?.options ?? [])].map((o) => o.value).join() === "r2",
+      "the repos of the picked line",
+    );
     const input = host.querySelector<HTMLInputElement>("input[placeholder='123']");
     if (!input) throw new Error("no issue input");
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -113,8 +153,47 @@ describe("FactoryPanel", () => {
       .querySelector("form")
       ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => posts.length === 1, "the queue request");
-    expect(posts[0]).toEqual({ path: "/api/factory/runs", body: { repoId: "r1", number: 12 } });
+    expect(posts[0]).toEqual({
+      path: "/api/factory/runs",
+      body: { lineId: "gadgets", repoId: "r2", number: 12 },
+    });
     await waitFor(() => runsReads > readsBefore, "the list re-read after queueing");
+    unmount();
+  });
+
+  it("shows each line's building count against its limit, amber past the warning", async () => {
+    lines = [line({}), line({ id: "busy", name: "Busy", inFlight: { limit: 1, mode: "warn" } })];
+    warningAt = 2;
+    runs = [
+      run({ id: "a", status: "building" }),
+      run({ id: "b", status: "building", lineId: "busy", lineName: "Busy" }),
+      run({ id: "c", status: "building", lineId: "busy", lineName: "Busy" }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("3 building") ?? false, "the counts");
+    expect(host.textContent).toContain("Main: 1/1");
+    expect(host.textContent).toContain("Busy: 2/1 (warn)");
+    const total = [...host.querySelectorAll("span")].find((s) =>
+      s.textContent?.startsWith("3 building"),
+    );
+    expect(total?.className).toContain("text-amber-400");
+    unmount();
+  });
+
+  it("asks for a line in Settings when there are none", async () => {
+    lines = [];
+    runs = [];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Add a factory line in Settings") ?? false,
+      "the prompt to add a line",
+    );
+    const submit = host.querySelector<HTMLButtonElement>("button[type='submit']");
+    expect(submit?.disabled).toBe(true);
     unmount();
   });
 });

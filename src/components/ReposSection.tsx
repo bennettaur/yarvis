@@ -383,8 +383,8 @@ function DraftEditor({
           Playbooks
         </div>
         <p className="mb-2 text-xs text-zinc-500">
-          Your own instructions for shipping a PR in this repo. Agents read them as written here and
-          never from the repo itself.
+          Your own instructions for working in this repo and shipping a PR from it. Agents read them
+          as written here and never from the repo itself.
         </p>
         {PLAYBOOK_FIELDS.map((f) => (
           <label key={f.key} className="mb-3 block text-xs text-zinc-400">

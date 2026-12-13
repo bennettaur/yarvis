@@ -95,6 +95,18 @@ impl Api {
         self.send(token, method, path, body).await
     }
 
+    /// A core command (`POST /api/core/{command}`), as `lib/core.ts` sends it.
+    pub async fn core(&self, command: &str, args: Value) -> (StatusCode, Value) {
+        let body = Body::from(args.to_string());
+        self.send_to(
+            Some(&self.token),
+            "POST",
+            &format!("/api/core/{command}"),
+            body,
+        )
+        .await
+    }
+
     async fn send(
         &self,
         token: Option<&str>,
@@ -102,9 +114,20 @@ impl Api {
         path: &str,
         body: Body,
     ) -> (StatusCode, Value) {
+        self.send_to(token, method, &format!("/api/sidecar{path}"), body)
+            .await
+    }
+
+    async fn send_to(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        uri: &str,
+        body: Body,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("/api/sidecar{path}"))
+            .uri(uri)
             .header("content-type", "application/json")
             .header("host", "localhost");
         if let Some(token) = token {

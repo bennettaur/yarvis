@@ -1,0 +1,327 @@
+import { useCallback, useEffect, useState } from "react";
+import { FACTORY_CACHE_KEYS } from "../lib/factory";
+import { listRepos, type Repo } from "../lib/repos";
+import { invalidate } from "../lib/resourceCache";
+import {
+  BUILTIN_HARNESS_ID,
+  type FactoryLine,
+  type FactoryLinePriority,
+  getSettings,
+  MAX_LINE_IN_FLIGHT,
+  type Settings,
+  setFactoryInFlightWarning,
+  setFactoryLines,
+} from "../lib/settings";
+
+/**
+ * The factory's lines: which repos each builds in, with which harness, at what
+ * priority and how many at once. Saved through the core, like the allowed slash
+ * commands, because a line decides what runs unattended.
+ */
+
+const PRIORITIES: FactoryLinePriority[] = ["low", "normal", "high", "urgent"];
+
+const inputClass =
+  "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm outline-none focus:border-zinc-500";
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** The harnesses a line may name: the built-in one and those the assistant may start. */
+function harnessChoices(settings: Settings): { id: string; name: string }[] {
+  const builtin = {
+    id: BUILTIN_HARNESS_ID,
+    name: settings.agentName ?? settings.defaultAgentName,
+  };
+  const stored = (settings.agentHarnesses ?? [])
+    .filter((h) => h.assistantMayUse || h.id === settings.defaultAgentHarness)
+    .map((h) => ({ id: h.id, name: h.name || h.id }));
+  return [builtin, ...stored];
+}
+
+function newLine(taken: FactoryLine[]): FactoryLine {
+  let n = taken.length + 1;
+  while (taken.some((l) => l.id === `line-${n}`)) n += 1;
+  return {
+    id: `line-${n}`,
+    name: "",
+    priority: "normal",
+    repos: [],
+    harness: BUILTIN_HARNESS_ID,
+    merge: "ask",
+    inFlight: { limit: 1, mode: "hold" },
+  };
+}
+
+function LineEditor({
+  line,
+  repos,
+  harnesses,
+  onChange,
+  onRemove,
+}: {
+  line: FactoryLine;
+  repos: Repo[];
+  harnesses: { id: string; name: string }[];
+  onChange: (next: FactoryLine) => void;
+  onRemove: () => void;
+}) {
+  const toggleRepo = (id: string) =>
+    onChange({
+      ...line,
+      repos: line.repos.includes(id) ? line.repos.filter((r) => r !== id) : [...line.repos, id],
+    });
+  return (
+    <div className="rounded-lg border border-zinc-800 p-3" data-line={line.id}>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">Name</span>
+          <input
+            aria-label="Line name"
+            value={line.name}
+            onChange={(e) => onChange({ ...line, name: e.target.value })}
+            className={inputClass}
+          />
+        </label>
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">Id</span>
+          <input
+            aria-label="Line id"
+            value={line.id}
+            onChange={(e) => onChange({ ...line, id: e.target.value })}
+            className={`${inputClass} font-mono`}
+          />
+        </label>
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">Priority</span>
+          <select
+            aria-label="Priority"
+            value={line.priority}
+            onChange={(e) => onChange({ ...line, priority: e.target.value as FactoryLinePriority })}
+            className={inputClass}
+          >
+            {PRIORITIES.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">Harness</span>
+          <select
+            aria-label="Harness"
+            value={line.harness}
+            onChange={(e) => onChange({ ...line, harness: e.target.value })}
+            className={inputClass}
+          >
+            {harnesses.map((h) => (
+              <option key={h.id} value={h.id}>
+                {h.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">Builds at once</span>
+          <input
+            aria-label="In-flight limit"
+            type="number"
+            min={1}
+            max={MAX_LINE_IN_FLIGHT}
+            value={line.inFlight.limit}
+            onChange={(e) =>
+              onChange({ ...line, inFlight: { ...line.inFlight, limit: Number(e.target.value) } })
+            }
+            className={inputClass}
+          />
+        </label>
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block">At the limit</span>
+          <select
+            aria-label="At the limit"
+            value={line.inFlight.mode}
+            onChange={(e) =>
+              onChange({
+                ...line,
+                inFlight: { ...line.inFlight, mode: e.target.value as "hold" | "warn" },
+              })
+            }
+            className={inputClass}
+          >
+            <option value="hold">Hold: wait for a slot</option>
+            <option value="warn">Warn: start anyway</option>
+          </select>
+        </label>
+        <div className="text-xs text-zinc-400">
+          <span className="mb-1 block">Merge</span>
+          <span className="block py-1 text-sm text-zinc-300">You merge every PR</span>
+        </div>
+        <div className="flex items-end justify-end">
+          <button
+            type="button"
+            onClick={onRemove}
+            className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-400 hover:border-red-800 hover:text-red-300"
+          >
+            Delete line
+          </button>
+        </div>
+      </div>
+      <fieldset className="mt-2 text-xs text-zinc-400">
+        <legend className="mb-1">Repos</legend>
+        <div className="flex flex-wrap gap-3">
+          {repos.map((repo) => (
+            <label key={repo.id} className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={line.repos.includes(repo.id)}
+                onChange={() => toggleRepo(repo.id)}
+              />
+              {repo.owner}/{repo.repo}
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    </div>
+  );
+}
+
+export default function FactoryLinesSection() {
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [repos, setRepos] = useState<Repo[]>([]);
+  const [draft, setDraft] = useState<FactoryLine[]>([]);
+  const [warningDraft, setWarningDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const adopt = useCallback((next: Settings) => {
+    setSettings(next);
+    setDraft(next.factoryLines ?? []);
+    setWarningDraft(next.factoryInFlightWarning?.toString() ?? "");
+  }, []);
+
+  useEffect(() => {
+    Promise.all([getSettings(), listRepos()])
+      .then(([s, r]) => {
+        adopt(s);
+        setRepos(r);
+      })
+      .catch((e) => setError(errorText(e)));
+  }, [adopt]);
+
+  const save = useCallback(
+    async (action: () => Promise<Settings>, message: string) => {
+      setError(null);
+      setNotice(null);
+      setBusy(true);
+      try {
+        adopt(await action());
+        // The Factory page shows the lines and the threshold from its cache.
+        invalidate(FACTORY_CACHE_KEYS.settings);
+        setNotice(message);
+      } catch (e) {
+        setError(errorText(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [adopt],
+  );
+
+  const edit = (index: number, next: FactoryLine) => {
+    setNotice(null);
+    setDraft((lines) => lines.map((l, i) => (i === index ? next : l)));
+  };
+
+  if (!settings) {
+    return error ? <p className="text-sm text-red-400">{error}</p> : null;
+  }
+  const harnesses = harnessChoices(settings);
+  const trimmedWarning = warningDraft.trim();
+
+  return (
+    <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
+      <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">
+        Factory lines
+      </h2>
+      <p className="mb-4 text-xs text-zinc-500">
+        Every ticket the factory builds is queued on a line. A line names the repos it builds in,
+        the harness its builder starts with, its priority in the queue, and how many of its tickets
+        build at once: <b>hold</b> waits for a slot, <b>warn</b> starts anyway and shows the line
+        over its limit. A line can only use a harness you let the assistant start. Only you can
+        change lines; the assistant and the factory's own sessions can't.
+      </p>
+      {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
+      {notice && <p className="mb-3 text-sm text-emerald-400">{notice}</p>}
+      <div className="space-y-3">
+        {draft.map((line, index) => (
+          <LineEditor
+            // Index, not id: the id is one of the fields being edited.
+            // biome-ignore lint/suspicious/noArrayIndexKey: the id is editable.
+            key={index}
+            line={line}
+            repos={repos}
+            harnesses={harnesses}
+            onChange={(next) => edit(index, next)}
+            onRemove={() => {
+              setNotice(null);
+              setDraft((lines) => lines.filter((_, i) => i !== index));
+            }}
+          />
+        ))}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <button
+          type="button"
+          onClick={() => setDraft((lines) => [...lines, newLine(lines)])}
+          className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+        >
+          Add line
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void save(() => setFactoryLines(draft), "Lines saved.")}
+          className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+        >
+          {busy ? "Saving…" : "Save lines"}
+        </button>
+      </div>
+      <div className="mt-5 flex flex-wrap items-end gap-2">
+        <label className="text-xs text-zinc-400">
+          <span className="mb-1 block uppercase tracking-wide">Warn past this many building</span>
+          <input
+            aria-label="In-flight warning"
+            inputMode="numeric"
+            placeholder="No warning"
+            value={warningDraft}
+            onChange={(e) => {
+              setNotice(null);
+              setWarningDraft(e.target.value.replace(/\D/g, ""));
+            }}
+            className={`${inputClass} w-32`}
+          />
+        </label>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            void save(
+              () => setFactoryInFlightWarning(trimmedWarning ? Number(trimmedWarning) : null),
+              "Warning saved.",
+            )
+          }
+          className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+        >
+          Save warning
+        </button>
+      </div>
+      <p className="mt-2 text-xs text-zinc-500">
+        Across every line. The Factory page shows the count in amber past it. Leave it empty for no
+        warning.
+      </p>
+    </section>
+  );
+}
