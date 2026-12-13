@@ -182,7 +182,8 @@ YARVIS_DEBUG_MCP=1 bun run tauri dev
 
 Yarvis serves an MCP endpoint with two families of tools: memory, over the
 same pgvector store the in-app chat uses, and questions, which let a coding
-session ask you something and wait for the answer.
+session ask you something and wait for the answer. Sessions Yarvis launched get
+more: workspace tools, and the factory's tools for a factory build.
 
 Memory tools:
 
@@ -194,9 +195,11 @@ Memory tools:
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |
 | `forget` | Deletes a memory |
 
-A session that Yarvis launched in a workspace gets three more tools. See
-[Workspace review comments](#workspace-review-comments) and
-[Adding a worktree](#adding-a-worktree).
+A session that Yarvis launched in a workspace gets more tools. See
+[Workspace review comments](#workspace-review-comments),
+[Adding a worktree](#adding-a-worktree),
+[Linking a pull request](#linking-a-pull-request) and
+[Factory steps](#factory-steps).
 
 Confirming or correcting a memory is in-app only for now, so a coding session
 can see that a memory has expired but can't re-validate it. It can tell you, or
@@ -280,15 +283,6 @@ So Yarvis runs it, at `<workspace>/<repo folder>-<branch>` (a `/` in the
 branch becomes `-`), and then lets the sandbox commit, rebase and push in that
 worktree. See [Workspaces](workspaces.md#other-worktrees-in-the-workspace).
 
-### Factory steps
-
-The agent terminal of a running [factory](factory.md#steps-and-reports) step
-also gets `factory_get_context`, `factory_complete_step` and
-`factory_ask_human`. The step comes from the terminal's session token, so no
-other session can report for it. While its step runs, that terminal doesn't
-get `remember`, `take_note`, `forget`, `ask_user` or `wait_for_answer`. It gets
-them back once the step is done or failed.
-
 | Argument | What it is |
 | --- | --- |
 | `repo` | The repo's folder in the workspace, or its name |
@@ -306,6 +300,21 @@ alone. The caller also has to send the session key and token of one of that
 workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
+
+### Factory steps
+
+The agent terminal of a [factory](factory.md#steps-and-reports) step that is
+running or waiting on you also gets `factory_get_context`,
+`factory_complete_step` and `factory_ask_human`. The step comes from the
+terminal's session token, so no other session can report for it. While the
+step waits on you, the tools stay listed but refuse calls until the session
+works again or you answer.
+
+While the step is running or waiting, that terminal doesn't get `remember`,
+`take_note`, `forget`, `ask_user` or `wait_for_answer`. On a public repo, or
+one whose visibility Yarvis couldn't read when the run was queued, it doesn't
+get `recall` or `list_memories` either, since anyone can write the ticket it
+acts on. It gets them all back once the step ends.
 
 ### Linking a pull request
 

@@ -1,32 +1,121 @@
-//! What the factory asks of the user and how their answers reach the builder.
-//! Every open request is a Build item in the bell. Its title is the app's;
-//! the session's words stay in the body.
+//! What a factory run waits on the user for, and how their answers reach the
+//! builder. Every open request is a Build item in the bell. Its title is the
+//! app's; when the body is the builder's words, it is labelled that way
+//! wherever it shows.
 
-use sqlx::PgPool;
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
+use yarvis_db::Timestamp;
 
 use super::engine::tick_soon;
+use super::protocol::{resume_message, send_to_builder};
 use super::steps::{
-    FactoryRequest, MAX_ANSWER_CHARS, RequestKind, RequestOption, get_request, get_step,
-    record_answer, request_dedupe_key, resume_step,
+    StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
-use super::store::{cancel_run, clear_request_bells, record_event};
+use super::store::{clear_request_bells, fail_run_in, record_event};
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
-use crate::features::channel::send::channel_messaging_enabled;
-use crate::features::workspaces::claude_session::{
-    AgentWorkspace, SendToAgentOptions, agent_tab_pids, send_session_instruction,
-    send_to_workspace_agent_with, stop_claude_session,
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
-use crate::features::workspaces::service::get_workspace;
-use crate::features::workspaces::service::session_side::settings_view;
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::workspaces::claude_session::stop_claude_session;
 
-/// An escalation's options. The first resumes the builder; the second ends
-/// the run the way Cancel does.
-pub const CONTINUE_OPTION: &str = "Remind and continue";
+/// Longest question a session may write.
+pub const MAX_REQUEST_BODY_CHARS: usize = 4000;
+/// Longest label on a request's option button.
+pub const MAX_OPTION_CHARS: usize = 80;
+pub const MAX_OPTIONS: usize = 3;
+/// Longest answer the user may send back.
+pub const MAX_ANSWER_CHARS: usize = 4000;
+
+/// An escalation's options. The first sends the builder back to work; the
+/// second ends the run as failed.
+pub const CONTINUE_OPTION: &str = "Continue the build";
 pub const FAIL_OPTION: &str = "Fail the run";
+
+/// The run's error when the user fails it from an escalation.
+pub const FAILED_BY_USER: &str = "Failed by the user from an escalation";
+
+const BODY_FROM_BUILDER: &str = "builder";
+const BODY_FROM_APP: &str = "app";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "factory_request_kind", rename_all = "lowercase")]
+pub enum RequestKind {
+    Question,
+    Escalation,
+}
+
+/// One of a request's answer buttons.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOption {
+    pub label: String,
+    #[serde(default)]
+    pub recommended: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRequest {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub step_id: Option<Uuid>,
+    pub kind: RequestKind,
+    /// `open`, `answered` or `cancelled`.
+    pub status: String,
+    /// Written by the app.
+    pub title: String,
+    /// The builder's words when `body_source` is `builder` (a question, or a
+    /// blocked report's summary); the app's when it is `app`.
+    pub body: Option<String>,
+    pub body_source: String,
+    pub options: Json<Vec<RequestOption>>,
+    pub answer: Option<String>,
+    pub choice: Option<String>,
+    pub answered_by: Option<String>,
+    pub answered_via: Option<String>,
+    pub created_at: Timestamp,
+    pub answered_at: Option<Timestamp>,
+    /// The run's repo and ticket, for display.
+    pub repo_owner: String,
+    pub repo_name: String,
+    pub source_number: i32,
+    pub source_title: String,
+}
+
+impl FactoryRequest {
+    fn body_from_builder(&self) -> bool {
+        self.body_source == BODY_FROM_BUILDER
+    }
+}
+
+macro_rules! select_request {
+    ($rest:literal) => {
+        concat!(
+            "SELECT q.*, r.owner AS repo_owner, r.repo AS repo_name,
+                    f.source_number, f.source_title
+             FROM factory_requests q
+             JOIN factory_runs f ON f.id = q.run_id
+             JOIN repos r ON r.id = f.repo_id ",
+            $rest
+        )
+    };
+}
+
+/// The dedupe key of a request's bell item.
+pub fn request_dedupe_key(id: Uuid) -> String {
+    format!("factory-request:{id}")
+}
+
+/// The ticket a request is about, as titles name it.
+pub fn ticket_label(owner: &str, repo: &str, number: i32) -> String {
+    format!("{owner}/{repo}#{number}")
+}
 
 pub fn escalation_options() -> Vec<RequestOption> {
     vec![
@@ -41,17 +130,158 @@ pub fn escalation_options() -> Vec<RequestOption> {
     ]
 }
 
-/// The ticket a request is about, as titles name it.
-pub fn ticket_label(owner: &str, repo: &str, number: i32) -> String {
-    format!("{owner}/{repo}#{number}")
+/// Checks the options a builder offered with its question. Labels show on
+/// buttons and come back in the resume message, so they are one short line.
+pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
+    if options.len() > MAX_OPTIONS {
+        return Err(format!("at most {MAX_OPTIONS} options"));
+    }
+    if options.iter().filter(|o| o.recommended).count() > 1 {
+        return Err("at most one option can be recommended".into());
+    }
+    for (i, option) in options.iter().enumerate() {
+        let label = option.label.trim();
+        if label.is_empty() || label.chars().count() > MAX_OPTION_CHARS {
+            return Err(format!(
+                "each option's label must be 1 to {MAX_OPTION_CHARS} characters"
+            ));
+        }
+        if label.chars().any(char::is_control) {
+            return Err("an option's label must be one line, without control characters".into());
+        }
+        if options[..i].iter().any(|o| o.label.trim() == label) {
+            return Err("option labels must differ".into());
+        }
+    }
+    Ok(())
 }
 
-/// Raises the bell item for an open request.
-pub async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::Result<()> {
+pub async fn get_request(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRequest>> {
+    sqlx::query_as(select_request!("WHERE q.id = $1"))
+        .bind(id)
+        .fetch_optional(db)
+        .await
+}
+
+/// Open requests, oldest first, which is the order to answer them in.
+pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
+    sqlx::query_as(select_request!(
+        "WHERE q.status = 'open' ORDER BY q.created_at, q.id"
+    ))
+    .fetch_all(db)
+    .await
+}
+
+/// The open request holding up a step, if any.
+pub async fn open_request_for_step(
+    db: &PgPool,
+    step_id: Uuid,
+) -> sqlx::Result<Option<FactoryRequest>> {
+    sqlx::query_as(select_request!(
+        "WHERE q.step_id = $1 AND q.status = 'open'"
+    ))
+    .bind(step_id)
+    .fetch_optional(db)
+    .await
+}
+
+pub struct NewRequest<'a> {
+    pub run_id: Uuid,
+    pub step_id: Uuid,
+    pub kind: RequestKind,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// The body is the builder's words, not the app's.
+    pub body_from_builder: bool,
+    pub options: &'a [RequestOption],
+}
+
+/// Files a request against a live step. The caller holds the run and step
+/// locks. `None` when the step already has an open request.
+pub async fn insert_request(
+    conn: &mut PgConnection,
+    input: &NewRequest<'_>,
+) -> sqlx::Result<Option<Uuid>> {
+    let source = if input.body_from_builder {
+        BODY_FROM_BUILDER
+    } else {
+        BODY_FROM_APP
+    };
+    sqlx::query_scalar(
+        "INSERT INTO factory_requests
+            (run_id, step_id, kind, title, body, body_source, options)
+         SELECT $1, $2, $3, $4, $5, $6, $7
+         WHERE EXISTS (SELECT 1 FROM factory_steps
+                       WHERE id = $2 AND status IN ('running', 'waiting'))
+         ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
+         RETURNING id",
+    )
+    .bind(input.run_id)
+    .bind(input.step_id)
+    .bind(input.kind)
+    .bind(input.title)
+    .bind(input.body)
+    .bind(source)
+    .bind(Json(input.options))
+    .fetch_optional(conn)
+    .await
+}
+
+/// Cancels a run's open requests, returning their ids so the caller can clear
+/// their bell items once the transaction commits.
+pub async fn cancel_open_requests(
+    conn: &mut PgConnection,
+    run_id: Uuid,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "UPDATE factory_requests SET status = 'cancelled'
+         WHERE run_id = $1 AND status = 'open' RETURNING id",
+    )
+    .bind(run_id)
+    .fetch_all(conn)
+    .await
+}
+
+/// Records the user's answer on an open request. False when it was already
+/// answered or cancelled.
+async fn record_answer(
+    conn: &mut PgConnection,
+    id: Uuid,
+    answer: Option<&str>,
+    choice: Option<&str>,
+) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE factory_requests
+         SET status = 'answered', answer = $2, choice = $3,
+             answered_by = 'user', answered_via = 'factory-page', answered_at = now()
+         WHERE id = $1 AND status = 'open'",
+    )
+    .bind(id)
+    .bind(answer)
+    .bind(choice)
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(rows == 1)
+}
+
+/// The bell item's body: the builder's words labelled as theirs.
+fn bell_body(request: &FactoryRequest) -> Option<String> {
+    let body = request.body.as_deref()?;
+    Some(if !request.body_from_builder() {
+        body.to_string()
+    } else if request.kind == RequestKind::Question {
+        format!("The builder asks: {body}")
+    } else {
+        format!("The builder says: {body}")
+    })
+}
+
+async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::Result<()> {
     raise_attention(
         db,
         RaiseAttention {
-            body: request.body.clone(),
+            body: bell_body(request),
             nav_target: Some(AttentionNavTarget::Factory {
                 run_id: request.run_id.to_string(),
             }),
@@ -67,55 +297,32 @@ pub async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::
     Ok(())
 }
 
-/// Raises the bell for a request just filed. Logged rather than returned:
-/// the request is stored and shows on the Factory page either way.
+/// Raises the bell for a request just filed. A run that ended in between has
+/// already closed the request and may have cleared its bell before this
+/// raised it, so the request is read again afterwards and the bell taken
+/// down if it is no longer open. Logged rather than returned: the request is
+/// stored and shows on the Factory page either way.
 pub async fn ring_for(db: &PgPool, request_id: Uuid) {
-    let raised = match get_request(db, request_id).await {
-        Ok(Some(request)) => raise_request_bell(db, &request).await,
-        Ok(None) => Ok(()),
-        Err(e) => Err(e),
+    let rung = async {
+        let Some(request) = get_request(db, request_id).await? else {
+            return Ok(());
+        };
+        if request.status != "open" {
+            return Ok(());
+        }
+        raise_request_bell(db, &request).await?;
+        let still_open = get_request(db, request_id)
+            .await?
+            .is_some_and(|r| r.status == "open");
+        if !still_open {
+            resolve_raised_attention(db, &request_dedupe_key(request_id), AttentionSource::System)
+                .await?;
+        }
+        Ok::<_, sqlx::Error>(())
     };
-    if let Err(e) = raised {
+    if let Err(e) = rung.await {
         tracing::warn!("[factory] couldn't raise the bell for request {request_id}: {e}");
     }
-}
-
-/// Gives app-written text to a build's agent session. True when it was
-/// delivered. The text always comes from the app or the user, never from a
-/// model, so it goes through the same core guards as any other send.
-pub async fn send_to_builder(state: &AppState, workspace_id: Uuid, text: &str) -> bool {
-    let Ok(db) = state.db.pool() else {
-        return false;
-    };
-    let workspace = match get_workspace(db, workspace_id).await {
-        Ok(Some(workspace)) => workspace,
-        Ok(None) => return false,
-        Err(e) => {
-            tracing::warn!("[factory] couldn't read workspace {workspace_id}: {e}");
-            return false;
-        }
-    };
-    let agent_pids = agent_tab_pids(db, workspace_id).await.unwrap_or_default();
-    let settings = settings_view(&workspace);
-    let channel = channel_messaging_enabled(state).then_some(&state.channel);
-    let sent = send_to_workspace_agent_with(
-        Some(db),
-        channel,
-        AgentWorkspace {
-            settings: &settings,
-            name: &workspace.name,
-        },
-        text,
-        SendToAgentOptions {
-            agent_pids: &agent_pids,
-            typed_only: false,
-            event_source: "factory",
-            event_payload: serde_json::Map::new(),
-        },
-        |pids| async move { send_session_instruction(state, workspace_id, text, &pids).await },
-    )
-    .await;
-    sent.delivered()
 }
 
 #[derive(Debug)]
@@ -139,8 +346,8 @@ pub enum Answered {
     /// The builder was given the answer. False when its session couldn't be
     /// reached; the step runs again anyway and the time limit covers it.
     Resumed { delivered: bool },
-    /// The user chose to fail the run.
-    Cancelled,
+    /// The user failed the run.
+    Failed,
 }
 
 /// The user's answer to a request: an option label, free text, or both.
@@ -181,62 +388,69 @@ pub async fn answer_request(
             "\"{choice}\" isn't one of this request's options"
         )));
     }
-    let kind = if request.kind == RequestKind::Escalation.as_str() {
-        RequestKind::Escalation
-    } else {
-        RequestKind::Question
-    };
-    if kind == RequestKind::Question && choice.is_none() && text.is_none() {
+    let question = request.kind == RequestKind::Question;
+    if question && choice.is_none() && text.is_none() {
         return Err(AnswerError::Invalid(
             "pick an option or write an answer".into(),
         ));
     }
-    if kind == RequestKind::Escalation && choice.is_none() {
+    if !question && choice.is_none() {
         return Err(AnswerError::Invalid(format!(
             "choose \"{CONTINUE_OPTION}\" or \"{FAIL_OPTION}\""
         )));
     }
 
-    if kind == RequestKind::Escalation && choice == Some(FAIL_OPTION) {
-        let mut tx = db.begin().await?;
-        if !record_answer(&mut tx, id, text, choice).await? {
-            return Err(AnswerError::Closed);
-        }
+    let mut tx = db.begin().await?;
+    lock_run(&mut tx, request.run_id).await?;
+    let step_status = match request.step_id {
+        Some(step_id) => lock_step(&mut tx, step_id).await?,
+        None => None,
+    };
+    if !record_answer(&mut tx, id, text, choice).await? {
+        return Err(AnswerError::Closed);
+    }
+
+    if !question && choice == Some(FAIL_OPTION) {
+        let cancelled = fail_run_in(&mut tx, request.run_id, FAILED_BY_USER)
+            .await?
+            .unwrap_or_default();
         tx.commit().await?;
-        clear_request_bells(db, &[id]).await;
-        // Ended as Cancel ends a run, so its session doesn't carry on.
-        if let Some(cancelled) = cancel_run(db, request.run_id).await?
-            && let Some(workspace_id) = cancelled.workspace_id
+        let mut bells = cancelled;
+        bells.push(id);
+        clear_request_bells(db, &bells).await;
+        // Ended like Cancel, so the session doesn't carry on.
+        let workspace = super::store::get_run(db, request.run_id)
+            .await?
+            .and_then(|run| run.workspace_id);
+        if let Some(workspace_id) = workspace
             && let Err(e) = stop_claude_session(state, workspace_id).await
         {
             tracing::warn!("[factory] couldn't stop the failed build's session: {e}");
         }
         tick_soon(state);
-        return Ok(Answered::Cancelled);
+        return Ok(Answered::Failed);
     }
 
-    let mut tx = db.begin().await?;
-    if !record_answer(&mut tx, id, text, choice).await? {
-        return Err(AnswerError::Closed);
-    }
-    let step = match request.step_id {
-        Some(step_id) => get_step(db, step_id).await?,
-        None => None,
-    };
-    // A session that asked but hasn't ended its turn yet is still running,
-    // and gets the answer all the same.
-    let resumed = match &step {
-        Some(step) if step.status == "running" => true,
-        Some(step) => resume_step(&mut tx, step.id).await?,
-        None => false,
+    // A session that asked and kept working is still running: it gets the
+    // answer without a resume, and its turn count starts again.
+    let live = match (request.step_id, step_status) {
+        (Some(step_id), Some(StepStatus::Running)) => {
+            reset_unreported_turns(&mut tx, step_id).await?;
+            true
+        }
+        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id).await?,
+        _ => false,
     };
     tx.commit().await?;
     clear_request_bells(db, &[id]).await;
 
-    let workspace_id = step.as_ref().and_then(|s| s.workspace_id);
-    let delivered = match (resumed, workspace_id) {
-        (true, Some(workspace_id)) => {
-            let message = resume_message(kind, choice, text);
+    let workspace_id = match request.step_id {
+        Some(step_id) if live => get_step(db, step_id).await?.and_then(|s| s.workspace_id),
+        _ => None,
+    };
+    let delivered = match workspace_id {
+        Some(workspace_id) => {
+            let message = resume_message(question, choice, text);
             let delivered = send_to_builder(state, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
@@ -248,55 +462,39 @@ pub async fn answer_request(
             }
             delivered
         }
-        _ => false,
+        None => false,
     };
     Ok(Answered::Resumed { delivered })
-}
-
-/// What the builder is told when the user answers. The lead-in is the app's;
-/// the answer is the user's own text, so it isn't fenced.
-fn resume_message(kind: RequestKind, choice: Option<&str>, text: Option<&str>) -> String {
-    let mut message = match kind {
-        RequestKind::Question => "The user answered your question in Yarvis.".to_string(),
-        RequestKind::Escalation => {
-            "The user looked at this build in Yarvis and wants you to carry on.".to_string()
-        }
-    };
-    if kind == RequestKind::Question
-        && let Some(choice) = choice
-    {
-        message.push_str(&format!(" They chose: {choice}."));
-    }
-    if let Some(text) = text {
-        message.push_str(&format!(" They wrote: {text}"));
-    }
-    message.push_str(
-        " Carry on with the build. When it is finished, or you need the user again, report with factory_complete_step.",
-    );
-    message
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_question_answer_carries_the_choice_and_the_text() {
-        let message = resume_message(
-            RequestKind::Question,
-            Some("Use Postgres"),
-            Some("and keep the old table"),
-        );
-        assert!(message.starts_with("The user answered your question in Yarvis."));
-        assert!(message.contains("They chose: Use Postgres."));
-        assert!(message.contains("They wrote: and keep the old table"));
-        assert!(message.contains("factory_complete_step"));
+    fn option(label: &str, recommended: bool) -> RequestOption {
+        RequestOption {
+            label: label.into(),
+            recommended,
+        }
     }
 
     #[test]
-    fn an_escalation_answer_names_no_option() {
-        let message = resume_message(RequestKind::Escalation, Some(CONTINUE_OPTION), None);
-        assert!(!message.contains(CONTINUE_OPTION));
-        assert!(message.contains("carry on"));
+    fn options_are_few_distinct_one_line_and_at_most_one_recommended() {
+        assert!(check_options(&[]).is_ok());
+        assert!(check_options(&[option("A", true), option("B", false)]).is_ok());
+        assert!(check_options(&[option("A", true), option("B", true)]).is_err());
+        assert!(check_options(&[option("A", false), option("A", false)]).is_err());
+        assert!(check_options(&[option(" ", false)]).is_err());
+        assert!(check_options(&[option("Keep\nit", false)]).is_err());
+        assert!(check_options(&[option("Keep\u{7}it", false)]).is_err());
+        assert!(
+            check_options(&[
+                option("A", false),
+                option("B", false),
+                option("C", false),
+                option("D", false)
+            ])
+            .is_err()
+        );
     }
 }

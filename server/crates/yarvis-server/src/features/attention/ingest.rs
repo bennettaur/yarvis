@@ -582,13 +582,20 @@ async fn settled_route(
             if let Some(tool_name) = hook.tool_name.as_deref().filter(|t| !t.is_empty()) {
                 let input = hook.tool_input.unwrap_or_default();
                 store.settle(&origin.session_key, Some((tool_name, &input)));
+                // A builder working while its factory step waits on the user
+                // is back under the time limit.
+                crate::features::factory::turn_end::tool_used(
+                    &state,
+                    &origin.session_key,
+                    tool_name,
+                );
             }
         }
         "Stop" => {
             store.settle(&origin.session_key, None);
             // A factory step's session that stopped without reporting is
             // reminded, then escalated.
-            crate::features::factory::report::turn_ended(&state, &origin.session_key);
+            crate::features::factory::turn_end::turn_ended(&state, &origin.session_key);
         }
         "UserPromptSubmit" => store.settle(&origin.session_key, None),
         _ => {}

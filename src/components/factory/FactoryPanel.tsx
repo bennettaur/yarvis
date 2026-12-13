@@ -61,10 +61,17 @@ function StepLine({ step }: { step: FactoryStep }) {
     <li className="text-xs text-zinc-400">
       <span className="font-medium capitalize text-zinc-300">{step.kind}</span>{" "}
       <span>{STEP_LABEL[step.status]}</span>
+      {/* "done" and "failed" share their status's name, so only a report that
+          differs from where the step ended says something new. */}
       {step.outcome && step.outcome !== step.status ? (
         <span className="text-zinc-500"> (reported {step.outcome.replace(/_/g, " ")})</span>
       ) : null}
-      {step.summary ? <span className="text-zinc-500">: {step.summary}</span> : null}
+      {step.summary ? (
+        <span className="text-zinc-500">
+          : {step.outcome ? "the builder says " : ""}
+          {step.summary}
+        </span>
+      ) : null}
     </li>
   );
 }

@@ -2285,6 +2285,16 @@ impl GithubClient {
         Ok(str_or(&data["default_branch"], "main"))
     }
 
+    /// Whether the repo is private, or `None` when GitHub's answer doesn't say.
+    pub async fn repo_is_private(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["private"].as_bool())
+    }
+
     /// The reviews the viewer submitted between `from` and `to`, wherever they
     /// submitted them. GitHub caps one contributions window at a year.
     pub async fn review_contributions(

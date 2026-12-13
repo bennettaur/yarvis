@@ -7,12 +7,6 @@ import {
 } from "../../lib/factory";
 import { useCachedResource } from "../../lib/resourceCache";
 
-/**
- * What the factory is waiting on the user for: a builder's question, or an
- * escalation the app raised. The title is the app's; a question's body is the
- * builder's own words and is labelled that way.
- */
-
 const NO_REQUESTS: FactoryRequest[] = [];
 
 /** Builders ask in the background, so the list re-reads on its own. */
@@ -58,7 +52,11 @@ function RequestCard({
       <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
       {request.body ? (
         <div className="space-y-1">
-          <p className="text-xs text-zinc-500">{isQuestion ? "The builder asks:" : "Why:"}</p>
+          {request.bodySource === "builder" ? (
+            <p className="text-xs text-zinc-500">
+              {isQuestion ? "The builder asks:" : "The builder says:"}
+            </p>
+          ) : null}
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
         </div>
       ) : null}
@@ -86,7 +84,9 @@ function RequestCard({
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          void send();
+          // An escalation is answered by picking an option; Enter in its note
+          // field would send a note with no choice, which the server refuses.
+          if (isQuestion && text.trim()) void send();
         }}
       >
         <input
@@ -113,6 +113,11 @@ function RequestCard({
   );
 }
 
+/**
+ * What the factory is waiting on the user for: a builder's question, or an
+ * escalation. The title is the app's; a body the builder wrote is labelled as
+ * the builder's words.
+ */
 export default function FactoryRequests({ onAnswered }: { onAnswered: () => Promise<unknown> }) {
   const res = useCachedResource<FactoryRequest[]>(FACTORY_CACHE_KEYS.requests, listFactoryRequests);
   const requests = res.data ?? NO_REQUESTS;
