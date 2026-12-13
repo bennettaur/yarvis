@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use yarvis_forge::types::pr::PrRef;
 
 use super::config::get_factory_config;
+use super::criteria_review::advance_all;
 use super::lines::current_lines;
 use super::protocol::BRIEF_REPORTING;
 use super::refine::{archive_finished_planning, start_refine};
@@ -61,6 +62,9 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
             Ok(Settled::Unchanged) => {}
             Err(e) => tracing::warn!("[factory] couldn't settle run {}: {e}", progress.run_id),
         }
+    }
+    if let Err(e) = advance_all(state, db).await {
+        tracing::warn!("[factory] couldn't move the criteria reviews on: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
@@ -149,9 +153,12 @@ fn judge(
             .is_none_or(|at| now - at.0 > limit)
     };
     let refining = match progress.stage() {
-        // Waiting on the user at the gate, or on the next tick to start the
-        // build: neither has a session to watch.
-        Some(Stage::GateA | Stage::BuildQueued) => return Judgement::StillBuilding,
+        // The checker's run has its own timeout and retry, and the gate and a
+        // queued build wait on the user or the next tick: none has a session
+        // to watch.
+        Some(Stage::CriteriaReview | Stage::GateA | Stage::BuildQueued) => {
+            return Judgement::StillBuilding;
+        }
         Some(Stage::Refine) => true,
         Some(Stage::Build) | None => false,
     };
@@ -666,6 +673,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             updated_at: Timestamp(Utc::now()),
+            criteria_reviews: Vec::new(),
             steps: Vec::new(),
         }
     }

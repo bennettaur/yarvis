@@ -29,6 +29,10 @@ pub const MAX_FACTORY_IN_FLIGHT: u32 = 16;
 /// user, so a line that needs more is better refined by hand.
 pub const MAX_QUESTION_ROUNDS: u32 = 10;
 
+/// The most rounds the criteria checker may send criteria back to the
+/// planner before the user decides. Each round is a checker run and a refine.
+pub const MAX_CRITERIA_REVIEW_ROUNDS: u32 = 5;
+
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
 
@@ -96,8 +100,21 @@ pub enum GateMode {
     Ask,
 }
 
+/// Whether the criteria checker reviews refine's criteria.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CriteriaReviewMode {
+    #[default]
+    On,
+    Skip,
+}
+
 fn default_max_question_rounds() -> u32 {
     3
+}
+
+fn default_criteria_review_rounds() -> u32 {
+    2
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +148,12 @@ pub struct FactoryLine {
     pub on_vague: OnVague,
     #[serde(default, rename = "gateA")]
     pub gate_a: GateMode,
+    #[serde(default)]
+    pub criteria_review: CriteriaReviewMode,
+    /// How many times the checker may send the criteria back to the planner.
+    /// Past that, the user decides at gate A whatever `gate_a` says.
+    #[serde(default = "default_criteria_review_rounds")]
+    pub criteria_review_rounds: u32,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -214,6 +237,13 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
+        if !(1..=MAX_CRITERIA_REVIEW_ROUNDS).contains(&line.criteria_review_rounds) {
+            return Err(format!(
+                "line \"{}\": the criteria checker's rounds must be between 1 and \
+                 {MAX_CRITERIA_REVIEW_ROUNDS}",
+                line.id
+            ));
+        }
         if !(1..=MAX_LINE_IN_FLIGHT).contains(&line.in_flight.limit) {
             return Err(format!(
                 "line \"{}\": the in-flight limit must be between 1 and {MAX_LINE_IN_FLIGHT}",
@@ -267,6 +297,14 @@ mod tests {
                 "at most 10 question rounds",
                 Box::new(|l| l.max_question_rounds = 11),
             ),
+            (
+                "rounds must be between 1 and 5",
+                Box::new(|l| l.criteria_review_rounds = 0),
+            ),
+            (
+                "rounds must be between 1 and 5",
+                Box::new(|l| l.criteria_review_rounds = 6),
+            ),
         ];
         for (message, edit) in cases {
             let mut bad = line();
@@ -282,7 +320,11 @@ mod tests {
         assert_eq!(line.max_question_rounds, 3);
         assert_eq!(line.on_vague, OnVague::Stop);
         assert_eq!(line.gate_a, GateMode::Auto);
+        assert_eq!(line.criteria_review, CriteriaReviewMode::On);
+        assert_eq!(line.criteria_review_rounds, 2);
         let saved = serde_json::to_value(&line).unwrap();
+        assert_eq!(saved["criteriaReview"], "on");
+        assert_eq!(saved["criteriaReviewRounds"], 2);
         assert_eq!(saved["gateA"], "auto");
         assert_eq!(saved["onVague"], "stop");
         assert_eq!(saved["maxQuestionRounds"], 3);

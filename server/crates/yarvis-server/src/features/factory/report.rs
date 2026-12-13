@@ -84,6 +84,7 @@ pub(super) fn ticket(run: &FactoryRun) -> String {
 fn session_source(kind: StepKind) -> BodySource {
     match kind {
         StepKind::Refine => BodySource::Planner,
+        StepKind::CriteriaReview => BodySource::App,
         StepKind::Build => BodySource::Builder,
     }
 }
@@ -92,6 +93,7 @@ fn session_source(kind: StepKind) -> BodySource {
 fn session_role(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Refine => "planner",
+        StepKind::CriteriaReview => "criteria checker",
         StepKind::Build => "builder",
     }
 }
@@ -107,7 +109,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
     // step isn't shown any.
     let linked = match step.kind {
         StepKind::Build => linked_prs(db, step.id).await?,
-        StepKind::Refine => Vec::new(),
+        StepKind::Refine | StepKind::CriteriaReview => Vec::new(),
     };
     let fence = TicketTextFence::new();
     let mut step_json = json!({
@@ -122,6 +124,8 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             let left = question_rounds_allowed(&run).saturating_sub(asked);
             step_json["questionRoundsLeft"] = json!(left);
         }
+        // Never bound to a terminal, so no session asks for its context.
+        StepKind::CriteriaReview => {}
         StepKind::Build => {
             // The planner wrote these from the ticket, so they are fenced too.
             let criteria: Vec<String> =
@@ -153,7 +157,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
 
 fn task(kind: StepKind) -> &'static str {
     match kind {
-        StepKind::Refine => REFINE_TASK,
+        StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
         StepKind::Build => BUILD_TASK,
     }
 }

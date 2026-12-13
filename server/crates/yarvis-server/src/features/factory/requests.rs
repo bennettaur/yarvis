@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::criteria_review::{REVIEW_AGAIN_OPTION, answer_review_again};
 use super::engine::tick_soon;
 use super::protocol::{resume_message, send_to_builder};
 use super::refine::{REFINE_AGAIN_OPTION, answer_between_steps, stop_run_sessions};
@@ -424,6 +425,8 @@ pub enum Answered {
     /// The session was given the answer. False when it couldn't be reached;
     /// the step runs again anyway and the time limit covers it.
     Resumed { delivered: bool },
+    /// The criteria checker runs again after failing twice.
+    Restarted,
     /// The user approved the run's criteria at a gate; the build starts.
     Approved,
     /// The user failed the run.
@@ -481,6 +484,9 @@ pub async fn answer_request(
     }
     // Requests held between steps start the next step rather than resuming
     // a live one.
+    if choice == Some(REVIEW_AGAIN_OPTION) {
+        return answer_review_again(state, &request, text).await;
+    }
     if request.kind == RequestKind::Gate || choice == Some(REFINE_AGAIN_OPTION) {
         return answer_between_steps(state, &request, choice, text).await;
     }

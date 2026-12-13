@@ -483,7 +483,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`. A run's planner works in a planning workspace that
   only its brief keeps read-only, so the factory never reads a PR or commit
-  from it (`factory/refine.rs`).
+  from it (`factory/refine.rs`). The criteria checker that reviews the
+  planner's criteria is a `start_claude_run` run in that checkout with only
+  Read, Grep and Glob and no MCP servers, and has no session or factory
+  tools (`factory/criteria_review.rs`).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

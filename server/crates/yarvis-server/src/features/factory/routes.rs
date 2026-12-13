@@ -10,6 +10,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
+use super::criteria_review::cancel_checker;
 use super::engine::tick_soon;
 use super::lines::current_lines;
 use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
@@ -170,6 +171,7 @@ async fn cancel_route(
     // A cancelled run's sessions are stopped, or the builder would carry on,
     // open a PR nobody is waiting for, and run beside the next build past the
     // limit. The engine archives the planning workspace.
+    cancel_checker(&state, id).await;
     for workspace_id in [cancelled.workspace_id, cancelled.planning_workspace_id]
         .into_iter()
         .flatten()
@@ -269,6 +271,7 @@ async fn answer_route(
     Ok(Json(match answered {
         Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
         Answered::Approved => json!({ "ok": true, "approved": true }),
+        Answered::Restarted => json!({ "ok": true, "restarted": true }),
         Answered::Failed => json!({ "ok": true, "failed": true }),
     })
     .into_response())

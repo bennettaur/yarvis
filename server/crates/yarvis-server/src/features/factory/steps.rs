@@ -54,6 +54,9 @@ pub const MAX_REFINE_NOTES_CHARS: usize = 2000;
 pub enum StepKind {
     /// The planner writes the run's acceptance criteria.
     Refine,
+    /// A read-only Claude Code run judges the criteria. It has no session,
+    /// so it never reports through the factory tools.
+    CriteriaReview,
     Build,
 }
 
@@ -61,6 +64,7 @@ impl StepKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "refine" => Some(Self::Refine),
+            "criteria_review" => Some(Self::CriteriaReview),
             "build" => Some(Self::Build),
             _ => None,
         }
@@ -69,14 +73,21 @@ impl StepKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Refine => "refine",
+            Self::CriteriaReview => "criteria_review",
             Self::Build => "build",
         }
+    }
+
+    /// Whether an agent session does the step and reports it.
+    pub fn has_session(self) -> bool {
+        self != Self::CriteriaReview
     }
 
     /// Checks the `data` a session reported for a step of this kind.
     pub fn check_data(self, data: &Value) -> Result<(), String> {
         match self {
             Self::Refine => RefineData::parse(data).map(|_| ()),
+            Self::CriteriaReview => Err("the criteria checker doesn't report this way".into()),
             Self::Build => BUILD_DATA.validate(data),
         }
     }
@@ -291,7 +302,9 @@ pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<O
         .await
 }
 
-/// Starts a step of `kind`, bound to `workspace_id`'s agent terminal.
+/// Starts a step of `kind` in `workspace_id`. A step with a session is bound
+/// to the workspace's agent terminal; the criteria checker's isn't, so the
+/// planner's terminal never gets the factory tools for it.
 pub async fn start_step(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -306,7 +319,7 @@ pub async fn start_step(
     .bind(run_id)
     .bind(kind.as_str())
     .bind(workspace_id)
-    .bind(agent_session_key(workspace_id))
+    .bind(kind.has_session().then(|| agent_session_key(workspace_id)))
     .fetch_one(conn)
     .await
 }

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
+use super::criteria_review::cancel_checker;
 use super::engine::tick_soon;
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
@@ -36,7 +37,7 @@ use super::store::{
     record_event, record_refine_result, set_planning_workspace, set_stage,
 };
 use crate::AppState;
-use crate::factory_lines::{GateMode, OnVague};
+use crate::factory_lines::{CriteriaReviewMode, GateMode, OnVague};
 use crate::features::issues::service::TicketTextFence;
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -58,24 +59,30 @@ pub const FAILED_AT_GATE: &str = "Failed by the user at criteria approval";
 
 /// The refine settings from a run's line snapshot. A run queued before lines
 /// gets the defaults.
-struct RefineSettings {
+pub(super) struct RefineSettings {
     max_question_rounds: u32,
     on_vague: OnVague,
     gate_a: GateMode,
+    criteria_review: CriteriaReviewMode,
+    pub(super) criteria_review_rounds: u32,
 }
 
 impl RefineSettings {
-    fn of(run: &FactoryRun) -> Self {
+    pub(super) fn of(run: &FactoryRun) -> Self {
         match run.line() {
             Some(line) => Self {
                 max_question_rounds: line.max_question_rounds,
                 on_vague: line.on_vague,
                 gate_a: line.gate_a,
+                criteria_review: line.criteria_review,
+                criteria_review_rounds: line.criteria_review_rounds,
             },
             None => Self {
                 max_question_rounds: 3,
                 on_vague: OnVague::default(),
                 gate_a: GateMode::default(),
+                criteria_review: CriteriaReviewMode::default(),
+                criteria_review_rounds: 2,
             },
         }
     }
@@ -245,40 +252,118 @@ pub(super) async fn report_refine_done(
         };
     }
 
-    let gate = match settings.gate_a {
-        GateMode::Ask => {
-            if !set_stage(&mut tx, run.id, Stage::Refine, Stage::GateA).await? {
-                return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
-            }
-            let title = format!("Factory criteria to approve: {}", ticket(run));
-            let body = gate_body(refined);
-            insert_run_request(
-                &mut tx,
-                &NewRunRequest {
-                    run_id: run.id,
-                    step_id: Some(step.id),
-                    kind: RequestKind::Gate,
-                    title: &title,
-                    body: &body,
-                    body_source: BodySource::Planner,
-                    options: &gate_options(),
-                },
-            )
-            .await?
+    if settings.criteria_review == CriteriaReviewMode::On {
+        let Some(planning) = run.planning_workspace_id else {
+            return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
+        };
+        if !set_stage(&mut tx, run.id, Stage::Refine, Stage::CriteriaReview).await? {
+            return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
         }
-        GateMode::Auto => {
-            if !set_stage(&mut tx, run.id, Stage::Refine, Stage::BuildQueued).await? {
-                return Err(ReportError::Caller(NO_LONGER_LIVE.into()));
-            }
-            None
-        }
-    };
-    tx.commit().await?;
-    match gate {
-        Some(id) => ring_for(db, id).await,
-        None => tick_soon(state),
+        start_step(&mut tx, run.id, StepKind::CriteriaReview, planning).await?;
+        tx.commit().await?;
+        // The tick starts the checker, on the instance that runs the factory.
+        tick_soon(state);
+        return Ok(json!({ "status": "done", "next": NEXT_AFTER_REFINE }));
     }
+
+    let criteria = WrittenCriteria {
+        verdict: refined.verdict.as_str(),
+        criteria: &refined.criteria,
+        notes: refined.notes.as_deref(),
+    };
+    let next = gate_or_build(
+        &mut tx,
+        run,
+        Stage::Refine,
+        &criteria,
+        GateReason::Line,
+        Some(step.id),
+    )
+    .await?
+    .ok_or_else(|| ReportError::Caller(NO_LONGER_LIVE.into()))?;
+    tx.commit().await?;
+    next.announce(state, db).await;
     Ok(json!({ "status": "done", "next": NEXT_AFTER_REFINE }))
+}
+
+/// The criteria a run carries into gate A.
+pub(super) struct WrittenCriteria<'a> {
+    pub verdict: &'a str,
+    pub criteria: &'a [String],
+    pub notes: Option<&'a str>,
+}
+
+/// Why the run is at gate A, or might be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GateReason {
+    /// The line's `gateA` setting decides.
+    Line,
+    /// The checker still asked for changes after its last round, so the user
+    /// decides whatever the line says.
+    CheckerUnsatisfied,
+}
+
+/// Where the criteria went once they were through.
+pub(super) enum Next {
+    /// To gate A, with the request to ring for (`None` when one was open).
+    Gate(Option<Uuid>),
+    BuildQueued,
+}
+
+impl Next {
+    /// Rings the gate's bell, or nudges the tick that starts the build.
+    pub(super) async fn announce(self, state: &AppState, db: &PgPool) {
+        match self {
+            Self::Gate(Some(id)) => ring_for(db, id).await,
+            Self::Gate(None) => {}
+            Self::BuildQueued => tick_soon(state),
+        }
+    }
+}
+
+/// Moves a run whose criteria are through, from `from`, to gate A or to the
+/// build queue, under the caller's run lock. `None` when the run isn't
+/// building in `from`.
+pub(super) async fn gate_or_build(
+    conn: &mut sqlx::PgConnection,
+    run: &FactoryRun,
+    from: Stage,
+    criteria: &WrittenCriteria<'_>,
+    reason: GateReason,
+    step_id: Option<Uuid>,
+) -> sqlx::Result<Option<Next>> {
+    let ask =
+        reason == GateReason::CheckerUnsatisfied || RefineSettings::of(run).gate_a == GateMode::Ask;
+    if !ask {
+        return Ok(set_stage(&mut *conn, run.id, from, Stage::BuildQueued)
+            .await?
+            .then_some(Next::BuildQueued));
+    }
+    if !set_stage(&mut *conn, run.id, from, Stage::GateA).await? {
+        return Ok(None);
+    }
+    let title = match reason {
+        GateReason::Line => format!("Factory criteria to approve: {}", ticket(run)),
+        GateReason::CheckerUnsatisfied => format!(
+            "Factory criteria to approve, the checker still has concerns: {}",
+            ticket(run)
+        ),
+    };
+    let body = gate_body(criteria);
+    let request = insert_run_request(
+        conn,
+        &NewRunRequest {
+            run_id: run.id,
+            step_id,
+            kind: RequestKind::Gate,
+            title: &title,
+            body: &body,
+            body_source: BodySource::Planner,
+            options: &gate_options(),
+        },
+    )
+    .await?;
+    Ok(Some(Next::Gate(request)))
 }
 
 fn gate_options() -> Vec<RequestOption> {
@@ -313,15 +398,12 @@ fn vague_options() -> Vec<RequestOption> {
 
 /// The gate's body: the planner's verdict, criteria and notes. Shown labelled
 /// as the planner's words.
-fn gate_body(refined: &RefineData) -> String {
-    let mut body = format!(
-        "Verdict: {}\n\nAcceptance criteria:\n",
-        refined.verdict.as_str()
-    );
+fn gate_body(refined: &WrittenCriteria<'_>) -> String {
+    let mut body = format!("Verdict: {}\n\nAcceptance criteria:\n", refined.verdict);
     for (i, criterion) in refined.criteria.iter().enumerate() {
         body.push_str(&format!("{}. {criterion}\n", i + 1));
     }
-    if let Some(notes) = &refined.notes {
+    if let Some(notes) = refined.notes {
         body.push_str(&format!("\nNotes: {notes}\n"));
     }
     body.trim_end().to_string()
@@ -427,6 +509,7 @@ pub(super) async fn answer_between_steps(
 /// Stops every agent session a run started, so nothing carries on for a run
 /// the user ended. The workspaces stay.
 pub async fn stop_run_sessions(state: &AppState, run: &FactoryRun) {
+    cancel_checker(state, run.id).await;
     for workspace_id in [run.workspace_id, run.planning_workspace_id]
         .into_iter()
         .flatten()
@@ -467,10 +550,10 @@ mod tests {
 
     #[test]
     fn the_gate_body_numbers_the_criteria_and_keeps_the_notes() {
-        let body = gate_body(&RefineData {
-            verdict: RefineVerdict::Gaps,
-            criteria: vec!["One".into(), "Two".into()],
-            notes: Some("Asked about the colour.".into()),
+        let body = gate_body(&WrittenCriteria {
+            verdict: "gaps",
+            criteria: &["One".into(), "Two".into()],
+            notes: Some("Asked about the colour."),
         });
         assert_eq!(
             body,

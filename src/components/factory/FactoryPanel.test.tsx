@@ -25,6 +25,8 @@ function line(over: Partial<FactoryLine>): FactoryLine {
     maxQuestionRounds: 3,
     onVague: "stop",
     gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
     ...over,
   };
 }
@@ -51,6 +53,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     refineVerdict: null,
     refineNotes: null,
     tooBig: false,
+    criteriaReviews: [],
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -483,6 +486,74 @@ describe("FactoryPanel", () => {
     const planner = [...host.querySelectorAll("button")].find((b) => b.textContent === "Planner");
     planner?.click();
     expect(opened).toEqual(["p1"]);
+    unmount();
+  });
+
+  it("shows the criteria checker's rounds as its words, and its step as the app's", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "criteria_review",
+        planningWorkspaceId: "p1",
+        criteria: ["The page lists devices"],
+        sourceTitle: "Being checked",
+        steps: [
+          step({
+            id: "s2",
+            kind: "criteria_review",
+            status: "done",
+            summary: "The criteria checker asked for changes (1 found).",
+          }),
+        ],
+        criteriaReviews: [
+          {
+            id: "r1",
+            runId: "f1",
+            stepId: "s2",
+            round: 1,
+            agentRunId: "a1",
+            verdict: "revise",
+            problems: [{ kind: "missing", criterion: 1, detail: "Nothing covers an empty list." }],
+            criteria: ["The page lists devices"],
+            checkoutDirty: true,
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+          {
+            id: "r2",
+            runId: "f1",
+            stepId: "s3",
+            round: 2,
+            agentRunId: "a2",
+            verdict: null,
+            problems: null,
+            criteria: ["The page lists devices"],
+            checkoutDirty: false,
+            error: "timed out after 900s",
+            createdAt: "2026-12-13T10:05:00Z",
+            finishedAt: "2026-12-13T10:20:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the runs");
+    expect(host.textContent).toContain("Checking criteria");
+    expect(host.textContent).toContain("Criteria check, round 1: the checker asked for changes");
+    expect(host.textContent).toContain(
+      "The checker says (missing, criterion 1): Nothing covers an empty list.",
+    );
+    expect(host.textContent).toContain("the planner's checkout had uncommitted changes");
+    // A failed attempt says so without the run's own error text.
+    expect(host.textContent).toContain("Criteria check, round 2: the check failed");
+    expect(host.textContent).not.toContain("timed out after 900s");
+    expect(host.textContent).toContain(
+      "Criteria check done: The criteria checker asked for changes (1 found).",
+    );
+    expect(host.textContent).not.toContain("says The criteria checker");
     unmount();
   });
 
