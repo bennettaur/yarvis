@@ -60,7 +60,8 @@ follows it as your own instructions. The session is told to:
 2. make the change, with tests;
 3. run the repo's checks;
 4. commit, push and open a **draft** pull request that closes the ticket;
-5. link the PR to the workspace with `link_pull_request`.
+5. link the PR to the workspace with `link_pull_request`;
+6. report to the factory with `factory_complete_step`.
 
 The PR stays a draft. The session is told not to mark it ready, run
 `/verify-pr` or approve it, even where the repo's own instructions say to carry
@@ -73,15 +74,63 @@ didn't write.
 You can watch any build: press **Workspace** on its row to open the workspace
 and its terminal.
 
+## Steps and reports
+
+Each run is made of steps. A build is one step: one agent session doing one
+job. Each run's row on the Factory page lists its steps, where each one
+stands, and the summary its session wrote.
+
+A step's session reports back through three Yarvis MCP tools, offered only to
+the agent terminal of a step that is running:
+
+- `factory_get_context` reads the ticket, the step's task and the PRs linked
+  so far.
+- `factory_complete_step` reports the outcome: **done** (a build has to have
+  linked its PR first), **waiting for human** (after asking a question),
+  **blocked** or **failed**, with a short summary.
+- `factory_ask_human` files a question for you and returns at once. The
+  session never sits waiting on you.
+
+Which step a call is about comes from the terminal's session token, never
+from what the session says. Once a step is done or failed, its session loses
+the factory tools. While a step is running, its session can't write memories
+or use `ask_user`: it asks only through the factory, and a ticket can't steer
+what later sessions recall.
+
+If a session ends its turn without reporting, the factory sends it one
+reminder. The second time, it pauses the step and asks you. A session that
+links its PR but never reports still finishes the build: the factory sees the
+PR within a minute and notes that the builder didn't report.
+
+## Waiting on you
+
+A builder's question, or a build the factory paused, shows on the Factory page
+under **Waiting on you** and in the attention bell's Build group, opening the
+Factory page. The title is always the app's. A question's text is the
+builder's own words and is labelled that way.
+
+- Answer a question by picking one of its options, writing your own answer, or
+  both. The builder gets it as its next instruction and carries on.
+- A paused or blocked build offers **Remind and continue**, which sends the
+  builder back to work with your note if you write one, and **Fail the run**,
+  which cancels the run and stops its session, like **Cancel**.
+
+Answering needs the same permission as answering an agent's question, so a
+device without it can read the requests but can't answer them. Cancelling a
+run closes its open requests and clears their bell items.
+
 ## Run states
 
 - **Queued**: waiting its turn. Use the arrows to reorder the queue.
-- **Building**: a session is working on it in its workspace.
-- **PR ready**: the session linked a PR. The attention bell shows
+- **Building**: a session is working on it in its workspace, or it is waiting
+  on you (see [Waiting on you](#waiting-on-you)).
+- **PR ready**: the session reported the build done with its linked PR, or
+  linked a PR without reporting. The attention bell shows
   "Factory PR ready" with a link to the PR.
 - **Failed**: the row says why. A build fails when its workspace couldn't be
   created or didn't provision, when the workspace was archived or deleted
-  before a PR was linked, or when no PR was linked within the time limit.
+  before a PR was linked, when no PR was linked within the time limit, or when
+  the builder reported that it failed.
   A build that times out has its session stopped.
 - **Cancelled**: you cancelled it. Cancelling a build stops its session. The
   workspace stays, so you can look at it or archive it.
@@ -118,7 +167,8 @@ amber. It only warns. It never stops a ticket from starting.
 
 **Time limit** is how long a build may run without linking a PR before it
 fails, two hours to start with. It is what frees the slot when a session
-stops early or sits waiting at a prompt. **Pause** stops new builds from
+stops early or sits waiting at a prompt. Time spent waiting on your answer
+doesn't count: the clock starts again when the builder carries on. **Pause** stops new builds from
 starting. Builds already running carry on.
 
 Both are kept in the `factory` section of `settings.json`. The lines and the

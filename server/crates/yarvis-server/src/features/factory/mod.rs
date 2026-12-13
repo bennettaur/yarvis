@@ -5,7 +5,10 @@
 pub mod config;
 pub mod engine;
 pub mod lines;
+pub mod report;
+pub mod requests;
 pub mod routes;
+pub mod steps;
 pub mod store;
 
 use std::sync::Arc;
