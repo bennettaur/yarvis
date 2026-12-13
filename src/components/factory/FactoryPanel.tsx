@@ -8,6 +8,7 @@ import {
   type FactoryRunStatus,
   getFactoryConfig,
   listFactoryRuns,
+  MAX_IN_FLIGHT,
   moveFactoryRun,
   saveFactoryConfig,
 } from "../../lib/factory";
@@ -47,6 +48,49 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** A number setting that saves on blur or Enter, so typing "12" saves once. */
+function ConfigNumber({
+  label,
+  value,
+  min,
+  max,
+  onSave,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onSave: (value: number) => Promise<unknown>;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  const commit = () => {
+    const next = Number(draft);
+    if (Number.isInteger(next) && next >= min && next <= max && next !== value) {
+      void onSave(next);
+    } else {
+      setDraft(String(value));
+    }
+  };
+  return (
+    <label className="flex items-center gap-2">
+      {label}
+      <input
+        type="number"
+        min={min}
+        max={max}
+        className="w-16 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100"
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+      />
+    </label>
+  );
+}
+
 export default function FactoryPanel({
   onOpenWorkspace,
 }: {
@@ -54,7 +98,7 @@ export default function FactoryPanel({
 }) {
   const runsRes = useCachedResource<FactoryRun[]>(FACTORY_CACHE_KEYS.runs, listFactoryRuns);
   const configRes = useCachedResource<FactoryConfig>(FACTORY_CACHE_KEYS.config, getFactoryConfig);
-  const reposRes = useCachedResource<Repo[]>("factory:repos", listRepos);
+  const reposRes = useCachedResource<Repo[]>(FACTORY_CACHE_KEYS.repos, listRepos);
   const runs = runsRes.data ?? NO_RUNS;
   const repos = reposRes.data ?? NO_REPOS;
 
@@ -69,6 +113,7 @@ export default function FactoryPanel({
     return () => clearInterval(timer);
   }, [refresh]);
 
+  // Until the user picks one, the form queues for the first repo.
   const chosenRepo = repoId || repos[0]?.id || "";
 
   const act = async (action: () => Promise<unknown>) => {
@@ -96,7 +141,10 @@ export default function FactoryPanel({
       await configRes.refresh();
     });
 
-  const queued = runs.filter((r) => r.status === "queued");
+  // The server only swaps a run with a neighbour of the same priority, so the
+  // arrows are bounded the same way.
+  const queuedAtPriority = (priority: number) =>
+    runs.filter((r) => r.status === "queued" && r.priority === priority);
   const config = configRes.data;
 
   return (
@@ -106,20 +154,20 @@ export default function FactoryPanel({
         <RefreshingIndicator active={runsRes.refreshing} />
         {config ? (
           <div className="ml-auto flex items-center gap-3 text-sm text-zinc-400">
-            <label className="flex items-center gap-2">
-              Builds at once
-              <input
-                type="number"
-                min={1}
-                className="w-16 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1 text-zinc-100"
-                value={config.maxInFlight}
-                disabled={busy}
-                onChange={(e) => {
-                  const value = Number(e.target.value);
-                  if (value >= 1) void setConfig({ ...config, maxInFlight: value });
-                }}
-              />
-            </label>
+            <ConfigNumber
+              label="Builds at once"
+              value={config.maxInFlight}
+              min={1}
+              max={MAX_IN_FLIGHT}
+              onSave={(maxInFlight) => setConfig({ ...config, maxInFlight })}
+            />
+            <ConfigNumber
+              label="Time limit (min)"
+              value={config.buildTimeoutMinutes}
+              min={5}
+              max={24 * 60}
+              onSave={(buildTimeoutMinutes) => setConfig({ ...config, buildTimeoutMinutes })}
+            />
             <button
               type="button"
               className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
@@ -187,7 +235,9 @@ export default function FactoryPanel({
 
       <ul className="space-y-2">
         {runs.map((run) => {
-          const queueIndex = queued.indexOf(run);
+          const peers = queuedAtPriority(run.priority);
+          const place = peers.indexOf(run);
+          const { workspaceId } = run;
           return (
             <li key={run.id} className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -211,7 +261,7 @@ export default function FactoryPanel({
                       type="button"
                       aria-label="Move up"
                       className="px-1 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                      disabled={busy || queueIndex <= 0}
+                      disabled={busy || place <= 0}
                       onClick={() => void act(() => moveFactoryRun(run.id, "up"))}
                     >
                       ↑
@@ -220,18 +270,18 @@ export default function FactoryPanel({
                       type="button"
                       aria-label="Move down"
                       className="px-1 text-zinc-400 hover:text-zinc-100 disabled:opacity-30"
-                      disabled={busy || queueIndex === queued.length - 1}
+                      disabled={busy || place === peers.length - 1}
                       onClick={() => void act(() => moveFactoryRun(run.id, "down"))}
                     >
                       ↓
                     </button>
                   </>
                 ) : null}
-                {run.workspaceId ? (
+                {workspaceId ? (
                   <button
                     type="button"
                     className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
-                    onClick={() => onOpenWorkspace(run.workspaceId as string)}
+                    onClick={() => onOpenWorkspace(workspaceId)}
                   >
                     Workspace
                   </button>

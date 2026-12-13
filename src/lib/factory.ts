@@ -41,11 +41,17 @@ export interface FactoryEvent {
 export interface FactoryConfig {
   maxInFlight: number;
   paused: boolean;
+  /** A build with no linked PR after this long fails. */
+  buildTimeoutMinutes: number;
 }
+
+/** The server's `MAX_IN_FLIGHT`: the most builds it runs at once. */
+export const MAX_IN_FLIGHT = 8;
 
 export const FACTORY_CACHE_KEYS = {
   runs: "factory:runs",
   config: "factory:config",
+  repos: "factory:repos",
 };
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {

@@ -5,15 +5,6 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-/// Statuses a run can be in. A run moves forward only: `queued` to
-/// `building`, then `pr_open` or `failed`. `cancelled` can come from either
-/// of the first two.
-pub const QUEUED: &str = "queued";
-pub const BUILDING: &str = "building";
-pub const PR_OPEN: &str = "pr_open";
-pub const FAILED: &str = "failed";
-pub const CANCELLED: &str = "cancelled";
-
 /// A run, with its repo's name for display.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,9 +17,12 @@ pub struct FactoryRun {
     pub source_kind: String,
     pub source_number: i32,
     pub source_title: String,
+    /// Left out of the API: the list doesn't show it, and it can be long.
     #[serde(skip)]
     pub source_body: String,
     pub source_url: String,
+    /// A run moves forward only: `queued` to `building`, then `pr_open` or
+    /// `failed`. `cancelled` can come from either of the first two.
     pub status: String,
     pub priority: i32,
     pub position: f64,
@@ -110,11 +104,12 @@ pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> 
         .await
 }
 
-/// Live runs in the order they run, then the most recent finished ones.
+/// Live runs in the order they run (building first, then the queue in
+/// `claim_next`'s order), then the most recent finished ones.
 pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<FactoryRun>> {
     let mut live: Vec<FactoryRun> = sqlx::query_as(select_run!(
         "WHERE f.status IN ('building', 'queued')
-         ORDER BY f.status = 'queued', f.priority DESC, f.position"
+         ORDER BY f.status = 'queued', f.priority DESC, f.position, f.id"
     ))
     .fetch_all(db)
     .await?;
@@ -151,40 +146,57 @@ pub async fn record_event(
     Ok(())
 }
 
-pub async fn count_building(db: &PgPool) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE status = 'building'")
-        .fetch_one(db)
-        .await
-}
+/// Serializes claims across every server sharing the database, so two of
+/// them can't both see a free slot and start a build each past the limit.
+const CLAIM_LOCK_KEY: i64 = 0x0066_6163_746f_7279; // "factory" in ASCII
 
 /// Takes the front of the queue and marks it building, or `None` when the
-/// queue is empty.
-pub async fn claim_next(db: &PgPool) -> sqlx::Result<Option<FactoryRun>> {
+/// queue is empty or `limit` runs are already building.
+pub async fn claim_next(db: &PgPool, limit: i64) -> sqlx::Result<Option<FactoryRun>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CLAIM_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
+    let building: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE status = 'building'")
+            .fetch_one(&mut *tx)
+            .await?;
+    if building >= limit {
+        return Ok(None);
+    }
     let id: Option<Uuid> = sqlx::query_scalar(
         "UPDATE factory_runs
          SET status = 'building', started_at = now(), updated_at = now()
          WHERE id = (
             SELECT id FROM factory_runs WHERE status = 'queued'
-            ORDER BY priority DESC, position
-            LIMIT 1 FOR UPDATE SKIP LOCKED
+            ORDER BY priority DESC, position, id
+            LIMIT 1
          )
          RETURNING id",
     )
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     match id {
         Some(id) => get_run(db, id).await,
         None => Ok(None),
     }
 }
 
-pub async fn set_workspace(db: &PgPool, id: Uuid, workspace_id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("UPDATE factory_runs SET workspace_id = $2, updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(workspace_id)
-        .execute(db)
-        .await?;
-    Ok(())
+/// Records the workspace a building run got. False when the run was
+/// cancelled while the workspace was being created.
+pub async fn set_workspace(db: &PgPool, id: Uuid, workspace_id: Uuid) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE factory_runs SET workspace_id = $2, updated_at = now()
+         WHERE id = $1 AND status = 'building'",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(rows == 1)
 }
 
 /// Ends a building run as failed. False when it had already moved on.
@@ -232,23 +244,30 @@ pub async fn finish_with_pr(
     Ok(done)
 }
 
-/// Cancels a queued or building run. A building run's workspace stays, for
-/// the user to look at or archive. False when the run had already finished.
-pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let done = sqlx::query(
+/// A run `cancel_run` cancelled.
+pub struct Cancelled {
+    /// The workspace of a run that was building, whose session the caller
+    /// stops. The workspace itself stays, for the user to look at or archive.
+    pub workspace_id: Option<Uuid>,
+}
+
+/// Cancels a queued or building run. `None` when the run had already
+/// finished.
+pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>> {
+    let cancelled: Option<Option<Uuid>> = sqlx::query_scalar(
         "UPDATE factory_runs
          SET status = 'cancelled', finished_at = now(), updated_at = now()
-         WHERE id = $1 AND status IN ('queued', 'building')",
+         WHERE id = $1 AND status IN ('queued', 'building')
+         RETURNING workspace_id",
     )
     .bind(id)
-    .execute(db)
-    .await?
-    .rows_affected()
-        == 1;
-    if done {
-        record_event(db, id, "cancelled", None).await?;
-    }
-    Ok(done)
+    .fetch_optional(db)
+    .await?;
+    let Some(workspace_id) = cancelled else {
+        return Ok(None);
+    };
+    record_event(db, id, "cancelled", None).await?;
+    Ok(Some(Cancelled { workspace_id }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,8 +333,8 @@ pub struct BuildProgress {
     pub started_at: Option<Timestamp>,
 }
 
-/// Every building run, with its workspace's status and the first PR linked
-/// to it for the run's repo.
+/// Every building run, with its workspace's status and the lowest-numbered
+/// PR linked to it for the run's repo. A PR the user dismissed doesn't count.
 pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> {
     sqlx::query_as(
         "SELECT f.id AS run_id, f.workspace_id,

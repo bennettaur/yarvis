@@ -17,6 +17,7 @@ use super::store::{
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::github::github_client;
+use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::get_repo;
 use crate::features::{json_body, parse_uuid};
 
@@ -116,8 +117,15 @@ async fn cancel_route(
 ) -> ApiResult<Response> {
     let db = state.db.pool()?;
     let id = run_id(&id)?;
-    if !cancel_run(db, id).await? {
+    let Some(cancelled) = cancel_run(db, id).await? else {
         return Err(ApiError::conflict("not found, or already finished"));
+    };
+    // A cancelled build's session is stopped, or it would carry on, open a PR
+    // nobody is waiting for, and run beside the next build past the limit.
+    if let Some(workspace_id) = cancelled.workspace_id
+        && let Err(e) = stop_claude_session(&state, workspace_id).await
+    {
+        tracing::warn!("[factory] couldn't stop the cancelled build's session: {e}");
     }
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
@@ -163,6 +171,7 @@ async fn put_config_route(
     body: Bytes,
 ) -> ApiResult<Json<FactoryConfig>> {
     let input: FactoryConfig = json_body(&body)?;
+    input.validate().map_err(ApiError::bad_request)?;
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))

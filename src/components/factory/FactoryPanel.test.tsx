@@ -37,6 +37,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
 
 let runs: FactoryRun[] = [];
 const posts: { path: string; body: unknown }[] = [];
+let runsReads = 0;
 
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
@@ -49,7 +50,9 @@ stubSidecarApi({
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
       return json({ ok: true, run: run({}) });
     }
-    if (path === "/api/factory/config") return json({ maxInFlight: 1, paused: false });
+    if (path === "/api/factory/config")
+      return json({ maxInFlight: 1, paused: false, buildTimeoutMinutes: 120 });
+    runsReads += 1;
     return json({ runs });
   },
 });
@@ -105,11 +108,13 @@ describe("FactoryPanel", () => {
     setter?.call(input, "12");
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await waitFor(() => input.value === "12", "the typed number");
+    const readsBefore = runsReads;
     host
       .querySelector("form")
       ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await waitFor(() => posts.length === 1, "the queue request");
     expect(posts[0]).toEqual({ path: "/api/factory/runs", body: { repoId: "r1", number: 12 } });
+    await waitFor(() => runsReads > readsBefore, "the list re-read after queueing");
     unmount();
   });
 });
