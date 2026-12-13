@@ -794,15 +794,40 @@ Today `verify.yml` is also how your own PRs merge. The bot approves them on a
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
 
-The proposal is an **Approve and merge** action in Yarvis for a PR you
-authored on an `app` repo. The engine has the bot approve the PR's current
-head and merge it through the app, under the same rules as above: only from a
-UI tap, pinned to the head SHA you saw. It's the same idea as `/approve`. The
-difference is that a PR comment can't trigger it, so a session using your login
-can't.
+The plan for now is a local script, `scripts/approve-own-pr.ts`, that you run
+in your own terminal:
 
-The alternative is making yourself a bypass actor on main's ruleset. That's
-simpler, but then any session using your login can merge anything.
+1. It takes a PR number and reads the PR's head SHA, title and diffstat.
+2. It prints them and asks you to confirm.
+3. It reads the bot app's private key from 1Password with `op read`. The
+   1Password CLI asks for Touch ID when a new process wants a secret.
+4. It mints a short-lived installation token and has the bot approve that
+   head SHA and squash-merge with the same SHA.
+5. It refuses PRs you didn't author and PRs whose head changed after it read
+   them.
+
+The Touch ID prompt is what makes this better than `/approve`. A session using
+your login can comment `/approve`, and nothing stops it. A session can run the
+script too, but you'd get a Touch ID prompt you didn't ask for, and you can
+decline it. That depends on 1Password's CLI integration being on and set to
+ask with Touch ID. I haven't checked how long 1Password remembers an approval
+for, or whether it covers child processes of an approved terminal.
+
+The key lives in 1Password, which is also where Yarvis's secret store can keep
+it for the factory. It isn't copied anywhere else.
+
+Two options I didn't pick:
+
+- **A button in the Chrome extension.** The extension reaches the server with
+  the browser token, which AGENTS.md describes as scoped as your whole account.
+  So it isn't safer than a button in Yarvis. It's also more work, and it goes
+  against the extension's rule that it never sends or changes anything.
+- **Being a bypass actor on main's ruleset.** Simplest, but then any session
+  using your login can merge anything.
+
+If the app ever goes on more repos, this can become a Yarvis action backed by
+the server's copy of the key. A button in the app needs no Touch ID, because
+sessions don't hold the device token the app uses.
 
 #### What each identity offers
 
@@ -931,7 +956,7 @@ stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
 and `docs/features/pr-review.md` describe the gate and need the same update.
 
 Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after **Approve and merge** for your own
+and merge PRs on the yarvis repo, and after `approve-own-pr.ts` for your own
 PRs exists, so there's no gap with neither.
 
 ### Protected paths on the yarvis repo
@@ -1149,7 +1174,7 @@ Each phase is usable on its own.
    - **Approve** in Yarvis, submitting your GitHub approval, and merging
      through the app.
 2. **Retire the verify gate.**
-   - **Approve and merge** in Yarvis for your own PRs, before anything is
+   - `scripts/approve-own-pr.ts` for your own PRs, before anything is
      removed.
    - Main's ruleset: dismiss stale approvals, require approval of the most
      recent push, no bypass actors.
