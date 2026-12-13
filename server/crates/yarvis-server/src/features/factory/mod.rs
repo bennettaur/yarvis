@@ -36,7 +36,7 @@ pub fn jobs() -> Vec<JobDefinition> {
                 let detail = (!summary.is_empty()).then(|| {
                     format!(
                         "started {}, {} PR(s) ready, {} failed",
-                        summary.started, summary.pr_open, summary.failed
+                        summary.started, summary.pr_opened, summary.failed
                     )
                 });
                 Ok(JobResult {

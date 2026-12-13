@@ -16,6 +16,27 @@ pub struct FactoryConfig {
     pub max_in_flight: u32,
     /// Stops new builds starting. Running ones carry on.
     pub paused: bool,
+    /// How long a build may run without linking a PR before it fails. A
+    /// session that stopped, crashed or sits at a prompt would otherwise hold
+    /// its slot, and the queue behind it, for good.
+    pub build_timeout_minutes: u32,
+}
+
+/// The most builds the factory runs at once. Each is a workspace and an agent
+/// session, so a typo like 100 shouldn't start that many.
+pub const MAX_IN_FLIGHT: u32 = 8;
+
+impl FactoryConfig {
+    /// Refuses values the engine can't honour, with a message for the user.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(1..=MAX_IN_FLIGHT).contains(&self.max_in_flight) {
+            return Err(format!("maxInFlight must be between 1 and {MAX_IN_FLIGHT}"));
+        }
+        if self.build_timeout_minutes < 5 {
+            return Err("buildTimeoutMinutes must be at least 5".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for FactoryConfig {
@@ -23,6 +44,7 @@ impl Default for FactoryConfig {
         Self {
             max_in_flight: 1,
             paused: false,
+            build_timeout_minutes: 120,
         }
     }
 }
@@ -44,6 +66,7 @@ pub async fn get_factory_config(state: &AppState) -> Result<FactoryConfig, Strin
     }
 }
 
+/// Replaces the saved config with `input`, which the caller has validated.
 pub async fn save_factory_config(
     state: &AppState,
     input: FactoryConfig,
