@@ -10,7 +10,9 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::requests::{cancel_open_requests, request_dedupe_key};
-use super::steps::{FactoryStep, StepStatus, end_live_step, start_build_step, steps_for_runs};
+use super::steps::{
+    FactoryStep, StepKind, StepStatus, end_live_step, lock_run, start_step, steps_for_runs,
+};
 use crate::factory_lines::{
     FactoryLine, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT, MAX_LINE_IN_FLIGHT,
     WARN_MAX_IN_FLIGHT,
@@ -45,7 +47,25 @@ pub struct FactoryRun {
     pub line_name: Option<String>,
     /// A run moves forward only: `queued` to `building`, then `pr_open` or
     /// `failed`. `cancelled` can come from either of the first two.
+    /// `building` means in flight; `stage` says where.
     pub status: String,
+    /// Where a building run is: `refine`, `gate_a`, `build_queued` or
+    /// `build` ([`Stage`]). Null outside `building`.
+    pub stage: Option<String>,
+    #[serde(skip)]
+    pub stage_changed_at: Option<Timestamp>,
+    /// Where the planner reads the repo. It makes no PRs.
+    pub planning_workspace_id: Option<Uuid>,
+    /// The acceptance criteria refine wrote, the planner's words.
+    pub criteria: Option<Json<Vec<String>>>,
+    /// How complete refine judged the ticket ([`RefineVerdict`]).
+    ///
+    /// [`RefineVerdict`]: super::steps::RefineVerdict
+    pub refine_verdict: Option<String>,
+    /// The planner's notes beside its criteria.
+    pub refine_notes: Option<String>,
+    /// Refine said the ticket is too big for one PR.
+    pub too_big: bool,
     pub priority: i32,
     pub position: f64,
     pub workspace_id: Option<Uuid>,
@@ -66,6 +86,48 @@ impl FactoryRun {
     /// snapshot no longer parses.
     pub fn line(&self) -> Option<FactoryLine> {
         serde_json::from_value(self.line_config.clone()?).ok()
+    }
+
+    pub fn stage(&self) -> Option<Stage> {
+        self.stage.as_deref().and_then(Stage::parse)
+    }
+
+    pub fn criteria(&self) -> &[String] {
+        self.criteria.as_ref().map_or(&[], |c| c.0.as_slice())
+    }
+}
+
+/// Where a building run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The planner is writing the criteria.
+    Refine,
+    /// The criteria wait for the user's approval.
+    GateA,
+    /// Approved; the next tick starts the build. A separate stage so only
+    /// one tick can claim the start ([`claim_build_start`]).
+    BuildQueued,
+    Build,
+}
+
+impl Stage {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "refine" => Some(Self::Refine),
+            "gate_a" => Some(Self::GateA),
+            "build_queued" => Some(Self::BuildQueued),
+            "build" => Some(Self::Build),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refine => "refine",
+            Self::GateA => "gate_a",
+            Self::BuildQueued => "build_queued",
+            Self::Build => "build",
+        }
     }
 }
 
@@ -269,7 +331,8 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         // may have been cancelled since it was read.
         let claimed = sqlx::query(
             "UPDATE factory_runs
-             SET status = 'building', started_at = now(), updated_at = now()
+             SET status = 'building', stage = 'refine', stage_changed_at = now(),
+                 started_at = now(), updated_at = now()
              WHERE id = $1 AND status = 'queued'",
         )
         .bind(id)
@@ -292,7 +355,7 @@ pub async fn set_workspace(db: &PgPool, id: Uuid, workspace_id: Uuid) -> sqlx::R
     let mut tx = db.begin().await?;
     let rows = sqlx::query(
         "UPDATE factory_runs SET workspace_id = $2, updated_at = now()
-         WHERE id = $1 AND status = 'building'",
+         WHERE id = $1 AND status = 'building' AND stage = 'build'",
     )
     .bind(id)
     .bind(workspace_id)
@@ -302,9 +365,123 @@ pub async fn set_workspace(db: &PgPool, id: Uuid, workspace_id: Uuid) -> sqlx::R
     if rows != 1 {
         return Ok(false);
     }
-    start_build_step(&mut tx, id, workspace_id).await?;
+    start_step(&mut tx, id, StepKind::Build, workspace_id).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Records the planning workspace a refining run got and starts its refine
+/// step, bound to the planner's terminal. False when the run was cancelled
+/// while the workspace was being created.
+pub async fn set_planning_workspace(
+    db: &PgPool,
+    id: Uuid,
+    workspace_id: Uuid,
+) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let rows = sqlx::query(
+        "UPDATE factory_runs SET planning_workspace_id = $2, updated_at = now()
+         WHERE id = $1 AND status = 'building' AND stage = 'refine'",
+    )
+    .bind(id)
+    .bind(workspace_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if rows != 1 {
+        return Ok(false);
+    }
+    start_step(&mut tx, id, StepKind::Refine, workspace_id).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Moves a building run from one stage to the next, under the caller's run
+/// lock. False when it isn't building in `from`.
+pub async fn set_stage(
+    conn: &mut PgConnection,
+    id: Uuid,
+    from: Stage,
+    to: Stage,
+) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE factory_runs SET stage = $3, stage_changed_at = now(), updated_at = now()
+         WHERE id = $1 AND status = 'building' AND stage = $2",
+    )
+    .bind(id)
+    .bind(from.as_str())
+    .bind(to.as_str())
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if rows == 1 {
+        record_event(&mut *conn, id, to.as_str(), None).await?;
+    }
+    Ok(rows == 1)
+}
+
+/// What refine decided, stored on the run under the caller's run lock.
+pub struct RefineResult<'a> {
+    pub verdict: &'a str,
+    pub criteria: &'a [String],
+    pub notes: Option<&'a str>,
+    pub too_big: bool,
+}
+
+pub async fn record_refine_result(
+    conn: &mut PgConnection,
+    id: Uuid,
+    result: &RefineResult<'_>,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE factory_runs
+         SET refine_verdict = $2, criteria = $3, refine_notes = $4, too_big = $5,
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(result.verdict)
+    .bind((!result.criteria.is_empty()).then_some(Json(result.criteria)))
+    .bind(result.notes)
+    .bind(result.too_big)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Claims the start of one approved build, moving it from `build_queued` to
+/// `build`, so two ticks can't both create its workspace.
+pub async fn claim_build_start(db: &PgPool) -> sqlx::Result<Option<FactoryRun>> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE factory_runs SET stage = 'build', stage_changed_at = now(), updated_at = now()
+         WHERE id = (
+            SELECT id FROM factory_runs
+            WHERE status = 'building' AND stage = 'build_queued'
+            ORDER BY stage_changed_at, id
+            LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING id",
+    )
+    .fetch_optional(db)
+    .await?;
+    match id {
+        Some(id) => get_run(db, id).await,
+        None => Ok(None),
+    }
+}
+
+/// Locks a run and reads it whole, for a transaction that decides from what
+/// the run holds. `None` when it doesn't exist.
+pub async fn lock_and_get_run(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> sqlx::Result<Option<FactoryRun>> {
+    if lock_run(&mut *conn, id).await?.is_none() {
+        return Ok(None);
+    }
+    sqlx::query_as(select_run!("WHERE f.id = $1"))
+        .bind(id)
+        .fetch_optional(conn)
+        .await
 }
 
 /// Moves a building run to `status`, ending its live step the same way and
@@ -318,7 +495,7 @@ async fn end_building_run(
     step_summary: Option<&str>,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
     let rows = sqlx::query(
-        "UPDATE factory_runs SET status = $2, finished_at = now(), updated_at = now()
+        "UPDATE factory_runs SET status = $2, stage = NULL, finished_at = now(), updated_at = now()
          WHERE id = $1 AND status = 'building'",
     )
     .bind(id)
@@ -426,22 +603,25 @@ pub struct Cancelled {
     /// The workspace of a run that was building, whose session the caller
     /// stops. The workspace itself stays, for the user to look at or archive.
     pub workspace_id: Option<Uuid>,
+    /// The planner's workspace, whose session the caller stops. The engine
+    /// archives it ([`planning_workspaces_to_archive`]).
+    pub planning_workspace_id: Option<Uuid>,
 }
 
 /// Cancels a queued or building run. `None` when the run had already
 /// finished.
 pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>> {
     let mut tx = db.begin().await?;
-    let cancelled: Option<Option<Uuid>> = sqlx::query_scalar(
+    let cancelled: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "UPDATE factory_runs
-         SET status = 'cancelled', finished_at = now(), updated_at = now()
+         SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
          WHERE id = $1 AND status IN ('queued', 'building')
-         RETURNING workspace_id",
+         RETURNING workspace_id, planning_workspace_id",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(workspace_id) = cancelled else {
+    let Some((workspace_id, planning_workspace_id)) = cancelled else {
         return Ok(None);
     };
     end_live_step(&mut tx, id, StepStatus::Cancelled, None).await?;
@@ -449,7 +629,10 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
     record_event(&mut *tx, id, "cancelled", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &requests).await;
-    Ok(Some(Cancelled { workspace_id }))
+    Ok(Some(Cancelled {
+        workspace_id,
+        planning_workspace_id,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,33 +690,66 @@ pub async fn move_run(db: &PgPool, id: Uuid, direction: Direction) -> sqlx::Resu
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct BuildProgress {
     pub run_id: Uuid,
+    /// Where the run is ([`Stage`]).
+    pub stage: Option<String>,
+    /// The workspace of the run's stage: the planning workspace during
+    /// refine, the build's workspace after.
     pub workspace_id: Option<Uuid>,
     pub workspace_status: Option<String>,
     pub workspace_error: Option<String>,
+    /// Only ever the build workspace's: the factory never reads a PR from
+    /// the planning workspace.
     pub pr_number: Option<i32>,
     pub pr_url: Option<String>,
-    /// When the build step last started running, else when the run started.
+    /// When the live step last started running, else when the stage began.
     pub started_at: Option<Timestamp>,
     /// The live step's status: running, waiting (held for the user), or
-    /// `None` before the workspace exists.
+    /// `None` before the workspace exists or between steps.
     pub step_status: Option<StepStatus>,
     /// Turns the session ended without reporting since it last reported or
     /// was answered.
     pub unreported_turns: i32,
+    /// The run has an open request, such as the one for a vague ticket that
+    /// holds a run between refine steps.
+    pub open_request: bool,
 }
 
-/// Every building run, with its workspace's status, its live step and the
-/// lowest-numbered PR linked to it for the run's repo. A PR the user dismissed doesn't count.
+impl BuildProgress {
+    pub fn stage(&self) -> Option<Stage> {
+        self.stage.as_deref().and_then(Stage::parse)
+    }
+
+    /// Held for the user: its step waits on them, or it has no live step and
+    /// waits on a request. The time limit doesn't run while the user is the
+    /// one being waited on.
+    pub fn held_for_user(&self) -> bool {
+        match self.step_status {
+            Some(StepStatus::Waiting) => true,
+            None => self.open_request,
+            Some(_) => false,
+        }
+    }
+}
+
+/// Every building run, with its stage's workspace and that workspace's
+/// status, its live step and the lowest-numbered PR linked to its build
+/// workspace for the run's repo. A PR the user dismissed doesn't count.
 pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> {
     sqlx::query_as(
-        "SELECT f.id AS run_id, f.workspace_id,
+        "SELECT f.id AS run_id, f.stage, sw.workspace_id,
                 w.status::text AS workspace_status, w.error AS workspace_error,
                 pr.pr_number, pr.pr_url,
-                COALESCE(s.running_since, f.started_at) AS started_at,
+                COALESCE(s.running_since, f.stage_changed_at, f.started_at) AS started_at,
                 s.status AS step_status,
-                COALESCE(s.unreported_turns, 0) AS unreported_turns
+                COALESCE(s.unreported_turns, 0) AS unreported_turns,
+                EXISTS (SELECT 1 FROM factory_requests q
+                        WHERE q.run_id = f.id AND q.status = 'open') AS open_request
          FROM factory_runs f
-         LEFT JOIN workspaces w ON w.id = f.workspace_id
+         CROSS JOIN LATERAL (
+            SELECT CASE WHEN f.stage = 'refine' THEN f.planning_workspace_id
+                        ELSE f.workspace_id END AS workspace_id
+         ) sw
+         LEFT JOIN workspaces w ON w.id = sw.workspace_id
          LEFT JOIN factory_steps s
             ON s.run_id = f.id AND s.status IN ('running', 'waiting')
          LEFT JOIN LATERAL (

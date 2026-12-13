@@ -20,6 +20,9 @@ const SAVED: FactoryLine = {
   harness: "claude",
   merge: "ask",
   inFlight: { limit: 1, mode: "hold" },
+  maxQuestionRounds: 3,
+  onVague: "stop",
+  gateA: "auto",
 };
 
 let stored: Partial<Settings>;
@@ -133,6 +136,9 @@ describe("FactoryLinesSection", () => {
         harness: "claude",
         merge: "ask",
         inFlight: { limit: 1, mode: "hold" },
+        maxQuestionRounds: 3,
+        onVague: "stop",
+        gateA: "auto",
       },
     ]);
     unmount();

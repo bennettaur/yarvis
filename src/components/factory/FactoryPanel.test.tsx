@@ -22,6 +22,9 @@ function line(over: Partial<FactoryLine>): FactoryLine {
     harness: "claude",
     merge: "ask",
     inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
     ...over,
   };
 }
@@ -42,6 +45,12 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     lineId: "main",
     lineName: "Main",
     status: "queued",
+    stage: null,
+    planningWorkspaceId: null,
+    criteria: null,
+    refineVerdict: null,
+    refineNotes: null,
+    tooBig: false,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -390,7 +399,7 @@ describe("FactoryPanel", () => {
       createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
     );
     const note = () =>
-      host.querySelector<HTMLInputElement>("input[aria-label='A note for the builder']");
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
     await waitFor(() => note() !== null, "the escalation");
     expect(host.textContent).not.toContain("The builder says:");
     const input = note();
@@ -425,6 +434,94 @@ describe("FactoryPanel", () => {
       createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("The builder says:") ?? false, "the label");
+    unmount();
+  });
+
+  it("shows a refining run's stage, its planner and its criteria as the planner's", async () => {
+    runs = [
+      run({
+        status: "building",
+        stage: "refine",
+        planningWorkspaceId: "p1",
+        sourceTitle: "Being planned",
+        steps: [step({ kind: "refine", workspaceId: "p1" })],
+      }),
+      run({
+        id: "f2",
+        status: "building",
+        stage: "gate_a",
+        planningWorkspaceId: "p2",
+        criteria: ["The page lists devices", "An empty list says so"],
+        refineVerdict: "too_big",
+        refineNotes: "Split the API from the UI.",
+        tooBig: true,
+        steps: [
+          step({
+            id: "s2",
+            runId: "f2",
+            kind: "refine",
+            status: "done",
+            outcome: "done",
+            summary: "Wrote two criteria.",
+          }),
+        ],
+      }),
+    ];
+    const opened: string[] = [];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: (id: string) => opened.push(id) }),
+    );
+    await waitFor(() => host.textContent?.includes("Being planned") ?? false, "the runs");
+    expect(host.textContent).toContain("Refining");
+    expect(host.textContent).toContain("Criteria to approve");
+    expect(host.textContent).toContain("Too big for one PR");
+    expect(host.textContent).toContain("Acceptance criteria, as the planner wrote them");
+    expect(host.textContent).toContain("too big for one PR)");
+    expect(host.textContent).toContain("The page lists devices");
+    expect(host.textContent).toContain("The planner's notes: Split the API from the UI.");
+    expect(host.textContent).toContain(": the planner says Wrote two criteria.");
+    const planner = [...host.querySelectorAll("button")].find((b) => b.textContent === "Planner");
+    planner?.click();
+    expect(opened).toEqual(["p1"]);
+    unmount();
+  });
+
+  it("answers gate A, and sends criteria back only with a note", async () => {
+    runs = [run({ status: "building", stage: "gate_a" })];
+    requests = [
+      request({
+        kind: "gate",
+        stepId: null,
+        title: "Factory criteria to approve: acme/widget#7",
+        body: "Verdict: complete\n\nAcceptance criteria:\n1. The page lists devices",
+        bodySource: "planner",
+        options: [
+          { label: "Approve", recommended: true },
+          { label: "Send back", recommended: false },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
+    const buttonNamed = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(buttonNamed("Send back")?.disabled).toBe(true);
+    const input = host.querySelector<HTMLInputElement>(
+      "input[aria-label='A note for the session']",
+    );
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to send back");
+    await typeInto(input, "Cover the empty state");
+    await waitFor(() => buttonNamed("Send back")?.disabled === false, "Send back enabled");
+    buttonNamed("Send back")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Send back", answer: "Cover the empty state" },
+    });
     unmount();
   });
 

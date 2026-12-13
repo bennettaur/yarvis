@@ -9,6 +9,7 @@ import {
   type FactoryLinePriority,
   getSettings,
   MAX_LINE_IN_FLIGHT,
+  MAX_QUESTION_ROUNDS,
   type Settings,
   setFactoryInFlightWarning,
   setFactoryLines,
@@ -55,6 +56,9 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     harness: BUILTIN_HARNESS_ID,
     merge: "ask",
     inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
   };
 }
 
@@ -156,6 +160,41 @@ function LineEditor({
           >
             <option value="hold">Hold: wait for a slot</option>
             <option value="warn">Warn: start anyway</option>
+          </select>
+        </Field>
+        <Field label="Questions refine may ask">
+          <input
+            aria-label="Question rounds"
+            type="number"
+            min={0}
+            max={MAX_QUESTION_ROUNDS}
+            value={line.maxQuestionRounds}
+            onChange={(e) => onChange({ ...line, maxQuestionRounds: Number(e.target.value) })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Too vague to build">
+          <select
+            aria-label="Too vague to build"
+            value={line.onVague}
+            onChange={(e) =>
+              onChange({ ...line, onVague: e.target.value as FactoryLine["onVague"] })
+            }
+            className={inputClass}
+          >
+            <option value="stop">Stop: fail the run</option>
+            <option value="ask">Ask: wait for me</option>
+          </select>
+        </Field>
+        <Field label="Criteria approval">
+          <select
+            aria-label="Criteria approval"
+            value={line.gateA}
+            onChange={(e) => onChange({ ...line, gateA: e.target.value as FactoryLine["gateA"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: build once written</option>
+            <option value="ask">Ask: I approve first</option>
           </select>
         </Field>
         <div className="text-xs text-zinc-400">

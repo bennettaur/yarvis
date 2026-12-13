@@ -6,10 +6,12 @@ import {
   type FactoryConfig,
   type FactoryRun,
   type FactoryRunStatus,
+  type FactoryStage,
   type FactoryStep,
   getFactoryConfig,
   listFactoryRuns,
   moveFactoryRun,
+  type RefineVerdict,
   saveFactoryConfig,
 } from "../../lib/factory";
 import { listRepos, type Repo } from "../../lib/repos";
@@ -47,6 +49,54 @@ const STATUS_CLASS: Record<FactoryRunStatus, string> = {
   cancelled: "text-zinc-500",
 };
 
+/** A building run's label says where it is. */
+const STAGE_LABEL: Record<FactoryStage, string> = {
+  refine: "Refining",
+  gate_a: "Criteria to approve",
+  build_queued: "Starting build",
+  build: "Building",
+};
+
+const VERDICT_LABEL: Record<RefineVerdict, string> = {
+  complete: "complete",
+  gaps: "had gaps",
+  vague: "too vague",
+  too_big: "too big for one PR",
+};
+
+function statusLabel(run: FactoryRun): string {
+  if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
+  return STATUS_LABEL[run.status];
+}
+
+/** The criteria refine wrote and its notes, all labelled as the planner's. */
+function Criteria({ run }: { run: FactoryRun }) {
+  const criteria = run.criteria ?? [];
+  if (criteria.length === 0 && !run.refineNotes) return null;
+  return (
+    <div className="mt-2 space-y-1 rounded-lg border border-zinc-800 px-3 py-2 text-xs">
+      <p className="text-zinc-500">
+        Acceptance criteria, as the planner wrote them
+        {run.refineVerdict ? ` (it judged the ticket ${VERDICT_LABEL[run.refineVerdict]})` : ""}:
+      </p>
+      {criteria.length > 0 ? (
+        <ol className="list-decimal space-y-0.5 pl-5 text-zinc-300">
+          {criteria.map((criterion, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: criteria can repeat and never reorder
+            <li key={i}>{criterion}</li>
+          ))}
+        </ol>
+      ) : null}
+      {run.refineNotes ? (
+        <p className="whitespace-pre-wrap text-zinc-400">
+          <span className="text-zinc-500">The planner's notes: </span>
+          {run.refineNotes}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 const STEP_LABEL: Record<FactoryStep["status"], string> = {
   running: "running",
   waiting: "waiting on you",
@@ -68,7 +118,7 @@ function StepLine({ step }: { step: FactoryStep }) {
       ) : null}
       {step.summary ? (
         <span className="text-zinc-500">
-          : {step.outcome ? "the builder says " : ""}
+          : {step.outcome ? `the ${step.kind === "refine" ? "planner" : "builder"} says ` : ""}
           {step.summary}
         </span>
       ) : null}
@@ -223,8 +273,9 @@ export default function FactoryPanel({
       </header>
 
       <p className="text-sm text-zinc-500">
-        Queue a GitHub issue and the factory builds it in a workspace of its own: acceptance
-        criteria, code, checks, then a draft PR for you to review.
+        Queue a GitHub issue and the factory builds it: a planner writes acceptance criteria, your
+        line approves them or asks you to, then a builder writes the code in a workspace of its own
+        and opens a draft PR for you to review.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
 
@@ -319,12 +370,12 @@ export default function FactoryPanel({
         {runs.map((run) => {
           const peers = queuedAtPriority(run.priority);
           const place = peers.indexOf(run);
-          const { workspaceId } = run;
+          const { workspaceId, planningWorkspaceId } = run;
           return (
             <li key={run.id} className="rounded-xl border border-zinc-800 bg-zinc-900/50 px-4 py-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`text-xs font-medium ${STATUS_CLASS[run.status]}`}>
-                  {STATUS_LABEL[run.status]}
+                  {statusLabel(run)}
                 </span>
                 <a
                   href={run.sourceUrl}
@@ -337,6 +388,11 @@ export default function FactoryPanel({
                 {run.lineName ? (
                   <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-xs text-zinc-400">
                     {run.lineName}
+                  </span>
+                ) : null}
+                {run.tooBig ? (
+                  <span className="rounded bg-amber-950 px-1.5 py-0.5 text-xs text-amber-300">
+                    Too big for one PR
                   </span>
                 ) : null}
                 <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">
@@ -363,6 +419,15 @@ export default function FactoryPanel({
                       ↓
                     </button>
                   </>
+                ) : null}
+                {planningWorkspaceId && !workspaceId && run.status === "building" ? (
+                  <button
+                    type="button"
+                    className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-600"
+                    onClick={() => onOpenWorkspace(planningWorkspaceId)}
+                  >
+                    Planner
+                  </button>
                 ) : null}
                 {workspaceId ? (
                   <button
@@ -401,6 +466,7 @@ export default function FactoryPanel({
                   ))}
                 </ul>
               ) : null}
+              <Criteria run={run} />
               {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
             </li>
           );

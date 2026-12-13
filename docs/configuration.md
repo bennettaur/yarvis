@@ -361,7 +361,7 @@ has written your providers and MCP servers into it.
 | `colorTheme` | `"default"` | `"default"` or `"palenight"`. An unknown name falls back to the default. |
 | `terminalFontSize` | `16` | Text size in every terminal (10–32). Cmd+= and Cmd+- change it (Ctrl+Option+= and Ctrl+Option+- in a browser). |
 | `channelMessaging` | unset (off) | Experimental: lets the assistant message a workspace's agent session over a Claude Code channel and read its replies, instead of typing at its prompt. Also needs the channel flag in `agentCommand`. Set from Settings → Repositories → Agent; see [Workspaces](features/workspaces.md#messaging-a-session-over-a-channel-experimental). |
-| `factoryLines` | unset (none) | The [factory](features/factory.md)'s lines: each has an `id` (lower-case letters, digits and dashes), a `name`, a `priority` (`low`, `normal`, `high` or `urgent`), `repos` (registered repo ids), a `harness` id the assistant may start, `merge` (only `ask` for now) and `inFlight` (`limit` 1–8 and `mode` `hold` or `warn`). Only Settings → Repositories → Factory lines writes it: no route or agent tool can, so the assistant can't change what the factory runs unattended. An entry that doesn't fit is ignored. |
+| `factoryLines` | unset (none) | The [factory](features/factory.md)'s lines: each has an `id` (lower-case letters, digits and dashes), a `name`, a `priority` (`low`, `normal`, `high` or `urgent`), `repos` (registered repo ids), a `harness` id the assistant may start, `merge` (only `ask` for now), `inFlight` (`limit` 1–8 and `mode` `hold` or `warn`), `maxQuestionRounds` (0–10, default 3: how many questions refine may ask), `onVague` (`stop`, the default, or `ask`: what happens to a ticket refine finds too vague) and `gateA` (`auto`, the default, or `ask`: whether you approve the criteria before the build). Only Settings → Repositories → Factory lines writes it: no route or agent tool can, so the assistant can't change what the factory runs unattended. An entry that doesn't fit is ignored. |
 | `factoryInFlightWarning` | unset (no warning) | Runs building across every factory line past which the Factory page shows the count in amber. Set from Settings → Repositories → Factory lines. |
 | `attentionAnimation` | `true` | `false` stops the amber band sweeping across the top bar and the bell shaking while the bell has something pending. The count badge still shows. |
 
@@ -392,7 +392,7 @@ has written your providers and MCP servers into it.
 | `voiceProfiles` | Saved voices. Their cloning clips are files in `~/.yarvis/voices/`. | Voice page |
 | `speechServer` | The local speech server's `port` (8000) | Voice page |
 | `embeddingsConfig` | The embeddings endpoint | Settings → Embeddings |
-| `factory` | `paused` (false), which stops new [factory](features/factory.md) builds starting, and `buildTimeoutMinutes` (120, at least 5), how long a build may run without linking a PR before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
+| `factory` | `paused` (false), which stops queued [factory](features/factory.md) tickets starting, and `buildTimeoutMinutes` (120, at least 5), how long a refine or build step may run before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
 
 Custom providers and MCP servers carry generated ids and timestamps. Add them
 from the UI rather than by hand.

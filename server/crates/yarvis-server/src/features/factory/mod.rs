@@ -6,6 +6,7 @@ pub mod config;
 pub mod engine;
 pub mod lines;
 pub mod protocol;
+pub mod refine;
 pub mod report;
 pub mod requests;
 pub mod routes;
