@@ -17,6 +17,11 @@ built. To pick up an edit, cancel the run and queue the issue again.
 An issue can only be in the queue once at a time. After its run finishes, fails
 or is cancelled, you can queue it again.
 
+Before the first build, trust your workspaces folder in Claude Code once: run
+`claude` in it and choose **Yes, I trust this folder**. Every build starts in a
+new folder under it, and an untrusted one stops at that question with nobody
+there to answer it. The run then fails when its time limit runs out.
+
 ## What a build does
 
 When a ticket reaches the front of the queue and there's room, the factory
