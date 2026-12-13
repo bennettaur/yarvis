@@ -799,56 +799,81 @@ How `app` works:
 
 - **The server holds the key.** The app's client ID goes in settings and its
   private key in the secret store. No session ever sees the key.
-- **Sessions get short-lived tokens.** When the engine starts a builder, it
-  mints an installation token limited to that one repo. The token gets
-  `contents: write`, `pull_requests: write` and `issues: read`, and expires after
-  an hour. The engine passes it in the harness's secret environment as
-  `GH_TOKEN` and mints a fresh one before the old one runs out.
+- **Sessions ask for short-lived tokens.** The server mints installation
+  tokens limited to the one repo. They expire after an hour, so a token can't
+  just be set once in the session's environment: a long session would start
+  failing on `gh` and `git push`. Instead, the session gets a git credential
+  helper and a `gh` wrapper on its `PATH`. Both are the server binary
+  (`yarvis-server github-credential`), like the channel relay. Each call
+  presents the terminal's `YARVIS_SESSION_TOKEN` to the session listener and
+  gets the current token for that session's repo. The server mints a new one
+  when the cached one is close to expiry. A terminal that isn't a factory
+  session on an `app` repo gets nothing.
+- **Token permissions.** `contents: write`, `pull_requests: write`,
+  `issues: read`, and read-only `checks`, `statuses` and `actions` so the
+  builder can run `gh pr checks` and read CI logs.
 - **No workflow permission.** The token has no `workflows` permission, so GitHub
-  refuses any push that touches `.github/workflows/`. This backs up the
-  protected-paths rule.
-- **Git uses the same token.** The ticket worktree's git config points the
-  credential helper at `gh auth git-credential`. Pushes then go out over HTTPS
-  as the app. Commits are authored as `<app-name>[bot]` with its noreply
-  address.
+  refuses any push that touches `.github/workflows/`. That covers workflow
+  files only. Other sensitive paths (`scripts/verify/`, `tier.ts`,
+  `package.json`) are covered by `verify.yml` running main's copy and by
+  `HIGH_RISK_PATHS`, not by the token.
+- **Commit author and signing.** The token doesn't decide who authored a
+  commit; git config does. The engine sets `user.name` and `user.email` in the
+  ticket worktree to the bot user (`<botUserId>+<slug>[bot]@users.noreply.github.com`)
+  and turns off `commit.gpgsign` there. Otherwise your global 1Password signing
+  config would sign bot-authored commits with your key.
 - **Fallback.** If minting fails, the step fails and escalates to you. It never
   quietly falls back to your login, because a PR opened as you would be a
   trusted-author PR.
 
 Tools that need to change:
 
-- **The harness env.** The engine sets `GH_TOKEN` and the git credential helper
-  only for factory sessions on `app` repos. Other workspace sessions are
-  unchanged.
-- **The verify gate.** The app must be trusted as a PR author but never as a
-  commenter. `gate.ts` gets a second list, `VERIFY_TRUSTED_AUTHOR_IDS`. An
-  author on that list passes `autoMergeBlockers`'s "PR author is not a
-  maintainer" check. `approveRefusal` still treats them as an outside author, so
-  only `/approve <sha>` works on their PRs. The report-signing and commenter
-  checks keep using `VERIFY_TRUSTED_USER_IDS` only.
+- **The harness env.** The engine adds the credential helper, the `gh` wrapper
+  and the git identity only for factory sessions on `app` repos. Other
+  workspace sessions are unchanged.
+- **The verify gate.** The app's bot user must be trusted as a PR author but
+  never as a commenter. `gate.ts` gets a second list,
+  `VERIFY_TRUSTED_AUTHOR_IDS`. The author check exists in two places,
+  `autoMergeBlockers` and `decideAgentReview`, so it moves into one shared
+  helper that reads both lists. `approveRefusal` still treats these authors as
+  outside authors, so only `/approve <sha>` works on their PRs. The
+  report-signing and commenter checks keep using `VERIFY_TRUSTED_USER_IDS`
+  only.
 - **The verify-pr skill and `AGENTS.md`.** Their finishing steps say "commit,
-  push, open a draft PR". These work as-is with `GH_TOKEN` set. The builder
+  push, open a draft PR". These work as-is through the wrapper. The builder
   brief only needs to drop `/verify-pr` (change 3 above).
 - **Server-side GitHub calls.** `features/github` keeps using your saved token
   to read PRs, checks and reviews. Only actions taken as the factory (opening
   PRs, pushing, replying to review comments on its own PRs) use the app.
 
-Two constraints to plan around:
+Constraints to plan around:
 
 - **A second app.** `verify.yml` already uses the yarvis bot app to approve
   PRs and turn on auto-merge. GitHub doesn't let a PR's author approve it. If
   factory PRs were opened by that same app, the gate couldn't approve them. So
-  the factory needs its own app, separate from the one the gate uses. Its
-  numeric ID goes in `VERIFY_TRUSTED_AUTHOR_IDS`.
-- **Signed commits.** Commits pushed with an installation token over git aren't
-  signed. If the repo's ruleset requires signed commits, the builder has to
-  create commits through the GitHub API instead, which GitHub signs. I haven't
-  checked whether yarvis's ruleset requires them.
+  the factory needs its own app, separate from the one the gate uses.
+  `VERIFY_TRUSTED_AUTHOR_IDS` takes its bot user's ID (from
+  `gh api users/<slug>%5Bbot%5D`), not the App ID. The gate compares
+  `pr.user.id`, and the two numbers differ.
+- **The app can approve other PRs.** With `pull_requests: write` and
+  `contents: write`, its approval could count as the required review on a PR
+  it didn't open, including PRs your other sessions open as you. Main's
+  ruleset has to stop that, for example with a required CODEOWNERS review the
+  factory app isn't an owner for.
+- **Ruleset assumptions.** `contents: write` can also push to or delete other
+  branches and tags, and merge through the API if rules allow it. The design
+  assumes main's ruleset requires a review and status checks, and that neither
+  app is a bypass actor.
+- **Signed commits.** Signing happens when a commit is created. Commits a
+  builder creates locally with signing off are unsigned. If the repo's ruleset
+  requires signed commits, the builder has to create commits through the
+  GitHub API with the app token (`createCommitOnBranch`), which GitHub signs.
+  I haven't checked whether yarvis's ruleset requires them.
 
 What the app does and doesn't buy: it makes factory PRs untrusted by default, it
 attributes their activity to the bot, and it limits what a well-behaved session
 can do. It doesn't stop a hostile session. That session still runs as your Unix
-user, and could unset `GH_TOKEN` and use the `gh` login in your keychain.
+user, and could skip the wrapper and use the `gh` login in your keychain.
 Closing that needs the credential hiding described above.
 
 ### Verify workflow notes
