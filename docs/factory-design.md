@@ -794,40 +794,61 @@ Today `verify.yml` is also how your own PRs merge. The bot approves them on a
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
 
-The plan for now is a local script, `scripts/approve-own-pr.ts`, that you run
-in your own terminal:
+The plan for now is a command in the server binary, `yarvis-server
+approve-own-pr <number> <sha>`, that you run in your own terminal. It sits
+beside `browser-host` and `channel-relay`. It never reads the bot's key
+itself. It asks the running yarvis-server, which already holds the key for the
+factory, to do the approval:
 
-1. It takes a PR number and reads the PR's head SHA, title and diffstat.
-2. It prints them and asks you to confirm.
-3. It reads the bot app's private key from 1Password with `op read`. The
-   1Password CLI asks for Touch ID when a new process wants a secret.
-4. It mints a short-lived installation token and has the bot approve that
-   head SHA and squash-merge with the same SHA.
-5. It refuses PRs you didn't author and PRs whose head changed after it read
-   them.
+1. You pass the PR number and the head SHA you reviewed.
+2. The server checks that you authored the PR and that its head is still that
+   SHA.
+3. The server asks for Touch ID through macOS LocalAuthentication. The prompt
+   names the PR number, its title and the short SHA.
+4. On approval, it mints an installation token limited to the yarvis repo,
+   with `contents: write` and `pull_requests: write`. It has the bot approve
+   that SHA and squash-merge with the same SHA.
 
-The Touch ID prompt is what makes this better than `/approve`. A session using
-your login can comment `/approve`, and nothing stops it. A session can run the
-script too, but you'd get a Touch ID prompt you didn't ask for, and you can
-decline it. That depends on 1Password's CLI integration being on and set to
-ask with Touch ID. I haven't checked how long 1Password remembers an approval
-for, or whether it covers child processes of an approved terminal.
+Why this shape:
 
-The key lives in 1Password, which is also where Yarvis's secret store can keep
-it for the factory. It isn't copied anywhere else.
+- **One prompt, one action.** The 1Password CLI was the first idea, but its
+  approval lasts for the whole terminal session, up to 10 minutes idle, and
+  covers child processes such as a Claude Code session in the same tab. It
+  would also hand over the app's long-lived key. With that key, a session
+  could have the bot approve any PR, which undoes "only your Yarvis approval
+  counts" for factory PRs. LocalAuthentication asks every time and the key
+  stays in the server.
+- **The prompt names the PR.** A 1Password prompt names only the app asking,
+  so it looks the same as a routine signing prompt. This one says which PR is
+  being merged.
+- **The SHA is yours.** Passing the SHA you reviewed means a push after your
+  review fails the check. The ruleset's "dismiss stale approvals" covers a
+  push after the approval.
+
+A session can still run the command and trigger the prompt. The protection is
+that you read the prompt and decline one you didn't start. There is no y/N
+question, since a session could answer it.
+
+I haven't checked whether yarvis-server can show a LocalAuthentication prompt
+when it runs under launchd rather than from the app. If it can't, the prompt
+goes through the Tauri app over its bridge instead.
+
+The command reaches the server on its loopback port. A session could make
+the same call: the web UI's device token sits in browser localStorage, which a
+session can read off disk. So the connection isn't the gate; the Touch ID
+prompt is.
 
 Two options I didn't pick:
 
-- **A button in the Chrome extension.** The extension reaches the server with
-  the browser token, which AGENTS.md describes as scoped as your whole account.
-  So it isn't safer than a button in Yarvis. It's also more work, and it goes
-  against the extension's rule that it never sends or changes anything.
+- **A button in the Chrome extension.** The browser token sits in a discovery
+  file under `~/.yarvis/browser/instances/` that sessions can read, so this
+  would be weaker than any of the above. The extension also refuses page
+  controls that send or change things, and this would be one.
 - **Being a bypass actor on main's ruleset.** Simplest, but then any session
   using your login can merge anything.
 
-If the app ever goes on more repos, this can become a Yarvis action backed by
-the server's copy of the key. A button in the app needs no Touch ID, because
-sessions don't hold the device token the app uses.
+If the app goes on more repos, the same server action can get a button in
+Yarvis, behind the same Touch ID prompt.
 
 #### What each identity offers
 
@@ -956,8 +977,8 @@ stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
 and `docs/features/pr-review.md` describe the gate and need the same update.
 
 Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after `approve-own-pr.ts` for your own
-PRs exists, so there's no gap with neither.
+and merge PRs on the yarvis repo, and after `yarvis-server approve-own-pr`
+exists for your own PRs, so there's no gap with neither.
 
 ### Protected paths on the yarvis repo
 
@@ -1174,7 +1195,7 @@ Each phase is usable on its own.
    - **Approve** in Yarvis, submitting your GitHub approval, and merging
      through the app.
 2. **Retire the verify gate.**
-   - `scripts/approve-own-pr.ts` for your own PRs, before anything is
+   - `yarvis-server approve-own-pr` for your own PRs, before anything is
      removed.
    - Main's ruleset: dismiss stale approvals, require approval of the most
      recent push, no bypass actors.
