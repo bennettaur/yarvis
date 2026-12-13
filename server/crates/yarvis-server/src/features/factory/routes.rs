@@ -12,8 +12,7 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::lines::current_lines;
-use super::requests::{Answer, AnswerError, Answered, answer_request};
-use super::steps::open_requests;
+use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
 use super::store::{
     Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
 };
@@ -99,6 +98,19 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
     if issue.summary.state != "open" {
         return Err(ApiError::bad_request(format!("issue #{number} isn't open")));
     }
+    // Snapshotted so a builder on a public repo is kept from the user's
+    // memories. A failed read leaves it unknown, which counts as public.
+    let repo_private = match github.repo_is_private(&repo.owner, &repo.repo).await {
+        Ok(private) => private,
+        Err(e) => {
+            tracing::warn!(
+                "[factory] couldn't read whether {}/{} is private: {e}",
+                repo.owner,
+                repo.repo
+            );
+            None
+        }
+    };
     let queued = enqueue(
         db,
         &NewRun {
@@ -120,6 +132,7 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
                 },
             ),
             line,
+            repo_private,
         },
     )
     .await?;
@@ -251,7 +264,7 @@ async fn answer_route(
     })?;
     Ok(Json(match answered {
         Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
-        Answered::Cancelled => json!({ "ok": true, "cancelled": true }),
+        Answered::Failed => json!({ "ok": true, "failed": true }),
     })
     .into_response())
 }

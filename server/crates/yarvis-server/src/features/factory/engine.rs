@@ -7,6 +7,8 @@ use yarvis_forge::types::pr::PrRef;
 
 use super::config::get_factory_config;
 use super::lines::current_lines;
+use super::protocol::BRIEF_REPORTING;
+use super::steps::StepStatus;
 use super::store::{
     self, BuildProgress, FactoryRun, building_progress, claim_next, fail_run, finish_with_pr,
     record_event, set_workspace,
@@ -106,7 +108,19 @@ fn judge(
     timeout: chrono::Duration,
 ) -> Judgement {
     if let Some(number) = progress.pr_number {
-        return Judgement::PrOpen(number);
+        // The session reports done itself after linking its PR, so the PR
+        // settles the run only once the session has ended a turn without
+        // reporting. Never while the step waits on the user.
+        let settles = match progress.step_status {
+            Some(StepStatus::Running) => progress.unreported_turns > 0,
+            Some(_) => false,
+            None => true,
+        };
+        return if settles {
+            Judgement::PrOpen(number)
+        } else {
+            Judgement::StillBuilding
+        };
     }
     // A run with no start time is treated as long past every limit.
     let older_than = |limit: chrono::Duration| {
@@ -141,7 +155,7 @@ fn judge(
         // Any other status (provisioning, active) is a build under way. One
         // held for the user has no time limit: the user is the one waiting.
         (Some(_), Some(_)) => {
-            if progress.step_status.as_deref() == Some("waiting") {
+            if progress.step_status == Some(StepStatus::Waiting) {
                 Judgement::StillBuilding
             } else if older_than(timeout) {
                 Judgement::TimedOut
@@ -181,8 +195,8 @@ async fn settle(
             Ok(Settled::Failed)
         }
         Judgement::PrOpen(number) => {
-            // Reached only when the session linked a PR but never reported:
-            // a report of done ends the run itself.
+            // Reached only when the session linked a PR and then ended a turn
+            // without reporting; a report of done ends the run itself.
             let finished = finish_with_pr(
                 db,
                 progress.run_id,
@@ -335,13 +349,7 @@ Carry this through to step 6 in this session.
 4. Commit, push the branch and open a draft pull request. Its description
    says `Closes #{number}` and lists the acceptance criteria.
 5. Record the PR with the Yarvis MCP tool `link_pull_request`.
-6. Report to the factory: call the Yarvis MCP tool `factory_complete_step`
-   with outcome `done` and a short summary of what you changed.
-
-If you need a decision from the user, call `factory_ask_human` with your
-question, then `factory_complete_step` with outcome `waiting_for_human`, and
-end your turn. Their answer arrives as your next instruction. If you can't go
-on, report `blocked` or `failed` with a summary saying why.
+{BRIEF_REPORTING}
 
 When you have reported done, stop. Leave the pull request a draft: don't mark it ready, don't run
 /verify-pr, don't comment /approve and don't merge, even where AGENTS.md says
@@ -464,17 +472,28 @@ mod tests {
             pr_number: None,
             pr_url: None,
             started_at: Some(Timestamp(Utc::now())),
-            step_status: Some("running".into()),
+            step_status: Some(StepStatus::Running),
+            unreported_turns: 0,
         }
     }
 
     #[test]
-    fn a_linked_pr_finishes_the_build() {
-        let p = BuildProgress {
+    fn a_linked_pr_finishes_the_build_once_a_turn_ends_without_a_report() {
+        let linked = BuildProgress {
             pr_number: Some(12),
             ..progress()
         };
-        assert_eq!(judge(&p, Utc::now(), HOUR), Judgement::PrOpen(12));
+        assert_eq!(judge(&linked, Utc::now(), HOUR), Judgement::StillBuilding);
+        let unreported = BuildProgress {
+            unreported_turns: 1,
+            ..linked.clone()
+        };
+        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::PrOpen(12));
+        let waiting = BuildProgress {
+            step_status: Some(StepStatus::Waiting),
+            ..unreported
+        };
+        assert_eq!(judge(&waiting, Utc::now(), HOUR), Judgement::StillBuilding);
     }
 
     #[test]
@@ -580,7 +599,7 @@ mod tests {
         let now = Utc::now();
         let p = BuildProgress {
             started_at: Some(Timestamp(now - chrono::Duration::hours(30))),
-            step_status: Some("waiting".into()),
+            step_status: Some(StepStatus::Waiting),
             ..progress()
         };
         assert_eq!(judge(&p, now, HOUR), Judgement::StillBuilding);

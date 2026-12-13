@@ -9,10 +9,8 @@ use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use super::steps::{
-    FactoryStep, cancel_open_requests, end_live_step, request_dedupe_key, start_build_step,
-    steps_for_runs,
-};
+use super::requests::{cancel_open_requests, request_dedupe_key};
+use super::steps::{FactoryStep, StepStatus, end_live_step, start_build_step, steps_for_runs};
 use crate::factory_lines::{
     FactoryLine, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT, MAX_LINE_IN_FLIGHT,
     WARN_MAX_IN_FLIGHT,
@@ -102,6 +100,8 @@ pub struct NewRun<'a> {
     pub source_url: &'a str,
     pub priority: i32,
     pub line: &'a FactoryLine,
+    /// What GitHub said about the repo's visibility; `None` when unknown.
+    pub repo_private: Option<bool>,
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
@@ -110,8 +110,8 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
             (repo_id, source_kind, source_number, source_title, source_body,
-             source_url, priority, line_id, line_config, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+             source_url, priority, line_id, line_config, repo_private, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
             WHERE status IN ('queued', 'building')
@@ -127,6 +127,7 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     .bind(run.priority)
     .bind(&run.line.id)
     .bind(Json(run.line))
+    .bind(run.repo_private)
     .fetch_optional(db)
     .await?;
     let Some(id) = id else {
@@ -161,11 +162,12 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     .await?;
     live.extend(finished);
     let ids: Vec<Uuid> = live.iter().map(|r| r.id).collect();
-    let mut steps = steps_for_runs(db, &ids).await?;
+    let mut steps: HashMap<Uuid, Vec<FactoryStep>> = HashMap::new();
+    for step in steps_for_runs(db, &ids).await? {
+        steps.entry(step.run_id).or_default().push(step);
+    }
     for run in &mut live {
-        let (mine, rest): (Vec<_>, Vec<_>) = steps.into_iter().partition(|s| s.run_id == run.id);
-        run.steps = mine;
-        steps = rest;
+        run.steps = steps.remove(&run.id).unwrap_or_default();
     }
     Ok(live)
 }
@@ -312,7 +314,7 @@ async fn end_building_run(
     conn: &mut PgConnection,
     id: Uuid,
     status: &str,
-    step_status: &str,
+    step_status: StepStatus,
     step_summary: Option<&str>,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
     let rows = sqlx::query(
@@ -363,7 +365,9 @@ pub async fn fail_run_in(
     id: Uuid,
     error: &str,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
-    let Some(cancelled) = end_building_run(conn, id, "failed", "failed", Some(error)).await? else {
+    let Some(cancelled) =
+        end_building_run(conn, id, "failed", StepStatus::Failed, Some(error)).await?
+    else {
         return Ok(None);
     };
     sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1")
@@ -403,7 +407,8 @@ pub async fn finish_with_pr_in(
     pr_url: Option<&str>,
     summary: Option<&str>,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
-    let Some(cancelled) = end_building_run(conn, id, "pr_open", "done", summary).await? else {
+    let Some(cancelled) = end_building_run(conn, id, "pr_open", StepStatus::Done, summary).await?
+    else {
         return Ok(None);
     };
     sqlx::query("UPDATE factory_runs SET pr_number = $2, pr_url = $3 WHERE id = $1")
@@ -439,7 +444,7 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
     let Some(workspace_id) = cancelled else {
         return Ok(None);
     };
-    end_live_step(&mut tx, id, "cancelled", None).await?;
+    end_live_step(&mut tx, id, StepStatus::Cancelled, None).await?;
     let requests = cancel_open_requests(&mut tx, id).await?;
     record_event(&mut *tx, id, "cancelled", None).await?;
     tx.commit().await?;
@@ -509,9 +514,12 @@ pub struct BuildProgress {
     pub pr_url: Option<String>,
     /// When the build step last started running, else when the run started.
     pub started_at: Option<Timestamp>,
-    /// The live step's status: `running`, `waiting` (held for the user), or
+    /// The live step's status: running, waiting (held for the user), or
     /// `None` before the workspace exists.
-    pub step_status: Option<String>,
+    pub step_status: Option<StepStatus>,
+    /// Turns the session ended without reporting since it last reported or
+    /// was answered.
+    pub unreported_turns: i32,
 }
 
 /// Every building run, with its workspace's status, its live step and the
@@ -522,7 +530,8 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
                 w.status::text AS workspace_status, w.error AS workspace_error,
                 pr.pr_number, pr.pr_url,
                 COALESCE(s.running_since, f.started_at) AS started_at,
-                s.status AS step_status
+                s.status AS step_status,
+                COALESCE(s.unreported_turns, 0) AS unreported_turns
          FROM factory_runs f
          LEFT JOIN workspaces w ON w.id = f.workspace_id
          LEFT JOIN factory_steps s

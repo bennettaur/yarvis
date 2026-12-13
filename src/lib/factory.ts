@@ -13,7 +13,7 @@ export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "can
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
-/** One agent session doing one job for a run. Phase 1 has only `build`. */
+/** One agent session doing one job for a run. Only `build` steps exist so far. */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -21,12 +21,11 @@ export interface FactoryStep {
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
   outcome: FactoryStepOutcome | null;
-  /** The session's own words, or the app's when it settled the step. */
+  /** The builder's own words when `outcome` is set, else the app's. */
   summary: string | null;
   data: Record<string, unknown> | null;
   workspaceId: string | null;
   createdAt: string;
-  startedAt: string;
   finishedAt: string | null;
   updatedAt: string;
 }
@@ -45,8 +44,10 @@ export interface FactoryRequest {
   status: "open" | "answered" | "cancelled";
   /** Written by the app. */
   title: string;
-  /** The builder's words for a question; the app's for an escalation. */
+  /** Written by whoever `bodySource` names. */
   body: string | null;
+  /** `builder` when the body is model-written, `app` when Yarvis wrote it. */
+  bodySource: "builder" | "app";
   options: FactoryRequestOption[];
   answer: string | null;
   choice: string | null;
@@ -173,6 +174,6 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
 export async function answerFactoryRequest(
   id: string,
   answer: { choice?: string; answer?: string },
-): Promise<{ delivered?: boolean; cancelled?: boolean }> {
+): Promise<{ delivered?: boolean; failed?: boolean }> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

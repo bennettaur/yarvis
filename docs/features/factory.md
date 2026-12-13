@@ -81,39 +81,52 @@ job. Each run's row on the Factory page lists its steps, where each one
 stands, and the summary its session wrote.
 
 A step's session reports back through three Yarvis MCP tools, offered only to
-the agent terminal of a step that is running:
+the agent terminal of a step that is running or waiting on you:
 
 - `factory_get_context` reads the ticket, the step's task and the PRs linked
   so far.
 - `factory_complete_step` reports the outcome: **done** (a build has to have
-  linked its PR first), **waiting for human** (after asking a question),
-  **blocked** or **failed**, with a short summary.
+  linked an open PR first, and have no question still open), **waiting for
+  human** (after asking a question), **blocked** or **failed**, with a short
+  summary.
 - `factory_ask_human` files a question for you and returns at once. The
   session never sits waiting on you.
 
 Which step a call is about comes from the terminal's session token, never
-from what the session says. Once a step is done or failed, its session loses
-the factory tools. While a step is running, its session can't write memories
-or use `ask_user`: it asks only through the factory, and a ticket can't steer
-what later sessions recall.
+from what the session says. Once a step ends, its session loses the factory
+tools. While a step is running or waiting, its session can't write memories or
+use `ask_user`: it asks only through the factory, and a ticket can't steer
+what later sessions recall. On a public repo it can't read your memories
+either (`recall`, `list_memories`), since anyone can write the ticket. The
+factory reads whether the repo is private when you queue the ticket. If it
+can't tell, it treats the repo as public.
 
 If a session ends its turn without reporting, the factory sends it one
 reminder. The second time, it pauses the step and asks you. A session that
-links its PR but never reports still finishes the build: the factory sees the
-PR within a minute and notes that the builder didn't report.
+links its PR but never reports still finishes the build: once it ends a turn
+without reporting, the factory sees the PR within a minute and notes that the
+builder didn't report. A PR linked while the step waits on you doesn't finish
+the build.
+
+A step waiting on you has no time limit, so a build never fails for waiting.
+If its session starts working again before you answer (it ends another turn,
+or uses a tool other than the factory's), the step goes back to running and
+its time limit starts again from then. Its question or escalation stays open.
 
 ## Waiting on you
 
 A builder's question, or a build the factory paused, shows on the Factory page
 under **Waiting on you** and in the attention bell's Build group, opening the
-Factory page. The title is always the app's. A question's text is the
-builder's own words and is labelled that way.
+Factory page. The title is always the app's. Text the builder wrote, a
+question or the reason it gave for being blocked, is labelled as the
+builder's words.
 
 - Answer a question by picking one of its options, writing your own answer, or
   both. The builder gets it as its next instruction and carries on.
-- A paused or blocked build offers **Remind and continue**, which sends the
+- A paused or blocked build offers **Continue the build**, which sends the
   builder back to work with your note if you write one, and **Fail the run**,
-  which cancels the run and stops its session, like **Cancel**.
+  which ends the run as failed ("Failed by the user from an escalation") and
+  stops its session.
 
 Answering needs the same permission as answering an agent's question, so a
 device without it can read the requests but can't answer them. Cancelling a
@@ -129,8 +142,8 @@ run closes its open requests and clears their bell items.
   "Factory PR ready" with a link to the PR.
 - **Failed**: the row says why. A build fails when its workspace couldn't be
   created or didn't provision, when the workspace was archived or deleted
-  before a PR was linked, when no PR was linked within the time limit, or when
-  the builder reported that it failed.
+  before a PR was linked, when no PR was linked within the time limit, when
+  the builder reported that it failed, or when you chose **Fail the run**.
   A build that times out has its session stopped.
 - **Cancelled**: you cancelled it. Cancelling a build stops its session. The
   workspace stays, so you can look at it or archive it.

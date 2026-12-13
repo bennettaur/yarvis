@@ -14,6 +14,7 @@ use yarvis_server::features::factory::config::{
 };
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
+use yarvis_server::features::factory::turn_end::on_turn_end;
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
@@ -111,6 +112,7 @@ async fn queue_on(
             source_url: &format!("https://github.com/acme/widget/issues/{number}"),
             priority,
             line,
+            repo_private: None,
         },
     )
     .await
@@ -139,6 +141,7 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             source_url: "https://github.com/acme/widget/issues/1",
             priority: 0,
             line: &line,
+            repo_private: None,
         },
     )
     .await
@@ -209,6 +212,11 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     .execute(api.db())
     .await
     .unwrap();
+    // The PR settles the run only once the session ends a turn without
+    // reporting the build itself.
+    on_turn_end(&api.state, &format!("ws-claude:{workspace_id}"))
+        .await
+        .unwrap();
 
     let summary = tick(&api.state).await.unwrap();
     assert_eq!(summary.pr_opened, 1);
@@ -386,6 +394,7 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
     )
     .await;
     fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
         "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
         "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
         _ => json_reply(500, &json!({ "message": "use REST" })),
@@ -406,9 +415,36 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
     assert_eq!(queued.line_name.as_deref(), Some("Main"));
     // A high line's run outranks the normal default.
     assert_eq!(queued.priority, 1);
+    assert_eq!(repo_private(&api, id).await, Some(true));
 
     let (status, _) = api.call("POST", "/api/factory/runs", Some(body)).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {
+    sqlx::query_scalar("SELECT repo_private FROM factory_runs WHERE id = $1")
+        .bind(run_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn queueing_leaves_visibility_unknown_when_github_wont_say() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    one_line(&api, repo).await;
+    fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
+        "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
+        _ => json_reply(500, &json!({ "message": "down" })),
+    });
+    let body = json!({ "lineId": "main", "repoId": repo.to_string(), "number": 5 });
+    let (status, reply) = api.call("POST", "/api/factory/runs", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let id: Uuid = reply["run"]["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(repo_private(&api, id).await, None);
 }
 
 #[tokio::test]

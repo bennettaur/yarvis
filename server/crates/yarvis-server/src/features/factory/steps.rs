@@ -1,12 +1,36 @@
-//! A run's steps and requests. A step is one agent session doing one job; a
-//! request is anything waiting on the user. A run's own status changes only
-//! together with its live step's, in the functions here and in `store.rs`.
+//! A run's steps. A step is one agent session doing one job; requests, what a
+//! run waits on the user for, are in `requests.rs`.
+//!
+//! Who moves each status:
+//!
+//! | What    | Change                       | Moved by                                            |
+//! |---------|------------------------------|-----------------------------------------------------|
+//! | run     | queued → building            | the engine's claim (`store::claim_next`)            |
+//! | run     | building → pr_open           | the session reporting done, or the engine settling  |
+//! |         |                              | a linked PR after an unreported turn                |
+//! | run     | building → failed            | the session reporting failed; the engine (workspace |
+//! |         |                              | error, archived, time limit); the user failing it   |
+//! |         |                              | from an escalation                                  |
+//! | run     | queued/building → cancelled  | the user's Cancel                                   |
+//! | step    | → running                    | recording the workspace (`store::set_workspace`)    |
+//! | step    | running → waiting            | the session reporting waiting_for_human or blocked, |
+//! |         |                              | or a second turn end without a report               |
+//! | step    | waiting → running            | the user's answer, or the session working again     |
+//! | step    | running → done/failed        | the session's report, with the run                  |
+//! | step    | live → done/failed/cancelled | the run ending (`store::end_building_run`)          |
+//! | request | → open                       | factory_ask_human, a blocked report, an escalation  |
+//! | request | open → answered              | the user                                            |
+//! | request | open → cancelled             | the run ending                                      |
+//!
+//! A run never ends without its live step ending in the same transaction. A
+//! step can move between running and waiting while its run stays building.
+//! Every transaction that changes a run and its step locks the run row first
+//! ([`lock_run`]), so two of them can't deadlock.
 
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
@@ -16,18 +40,10 @@ use crate::features::workspaces::poller::MAX_PR_NUMBER;
 
 /// Longest summary a session may report. It shows on the run's row.
 pub const MAX_SUMMARY_CHARS: usize = 2000;
-/// Longest question or escalation body a session may write.
-pub const MAX_REQUEST_BODY_CHARS: usize = 4000;
-/// Longest label on a request's option button.
-pub const MAX_OPTION_CHARS: usize = 80;
-pub const MAX_OPTIONS: usize = 3;
-/// Longest answer the user may send back.
-pub const MAX_ANSWER_CHARS: usize = 4000;
 
 /// What a step does. Each kind has its own schema for the `data` a session
-/// reports, and its own tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
     Build,
 }
@@ -68,8 +84,21 @@ static BUILD_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
     .expect("the build data schema compiles")
 });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "factory_step_status", rename_all = "snake_case")]
+pub enum StepStatus {
+    Running,
+    /// Held for the user. Still bound to its terminal, but the factory tools
+    /// refuse calls until it runs again.
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
 /// What a session reports with `factory_complete_step`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StepOutcome {
     Done,
@@ -89,16 +118,26 @@ impl StepOutcome {
     }
 }
 
+/// The status a report moves a running step to.
+pub fn step_status_after(outcome: StepOutcome) -> StepStatus {
+    match outcome {
+        StepOutcome::Done => StepStatus::Done,
+        StepOutcome::Failed => StepStatus::Failed,
+        StepOutcome::WaitingForHuman | StepOutcome::Blocked => StepStatus::Waiting,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FactoryStep {
     pub id: Uuid,
     pub run_id: Uuid,
     pub kind: String,
-    /// `running`, `waiting`, `done`, `failed` or `cancelled`.
-    pub status: String,
+    pub status: StepStatus,
+    /// What the session reported. Null until it reports, and on a step the
+    /// app settled.
     pub outcome: Option<String>,
-    /// The session's own words, or the app's when code settled the step.
+    /// The session's own words when `outcome` is set; otherwise the app's.
     pub summary: Option<String>,
     pub data: Option<Value>,
     pub workspace_id: Option<Uuid>,
@@ -106,95 +145,46 @@ pub struct FactoryStep {
     pub session_key: Option<String>,
     #[serde(skip)]
     pub unreported_turns: i32,
+    #[serde(skip)]
+    pub held_turn_ended: bool,
     pub created_at: Timestamp,
-    pub started_at: Timestamp,
     #[serde(skip)]
     pub running_since: Timestamp,
     pub finished_at: Option<Timestamp>,
     pub updated_at: Timestamp,
 }
 
-/// The step a terminal is bound to, as the MCP endpoint reads it.
+/// The live step a terminal is bound to, as the MCP endpoint reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoundStep {
     pub id: Uuid,
     pub run_id: Uuid,
     pub kind: StepKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RequestKind {
-    Question,
-    Escalation,
-}
-
-impl RequestKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Question => "question",
-            Self::Escalation => "escalation",
-        }
-    }
-}
-
-/// One of a request's answer buttons.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RequestOption {
-    pub label: String,
-    #[serde(default)]
-    pub recommended: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FactoryRequest {
-    pub id: Uuid,
-    pub run_id: Uuid,
-    pub step_id: Option<Uuid>,
-    pub kind: String,
-    /// `open`, `answered` or `cancelled`.
-    pub status: String,
-    /// Written by the app.
-    pub title: String,
-    /// Written by the session, for a question; by the app, for an escalation.
-    pub body: Option<String>,
-    pub options: Json<Vec<RequestOption>>,
-    pub answer: Option<String>,
-    pub choice: Option<String>,
-    pub answered_by: Option<String>,
-    pub answered_via: Option<String>,
-    pub created_at: Timestamp,
-    pub answered_at: Option<Timestamp>,
-    /// The run's repo and ticket, for display.
-    pub repo_owner: String,
-    pub repo_name: String,
-    pub source_number: i32,
-    pub source_title: String,
-}
-
-macro_rules! select_request {
-    ($rest:literal) => {
-        concat!(
-            "SELECT q.*, r.owner AS repo_owner, r.repo AS repo_name,
-                    f.source_number, f.source_title
-             FROM factory_requests q
-             JOIN factory_runs f ON f.id = q.run_id
-             JOIN repos r ON r.id = f.repo_id ",
-            $rest
-        )
-    };
-}
-
-/// The dedupe key of a request's bell item.
-pub fn request_dedupe_key(id: Uuid) -> String {
-    format!("factory-request:{id}")
+    pub status: StepStatus,
+    /// The run's repo was private when queued. Unknown counts as public.
+    pub private_repo: bool,
 }
 
 /// The session key a build step's workspace agent runs under.
 pub fn agent_session_key(workspace_id: Uuid) -> String {
     format!("ws-claude:{workspace_id}")
+}
+
+/// Locks a run's row for the rest of the transaction and returns its status.
+/// Taken first by every transaction that changes a run and its step.
+pub async fn lock_run(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("SELECT status FROM factory_runs WHERE id = $1 FOR UPDATE")
+        .bind(run_id)
+        .fetch_optional(conn)
+        .await
+}
+
+/// Locks a step's row, after its run's, and returns its status.
+pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<Option<StepStatus>> {
+    sqlx::query_scalar("SELECT status FROM factory_steps WHERE id = $1 FOR UPDATE")
+        .bind(step_id)
+        .fetch_optional(conn)
+        .await
 }
 
 /// Starts a run's build step, bound to its workspace's agent terminal.
@@ -215,18 +205,39 @@ pub async fn start_build_step(
     Ok(())
 }
 
-/// The running step `session_key` is bound to.
+/// The live step `session_key` is bound to.
 pub async fn bound_step(db: &PgPool, session_key: &str) -> sqlx::Result<Option<BoundStep>> {
-    let row: Option<(Uuid, Uuid, String)> = sqlx::query_as(
-        "SELECT id, run_id, kind FROM factory_steps
-         WHERE session_key = $1 AND status = 'running'",
+    let row: Option<(Uuid, Uuid, String, StepStatus, Option<bool>)> = sqlx::query_as(
+        "SELECT s.id, s.run_id, s.kind, s.status, f.repo_private
+         FROM factory_steps s JOIN factory_runs f ON f.id = s.run_id
+         WHERE s.session_key = $1 AND s.status IN ('running', 'waiting')",
     )
     .bind(session_key)
     .fetch_optional(db)
     .await?;
-    Ok(row.and_then(|(id, run_id, kind)| {
-        StepKind::parse(&kind).map(|kind| BoundStep { id, run_id, kind })
+    Ok(row.and_then(|(id, run_id, kind, status, private)| {
+        StepKind::parse(&kind).map(|kind| BoundStep {
+            id,
+            run_id,
+            kind,
+            status,
+            private_repo: private == Some(true),
+        })
     }))
+}
+
+/// The live step `session_key` is bound to, as a full row.
+pub async fn live_step_for_session(
+    db: &PgPool,
+    session_key: &str,
+) -> sqlx::Result<Option<FactoryStep>> {
+    sqlx::query_as(
+        "SELECT * FROM factory_steps
+         WHERE session_key = $1 AND status IN ('running', 'waiting')",
+    )
+    .bind(session_key)
+    .fetch_optional(db)
+    .await
 }
 
 pub async fn get_step(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryStep>> {
@@ -244,89 +255,12 @@ pub async fn steps_for_runs(db: &PgPool, run_ids: &[Uuid]) -> sqlx::Result<Vec<F
         .await
 }
 
-pub async fn get_request(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRequest>> {
-    sqlx::query_as(select_request!("WHERE q.id = $1"))
-        .bind(id)
-        .fetch_optional(db)
-        .await
-}
-
-/// Open requests, oldest first, which is the order to answer them in.
-pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
-    sqlx::query_as(select_request!(
-        "WHERE q.status = 'open' ORDER BY q.created_at, q.id"
-    ))
-    .fetch_all(db)
-    .await
-}
-
-/// The open request holding up a step, if any.
-pub async fn open_request_for_step(
-    db: &PgPool,
-    step_id: Uuid,
-) -> sqlx::Result<Option<FactoryRequest>> {
-    sqlx::query_as(select_request!(
-        "WHERE q.step_id = $1 AND q.status = 'open'"
-    ))
-    .bind(step_id)
-    .fetch_optional(db)
-    .await
-}
-
-pub struct NewRequest<'a> {
-    pub run_id: Uuid,
-    pub step_id: Uuid,
-    pub kind: RequestKind,
-    pub title: &'a str,
-    pub body: Option<&'a str>,
-    pub options: &'a [RequestOption],
-}
-
-/// Files a request against a step that is still live. `None` when the step
-/// has moved on or already has an open request.
-pub async fn insert_request(
-    conn: &mut PgConnection,
-    input: &NewRequest<'_>,
-) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar(
-        "INSERT INTO factory_requests (run_id, step_id, kind, title, body, options)
-         SELECT $1, $2, $3, $4, $5, $6
-         WHERE EXISTS (SELECT 1 FROM factory_steps
-                       WHERE id = $2 AND status IN ('running', 'waiting'))
-         ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
-         RETURNING id",
-    )
-    .bind(input.run_id)
-    .bind(input.step_id)
-    .bind(input.kind.as_str())
-    .bind(input.title)
-    .bind(input.body)
-    .bind(Json(input.options))
-    .fetch_optional(conn)
-    .await
-}
-
-/// Cancels a run's open requests, returning their ids so the caller can clear
-/// their bell items once the transaction commits.
-pub async fn cancel_open_requests(
-    conn: &mut PgConnection,
-    run_id: Uuid,
-) -> sqlx::Result<Vec<Uuid>> {
-    sqlx::query_scalar(
-        "UPDATE factory_requests SET status = 'cancelled'
-         WHERE run_id = $1 AND status = 'open' RETURNING id",
-    )
-    .bind(run_id)
-    .fetch_all(conn)
-    .await
-}
-
 /// Ends a run's live step with `status`. Code settling a step leaves
 /// `outcome` alone and adds `summary` only when the session wrote none.
 pub async fn end_live_step(
     conn: &mut PgConnection,
     run_id: Uuid,
-    status: &str,
+    status: StepStatus,
     summary: Option<&str>,
 ) -> sqlx::Result<()> {
     sqlx::query(
@@ -347,25 +281,32 @@ pub async fn end_live_step(
 pub struct Report<'a> {
     pub step_id: Uuid,
     pub session_key: &'a str,
-    pub status: &'a str,
     pub outcome: StepOutcome,
     pub summary: &'a str,
-    pub data: Option<&'a Value>,
+    pub data: &'a Value,
 }
 
 /// Records a report on a step still running for that terminal. False when the
-/// step has moved on, which also means another report got there first.
+/// step has moved on. A waiting_for_human report also needs the step's open
+/// question, checked in the same statement, so an answer that lands first
+/// makes the report fail rather than leave the step waiting on nothing.
 pub async fn record_report(conn: &mut PgConnection, report: &Report<'_>) -> sqlx::Result<bool> {
-    let finished = matches!(report.status, "done" | "failed");
+    let status = step_status_after(report.outcome);
+    let finished = matches!(status, StepStatus::Done | StepStatus::Failed);
     let rows = sqlx::query(
         "UPDATE factory_steps
          SET status = $3, outcome = $4, summary = $5, data = $6, unreported_turns = 0,
-             finished_at = CASE WHEN $7 THEN now() END, updated_at = now()
-         WHERE id = $1 AND session_key = $2 AND status = 'running'",
+             held_turn_ended = false,
+             finished_at = CASE WHEN $7 THEN now() END,
+             updated_at = now()
+         WHERE id = $1 AND session_key = $2 AND status = 'running'
+           AND ($4 <> 'waiting_for_human' OR EXISTS (
+                SELECT 1 FROM factory_requests
+                WHERE step_id = $1 AND status = 'open' AND kind = 'question'))",
     )
     .bind(report.step_id)
     .bind(report.session_key)
-    .bind(report.status)
+    .bind(status)
     .bind(report.outcome.as_str())
     .bind(report.summary)
     .bind(report.data)
@@ -376,31 +317,43 @@ pub async fn record_report(conn: &mut PgConnection, report: &Report<'_>) -> sqlx
     Ok(rows == 1)
 }
 
-/// Counts a turn the session ended without reporting. Returns the step and
-/// the new count, or `None` when no step is running for that terminal.
+/// Counts a turn the session ended without reporting, on a running step.
+/// Returns the step with its new count.
 pub async fn count_unreported_turn(
     db: &PgPool,
-    session_key: &str,
-) -> sqlx::Result<Option<(FactoryStep, i32)>> {
-    let step: Option<FactoryStep> = sqlx::query_as(
+    step_id: Uuid,
+) -> sqlx::Result<Option<FactoryStep>> {
+    sqlx::query_as(
         "UPDATE factory_steps
          SET unreported_turns = unreported_turns + 1, updated_at = now()
-         WHERE session_key = $1 AND status = 'running'
+         WHERE id = $1 AND status = 'running'
          RETURNING *",
     )
-    .bind(session_key)
+    .bind(step_id)
     .fetch_optional(db)
-    .await?;
-    Ok(step.map(|s| {
-        let turns = s.unreported_turns;
-        (s, turns)
-    }))
+    .await
 }
 
-/// Holds a running step for the user. False when it had moved on.
+/// Records that the turn in which a step went waiting has ended. False when
+/// it was already recorded or the step isn't waiting.
+pub async fn close_held_turn(db: &PgPool, step_id: Uuid) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE factory_steps SET held_turn_ended = true, updated_at = now()
+         WHERE id = $1 AND status = 'waiting' AND NOT held_turn_ended",
+    )
+    .bind(step_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(rows == 1)
+}
+
+/// Holds a running step for the user after its turn ended. False when it had
+/// moved on.
 pub async fn hold_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<bool> {
     let rows = sqlx::query(
-        "UPDATE factory_steps SET status = 'waiting', updated_at = now()
+        "UPDATE factory_steps
+         SET status = 'waiting', held_turn_ended = true, updated_at = now()
          WHERE id = $1 AND status = 'running'",
     )
     .bind(step_id)
@@ -410,13 +363,13 @@ pub async fn hold_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<b
     Ok(rows == 1)
 }
 
-/// Puts a waiting step back to running, bound to its terminal again, with a
-/// fresh time limit. False when it had moved on.
+/// Puts a waiting step back to running with a fresh time limit and turn
+/// count. False when it wasn't waiting.
 pub async fn resume_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<bool> {
     let rows = sqlx::query(
         "UPDATE factory_steps
          SET status = 'running', running_since = now(), unreported_turns = 0,
-             updated_at = now()
+             held_turn_ended = false, updated_at = now()
          WHERE id = $1 AND status = 'waiting'",
     )
     .bind(step_id)
@@ -426,37 +379,17 @@ pub async fn resume_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result
     Ok(rows == 1)
 }
 
-/// Records the user's answer on an open request. False when it was already
-/// answered or cancelled.
-pub async fn record_answer(
-    conn: &mut PgConnection,
-    id: Uuid,
-    answer: Option<&str>,
-    choice: Option<&str>,
-) -> sqlx::Result<bool> {
-    let rows = sqlx::query(
-        "UPDATE factory_requests
-         SET status = 'answered', answer = $2, choice = $3,
-             answered_by = 'user', answered_via = 'factory-page', answered_at = now()
-         WHERE id = $1 AND status = 'open'",
+/// Starts a running step's unreported-turn count again, for an answer that
+/// reaches a session still at work.
+pub async fn reset_unreported_turns(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE factory_steps SET unreported_turns = 0, updated_at = now()
+         WHERE id = $1 AND status = 'running'",
     )
-    .bind(id)
-    .bind(answer)
-    .bind(choice)
+    .bind(step_id)
     .execute(conn)
-    .await?
-    .rows_affected();
-    Ok(rows == 1)
-}
-
-/// Cuts `text` to `max` characters, marking the cut.
-pub fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -486,8 +419,13 @@ mod tests {
     }
 
     #[test]
-    fn truncate_marks_a_cut_and_leaves_short_text_alone() {
-        assert_eq!(truncate("short", 10), "short");
-        assert_eq!(truncate("abcdef", 4), "abc…");
+    fn a_report_moves_the_step_to_the_matching_status() {
+        assert_eq!(step_status_after(StepOutcome::Done), StepStatus::Done);
+        assert_eq!(step_status_after(StepOutcome::Failed), StepStatus::Failed);
+        assert_eq!(step_status_after(StepOutcome::Blocked), StepStatus::Waiting);
+        assert_eq!(
+            step_status_after(StepOutcome::WaitingForHuman),
+            StepStatus::Waiting
+        );
     }
 }
