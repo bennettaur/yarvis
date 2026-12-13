@@ -14,9 +14,16 @@ use uuid::Uuid;
 /// The most lines Settings keeps. Each is a queue the user tends by hand.
 pub const MAX_LINES: usize = 32;
 
-/// The most runs one line may build at once with `hold`. Each is a workspace
-/// and an agent session, so a typo like 100 shouldn't allow that many.
-pub const MAX_IN_FLIGHT_LIMIT: u32 = 8;
+/// The highest `inFlight.limit` a line takes. Each build is a workspace and
+/// an agent session, so a typo like 100 shouldn't allow that many.
+pub const MAX_LINE_IN_FLIGHT: u32 = 8;
+
+/// The most a `warn` line builds at once, however far past its limit. The
+/// same as the highest limit, so `warn` never allows more than `hold` could.
+pub const WARN_MAX_IN_FLIGHT: u32 = MAX_LINE_IN_FLIGHT;
+
+/// The most builds running at once across every line, to protect the machine.
+pub const MAX_FACTORY_IN_FLIGHT: u32 = 16;
 
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
@@ -162,9 +169,9 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
-        if !(1..=MAX_IN_FLIGHT_LIMIT).contains(&line.in_flight.limit) {
+        if !(1..=MAX_LINE_IN_FLIGHT).contains(&line.in_flight.limit) {
             return Err(format!(
-                "line \"{}\": the in-flight limit must be between 1 and {MAX_IN_FLIGHT_LIMIT}",
+                "line \"{}\": the in-flight limit must be between 1 and {MAX_LINE_IN_FLIGHT}",
                 line.id
             ));
         }

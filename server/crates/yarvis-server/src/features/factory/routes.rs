@@ -17,6 +17,7 @@ use super::store::{
 };
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::get_repo;
@@ -103,9 +104,17 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
             source_title: &issue.summary.title,
             source_body: &issue.body,
             source_url: &issue.summary.url,
-            priority: input
-                .priority
-                .unwrap_or_else(|| line.priority.run_priority()),
+            // Held to the range the line priorities map onto, so a request
+            // can't jump every line's queue.
+            priority: input.priority.map_or_else(
+                || line.priority.run_priority(),
+                |p| {
+                    p.clamp(
+                        LinePriority::Low.run_priority(),
+                        LinePriority::Urgent.run_priority(),
+                    )
+                },
+            ),
             line,
         },
     )

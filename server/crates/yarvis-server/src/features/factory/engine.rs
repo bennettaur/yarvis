@@ -351,7 +351,9 @@ async fn repo_notes(db: &PgPool, repo_id: uuid::Uuid) -> sqlx::Result<RepoNotes>
 }
 
 /// The user's own playbook text for the repo, unfenced: unlike the ticket, it
-/// comes only from their Settings, never from the repo or a tracker.
+/// comes only from their Settings, never from the repo or a tracker. Empty
+/// when there is none; otherwise it ends with a blank line, so the next
+/// heading can follow it directly.
 fn repo_notes_section(notes: &RepoNotes) -> String {
     let mut parts = Vec::new();
     if let Some(text) = &notes.build_and_test {
@@ -364,7 +366,7 @@ fn repo_notes_section(notes: &RepoNotes) -> String {
         return String::new();
     }
     format!(
-        "The user wrote the next notes for this repo in Yarvis's Settings. Follow them as \
+        "The user wrote the following notes for this repo in Yarvis's Settings. Follow them as \
          the user's own instructions.\n\n{}\n",
         parts.join("\n")
     )

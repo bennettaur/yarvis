@@ -163,6 +163,45 @@ describe("FactoryLinesSection", () => {
     expect(calls.find((c) => c.command === "set_factory_in_flight_warning")?.args).toEqual({
       value: 5,
     });
+    calls.length = 0;
+    type(input, "");
+    await waitFor(() => input.value === "", "the emptied threshold");
+    button(host, "Save warning").click();
+    await waitFor(
+      () => calls.some((c) => c.command === "set_factory_in_flight_warning"),
+      "the clearing save",
+    );
+    expect(calls.find((c) => c.command === "set_factory_in_flight_warning")?.args).toEqual({
+      value: null,
+    });
+    unmount();
+  });
+
+  it("lists a deleted repo so it can be unticked before saving", async () => {
+    stored = { ...stored, factoryLines: [{ ...SAVED, repos: ["r1", "gone-repo-id"] }] };
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.textContent?.includes("missing repo") ?? false, "the missing repo");
+    const missing = [...host.querySelectorAll("label")]
+      .find((l) => l.textContent?.includes("missing repo"))
+      ?.querySelector("input");
+    missing?.click();
+    await waitFor(() => !(host.textContent?.includes("missing repo") ?? true), "the untick");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = calls.find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.repos).toEqual(["r1"]);
+    unmount();
+  });
+
+  it("keeps a saved harness that is no longer offered, marked unavailable", async () => {
+    stored = { ...stored, factoryLines: [{ ...SAVED, harness: "unticked" }] };
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(() => host.querySelector("[aria-label='Harness']") !== null, "the line");
+    const select = host.querySelector<HTMLSelectElement>("[aria-label='Harness']");
+    expect(select?.value).toBe("unticked");
+    expect(select?.selectedOptions[0]?.textContent).toBe("unticked (unavailable)");
     unmount();
   });
 });

@@ -7,4 +7,4 @@ ALTER TABLE factory_runs ADD COLUMN line_id text;
 ALTER TABLE factory_runs ADD COLUMN line_config jsonb;
 
 -- Admission counts each line's building runs.
-CREATE INDEX factory_runs_line_status_idx ON factory_runs (line_id, status);
+CREATE INDEX factory_runs_status_line_idx ON factory_runs (status, line_id);
