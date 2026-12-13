@@ -97,14 +97,14 @@ impl Api {
 
     /// A core command (`POST /api/core/{command}`), as `lib/core.ts` sends it.
     pub async fn core(&self, command: &str, args: Value) -> (StatusCode, Value) {
+        self.core_as(&self.token, command, args).await
+    }
+
+    /// A core command sent with another device's token.
+    pub async fn core_as(&self, token: &str, command: &str, args: Value) -> (StatusCode, Value) {
         let body = Body::from(args.to_string());
-        self.send_to(
-            Some(&self.token),
-            "POST",
-            &format!("/api/core/{command}"),
-            body,
-        )
-        .await
+        self.send_to(Some(token), "POST", &format!("/api/core/{command}"), body)
+            .await
     }
 
     async fn send(

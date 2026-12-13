@@ -5,15 +5,15 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yarvis_server::auth::Scope;
 use yarvis_server::factory_lines::FactoryLine;
+use yarvis_server::factory_lines::{MAX_FACTORY_IN_FLIGHT, WARN_MAX_IN_FLIGHT};
 use yarvis_server::features::attention::service::{AttentionStatus, ListAttention, list_attention};
 use yarvis_server::features::factory::config::{
     FactoryConfig, get_factory_config, save_factory_config,
 };
 use yarvis_server::features::factory::engine::tick;
-use yarvis_server::features::factory::store::{
-    FactoryRun, NewRun, WARN_MAX_IN_FLIGHT, enqueue, get_run,
-};
+use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
@@ -789,4 +789,241 @@ async fn the_warning_threshold_is_saved_and_refuses_zero() {
         api.state.settings.snapshot().factory_in_flight_warning,
         Some(4)
     );
+}
+
+/// Writes `lines` into settings.json as a hand edit would, skipping every check.
+fn write_lines_by_hand(api: &Api, lines: Value) {
+    let path = api.state.settings.path();
+    let mut doc: Value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    doc["factoryLines"] = lines;
+    std::fs::write(path, doc.to_string()).unwrap();
+}
+
+async fn count_status(api: &Api, status: &str) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE status = $1")
+        .bind(status)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_hand_edited_limit_is_clamped_at_admission() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    write_lines_by_hand(
+        &api,
+        json!([
+            line_json("huge", &[repo], "hold", 500),
+            line_json("zero", &[repo], "hold", 0),
+        ]),
+    );
+    let lines = api.state.settings.snapshot().factory_lines.unwrap();
+    assert_eq!(lines[0].in_flight.limit, 500);
+    for number in 1..=10 {
+        queue_on(&api, &lines[0], repo, number, 0).await;
+    }
+    let zero_first = queue_on(&api, &lines[1], repo, 11, 0).await;
+    let zero_second = queue_on(&api, &lines[1], repo, 12, 0).await;
+
+    // 8 from the huge line (the highest limit), 1 from the zero line.
+    assert_eq!(tick(&api.state).await.unwrap().started, 9);
+    assert_eq!(run(&api, zero_first.id).await.status, "building");
+    assert_eq!(run(&api, zero_second.id).await.status, "queued");
+}
+
+#[tokio::test]
+async fn runs_queued_before_lines_build_one_at_a_time() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    for number in [1, 2] {
+        sqlx::query(
+            "INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body,
+                 source_url, position)
+             VALUES ($1, 'github_issue', $2, 'Old ticket', 'Do it.',
+                 'https://github.com/acme/widget/issues/' || $2, $2)",
+        )
+        .bind(repo)
+        .bind(number)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+    let line = one_line(&api, repo).await;
+    let lined = queue_on(&api, &line, repo, 3, 0).await;
+
+    assert_eq!(tick(&api.state).await.unwrap().started, 2);
+    assert_eq!(run(&api, lined.id).await.status, "building");
+    let old_building: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM factory_runs WHERE line_id IS NULL AND status = 'building'",
+    )
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    assert_eq!(old_building, 1);
+}
+
+#[tokio::test]
+async fn the_factory_never_builds_more_than_its_global_cap() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let lines = set_lines(
+        &api,
+        vec![
+            line_json("a", &[repo], "warn", 1),
+            line_json("b", &[repo], "warn", 1),
+            line_json("c", &[repo], "warn", 1),
+        ],
+    )
+    .await;
+    // Six per line stays under each line's warn cap but passes the global one.
+    let mut number = 0;
+    for line in &lines {
+        for _ in 0..6 {
+            number += 1;
+            queue_on(&api, line, repo, number, 0).await;
+        }
+    }
+
+    tick(&api.state).await.unwrap();
+    assert_eq!(
+        count_status(&api, "building").await,
+        i64::from(MAX_FACTORY_IN_FLIGHT)
+    );
+    assert_eq!(count_status(&api, "queued").await, 2);
+}
+
+#[tokio::test]
+async fn a_deleted_lines_run_builds_with_the_snapshots_harness() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    allow_second_harness(&api);
+    let repo = add_repo(&api).await;
+    let mut line = line_json("gone", &[repo], "hold", 1);
+    line["harness"] = json!("other-agent");
+    let lines = set_lines(&api, vec![line]).await;
+    let queued = queue_on(&api, &lines[0], repo, 1, 0).await;
+    set_lines(&api, vec![]).await;
+
+    tick(&api.state).await.unwrap();
+    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let harness: Option<String> =
+        sqlx::query_scalar("SELECT pending_harness FROM workspaces WHERE id = $1")
+            .bind(workspace_id)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    assert_eq!(harness.as_deref(), Some("other-agent"));
+}
+
+#[tokio::test]
+async fn a_rejected_save_keeps_the_lines_saved_before() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let saved = one_line(&api, repo).await;
+    let mut bad = line_json("main", &[repo], "hold", 1);
+    bad["merge"] = json!("auto");
+    let (status, _) = api
+        .core("set_factory_lines", json!({ "lines": [bad] }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        api.state.settings.snapshot().factory_lines,
+        Some(vec![saved])
+    );
+}
+
+#[tokio::test]
+async fn a_read_only_device_cannot_change_the_lines() {
+    let api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let saved = one_line(&api, repo).await;
+    let reader = api.token_with(&[Scope::Read]).await;
+    let (status, _) = api
+        .core_as(&reader, "set_factory_lines", json!({ "lines": [] }))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api
+        .core_as(
+            &reader,
+            "set_factory_in_flight_warning",
+            json!({ "value": 3 }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let settings = api.state.settings.snapshot();
+    assert_eq!(settings.factory_lines, Some(vec![saved]));
+    assert_eq!(settings.factory_in_flight_warning, None);
+}
+
+#[tokio::test]
+async fn the_brief_carries_the_repos_build_and_test_playbook() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    sqlx::query("UPDATE repos SET playbooks = $2 WHERE id = $1")
+        .bind(repo)
+        .bind(json!({ "buildAndTest": "Run `just ci` before pushing." }))
+        .execute(api.db())
+        .await
+        .unwrap();
+    let queued = queue(&api, repo, 1).await;
+    tick(&api.state).await.unwrap();
+    let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+    let brief: String =
+        sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+            .bind(workspace_id)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    assert!(
+        brief.contains("## How to build and test this repo"),
+        "{brief}"
+    );
+    assert!(brief.contains("Run `just ci` before pushing."), "{brief}");
+    assert!(!brief.contains("## Tools for this repo"));
+}
+
+#[tokio::test]
+async fn an_explicit_priority_overrides_the_lines_within_its_range() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let mut high = line_json("main", &[repo], "hold", 1);
+    high["priority"] = json!("high");
+    set_lines(&api, vec![high]).await;
+    fake.answer(|seen| {
+        let number = seen
+            .path
+            .strip_prefix("/repos/acme/widget/issues/")
+            .and_then(|rest| rest.parse::<i64>().ok());
+        match number {
+            Some(n) => json_reply(200, &issue_json(n, "open")),
+            None if seen.path.ends_with("/comments") => json_reply(200, &json!([])),
+            None => json_reply(500, &json!({ "message": "use REST" })),
+        }
+    });
+    for (number, asked, stored) in [(7, -1, -1), (8, 0, 0), (9, 99, 2), (10, -50, -1)] {
+        let (status, reply) = api
+            .call(
+                "POST",
+                "/api/factory/runs",
+                Some(json!({
+                    "lineId": "main",
+                    "repoId": repo.to_string(),
+                    "number": number,
+                    "priority": asked,
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["run"]["priority"], stored, "asked for {asked}");
+    }
 }

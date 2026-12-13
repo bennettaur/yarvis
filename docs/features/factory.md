@@ -101,14 +101,20 @@ what happens at it:
   over its limit in amber. A warn line still never builds more than eight
   tickets at once, since each one is a workspace and an agent session.
 
+Across every line, the factory never builds more than 16 tickets at once, to
+protect the machine. A ticket waits for a free slot past that, whatever its
+line allows.
+
 Raising a held line's limit lets its waiting tickets start on the next check.
-A ticket whose line you deleted follows the limit its line had when you queued
-it. Tickets queued before lines existed build one at a time.
+Deleting a line doesn't cancel its queue: its waiting tickets still build,
+with the repos, harness and limit the line had when you queued them. Cancel
+them on the Factory page if you don't want them. Tickets queued before lines
+existed build one at a time.
 
 The Factory page shows how many tickets are building on each line against its
 limit, and the total. **Warn past this many building**, in the same Settings
 section, sets a threshold across every line: past it, the total shows in
-amber.
+amber. It only warns. It never stops a ticket from starting.
 
 **Time limit** is how long a build may run without linking a PR before it
 fails, two hours to start with. It is what frees the slot when a session

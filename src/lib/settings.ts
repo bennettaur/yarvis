@@ -85,6 +85,7 @@ export interface Settings {
 }
 
 export type FactoryLinePriority = "low" | "normal" | "high" | "urgent";
+export type FactoryLineInFlightMode = "hold" | "warn";
 
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
@@ -99,10 +100,10 @@ export interface FactoryLine {
   /** Only `ask` for now: the user merges every PR. */
   merge: "ask";
   /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */
-  inFlight: { limit: number; mode: "hold" | "warn" };
+  inFlight: { limit: number; mode: FactoryLineInFlightMode };
 }
 
-/** The server's `MAX_IN_FLIGHT_LIMIT`: the highest in-flight limit a line takes. */
+/** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
 export const MAX_LINE_IN_FLIGHT = 8;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.

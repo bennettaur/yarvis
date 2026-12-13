@@ -27,7 +27,7 @@ use crate::AppState;
 use crate::auth::fresh::Fresh;
 use crate::auth::{Admin, Authed, Read, Scope, Terminal};
 use crate::error::ApiError;
-use crate::factory_lines::FactoryLine;
+use crate::factory_lines::{self, FactoryLine};
 use crate::features::factory::lines::check_repos_registered;
 use crate::harness::AgentHarness;
 use crate::settings::{BackendSwitchError, TextField};
@@ -131,9 +131,11 @@ async fn handle(
     }
     let args = read_args(body).await?;
     // The settings layer can't reach the database, so a line's repos are
-    // checked here, before the blocking save.
+    // checked here, before the blocking save. The shape is checked first, so
+    // an oversized or malformed list is refused without a query.
     if command == "set_factory_lines" {
-        let Lines { lines } = parse(args.clone())?;
+        let Lines { mut lines } = parse(args.clone())?;
+        factory_lines::validate_shape(&mut lines).map_err(failed)?;
         check_repos_registered(state.db.pool()?, &lines)
             .await
             .map_err(failed)?;
