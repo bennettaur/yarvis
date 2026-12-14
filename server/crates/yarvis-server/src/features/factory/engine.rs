@@ -8,12 +8,14 @@ use yarvis_forge::types::pr::PrRef;
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
+use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::BRIEF_REPORTING;
 use super::refine::{archive_finished_planning, start_refine};
+use super::ship::follow_shipping_runs;
 use super::steps::StepStatus;
 use super::store::{
-    self, BuildProgress, FactoryRun, GateAPassedBy, Stage, building_progress, claim_build_start,
-    claim_next, fail_run, finish_with_pr, record_event, set_workspace,
+    BuildProgress, FactoryRun, GateAPassedBy, Stage, building_progress, claim_build_start,
+    claim_next, fail_run, finish_build, record_event, set_workspace,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::pr_nav_target;
@@ -36,13 +38,13 @@ const UNREPORTED_PR_SUMMARY: &str = "A PR was linked, but the builder didn't rep
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickSummary {
     pub started: usize,
-    pub pr_opened: usize,
+    pub built: usize,
     pub failed: usize,
 }
 
 impl TickSummary {
     pub fn is_empty(&self) -> bool {
-        self.started == 0 && self.pr_opened == 0 && self.failed == 0
+        self.started == 0 && self.built == 0 && self.failed == 0
     }
 }
 
@@ -56,7 +58,7 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     for progress in building_progress(db).await.map_err(|e| e.to_string())? {
         // One run's error mustn't stop the rest settling or the queue moving.
         match settle(state, db, &progress, timeout).await {
-            Ok(Settled::PrOpen) => summary.pr_opened += 1,
+            Ok(Settled::Built) => summary.built += 1,
             Ok(Settled::Failed) => summary.failed += 1,
             Ok(Settled::Unchanged) => {}
             Err(e) => tracing::warn!("[factory] couldn't settle run {}: {e}", progress.run_id),
@@ -64,6 +66,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = advance_all(state, db).await {
         tracing::warn!("[factory] couldn't move the criteria reviews on: {e}");
+    }
+    if let Err(e) = advance_pr_reviews(state, db).await {
+        tracing::warn!("[factory] couldn't move the PR reviews on: {e}");
+    }
+    if let Err(e) = follow_shipping_runs(state, db).await {
+        tracing::warn!("[factory] couldn't follow the shipping runs: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
@@ -129,7 +137,8 @@ async fn start_or_fail(
 /// What this tick did to a building run.
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
-    PrOpen,
+    /// The build is done and goes to PR review.
+    Built,
     Failed,
     Unchanged,
 }
@@ -137,7 +146,8 @@ enum Settled {
 /// What a building run's workspace says about it.
 #[derive(Debug, PartialEq, Eq)]
 enum Judgement {
-    PrOpen(i32),
+    /// A linked PR settles the build step.
+    Built(i32),
     Failed(String),
     /// Past the time limit with no PR. Unlike other failures, its session may
     /// still be running.
@@ -158,10 +168,10 @@ fn judge(
             .is_none_or(|at| now - at.0 > limit)
     };
     let refining = match progress.stage() {
-        // The checker's run has its own timeout and retry, and the gate and a
-        // queued build wait on the user or the next tick: none has a session
-        // to watch.
-        Some(Stage::CriteriaReview | Stage::GateA | Stage::BuildQueued) => {
+        // The two reviewers' runs have their own timeout and retry, and the
+        // gate and a queued build wait on the user or the next tick: none has
+        // a session to watch.
+        Some(Stage::CriteriaReview | Stage::GateA | Stage::BuildQueued | Stage::PrReview) => {
             return Judgement::StillBuilding;
         }
         Some(Stage::Refine) => true,
@@ -184,7 +194,7 @@ fn judge(
         // Until then a running step keeps its time limit, so linking any PR
         // can't keep a looping builder going for good.
         return if settles {
-            Judgement::PrOpen(number)
+            Judgement::Built(number)
         } else if progress.held_for_user() {
             Judgement::StillBuilding
         } else if older_than(timeout) {
@@ -261,10 +271,10 @@ async fn settle(
             }
             Ok(Settled::Failed)
         }
-        Judgement::PrOpen(number) => {
+        Judgement::Built(number) => {
             // Reached only when the session linked a PR and then ended a turn
-            // without reporting; a report of done ends the run itself.
-            let finished = finish_with_pr(
+            // without reporting; a report of done moves the run on itself.
+            let finished = finish_build(
                 db,
                 progress.run_id,
                 number,
@@ -272,24 +282,17 @@ async fn settle(
                 Some(UNREPORTED_PR_SUMMARY),
             )
             .await?;
-            if !finished {
-                return Ok(Settled::Unchanged);
-            }
-            // The run is already pr_open, so a failed bell is logged rather
-            // than retried: the PR shows on the Factory page either way.
-            let told = match store::get_run(db, progress.run_id).await {
-                Ok(Some(run)) => tell_user_pr_is_ready(db, &run, number).await,
-                Ok(None) => Ok(()),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = told {
-                tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
-            }
-            Ok(Settled::PrOpen)
+            Ok(if finished {
+                Settled::Built
+            } else {
+                Settled::Unchanged
+            })
         }
     }
 }
 
+/// Rings once the PR passed review and is handed to its ship stream. Keyed
+/// by run, so a run reviewed again later doesn't ring twice.
 pub(super) async fn tell_user_pr_is_ready(
     db: &PgPool,
     run: &FactoryRun,
@@ -630,7 +633,7 @@ mod tests {
             unreported_turns: 1,
             ..linked.clone()
         };
-        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::PrOpen(12));
+        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::Built(12));
         let waiting = BuildProgress {
             step_status: Some(StepStatus::Waiting),
             ..unreported
@@ -686,41 +689,7 @@ mod tests {
     }
 
     fn run() -> FactoryRun {
-        FactoryRun {
-            id: Uuid::nil(),
-            repo_id: Uuid::nil(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-            source_kind: "github_issue".into(),
-            source_number: 7,
-            source_title: "Fix the thing".into(),
-            source_body: "It is broken.".into(),
-            source_url: "https://github.com/o/r/issues/7".into(),
-            line_id: None,
-            line_config: None,
-            line_name: None,
-            status: "building".into(),
-            stage: Some("build".into()),
-            stage_changed_at: None,
-            planning_workspace_id: None,
-            criteria: None,
-            refine_verdict: None,
-            refine_notes: None,
-            too_big: false,
-            gate_a_passed_by: None,
-            priority: 0,
-            position: 1.0,
-            workspace_id: None,
-            pr_number: None,
-            pr_url: None,
-            error: None,
-            created_at: Timestamp(Utc::now()),
-            started_at: None,
-            finished_at: None,
-            updated_at: Timestamp(Utc::now()),
-            criteria_reviews: Vec::new(),
-            steps: Vec::new(),
-        }
+        FactoryRun::for_tests()
     }
 
     #[test]

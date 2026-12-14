@@ -11,17 +11,13 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
-use super::lines::current_lines;
+use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
 use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
-use super::store::{
-    Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
-};
+use super::ship::drop_ship_stream;
+use super::store::{Direction, cancel_run, get_run, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::factory_lines::LinePriority;
-use crate::features::github::github_client;
-use crate::features::workspaces::service::get_repo;
 use crate::features::{json_body, parse_uuid};
 
 /// Finished runs the list shows below the live ones.
@@ -57,91 +53,30 @@ struct EnqueueBody {
     priority: Option<i32>,
 }
 
-/// Queues a GitHub issue on a line. The issue's title and body, and the line
-/// as it is now, are copied, and the builder works from those copies.
+/// Queues a GitHub issue on a line ([`queue_ticket`]).
 async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
-    let db = state.db.pool()?;
     let input: EnqueueBody = json_body(&body)?;
-    let lines = current_lines(&state);
-    if lines.is_empty() {
-        return Err(ApiError::bad_request(
-            "the factory has no lines yet: add one in Settings → Repositories → Factory lines",
-        ));
-    }
-    let line = lines
-        .iter()
-        .find(|l| l.id == input.line_id)
-        .ok_or_else(|| ApiError::bad_request(format!("no line named \"{}\"", input.line_id)))?;
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
-    if !line.repos.contains(&repo_id) {
-        return Err(ApiError::bad_request(format!(
-            "the {} line doesn't build in that repo",
-            line.name
-        )));
-    }
     let number = i32::try_from(input.number)
         .ok()
         .filter(|n| *n > 0)
         .ok_or_else(|| ApiError::bad_request("number must be a positive issue number"))?;
-    let repo = get_repo(db, repo_id)
-        .await?
-        .ok_or_else(|| ApiError::bad_request("repo not found"))?;
-    let github = github_client(&state)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::bad_request("GitHub token not configured"))?;
-    let issue = github
-        .issue_detail(&repo.owner, &repo.repo, i64::from(number))
-        .await
-        .map_err(|e| ApiError::bad_request(format!("couldn't load issue #{number}: {e}")))?;
-    if issue.summary.state != "open" {
-        return Err(ApiError::bad_request(format!("issue #{number} isn't open")));
-    }
-    // Snapshotted so a builder on a public repo is kept from the user's
-    // memories. A failed read leaves it unknown, which counts as public.
-    let repo_private = match github.repo_is_private(&repo.owner, &repo.repo).await {
-        Ok(private) => private,
-        Err(e) => {
-            tracing::warn!(
-                "[factory] couldn't read whether {}/{} is private: {e}",
-                repo.owner,
-                repo.repo
-            );
-            None
-        }
-    };
-    let queued = enqueue(
-        db,
-        &NewRun {
+    let run = queue_ticket(
+        &state,
+        QueueTicket {
+            line_id: &input.line_id,
             repo_id,
-            source_kind: "github_issue",
-            source_number: number,
-            source_title: &issue.summary.title,
-            source_body: &issue.body,
-            source_url: &issue.summary.url,
-            // Held to the range the line priorities map onto, so a request
-            // can't jump every line's queue.
-            priority: input.priority.map_or_else(
-                || line.priority.run_priority(),
-                |p| {
-                    p.clamp(
-                        LinePriority::Low.run_priority(),
-                        LinePriority::Urgent.run_priority(),
-                    )
-                },
-            ),
-            line,
-            repo_private,
+            number,
+            priority: input.priority,
         },
     )
-    .await?;
-    let Some(run) = queued else {
-        return Err(ApiError::conflict(format!(
-            "issue #{number} is already queued or building"
-        )));
-    };
-    tick_soon(&state);
+    .await
+    .map_err(|e| match e {
+        QueueError::Refused(why) => ApiError::bad_request(why),
+        QueueError::AlreadyQueued(why) => ApiError::conflict(why),
+        QueueError::Internal(why) => ApiError::internal(why),
+    })?;
     Ok(Json(json!({ "run": run })).into_response())
 }
 
@@ -176,6 +111,10 @@ async fn cancel_route(
         [cancelled.workspace_id, cancelled.planning_workspace_id],
     )
     .await;
+    // A shipping run's stream is dropped; its PR stays for the user.
+    if let Some(stream) = cancelled.work_stream_id {
+        drop_ship_stream(db, stream).await;
+    }
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
 }
@@ -269,6 +208,10 @@ async fn answer_route(
         Answered::Approved => json!({ "ok": true, "approved": true }),
         Answered::Restarted => json!({ "ok": true, "restarted": true }),
         Answered::Failed => json!({ "ok": true, "failed": true }),
+        Answered::Shipped => json!({ "ok": true, "shipped": true }),
+        Answered::Ended => json!({ "ok": true, "ended": true }),
+        Answered::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
+        Answered::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
     })
     .into_response())
 }

@@ -6,11 +6,14 @@ pub mod config;
 pub mod criteria_review;
 pub mod engine;
 pub mod lines;
+pub mod pr_review;
 pub mod protocol;
+pub mod queue;
 pub mod refine;
 pub mod report;
 pub mod requests;
 pub mod routes;
+pub mod ship;
 pub mod steps;
 pub mod store;
 pub mod turn_end;
@@ -43,8 +46,8 @@ pub fn jobs() -> Vec<JobDefinition> {
                 // No detail on an idle tick, so the log isn't a line a minute.
                 let detail = (!summary.is_empty()).then(|| {
                     format!(
-                        "started {}, {} PR(s) ready, {} failed",
-                        summary.started, summary.pr_opened, summary.failed
+                        "started {}, {} build(s) sent to PR review, {} failed",
+                        summary.started, summary.built, summary.failed
                     )
                 });
                 Ok(JobResult {

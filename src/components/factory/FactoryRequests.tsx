@@ -3,6 +3,7 @@ import {
   answerFactoryRequest,
   FACTORY_CACHE_KEYS,
   type FactoryRequest,
+  FIX_AGAIN_OPTION,
   listFactoryRequests,
   REFINE_AGAIN_OPTION,
   SEND_BACK_OPTION,
@@ -17,6 +18,7 @@ const NO_REQUESTS: FactoryRequest[] = [];
 function needsText(request: FactoryRequest, label: string): boolean {
   if (request.purpose === "gate") return label === SEND_BACK_OPTION;
   if (request.purpose === "vague_refine") return label === REFINE_AGAIN_OPTION;
+  if (request.purpose === "pr_review_unresolved") return label === FIX_AGAIN_OPTION;
   return false;
 }
 
@@ -42,6 +44,8 @@ function notePlaceholder(request: FactoryRequest): string {
       return "What the planner should change (needed to send back)";
     case "vague_refine":
       return "What the ticket is missing (needed to refine again)";
+    case "pr_review_unresolved":
+      return "What the builder should fix (needed to fix again)";
     default:
       return "Optional note, sent with your choice";
   }
@@ -97,7 +101,11 @@ function RequestCard({
       ) : null}
       {request.checkerNotes ? (
         <div className="space-y-1">
-          <p className="text-xs text-zinc-500">The criteria checker says:</p>
+          <p className="text-xs text-zinc-500">
+            {request.purpose === "pr_review_unresolved"
+              ? "The PR reviewer says:"
+              : "The criteria checker says:"}
+          </p>
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}

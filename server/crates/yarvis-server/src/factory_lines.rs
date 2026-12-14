@@ -33,6 +33,10 @@ pub const MAX_QUESTION_ROUNDS: u32 = 10;
 /// planner before the user decides. Each round is a checker run and a refine.
 pub const MAX_CRITERIA_REVIEW_ROUNDS: u32 = 5;
 
+/// The most times the PR reviewer may send a PR back to the builder before
+/// the user decides. Each round is a builder turn and a review run.
+pub const MAX_FIX_ROUNDS: u32 = 5;
+
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
 
@@ -114,6 +118,9 @@ pub const DEFAULT_MAX_QUESTION_ROUNDS: u32 = 3;
 /// Times the criteria checker may send the criteria back when a line doesn't
 /// say.
 pub const DEFAULT_CRITERIA_REVIEW_ROUNDS: u32 = 2;
+/// Times the PR reviewer may send the PR back for a fix when a line doesn't
+/// say.
+pub const DEFAULT_FIX_ROUNDS: u32 = 2;
 
 fn default_max_question_rounds() -> u32 {
     DEFAULT_MAX_QUESTION_ROUNDS
@@ -121,6 +128,10 @@ fn default_max_question_rounds() -> u32 {
 
 fn default_criteria_review_rounds() -> u32 {
     DEFAULT_CRITERIA_REVIEW_ROUNDS
+}
+
+fn default_fix_rounds() -> u32 {
+    DEFAULT_FIX_ROUNDS
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +171,10 @@ pub struct FactoryLine {
     /// Past that, the user decides at gate A whatever `gate_a` says.
     #[serde(default = "default_criteria_review_rounds")]
     pub criteria_review_rounds: u32,
+    /// How many times the PR reviewer may send the PR back to the builder.
+    /// Past that, the user decides. 0 sends the first fix verdict to them.
+    #[serde(default = "default_fix_rounds")]
+    pub fix_rounds: u32,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -250,6 +265,12 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
+        if line.fix_rounds > MAX_FIX_ROUNDS {
+            return Err(format!(
+                "line \"{}\": the PR reviewer may send a PR back at most {MAX_FIX_ROUNDS} times",
+                line.id
+            ));
+        }
         if !(1..=MAX_LINE_IN_FLIGHT).contains(&line.in_flight.limit) {
             return Err(format!(
                 "line \"{}\": the in-flight limit must be between 1 and {MAX_LINE_IN_FLIGHT}",
@@ -311,6 +332,10 @@ mod tests {
                 "rounds must be between 1 and 5",
                 Box::new(|l| l.criteria_review_rounds = 6),
             ),
+            (
+                "send a PR back at most 5 times",
+                Box::new(|l| l.fix_rounds = 6),
+            ),
         ];
         for (message, edit) in cases {
             let mut bad = line();
@@ -331,6 +356,8 @@ mod tests {
         let saved = serde_json::to_value(&line).unwrap();
         assert_eq!(saved["criteriaReview"], "on");
         assert_eq!(saved["criteriaReviewRounds"], 2);
+        assert_eq!(line.fix_rounds, 2);
+        assert_eq!(saved["fixRounds"], 2);
         assert_eq!(saved["gateA"], "auto");
         assert_eq!(saved["onVague"], "stop");
         assert_eq!(saved["maxQuestionRounds"], 3);
