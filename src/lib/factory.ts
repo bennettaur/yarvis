@@ -1,4 +1,5 @@
 import { ensureOk, sidecarFetch } from "./api";
+import type { ShipStage } from "./headsDown";
 
 /**
  * Client for the factory (`/api/factory`): a queue of tickets, each built in
@@ -121,8 +122,10 @@ export interface PrReview {
   criteria: string[];
   needsHuman: boolean | null;
   needsHumanReason: string | null;
-  /** Whether the checkout differed from the pushed PR; null if unknown. */
-  checkoutOffHead: boolean | null;
+  /** The diff the reviewer saw was cut short; null if unknown. */
+  diffTruncated: boolean | null;
+  /** App-written reason a person must look, e.g. a change to CI config. */
+  appFlag: string | null;
   error: string | null;
   createdAt: string;
   finishedAt: string | null;
@@ -225,10 +228,8 @@ export interface FactoryRun {
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
-  /** The ship stream carrying the PR once it passed review. */
-  workStreamId: string | null;
   /** The ship stream's stage as the factory last saw it. */
-  shipStage: string | null;
+  shipStage: ShipStage | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -325,17 +326,23 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
   return requests;
 }
 
-/** Answers a request with one of its options, the user's own words, or both. */
-export async function answerFactoryRequest(
-  id: string,
-  answer: { choice?: string; answer?: string },
-): Promise<{
+/** What answering a request did. */
+export interface FactoryAnswerResult {
   delivered?: boolean;
   failed?: boolean;
   shipped?: boolean;
   ended?: boolean;
   keptWaiting?: boolean;
   requeuedRunId?: string;
-}> {
+  /** The run ended as closed, but the queue refused the ticket, for this reason. */
+  requeueRefused?: string;
+  handedOff?: boolean;
+}
+
+/** Answers a request with one of its options, the user's own words, or both. */
+export async function answerFactoryRequest(
+  id: string,
+  answer: { choice?: string; answer?: string },
+): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

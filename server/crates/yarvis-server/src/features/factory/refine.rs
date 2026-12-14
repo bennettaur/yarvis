@@ -30,8 +30,8 @@ use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
     APPROVE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest,
     NewRunRequest, REFINE_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
-    SEND_BACK_OPTION, choose_one_of, insert_run_request, open_request_for_step, record_answer,
-    ring_for,
+    SEND_BACK_OPTION, answer_pool, choose_one_of, insert_run_request, open_request_for_step,
+    record_answer, ring_for,
 };
 use super::steps::{
     BoundStep, RefineData, RefineVerdict, Report, StepKind, record_report, start_step,
@@ -497,7 +497,7 @@ async fn approve_gate(
     request: &FactoryRequest,
     text: Option<&str>,
 ) -> Result<Answered, AnswerError> {
-    let db = pool(state)?;
+    let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     lock_and_get_run(&mut tx, request.run_id)
         .await?
@@ -523,7 +523,7 @@ async fn refine_again(
     from: Stage,
     note: &str,
 ) -> Result<Answered, AnswerError> {
-    let db = pool(state)?;
+    let db = answer_pool(state)?;
     let send_back = from == Stage::GateA;
     let choice = if send_back {
         SEND_BACK_OPTION
@@ -583,7 +583,7 @@ pub(super) async fn fail_from_request(
     text: Option<&str>,
     error: &str,
 ) -> Result<Answered, AnswerError> {
-    let db = pool(state)?;
+    let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
@@ -600,13 +600,6 @@ pub(super) async fn fail_from_request(
     stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
     tick_soon(state);
     Ok(Answered::Failed)
-}
-
-fn pool(state: &AppState) -> Result<&PgPool, AnswerError> {
-    state
-        .db
-        .pool()
-        .map_err(|e| AnswerError::Invalid(e.to_string()))
 }
 
 /// Stops every agent session a run started, so nothing carries on for a run

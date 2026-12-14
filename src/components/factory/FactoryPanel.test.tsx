@@ -57,7 +57,6 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     gateAPassedBy: null,
     criteriaReviews: [],
     prReviews: [],
-    workStreamId: null,
     shipStage: null,
     priority: 0,
     position: 1,
@@ -264,6 +263,23 @@ describe("FactoryPanel", () => {
       s.textContent?.startsWith("3 building"),
     );
     expect(total?.className).toContain("text-amber-400");
+    unmount();
+  });
+
+  it("counts a shipping run outside the building total and its line's count", async () => {
+    lines = [line({})];
+    warningAt = null;
+    runs = [
+      run({ id: "a", status: "building" }),
+      run({ id: "b", status: "pr_open", shipStage: "ci", prNumber: 5 }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("1 building") ?? false, "the counts");
+    expect(host.textContent).toContain("Main: 1/1");
+    expect(host.textContent).not.toContain("2 building");
+    expect(host.textContent).toContain("Shipping (CI)");
     unmount();
   });
 
@@ -736,7 +752,7 @@ describe("FactoryPanel", () => {
     await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the runs");
     expect(host.textContent).toContain("the checker passed them");
     expect(host.textContent).toContain(
-      "The checker wants a person to look: Criterion 2 depends on a product choice.",
+      "The checker wants a person to look — the checker's words: Criterion 2 depends on a product choice.",
     );
     expect(host.textContent).toContain("Criterion 1: met — The list view renders devices.");
     expect(host.textContent).toContain("Criterion 2: not met — Nothing in the code decides this.");
@@ -774,7 +790,8 @@ describe("FactoryPanel", () => {
             criteria: ["The page lists devices"],
             needsHuman: false,
             needsHumanReason: null,
-            checkoutOffHead: true,
+            diffTruncated: true,
+            appFlag: "The change touches CI config: .github/workflows/ci.yml",
             error: null,
             createdAt: "2026-12-13T10:00:00Z",
             finishedAt: "2026-12-13T10:01:00Z",
@@ -786,9 +803,11 @@ describe("FactoryPanel", () => {
       createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the runs");
-    expect(host.textContent).toContain("Shipping (staging test)");
+    expect(host.textContent).toContain("Shipping (Staging test)");
     expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
-    expect(host.textContent).toContain("(the build's checkout differed from the pushed PR)");
+    expect(host.textContent).toContain("(Diff cut short)");
+    expect(host.textContent).toContain("The change touches CI config: .github/workflows/ci.yml");
+    expect(host.textContent).not.toContain("The reviewer's words: The change touches");
     expect(host.textContent).toContain("Criterion 1: not met — No list in src/a.rs.");
     expect(host.textContent).toContain(
       "The reviewer says (criterion not met, criterion 1, src/a.rs:3): The page doesn't list devices.",

@@ -4,45 +4,54 @@
 //! the run follows it.
 //!
 //! The factory opens the stream itself (the chat tool's "only the user starts
-//! a ship stream" rule is about models). Its links are `factory`-sourced, so
-//! heads-down doesn't count the PR as work the user handed it, and asks
-//! before steering or merging it. The PR stays a draft: the stream waits at
-//! its reviewer stage until the user marks it ready, and the user merges it.
+//! a ship stream" rule is about models), or takes over an open one already
+//! shipping the PR. Its links are `factory`-sourced, so heads-down doesn't
+//! count the PR as work the user handed it, and asks before acting on it.
+//! The PR stays a draft: the stream waits at its reviewer stage until the
+//! user marks it ready, and the user merges it. Only a stream the factory
+//! opened is dropped when the run ends early; one it took over is left to
+//! the user.
 //!
 //! Each tick, [`follow_shipping_runs`] reads every shipping run's PR from the
 //! workspace PR poller's cache and its stream:
 //!
-//! | Seen                                  | Then                              |
-//! |---------------------------------------|-----------------------------------|
-//! | the PR merged, or the stream done     | the run is `merged`               |
-//! | the PR closed unmerged                | the user is asked (`pr_closed`)   |
-//! | no stream yet                         | the hand-off opens one            |
-//! | the stream dropped or deleted         | the user is asked (`stream_dropped`) |
-//! | the stream's stage unmoved too long   | the user is asked (`ship_stalled`)|
+//! | Seen                                    | Then                                  |
+//! |-----------------------------------------|---------------------------------------|
+//! | the PR merged                           | the run is `merged`                   |
+//! | the PR closed unmerged                  | the user is asked (`pr_closed`)       |
+//! | no stream yet                           | the hand-off opens one                |
+//! | the stream dropped, deleted or done     | the user is asked (`stream_dropped`)  |
+//! | the stream's stage unmoved too long     | the user is asked (`ship_stalled`)    |
 //!
-//! A run waiting on one of those requests isn't asked anything else until it
-//! is answered.
+//! A stream marked done while the PR isn't merged counts as dropped: only
+//! the PR merging ends a run as `merged`. A run waiting on one of those
+//! requests isn't asked anything else until it is answered.
 
 use chrono::Utc;
 use sqlx::PgPool;
 use uuid::Uuid;
+use yarvis_forge::types::pr::PrRef;
 
 use super::queue::{QueueError, QueueTicket, queue_ticket};
+use super::refine::stop_run_sessions;
 use super::report::ticket;
 use super::requests::{
-    ACCEPT_CLOSE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FactoryRequest,
-    KEEP_WAITING_OPTION, LEAVE_PR_OPTION, NewRunRequest, QUEUE_AGAIN_OPTION, RequestKind,
-    RequestOption, RequestPurpose, STOP_RUN_OPTION, choose_one_of, insert_run_request,
-    record_answer, ring_for,
+    ACCEPT_CLOSE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
+    FactoryRequest, KEEP_WAITING_OPTION, LEAVE_PR_OPTION, NewRunRequest, QUEUE_AGAIN_OPTION,
+    RequestKind, RequestOption, RequestPurpose, STOP_RUN_OPTION, answer_pool, choose_one_of,
+    insert_run_request, record_answer, ring_for,
 };
 use super::store::{
-    FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, lock_and_get_run,
+    FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, lock_and_get_run, record_event,
+    shipping_runs,
 };
 use crate::AppState;
+use crate::features::attention::nav_target::pr_nav_target;
+use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
 use crate::features::attention::service::AttentionCategory;
 use crate::features::work_streams::service::{
     CreateStreamInput, LinkToStreamInput, UpdateOptions, UpdateStreamInput,
-    create_stream_with_links, find_streams_linked_to, get_stream, update_stream,
+    create_stream_with_links, find_streams_linked_to, update_stream,
 };
 use crate::features::work_streams::ship::{ShipPr, initial_ship, ship_next_action};
 use crate::features::work_streams::types::{
@@ -71,9 +80,9 @@ fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
 }
 
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
-/// already shipping it, and records it on the run. Does nothing when the run
-/// isn't shipping or already has one. Holds the run lock throughout, so two
-/// callers can't both open a stream.
+/// already shipping it, records it on the run, and tells the user the PR is
+/// ready. Does nothing when the run isn't shipping or already has a stream.
+/// Holds the run lock throughout, so two callers can't both open a stream.
 pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
@@ -93,10 +102,10 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|s| s.ship.is_some() && s.status.is_open());
-    let (stream_id, stage) = match existing {
+    let (stream_id, stage, owned) = match existing {
         Some(stream) => {
             let stage = stream.ship.as_ref().map_or(ShipStage::Ci, |s| s.stage);
-            (stream.id, stage)
+            (stream.id, stage, false)
         }
         None => {
             let repo = format!("{}/{}", run.repo_owner, run.repo_name);
@@ -136,36 +145,103 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
             )
             .await
             .map_err(|e| e.to_string())?;
-            (stream.stream.id, ShipStage::Ci)
+            (stream.stream.id, ShipStage::Ci, true)
         }
     };
     sqlx::query(
         "UPDATE factory_runs
-         SET work_stream_id = $2, ship_stage = $3, ship_stage_changed_at = now(),
-             updated_at = now()
+         SET work_stream_id = $2, work_stream_owned = $3, ship_stage = $4,
+             ship_stage_changed_at = now(), updated_at = now()
          WHERE id = $1",
     )
     .bind(run_id)
     .bind(stream_id)
+    .bind(owned)
     .bind(stage.as_str())
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    super::store::record_event(&mut *tx, run_id, "shipping", Some(&stream_id.to_string()))
+    record_event(&mut *tx, run_id, "shipping", Some(&stream_id.to_string()))
         .await
         .map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
+    if let Err(e) = tell_user_pr_is_ready(db, &run, number).await {
+        tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
+    }
     Ok(())
 }
 
-/// Follows every shipping run's PR and stream.
+/// Rings when the PR is handed to its ship stream. Keyed by run, so ringing
+/// again for the same run (a hand-off retried after a crash) is harmless.
+async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
+    let title = format!(
+        "Factory PR ready: {}/{}#{number}",
+        run.repo_owner, run.repo_name
+    );
+    raise_attention(
+        db,
+        RaiseAttention {
+            body: Some(format!(
+                "The factory built #{} ({}). The PR is a draft waiting for your review.",
+                run.source_number, run.source_title
+            )),
+            nav_target: Some(pr_nav_target(&PrRef::Github {
+                owner: run.repo_owner.clone(),
+                repo: run.repo_name.clone(),
+                number: i64::from(number),
+            })),
+            dedupe_key: Some(format!("factory-pr:{}", run.id)),
+            ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// What the tick reads about a shipping run besides the run itself.
+#[derive(sqlx::FromRow)]
+struct Followed {
+    id: Uuid,
+    /// The PR's state as the workspace PR poller last stored it.
+    pr_state: Option<String>,
+    /// `None` when the run has no stream or it was deleted.
+    stream_status: Option<WorkStreamStatus>,
+    stream_stage: Option<String>,
+    /// The run already has a request open.
+    waiting: bool,
+}
+
+/// Follows every shipping run's PR and stream, reading them in one query.
 pub(super) async fn follow_shipping_runs(state: &AppState, db: &PgPool) -> sqlx::Result<()> {
-    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM factory_runs WHERE status = 'pr_open'")
-        .fetch_all(db)
-        .await?;
-    for id in ids {
-        if let Err(e) = follow(state, id).await {
-            tracing::warn!("[factory] couldn't follow shipping run {id}: {e}");
+    let runs = shipping_runs(db).await?;
+    if runs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
+    let followed: Vec<Followed> = sqlx::query_as(
+        "SELECT r.id,
+                (SELECT p.pr_state FROM workspace_repo_pr p
+                 JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
+                 WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
+                   AND p.pr_number = r.pr_number
+                 LIMIT 1) AS pr_state,
+                s.status AS stream_status,
+                s.ship->>'stage' AS stream_stage,
+                EXISTS (SELECT 1 FROM factory_requests q
+                        WHERE q.run_id = r.id AND q.status = 'open') AS waiting
+         FROM factory_runs r
+         LEFT JOIN work_streams s ON s.id = r.work_stream_id
+         WHERE r.id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?;
+    for run in runs {
+        let Some(facts) = followed.iter().find(|f| f.id == run.id) else {
+            continue;
+        };
+        if let Err(e) = follow(state, &run, facts).await {
+            tracing::warn!("[factory] couldn't follow shipping run {}: {e}", run.id);
         }
     }
     Ok(())
@@ -177,29 +253,14 @@ enum Seen {
     Merged,
     PrClosed,
     NeedsStream,
-    StreamGone,
+    StreamDropped,
     StageMoved(String),
     Stalled,
     Nothing,
 }
 
-/// The PR's state as the workspace PR poller last stored it.
-async fn pr_state(db: &PgPool, run: &FactoryRun) -> sqlx::Result<Option<String>> {
-    let (Some(workspace), Some(number)) = (run.workspace_id, run.pr_number) else {
-        return Ok(None);
-    };
-    let state: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT p.pr_state FROM workspace_repo_pr p
-         JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
-         WHERE wr.workspace_id = $1 AND wr.repo_id = $2 AND p.pr_number = $3
-         LIMIT 1",
-    )
-    .bind(workspace)
-    .bind(run.repo_id)
-    .bind(number)
-    .fetch_optional(db)
-    .await?;
-    Ok(state.flatten())
+fn parse_stage(raw: &str) -> Option<ShipStage> {
+    serde_json::from_value(serde_json::Value::String(raw.to_string())).ok()
 }
 
 /// Decides what a shipping run needs from its PR's state and its stream.
@@ -219,13 +280,12 @@ fn judge(
         return if run.work_stream_id.is_none() && run.ship_stage.is_none() {
             Seen::NeedsStream
         } else {
-            Seen::StreamGone
+            Seen::StreamDropped
         };
     };
-    match status {
-        WorkStreamStatus::Done => return Seen::Merged,
-        WorkStreamStatus::Dropped => return Seen::StreamGone,
-        _ => {}
+    // A stream marked done with the PR not merged didn't ship it.
+    if matches!(status, WorkStreamStatus::Done | WorkStreamStatus::Dropped) {
+        return Seen::StreamDropped;
     }
     if let Some(stage) = stage
         && run.ship_stage.as_deref() != Some(stage.as_str())
@@ -239,83 +299,64 @@ fn judge(
     Seen::Nothing
 }
 
-async fn follow(state: &AppState, run_id: Uuid) -> Result<(), String> {
+async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
-    let Some(run) = super::store::get_run(db, run_id)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(());
-    };
-    if run.status != "pr_open" {
-        return Ok(());
-    }
-    let pr_state = pr_state(db, &run).await.map_err(|e| e.to_string())?;
-    let stream = match run.work_stream_id {
-        Some(id) => get_stream(db, id)
-            .await
-            .map_err(|e| e.to_string())?
-            .map(|s| (s.stream.status, s.stream.ship.map(|ship| ship.stage))),
-        None => None,
-    };
-    match judge(&run, pr_state.as_deref(), stream, Utc::now()) {
-        Seen::Nothing => Ok(()),
-        Seen::NeedsStream => hand_off(state, run_id).await,
+    let stream = facts
+        .stream_status
+        .map(|status| (status, facts.stream_stage.as_deref().and_then(parse_stage)));
+    let seen = judge(run, facts.pr_state.as_deref(), stream, Utc::now());
+    let ask_about = match seen {
+        Seen::Nothing => return Ok(()),
+        Seen::NeedsStream => return hand_off(state, run.id).await,
         Seen::StageMoved(stage) => {
             sqlx::query(
                 "UPDATE factory_runs
                  SET ship_stage = $2, ship_stage_changed_at = now(), updated_at = now()
                  WHERE id = $1 AND status = 'pr_open'",
             )
-            .bind(run_id)
+            .bind(run.id)
             .bind(&stage)
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
-            Ok(())
+            return Ok(());
         }
-        Seen::Merged => end(state, run_id, ShipEnd::Merged, None, false)
-            .await
-            .map(|_| ()),
-        Seen::PrClosed => ask(state, &run, Ask::PrClosed).await,
-        Seen::StreamGone => ask(state, &run, Ask::StreamDropped).await,
-        Seen::Stalled => ask(state, &run, Ask::Stalled).await,
+        Seen::Merged => return end_as_merged(state, run.id).await,
+        Seen::PrClosed => Ask::PrClosed,
+        Seen::StreamDropped => Ask::StreamDropped,
+        Seen::Stalled => Ask::Stalled,
+    };
+    if facts.waiting {
+        return Ok(());
     }
+    ask(state, run, ask_about).await
 }
 
-/// Ends a shipping run, under its lock, and optionally drops its stream.
-/// False when the run had already ended.
-async fn end(
-    state: &AppState,
-    run_id: Uuid,
-    how: ShipEnd,
-    error: Option<&str>,
-    drop_stream: bool,
-) -> Result<bool, String> {
+/// Ends a shipping run as merged, under its lock. A merge settles whatever
+/// the run was waiting on, so its open requests close with their bells.
+async fn end_as_merged(state: &AppState, run_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let Some(run) = lock_and_get_run(&mut tx, run_id)
+    if lock_and_get_run(&mut tx, run_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let Some(cancelled) = end_shipping_run_in(&mut tx, run_id, ShipEnd::Merged, None)
         .await
         .map_err(|e| e.to_string())?
     else {
-        return Ok(false);
-    };
-    let Some(cancelled) = end_shipping_run_in(&mut tx, run_id, how, error)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(false);
+        return Ok(());
     };
     tx.commit().await.map_err(|e| e.to_string())?;
     clear_request_bells(db, &cancelled).await;
-    if drop_stream && let Some(stream) = run.work_stream_id {
-        drop_ship_stream(db, stream).await;
-    }
-    Ok(true)
+    Ok(())
 }
 
-/// Drops a run's ship stream. The PR itself is left alone. Logged on
-/// failure, since the run has already ended.
+/// Drops a ship stream. The PR itself is left alone. Logged on failure,
+/// since the run has already ended.
 pub async fn drop_ship_stream(db: &PgPool, stream_id: Uuid) {
     let dropped = update_stream(
         db,
@@ -356,7 +397,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             RequestPurpose::StreamDropped,
             format!("Factory PR's ship stream ended: {}", ticket(run)),
             format!(
-                "The ship stream carrying PR #{number} was dropped or deleted while the PR is still open. Leave the PR to you to end the run and keep the PR, or fail the run."
+                "The ship stream carrying PR #{number} was dropped, deleted or marked done while the PR is still not merged. Leave the PR to you to end the run as handed to you and keep the PR, or fail the run."
             ),
             [LEAVE_PR_OPTION, FAIL_OPTION],
         ),
@@ -364,7 +405,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             RequestPurpose::ShipStalled,
             format!("Factory PR stalled: {}", ticket(run)),
             format!(
-                "PR #{number}'s ship stream hasn't moved in {} hours. Keep waiting to check again later, or stop the run: its ship stream is dropped and the PR is left to you.",
+                "PR #{number}'s ship stream hasn't moved in {} hours. Keep waiting to check again later, or stop the run: it ends as handed to you, the PR stays open for you, and a ship stream the factory opened is dropped.",
                 SHIP_STALL_LIMIT.num_hours()
             ),
             [KEEP_WAITING_OPTION, STOP_RUN_OPTION],
@@ -415,7 +456,7 @@ pub(super) async fn answer_ship(
     text: Option<&str>,
 ) -> Result<Answered, AnswerError> {
     let purpose = RequestPurpose::parse(&request.purpose);
-    let ending = match (purpose, choice) {
+    let (how, drop_stream) = match (purpose, choice) {
         (Some(RequestPurpose::ShipStalled), Some(KEEP_WAITING_OPTION)) => {
             return keep_waiting(state, request, text).await;
         }
@@ -428,28 +469,19 @@ pub(super) async fn answer_ship(
         (Some(RequestPurpose::StreamDropped), Some(FAIL_OPTION)) => (ShipEnd::Failed, false),
         _ => return Err(AnswerError::Invalid(choose_one_of(request))),
     };
-    let (how, drop_stream) = ending;
     let choice = choice.unwrap_or_default();
-    let run = settle_answer(state, request, text, choice, how).await?;
-    if drop_stream && let Some(stream) = run.work_stream_id {
-        drop_ship_stream(answer_pool(state)?, stream).await;
-    }
+    let run = end_from_answer(state, request, text, choice, how).await?;
+    after_ending(state, &run, drop_stream).await;
     Ok(match how {
         ShipEnd::Failed => Answered::Failed,
-        _ => Answered::Ended,
+        ShipEnd::HandedOff => Answered::HandedOff,
+        ShipEnd::Merged | ShipEnd::Closed => Answered::Ended,
     })
-}
-
-fn answer_pool(state: &AppState) -> Result<&PgPool, AnswerError> {
-    state
-        .db
-        .pool()
-        .map_err(|e| AnswerError::Invalid(e.to_string()))
 }
 
 /// Locks the run, records the answer and ends the run as `how`. Refuses
 /// when the run stopped shipping or the request was already settled.
-async fn settle_answer(
+async fn end_from_answer(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
@@ -464,7 +496,7 @@ async fn settle_answer(
     if !record_answer(&mut tx, request.id, text, Some(choice)).await? {
         return Err(AnswerError::Closed);
     }
-    let error = (how == ShipEnd::Failed).then_some(super::requests::FAILED_BY_USER);
+    let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
     let Some(cancelled) = end_shipping_run_in(&mut tx, run.id, how, error).await? else {
         return Err(AnswerError::Closed);
     };
@@ -472,6 +504,20 @@ async fn settle_answer(
     clear_request_bells(db, &[request.id]).await;
     clear_request_bells(db, &cancelled).await;
     Ok(run)
+}
+
+/// After the user ended a shipping run: its sessions stop, as on a cancel,
+/// and a ship stream the factory opened is dropped when `drop_stream`. A
+/// stream it took over is left to the user.
+async fn after_ending(state: &AppState, run: &FactoryRun, drop_stream: bool) {
+    stop_run_sessions(state, run.id, [run.planning_workspace_id, run.workspace_id]).await;
+    if drop_stream
+        && run.work_stream_owned
+        && let Some(stream) = run.work_stream_id
+        && let Ok(db) = state.db.pool()
+    {
+        drop_ship_stream(db, stream).await;
+    }
 }
 
 /// Starts the stall clock again.
@@ -502,47 +548,55 @@ async fn keep_waiting(
     Ok(Answered::KeptWaiting)
 }
 
-/// Queues the ticket again through the normal queue path, line checks
-/// included, then ends this run as `closed`. A refused queue leaves the
-/// request open, so the user can accept the close instead.
+/// Ends this run as `closed` under its lock, then queues the ticket again
+/// through the normal queue path, line checks included. The run has to end
+/// first: a shipping run is live, so its ticket can't be queued beside it,
+/// and a run that ended meanwhile (the tick saw a merge, or another answer
+/// won) mustn't get a second one. A refused queue leaves the run closed and
+/// says why.
 async fn queue_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
-    let run = super::store::get_run(db, request.run_id)
-        .await?
-        .ok_or(AnswerError::NotFound)?;
-    if run.status != "pr_open" || request.status != "open" {
-        return Err(AnswerError::Closed);
-    }
-    let Some(line) = run.line() else {
-        return Err(AnswerError::Invalid(
-            "this run has no line to queue the ticket on; accept the close instead".into(),
-        ));
+    let ended = end_from_answer(state, request, text, QUEUE_AGAIN_OPTION, ShipEnd::Closed).await?;
+    after_ending(state, &ended, true).await;
+    let Some(line) = ended.line() else {
+        return Ok(Answered::RequeueRefused {
+            reason: "the run has no line to queue the ticket on".into(),
+        });
     };
     let queued = queue_ticket(
         state,
         QueueTicket {
             line_id: &line.id,
-            repo_id: run.repo_id,
-            number: run.source_number,
+            repo_id: ended.repo_id,
+            number: ended.source_number,
             priority: None,
         },
     )
-    .await
-    .map_err(|e| match e {
-        QueueError::Refused(why) | QueueError::AlreadyQueued(why) => {
-            AnswerError::Invalid(format!("couldn't queue the ticket again: {why}"))
+    .await;
+    match queued {
+        Ok(queued) => Ok(Answered::Requeued { run_id: queued.id }),
+        Err(QueueError::Refused(reason) | QueueError::AlreadyQueued(reason)) => {
+            // On the run, since the request it answered is gone from the page.
+            let error = format!("Couldn't queue the ticket again: {reason}");
+            let noted = sqlx::query("UPDATE factory_runs SET error = $2 WHERE id = $1")
+                .bind(ended.id)
+                .bind(&error)
+                .execute(db)
+                .await;
+            if let Err(e) = noted {
+                tracing::warn!("[factory] couldn't note the refused queue on the run: {e}");
+            }
+            if let Err(e) = record_event(db, ended.id, "requeue_refused", Some(&reason)).await {
+                tracing::warn!("[factory] couldn't record the refused queue: {e}");
+            }
+            Ok(Answered::RequeueRefused { reason })
         }
-        QueueError::Internal(why) => AnswerError::Db(sqlx::Error::Protocol(why)),
-    })?;
-    let ended = settle_answer(state, request, text, QUEUE_AGAIN_OPTION, ShipEnd::Closed).await?;
-    if let Some(stream) = ended.work_stream_id {
-        drop_ship_stream(db, stream).await;
+        Err(QueueError::Internal(why)) => Err(AnswerError::Db(sqlx::Error::Protocol(why))),
     }
-    Ok(Answered::Requeued { run_id: queued.id })
 }
 
 #[cfg(test)]
@@ -578,16 +632,20 @@ mod tests {
         assert_eq!(judge(&fresh, None, None, Utc::now()), Seen::NeedsStream);
         // It had one once: the stream was deleted.
         let lost = shipping_run(Some("ci"), false, 0);
-        assert_eq!(judge(&lost, None, None, Utc::now()), Seen::StreamGone);
+        assert_eq!(judge(&lost, None, None, Utc::now()), Seen::StreamDropped);
     }
 
     #[test]
-    fn the_stream_ending_settles_the_run() {
+    fn only_a_merged_pr_ends_the_run_as_merged() {
         let run = shipping_run(Some("ci"), true, 1);
         let done = Some((WorkStreamStatus::Done, Some(ShipStage::Done)));
-        assert_eq!(judge(&run, None, done, Utc::now()), Seen::Merged);
+        assert_eq!(
+            judge(&run, Some("open"), done, Utc::now()),
+            Seen::StreamDropped
+        );
+        assert_eq!(judge(&run, Some("merged"), done, Utc::now()), Seen::Merged);
         let dropped = Some((WorkStreamStatus::Dropped, Some(ShipStage::Ci)));
-        assert_eq!(judge(&run, None, dropped, Utc::now()), Seen::StreamGone);
+        assert_eq!(judge(&run, None, dropped, Utc::now()), Seen::StreamDropped);
     }
 
     #[test]
@@ -602,5 +660,11 @@ mod tests {
         assert_eq!(judge(&run, None, sat, Utc::now()), Seen::Stalled);
         let recent = shipping_run(Some("ci"), true, 47);
         assert_eq!(judge(&recent, None, sat, Utc::now()), Seen::Nothing);
+    }
+
+    #[test]
+    fn a_streams_stage_reads_as_the_ship_stage() {
+        assert_eq!(parse_stage("staging_test"), Some(ShipStage::StagingTest));
+        assert_eq!(parse_stage("nonsense"), None);
     }
 }

@@ -141,11 +141,17 @@ impl RequestPurpose {
     }
 
     /// Who wrote a request's `checker_notes`, as the bell and the page name
-    /// them.
-    pub fn notes_speaker(self) -> &'static str {
+    /// them. `None` for a purpose whose requests never carry notes.
+    pub fn notes_speaker(self) -> Option<&'static str> {
         match self {
-            Self::PrReviewUnresolved => "The PR reviewer",
-            _ => "The criteria checker",
+            Self::Gate | Self::VagueRefine | Self::ReviewFailed => Some("The criteria checker"),
+            Self::PrReviewUnresolved | Self::PrReviewFailed => Some("The PR reviewer"),
+            Self::Question
+            | Self::Blocked
+            | Self::Unreported
+            | Self::ShipStalled
+            | Self::PrClosed
+            | Self::StreamDropped => None,
         }
     }
 }
@@ -227,8 +233,9 @@ pub struct FactoryRequest {
     pub body_source: String,
     /// What the request is for ([`RequestPurpose`]).
     pub purpose: String,
-    /// On a gate the checker opened, the checker's words, shown labelled as
-    /// its own beside the planner's body.
+    /// A reviewer's words beside the app's body: the criteria checker's on a
+    /// gate it opened, the PR reviewer's on an unresolved review. Shown
+    /// labelled as the reviewer's own ([`RequestPurpose::notes_speaker`]).
     pub checker_notes: Option<String>,
     pub options: Json<Vec<RequestOption>>,
     pub answer: Option<String>,
@@ -404,6 +411,7 @@ pub struct NewRunRequest<'a> {
     pub body: &'a str,
     pub body_source: BodySource,
     pub purpose: RequestPurpose,
+    /// A reviewer's words, either the criteria checker's or the PR reviewer's.
     pub checker_notes: Option<&'a str>,
     pub options: &'a [RequestOption],
 }
@@ -496,7 +504,8 @@ fn bell_body(request: &FactoryRequest) -> Option<String> {
     if let Some(notes) = request.checker_notes.as_deref() {
         let speaker = request
             .purpose()
-            .map_or("The criteria checker", RequestPurpose::notes_speaker);
+            .and_then(RequestPurpose::notes_speaker)
+            .unwrap_or("The reviewer");
         text.push_str(&format!("\n\n{speaker} says: {notes}"));
     }
     Some(text)
@@ -585,12 +594,25 @@ pub enum Answered {
     KeptWaiting,
     /// The run ended and its ticket was queued again as a new run.
     Requeued { run_id: Uuid },
+    /// The run ended as closed, but the queue refused the ticket, for this
+    /// reason in the app's words.
+    RequeueRefused { reason: String },
+    /// The user took the PR over; the run ended as handed off.
+    HandedOff,
 }
 
 /// The user's answer to a request: an option label, free text, or both.
 pub struct Answer {
     pub choice: Option<String>,
     pub text: Option<String>,
+}
+
+/// The database pool for an answer handler, as an answer error.
+pub(super) fn answer_pool(state: &AppState) -> Result<&PgPool, AnswerError> {
+    state
+        .db
+        .pool()
+        .map_err(|e| AnswerError::Invalid(e.to_string()))
 }
 
 /// The refusal for an answer that picked no option where one is needed.

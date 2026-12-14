@@ -493,14 +493,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
   no session or factory tools (`factory/criteria_review/`). Its safety flag
   sends the criteria to the user at gate A whatever the line says. The PR
-  reviewer (`factory/pr_review/`) is the same kind of run in the build
-  workspace's checkout, with the PR's diff in a context folder it reads
-  through `--add-dir`. Its findings reach the builder fenced, as the
-  reviewer's words, and its safety flag sends the PR to the user whatever
-  the verdict. A passed PR goes to a ship stream the factory opens itself
-  (`factory/ship.rs`), with `factory`-sourced links, so heads-down never
-  counts it as work the user handed over. The PR stays a draft and the user
-  merges it.
+  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
+  builder's live checkout: it reads an export (`git archive`, links removed)
+  of the PR head GitHub reports, fetched into the clone, plus the diff and
+  changed-file list beside it, and a pass is checked against GitHub's head
+  again before the hand-off. Its findings reach the builder fenced, as the
+  reviewer's words. Its safety flag, or the app's own from the files the PR
+  touches (`pr_review/floor.rs`), sends the PR to the user whatever the
+  verdict. A passed PR goes to a ship stream the factory opens itself
+  (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
+  those as work the user handed over, and `heads_down/policy.rs` makes it
+  ask before acting on a PR only the factory linked. The PR stays a draft
+  and the user merges it.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

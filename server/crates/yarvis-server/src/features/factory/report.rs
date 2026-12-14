@@ -14,8 +14,8 @@ use super::engine::tick_soon;
 use super::protocol::{
     BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_BUILD, NEXT_AFTER_WAITING,
     NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE,
-    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, keep_the_runs_pr, pr_not_linked,
-    question_rounds_used,
+    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, pr_not_linked, question_rounds_used,
+    wrong_pr_for_fix,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
@@ -161,8 +161,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
 fn task(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
-        StepKind::PrReview => BUILD_TASK,
-        StepKind::Build => BUILD_TASK,
+        StepKind::Build | StepKind::PrReview => BUILD_TASK,
     }
 }
 
@@ -276,25 +275,9 @@ async fn report_done(
     }
     let linked = linked_prs(db, step.id).await?;
     let wanted = report.data.get("prNumber").and_then(Value::as_i64);
-    // A fix round reports on the PR the run already has.
-    if let Some(run_pr) = run.pr_number
-        && (wanted.is_some_and(|n| n != i64::from(run_pr))
-            || !linked.iter().any(|pr| pr.usable && pr.number == run_pr))
-    {
-        return Err(caller(keep_the_runs_pr(run_pr)));
-    }
-    let pr = match (run.pr_number, wanted) {
-        (Some(run_pr), _) => linked.iter().find(|pr| pr.usable && pr.number == run_pr),
-        (None, Some(n)) => linked
-            .iter()
-            .find(|pr| pr.usable && i64::from(pr.number) == n),
-        (None, None) => linked.iter().find(|pr| pr.usable),
-    };
-    let Some(pr) = pr else {
-        return Err(caller(match wanted {
-            Some(n) => pr_not_linked(n),
-            None => NO_LINKED_PR.into(),
-        }));
+    let pr = match run.pr_number {
+        Some(run_pr) => fix_round_pr(&linked, run_pr, wanted)?,
+        None => first_build_pr(&linked, wanted)?,
     };
     if !record_report(&mut tx, report).await? {
         return Err(caller(NO_LONGER_LIVE));
@@ -308,6 +291,39 @@ async fn report_done(
     clear_request_bells(db, &cancelled).await;
     tick_soon(state);
     Ok(json!({ "status": "done", "prNumber": pr.number, "next": NEXT_AFTER_BUILD }))
+}
+
+/// A fix round reports on the PR the run already has, which must still be
+/// open and linked.
+fn fix_round_pr(
+    linked: &[LinkedPr],
+    run_pr: i32,
+    wanted: Option<i64>,
+) -> Result<&LinkedPr, ReportError> {
+    if wanted.is_some_and(|n| n != i64::from(run_pr)) {
+        return Err(caller(wrong_pr_for_fix(run_pr)));
+    }
+    linked
+        .iter()
+        .find(|pr| pr.usable && pr.number == run_pr)
+        .ok_or_else(|| caller(wrong_pr_for_fix(run_pr)))
+}
+
+/// The first build reports the PR it opened: the one it names, or the
+/// lowest open one linked.
+fn first_build_pr(linked: &[LinkedPr], wanted: Option<i64>) -> Result<&LinkedPr, ReportError> {
+    let pr = match wanted {
+        Some(n) => linked
+            .iter()
+            .find(|pr| pr.usable && i64::from(pr.number) == n),
+        None => linked.iter().find(|pr| pr.usable),
+    };
+    pr.ok_or_else(|| {
+        caller(match wanted {
+            Some(n) => pr_not_linked(n),
+            None => NO_LINKED_PR.into(),
+        })
+    })
 }
 
 async fn report_failed(

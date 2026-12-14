@@ -318,15 +318,18 @@ shape depends on the step:
 | Step | `data` |
 | --- | --- |
 | Refine (the planner) | `verdict`: `complete`, `gaps`, `vague` or `too_big`; `criteria`: up to 20 acceptance criteria, each one line of at most 500 characters, required unless the verdict is `vague`; `notes`: optional, at most 2000 characters, required for `vague` |
-| Build | `prNumber`: optional, the pull request it opened |
+| Build | `prNumber`: optional, the pull request it opened. In a fix round, after the PR reviewer sent findings back, the report has to be on the run's own PR: naming another one, or reporting while the run's PR is closed or unlinked, is refused |
 
 A refine step can't report `done` while its question is unanswered.
 `factory_ask_human` takes a `question` and up to three `options`. An option
 can't use one of the factory's own labels (`Approve`, `Send back`, `Fail the
-run`, `Continue the build`, `Answer and refine again`, `Review again`), so a
-button with one of those labels is always the app's.
+run`, `Continue the build`, `Answer and refine again`, `Review again`, `Fix
+again`, `Ship it as is`, `Keep waiting`, `Stop the run`, `Accept the close`,
+`Queue it again`, `Leave the PR to me`), so a button with one of those labels
+is always the app's.
 
-While the run is in flight, that terminal doesn't get `remember`,
+While the run is in flight, building or shipping its PR, that terminal
+doesn't get `remember`,
 `take_note`, `forget`, `ask_user` or `wait_for_answer`, even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read

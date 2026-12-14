@@ -5,7 +5,7 @@
 //! one per run. A fake git answers the diff the reviewer reads.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -13,9 +13,18 @@ use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::pr_review::{BUILD_WORKSPACE_GONE, advance};
 use yarvis_server::features::factory::report::{CompleteInput, ReportError, complete_step};
+use yarvis_server::features::factory::requests::FAILED_BY_USER;
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::FactoryRun;
+use yarvis_server::features::work_streams::service::{
+    CreateStreamInput, LinkToStreamInput, create_stream_with_links,
+};
+use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+use yarvis_server::features::work_streams::types::{
+    PrProvider, WorkStreamLinkRef, WorkStreamStatus,
+};
 use yarvis_server::features::workspaces::State;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
@@ -23,12 +32,15 @@ use crate::common::features::Api;
 use crate::common::until;
 use crate::factory::{add_repo, issue_json, no_background_ticks, queue, run, tick_to_build};
 use crate::github::{Fake, json_reply, setup};
+use crate::mcp_server::Mcp;
 
 /// What a reviewer run answers.
 enum Reply {
     Answer(Value),
     /// Exits 1 with nothing printed, as a crash does.
     Crash,
+    /// Answers only once the test calls [`Review::release`] for its run.
+    Gated(Value),
 }
 
 fn pass() -> Reply {
@@ -53,11 +65,109 @@ fn answer(verdict: &str, findings: Value, needs_human: bool) -> Value {
     })
 }
 
+/// The PR's head commit as the fake GitHub first reports it.
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const NEW_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+/// What the fake git and GitHub answer, which a test can change.
+#[derive(Clone)]
+struct Forge {
+    /// The PR head GitHub reports, which the fetch then has.
+    head: Arc<Mutex<String>>,
+    /// `git diff --name-status`'s answer.
+    names: Arc<Mutex<String>>,
+}
+
+impl Forge {
+    fn new() -> Self {
+        Self {
+            head: Arc::new(Mutex::new(HEAD.into())),
+            names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
+        }
+    }
+
+    fn head(&self) -> String {
+        self.head.lock().unwrap().clone()
+    }
+
+    fn set_head(&self, sha: &str) {
+        *self.head.lock().unwrap() = sha.into();
+    }
+
+    fn set_names(&self, names: &str) {
+        *self.names.lock().unwrap() = names.into();
+    }
+
+    /// A git that answers the reviewer's fetch, diff and export. `archive`
+    /// writes a real tar of one file, so the export unpacks.
+    fn git(&self) -> FakeGitRunner {
+        let forge = self.clone();
+        FakeGitRunner::new(move |args| {
+            let mut rest = args;
+            while rest.first().map(String::as_str) == Some("-c") {
+                rest = &rest[2..];
+            }
+            match rest.first().map(String::as_str) {
+                Some("fetch") | Some("status") => stdout(""),
+                Some("rev-parse") => stdout(&format!("{}\n", forge.head())),
+                Some("merge-base") => stdout("base000\n"),
+                Some("diff") if rest.iter().any(|a| a == "--name-status") => {
+                    stdout(&forge.names.lock().unwrap())
+                }
+                Some("diff") => stdout("diff --git a/src/a.rs b/src/a.rs\n+devices\n"),
+                Some("archive") => {
+                    let out = rest
+                        .iter()
+                        .position(|a| a == "-o")
+                        .map(|i| rest[i + 1].clone())
+                        .unwrap();
+                    let src = tempfile::tempdir().unwrap();
+                    std::fs::create_dir(src.path().join("src")).unwrap();
+                    std::fs::write(src.path().join("src/a.rs"), "fn devices() {}\n").unwrap();
+                    let made = std::process::Command::new("tar")
+                        .arg("-cf")
+                        .arg(&out)
+                        .arg("-C")
+                        .arg(src.path())
+                        .arg("src")
+                        .status()
+                        .unwrap();
+                    assert!(made.success());
+                    stdout("")
+                }
+                _ => exit(1, "offline"),
+            }
+        })
+    }
+
+    /// GitHub: the PR's head and base, and the issue for a queue.
+    fn answer_github(&self, github: &Fake) {
+        let forge = self.clone();
+        github.answer(move |seen| match seen.path.as_str() {
+            "/repos/acme/widget/pulls/41" => json_reply(
+                200,
+                &json!({
+                    "number": 41,
+                    "state": "open",
+                    "merged": false,
+                    "head": { "sha": forge.head(), "ref": "factory/7" },
+                    "base": { "ref": "main" },
+                }),
+            ),
+            "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
+            "/repos/acme/widget/issues/7" => json_reply(200, &issue_json(7, "open")),
+            "/repos/acme/widget/issues/7/comments" => json_reply(200, &json!([])),
+            _ => json_reply(500, &json!({ "message": "use REST" })),
+        });
+    }
+}
+
 /// A run whose build reported its PR, on a line with `fix_rounds`, the fake
 /// claude its reviewer uses and the folder the fake writes to.
 struct Review {
     api: Api,
     github: Fake,
+    forge: Forge,
     run_id: Uuid,
     workspace: Uuid,
     dir: tempfile::TempDir,
@@ -69,16 +179,9 @@ impl Review {
         let (mut api, github) = setup(Some("ghp_test")).await;
         no_background_ticks(&mut api);
         let root = tempfile::tempdir().unwrap();
+        let forge = Forge::new();
         api.state.workspaces = State::with_root(root.path())
-            .with_git(Arc::new(FakeGitRunner::new(|args| {
-                match args.first().map(String::as_str) {
-                    Some("rev-parse") => stdout("abc123\n"),
-                    Some("merge-base") => stdout("base000\n"),
-                    Some("diff") => stdout("diff --git a/src/a.rs b/src/a.rs\n+devices\n"),
-                    Some("status") => stdout(""),
-                    _ => exit(1, "offline"),
-                }
-            })))
+            .with_git(Arc::new(forge.git()))
             .with_starter(|_| Box::pin(async { Err("no sessions in tests".to_string()) }));
         let repo = add_repo(&api).await;
         let (status, body) = api
@@ -103,11 +206,13 @@ impl Review {
         let review = Self {
             api,
             github,
+            forge,
             run_id: queued.id,
             workspace,
             dir: tempfile::tempdir().unwrap(),
             _root: root,
         };
+        review.forge.answer_github(&review.github);
         review.hold_workspace_active().await;
         let worktree: String =
             sqlx::query_scalar("SELECT worktree_path FROM workspace_repos WHERE workspace_id = $1")
@@ -178,6 +283,14 @@ impl Review {
                 )
                 .unwrap(),
                 Reply::Crash => std::fs::write(d.join(format!("crash-{n}")), "").unwrap(),
+                Reply::Gated(answer) => {
+                    std::fs::write(d.join(format!("gate-{n}")), "").unwrap();
+                    std::fs::write(
+                        d.join(format!("answer-{n}.jsonl")),
+                        lines(&[result_line(json!({ "structured_output": answer }))]),
+                    )
+                    .unwrap();
+                }
             }
         }
     }
@@ -194,8 +307,10 @@ impl Review {
                 r#"n=$(cat "{dd}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{dd}/count"
 cat > "{dd}/prompt.tmp"; mv "{dd}/prompt.tmp" "{dd}/prompt-$n.txt"
 printf '%s\n' "$@" > "{dd}/argv.tmp"; mv "{dd}/argv.tmp" "{dd}/argv-$n.txt"
-prev=; for a in "$@"; do [ "$prev" = "--add-dir" ] && cp "$a/pr.diff" "{dd}/diff-$n.txt"; prev=$a; done
+pwd > "{dd}/cwd-$n.txt"; find . -print | sort > "{dd}/files-$n.txt"
+prev=; for a in "$@"; do [ "$prev" = "--add-dir" ] && cp "$a/pr.diff" "{dd}/diff-$n.txt" && cp "$a/changed-files.txt" "{dd}/changes-$n.txt"; prev=$a; done
 [ -e "{dd}/crash-$n" ] && exit 1
+i=0; while [ -e "{dd}/gate-$n" ] && [ ! -e "{dd}/go-$n" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
 cat "{dd}/answer-$n.jsonl""#
             ),
         );
@@ -339,6 +454,15 @@ cat "{dd}/answer-$n.jsonl""#
         .unwrap()
     }
 
+    /// Waits for the bell titled `title`, which rings after the change that
+    /// files it commits.
+    async fn bell_until(&self, title: &str) {
+        until(&format!("the {title} bell"), || async {
+            self.has_bell(title).await.then_some(())
+        })
+        .await;
+    }
+
     async fn set_pr_state(&self, state: &str) {
         sqlx::query(
             "UPDATE workspace_repo_pr SET pr_state = $2
@@ -351,6 +475,204 @@ cat "{dd}/answer-$n.jsonl""#
         .await
         .unwrap();
     }
+
+    /// Lets a [`Reply::Gated`] run `n` answer.
+    fn release(&self, n: usize) {
+        let d = std::fs::canonicalize(self.dir.path()).unwrap();
+        std::fs::write(d.join(format!("go-{n}")), "").unwrap();
+    }
+
+    async fn cancel(&self) {
+        let (status, body) = self
+            .api
+            .call(
+                "POST",
+                &format!("/api/factory/runs/{}/cancel", self.run_id),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn reviews(&self) -> Vec<Value> {
+        self.run_json().await["prReviews"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    /// The id of attempt `i`'s agent run, once it registered.
+    async fn agent_run_until(&self, i: usize) -> String {
+        until("the reviewer to start", || async {
+            self.reviews().await.get(i)?["agentRunId"]
+                .as_str()
+                .map(String::from)
+        })
+        .await
+    }
+
+    async fn agent_run_status(&self, id: &str) -> String {
+        sqlx::query_scalar("SELECT status FROM agent_runs WHERE id = $1")
+            .bind(Uuid::parse_str(id).unwrap())
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn pr_review_steps(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT status::text FROM factory_steps WHERE run_id = $1 AND kind = 'pr_review'
+             ORDER BY created_at, id",
+        )
+        .bind(self.run_id)
+        .fetch_all(self.db())
+        .await
+        .unwrap()
+    }
+
+    async fn events(&self, kind: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM factory_events WHERE run_id = $1 AND kind = $2")
+            .bind(self.run_id)
+            .bind(kind)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    /// The live review step.
+    async fn review_step(&self) -> Uuid {
+        sqlx::query_scalar(
+            "SELECT id FROM factory_steps
+             WHERE run_id = $1 AND kind = 'pr_review' AND status = 'running'",
+        )
+        .bind(self.run_id)
+        .fetch_one(self.db())
+        .await
+        .unwrap()
+    }
+
+    /// An attempt as a server that died would have left it.
+    async fn insert_attempt(&self, agent_run: Option<Uuid>, age_minutes: i32, error: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO factory_pr_reviews
+                (run_id, step_id, round, pr_number, criteria, agent_run_id, error, created_at)
+             VALUES ($1, $2, 1, 41, '[\"It works\"]', $3, $4,
+                     now() - make_interval(mins => $5))",
+        )
+        .bind(self.run_id)
+        .bind(self.review_step().await)
+        .bind(agent_run)
+        .bind(error)
+        .bind(age_minutes)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+
+    /// An agent run row as another process left it.
+    async fn insert_agent_run(&self, status: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO agent_runs (kind, target_key, status, instance)
+             VALUES ('factory-pr-review', 'factory-run', $1, 'gone') RETURNING id",
+        )
+        .bind(status)
+        .fetch_one(self.db())
+        .await
+        .unwrap()
+    }
+
+    async fn forget_workspace(&self) {
+        sqlx::query("UPDATE factory_runs SET workspace_id = NULL WHERE id = $1")
+            .bind(self.run_id)
+            .execute(self.db())
+            .await
+            .unwrap();
+    }
+
+    /// A ship stream for PR #41 the user opened, with `status`.
+    async fn user_ship_stream(&self, status: WorkStreamStatus) -> Uuid {
+        let url = "https://github.com/acme/widget/pull/41";
+        create_stream_with_links(
+            self.db(),
+            CreateStreamInput {
+                status: Some(status),
+                ship: Some(initial_ship(ShipPr {
+                    repo: "acme/widget".into(),
+                    number: 41,
+                    url: url.into(),
+                })),
+                ..CreateStreamInput::new("Ship it")
+            },
+            vec![LinkToStreamInput::new(WorkStreamLinkRef::Pr {
+                provider: PrProvider::Github,
+                url: url.into(),
+            })],
+        )
+        .await
+        .unwrap()
+        .stream
+        .id
+    }
+
+    async fn status_of_stream(&self, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT status::text FROM work_streams WHERE id = $1")
+            .bind(id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn stream_owned(&self) -> bool {
+        sqlx::query_scalar("SELECT work_stream_owned FROM factory_runs WHERE id = $1")
+            .bind(self.run_id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    /// Makes the shipping run's stream look unmoved past the stall limit.
+    async fn stall(&self) {
+        sqlx::query(
+            "UPDATE factory_runs SET ship_stage_changed_at = now() - interval '49 hours'
+             WHERE id = $1",
+        )
+        .bind(self.run_id)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+
+    /// The folder holding the export run `n` worked in.
+    fn context_dir(&self, n: usize) -> PathBuf {
+        PathBuf::from(self.read(&format!("cwd-{n}.txt")).trim_end())
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
+    async fn context_dir_gone(&self, n: usize) {
+        let dir = self.context_dir(n);
+        until(&format!("{} to be removed", dir.display()), || async {
+            (!dir.exists()).then_some(())
+        })
+        .await;
+    }
+}
+
+fn reply_value(reply: Reply) -> Value {
+    match reply {
+        Reply::Answer(value) | Reply::Gated(value) => value,
+        Reply::Crash => unreachable!(),
+    }
+}
+
+fn labels(request: &Value) -> Vec<&str> {
+    request["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect()
 }
 
 // ---- the review ----
@@ -371,6 +693,12 @@ async fn a_pass_hands_the_pr_to_a_ship_stream_and_rings() {
     let prompt = review.read("prompt-1.txt");
     assert!(prompt.contains("pull request #41"), "{prompt}");
     assert!(prompt.contains("pr.diff"), "{prompt}");
+    // It reads an export of the PR's head, not the builder's checkout.
+    let cwd = review.read("cwd-1.txt");
+    assert!(cwd.trim_end().ends_with("/repo"), "{cwd}");
+    assert!(cwd.contains("yarvis-factory-pr-review-"), "{cwd}");
+    assert_eq!(review.read("files-1.txt"), ".\n./src\n./src/a.rs\n");
+    assert_eq!(review.read("changes-1.txt"), "M\tsrc/a.rs\n");
 
     let shipped = review.run().await;
     assert_eq!(shipped.stage, None);
@@ -395,12 +723,11 @@ async fn a_pass_hands_the_pr_to_a_ship_stream_and_rings() {
         ["factory", "factory"],
         "a PR link and a workspace link"
     );
-    assert!(review.has_bell("Factory PR ready: acme/widget#41").await);
+    review.bell_until("Factory PR ready: acme/widget#41").await;
 
     let reviews = review.run_json().await["prReviews"].clone();
     assert_eq!(reviews[0]["verdict"], "pass");
-    assert_eq!(reviews[0]["headSha"], "abc123");
-    assert_eq!(reviews[0]["checkoutOffHead"], false);
+    assert_eq!(reviews[0]["headSha"], HEAD);
 
     // A second tick doesn't open another stream.
     review.tick().await;
@@ -412,14 +739,11 @@ async fn a_fix_goes_back_to_the_builder_then_its_next_report_is_reviewed() {
     let review = Review::start(2, vec![fix(), pass()]).await;
     review.review_until_stage("build").await;
     assert_eq!(review.build_steps().await, ["done", "running"]);
-    let sent: Option<String> = sqlx::query_scalar(
-        "SELECT detail FROM factory_events WHERE run_id = $1 AND kind = 'pr_sent_back'",
-    )
-    .bind(review.run_id)
-    .fetch_optional(review.db())
-    .await
-    .unwrap();
-    assert!(sent.is_some(), "the send-back is recorded");
+    // Recorded once the send-back was tried, after the stage moved.
+    until("the send-back to be recorded", || async {
+        (review.events("pr_sent_back").await == 1).then_some(())
+    })
+    .await;
 
     // A fix round reports on the run's own PR.
     review.link_pr(42).await;
@@ -553,11 +877,15 @@ async fn the_run_follows_the_streams_stage() {
     review.tick().await;
     assert_eq!(review.run().await.ship_stage.as_deref(), Some("reviewer"));
 
+    // A stream marked done with the PR open didn't ship it.
     sqlx::query("UPDATE work_streams SET status = 'done' WHERE id = $1")
         .bind(stream)
         .execute(review.db())
         .await
         .unwrap();
+    review.request_until("stream_dropped").await;
+    assert_eq!(review.run().await.status, "pr_open");
+    review.set_pr_state("merged").await;
     review.tick().await;
     assert_eq!(review.run().await.status, "merged");
 }
@@ -582,20 +910,6 @@ async fn queueing_a_closed_prs_ticket_again_goes_through_the_queue() {
     review.review_until_shipping().await;
     review.set_pr_state("closed").await;
     let request = review.request_until("pr_closed").await;
-
-    // A refused queue leaves the request open.
-    let (status, body) = review
-        .answer(&request, json!({ "choice": "Queue it again" }))
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(review.run().await.status, "pr_open");
-
-    review.github.answer(|seen| match seen.path.as_str() {
-        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
-        "/repos/acme/widget/issues/7" => json_reply(200, &issue_json(7, "open")),
-        "/repos/acme/widget/issues/7/comments" => json_reply(200, &json!([])),
-        _ => json_reply(500, &json!({ "message": "use REST" })),
-    });
     let (status, reply) = review
         .answer(&request, json!({ "choice": "Queue it again" }))
         .await;
@@ -685,4 +999,486 @@ async fn a_shipping_run_is_outside_the_lines_limit() {
     let next = queue(&review.api, review.run().await.repo_id, 8).await;
     review.tick().await;
     assert_eq!(run(&review.api, next.id).await.status, "building");
+}
+
+// ---- more of the review ----
+
+#[tokio::test]
+async fn a_pass_for_a_head_that_moved_reviews_the_new_head_without_using_a_round() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass())), pass()]).await;
+    review.tick().await;
+    review.agent_run_until(0).await;
+    review.forge.set_head(NEW_HEAD);
+    review.release(1);
+    review.review_until_shipping().await;
+
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    assert_eq!(reviews[0]["headSha"], HEAD);
+    assert_eq!(reviews[0]["error"], "the PR's head moved during the review");
+    assert_eq!(reviews[0]["verdict"], Value::Null);
+    assert_eq!(reviews[1]["headSha"], NEW_HEAD);
+    assert_eq!(reviews[1]["verdict"], "pass");
+    assert_eq!(reviews[1]["round"], 1, "no fix round was used");
+    assert_eq!(review.pr_review_steps().await, ["done", "done"]);
+    assert_eq!(review.events("pr_head_moved").await, 1);
+    // The builder heard nothing.
+    assert_eq!(review.build_steps().await, ["done"]);
+    assert_eq!(review.events("pr_sent_back").await, 0);
+}
+
+#[tokio::test]
+async fn a_pr_touching_ci_config_needs_a_person_even_on_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.forge.set_names("M\t.github/workflows/ci.yml\n");
+    let request = review.request_until("pr_review_unresolved").await;
+    assert_eq!(request["title"], "Factory PR needs a person: acme/widget#7");
+    assert!(
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("CI config (.github/workflows/ci.yml)"),
+        "{request}"
+    );
+    assert_eq!(request["options"][1]["recommended"], true, "{request}");
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["verdict"], "pass");
+    assert!(
+        reviews[0]["appFlag"]
+            .as_str()
+            .unwrap()
+            .contains(".github/workflows/ci.yml"),
+        "{reviews:?}"
+    );
+    assert_eq!(review.run().await.status, "building");
+}
+
+#[tokio::test]
+async fn a_fix_wanting_a_person_goes_to_the_user_not_the_builder() {
+    let review = Review::start(
+        2,
+        vec![Reply::Answer(answer(
+            "fix",
+            json!([{ "criterion": 1, "kind": "unmet", "detail": "The page doesn't list devices." }]),
+            true,
+        ))],
+    )
+    .await;
+    let request = review.request_until("pr_review_unresolved").await;
+    assert_eq!(request["title"], "Factory PR needs a person: acme/widget#7");
+    assert_eq!(review.run().await.stage.as_deref(), Some("pr_review"));
+    assert_eq!(review.build_steps().await, ["done"]);
+    assert_eq!(review.events("pr_sent_back").await, 0);
+}
+
+#[tokio::test]
+async fn a_malformed_answer_counts_as_a_failed_attempt_and_is_retried() {
+    let malformed = Reply::Answer(answer("fix", json!([]), false));
+    let review = Review::start(2, vec![malformed, pass()]).await;
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    assert!(
+        reviews[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("at least one finding"),
+        "{reviews:?}"
+    );
+    assert_eq!(reviews[1]["verdict"], "pass");
+    assert_eq!(reviews[1]["round"], 1);
+}
+
+#[tokio::test]
+async fn two_malformed_answers_ask_the_user() {
+    let malformed = || Reply::Answer(answer("fix", json!([]), false));
+    let review = Review::start(2, vec![malformed(), malformed()]).await;
+    let request = review.request_until("pr_review_failed").await;
+    assert!(
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("its answer wasn't in the expected shape"),
+        "{request}"
+    );
+    assert_eq!(labels(&request), ["Review again", "Fail the run"]);
+}
+
+#[tokio::test]
+async fn a_pass_carrying_a_blocking_finding_is_a_bad_answer() {
+    let blocking = || {
+        Reply::Answer(answer(
+            "pass",
+            json!([{ "criterion": 1, "kind": "bug", "detail": "It panics on an empty list." }]),
+            false,
+        ))
+    };
+    let review = Review::start(2, vec![blocking(), blocking()]).await;
+    let request = review.request_until("pr_review_failed").await;
+    assert!(
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("its answer wasn't in the expected shape"),
+        "{request}"
+    );
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    for r in &reviews {
+        assert!(
+            r["error"]
+                .as_str()
+                .unwrap()
+                .contains("a pass can't carry an unmet, bug or safety finding"),
+            "{reviews:?}"
+        );
+    }
+    assert_eq!(review.run().await.work_stream_id, None);
+}
+
+#[tokio::test]
+async fn fail_the_run_from_an_unresolved_review_fails_it() {
+    let review = Review::start(0, vec![fix()]).await;
+    let request = review.request_until("pr_review_unresolved").await;
+    review.bell_until(request["title"].as_str().unwrap()).await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Fail the run" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = review.run().await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(FAILED_BY_USER));
+    assert!(!review.has_bell(request["title"].as_str().unwrap()).await);
+}
+
+#[tokio::test]
+async fn fail_the_run_from_a_failed_review_fails_it() {
+    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let request = review.request_until("pr_review_failed").await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Fail the run" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let run = review.run().await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(FAILED_BY_USER));
+}
+
+#[tokio::test]
+async fn review_again_is_refused_once_the_build_workspace_is_gone() {
+    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let request = review.request_until("pr_review_failed").await;
+    review.forget_workspace().await;
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Review again" }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // Refused, not settled: the request is still there to fail the run.
+    assert_eq!(review.open_request().await.unwrap()["id"], request["id"]);
+}
+
+#[tokio::test]
+async fn fix_again_is_refused_once_the_build_workspace_is_gone() {
+    let review = Review::start(0, vec![fix()]).await;
+    let request = review.request_until("pr_review_unresolved").await;
+    review.forget_workspace().await;
+    let (status, body) = review
+        .answer(
+            &request,
+            json!({ "choice": "Fix again", "answer": "List the devices." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(review.open_request().await.unwrap()["id"], request["id"]);
+    assert_eq!(review.run().await.stage.as_deref(), Some("pr_review"));
+}
+
+#[tokio::test]
+async fn a_fix_round_cant_report_once_the_runs_pr_closed() {
+    let review = Review::start(2, vec![fix()]).await;
+    review.review_until_stage("build").await;
+    review.set_pr_state("closed").await;
+    let refused = review.report_done(None).await;
+    assert!(
+        matches!(&refused, Err(ReportError::Caller(text)) if text.contains("#41")),
+        "{refused:?}"
+    );
+    assert_eq!(review.run().await.stage.as_deref(), Some("build"));
+}
+
+// ---- cancelling, and what a server that died leaves behind ----
+
+#[tokio::test]
+async fn cancelling_a_run_in_pr_review_stops_its_reviewer_and_a_late_answer_moves_nothing() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass()))]).await;
+    review.tick().await;
+    let agent_run = review.agent_run_until(0).await;
+    review.cancel().await;
+    until("the reviewer run to be cancelled", || async {
+        (review.agent_run_status(&agent_run).await == "cancelled").then_some(())
+    })
+    .await;
+    assert_eq!(review.reviews().await[0]["error"], "the run ended");
+
+    // A pass that lands anyway, as from a run on another instance.
+    sqlx::query("UPDATE agent_runs SET status = 'succeeded', result = $2 WHERE id = $1")
+        .bind(Uuid::parse_str(&agent_run).unwrap())
+        .bind(reply_value(pass()))
+        .execute(review.db())
+        .await
+        .unwrap();
+    advance(&review.api.state, review.run_id).await.unwrap();
+    review.tick().await;
+    let run = review.run().await;
+    assert_eq!(run.status, "cancelled");
+    assert_eq!(run.work_stream_id, None);
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0]["verdict"], Value::Null);
+}
+
+#[tokio::test]
+async fn cancelling_while_the_reviewer_failed_closes_its_request_and_bell() {
+    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    let request = review.request_until("pr_review_failed").await;
+    let title = request["title"].as_str().unwrap();
+    review.bell_until(title).await;
+    review.cancel().await;
+    assert_eq!(review.run().await.status, "cancelled");
+    assert!(review.open_request().await.is_none());
+    assert!(!review.has_bell(title).await);
+}
+
+#[tokio::test]
+async fn a_pr_review_attempt_whose_run_never_registered_fails_after_the_grace() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.insert_attempt(None, 3, None).await;
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews[0]["error"], "the run never started");
+    assert_eq!(reviews[1]["verdict"], "pass");
+}
+
+#[tokio::test]
+async fn a_pr_review_run_that_outlived_its_time_limit_counts_as_failed() {
+    let review = Review::start(2, vec![pass()]).await;
+    let agent_run = review.insert_agent_run("running").await;
+    review.insert_attempt(Some(agent_run), 30, None).await;
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert!(
+        reviews[0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("timed out"),
+        "{reviews:?}"
+    );
+    assert_eq!(reviews[1]["verdict"], "pass");
+}
+
+#[tokio::test]
+async fn a_pr_review_failure_left_mid_settle_is_retried() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.insert_attempt(None, 1, Some("the run failed")).await;
+    review.review_until_shipping().await;
+    assert_eq!(review.reviews().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_review_whose_build_workspace_is_gone_fails_the_run() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.forget_workspace().await;
+    review.tick().await;
+    let run = review.run().await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(BUILD_WORKSPACE_GONE));
+}
+
+#[tokio::test]
+async fn the_context_folder_is_removed_after_a_pass() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.context_dir_gone(1).await;
+}
+
+#[tokio::test]
+async fn the_context_folder_is_removed_after_a_crash() {
+    let review = Review::start(2, vec![Reply::Crash, Reply::Crash]).await;
+    review.request_until("pr_review_failed").await;
+    review.context_dir_gone(1).await;
+    review.context_dir_gone(2).await;
+}
+
+// ---- more of shipping ----
+
+#[tokio::test]
+async fn an_open_ship_stream_for_the_pr_is_taken_over_and_left_on_cancel() {
+    let review = Review::start(2, vec![pass()]).await;
+    let theirs = review.user_ship_stream(WorkStreamStatus::Active).await;
+    sqlx::query(
+        "UPDATE work_streams SET ship = jsonb_set(ship, '{stage}', '\"reviewer\"') WHERE id = $1",
+    )
+    .bind(theirs)
+    .execute(review.db())
+    .await
+    .unwrap();
+    review.review_until_shipping().await;
+    let shipped = review.run().await;
+    assert_eq!(shipped.work_stream_id, Some(theirs));
+    assert_eq!(shipped.ship_stage.as_deref(), Some("reviewer"));
+    assert!(!review.stream_owned().await);
+
+    review.cancel().await;
+    assert_eq!(review.run().await.status, "cancelled");
+    assert_eq!(review.status_of_stream(theirs).await, "active");
+}
+
+#[tokio::test]
+async fn a_dropped_or_done_ship_stream_isnt_taken_over() {
+    let review = Review::start(2, vec![pass()]).await;
+    let dropped = review.user_ship_stream(WorkStreamStatus::Dropped).await;
+    let done = review.user_ship_stream(WorkStreamStatus::Done).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    assert_ne!(stream, dropped);
+    assert_ne!(stream, done);
+    assert!(review.stream_owned().await);
+}
+
+#[tokio::test]
+async fn stopping_a_stalled_run_hands_it_off_and_drops_its_stream() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.stall().await;
+    let request = review.request_until("ship_stalled").await;
+    review.bell_until(request["title"].as_str().unwrap()).await;
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Merge it" }))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = review.answer(&request, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Stop the run" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["handedOff"], true);
+    assert_eq!(review.run().await.status, "handed_off");
+    assert_eq!(review.stream_status().await, "dropped");
+    assert!(!review.has_bell(request["title"].as_str().unwrap()).await);
+}
+
+#[tokio::test]
+async fn failing_the_run_when_its_stream_ended_fails_it() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
+        .bind(stream)
+        .execute(review.db())
+        .await
+        .unwrap();
+    let request = review.request_until("stream_dropped").await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Fail the run" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["failed"], true);
+    let run = review.run().await;
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.as_deref(), Some(FAILED_BY_USER));
+}
+
+#[tokio::test]
+async fn queueing_again_after_the_line_went_ends_the_run_and_says_why() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.set_pr_state("closed").await;
+    let request = review.request_until("pr_closed").await;
+    let (status, body) = review
+        .api
+        .core("set_factory_lines", json!({ "lines": [] }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Queue it again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["ended"], true);
+    let reason = reply["requeueRefused"].as_str().unwrap();
+    let run = review.run().await;
+    assert_eq!(run.status, "closed");
+    assert_eq!(
+        run.error.as_deref(),
+        Some(format!("Couldn't queue the ticket again: {reason}").as_str())
+    );
+    assert_eq!(review.stream_status().await, "dropped");
+    assert_eq!(review.events("requeue_refused").await, 1);
+}
+
+#[tokio::test]
+async fn queueing_again_after_the_pr_merged_is_refused_and_queues_nothing() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.set_pr_state("closed").await;
+    let request = review.request_until("pr_closed").await;
+    // The PR is reopened and merged before the user answers.
+    review.set_pr_state("merged").await;
+    review.tick().await;
+    assert_eq!(review.run().await.status, "merged");
+
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Queue it again" }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE source_number = 7")
+        .fetch_one(review.db())
+        .await
+        .unwrap();
+    assert_eq!(runs, 1);
+}
+
+#[tokio::test]
+async fn a_merge_while_a_ship_request_is_open_closes_it_and_its_bell() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.stall().await;
+    let request = review.request_until("ship_stalled").await;
+    let title = request["title"].as_str().unwrap();
+    review.bell_until(title).await;
+    review.set_pr_state("merged").await;
+    review.tick().await;
+    assert_eq!(review.run().await.status, "merged");
+    assert!(review.open_request().await.is_none());
+    assert!(!review.has_bell(title).await);
+}
+
+#[tokio::test]
+async fn a_public_repos_builder_cant_recall_while_its_pr_ships() {
+    let review = Review::start(2, vec![pass()]).await;
+    sqlx::query("UPDATE factory_runs SET repo_private = false WHERE id = $1")
+        .bind(review.run_id)
+        .execute(review.db())
+        .await
+        .unwrap();
+    review.review_until_shipping().await;
+    let mcp = Mcp::on_api(Api {
+        state: review.api.state.clone(),
+        token: review.api.token.clone(),
+    });
+    let terminal = mcp.terminal_of(&review.workspace.to_string());
+    let tools = mcp.list_tools(&terminal).await;
+    for hidden in ["recall", "list_memories", "remember"] {
+        assert!(!tools.iter().any(|t| t == hidden), "{hidden}: {tools:?}");
+    }
+
+    review.set_pr_state("merged").await;
+    review.tick().await;
+    assert_eq!(review.run().await.status, "merged");
+    let tools = mcp.list_tools(&terminal).await;
+    for offered in ["recall", "list_memories", "remember"] {
+        assert!(tools.iter().any(|t| t == offered), "{offered}: {tools:?}");
+    }
 }

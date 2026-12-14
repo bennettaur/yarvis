@@ -48,12 +48,12 @@ pub struct FactoryRun {
     /// The snapshot's name, so a run still shows its line after the line is
     /// renamed or deleted.
     pub line_name: Option<String>,
-    /// A run moves forward only: `queued` to `building`, then `pr_open` once
-    /// its PR passed review, then `merged`, `closed` (the PR closed unmerged
-    /// and the user accepted it) or `handed_off` (the user took the PR over).
-    /// `failed` and `cancelled` can come from `queued`, `building` or
-    /// `pr_open`. `building` means in flight; `stage` says where. A
-    /// `pr_open` run is shipping: its ship stream carries the PR.
+    /// `pr_open` means shipping: the PR passed review and its ship stream
+    /// carries it. A run moves forward only: `queued` to `building` (in
+    /// flight; `stage` says where), then `pr_open`, then `merged`, `closed`
+    /// (the PR closed unmerged and the user accepted it) or `handed_off` (the
+    /// user took the PR over). `failed` and `cancelled` can come from
+    /// `queued`, `building` or `pr_open`.
     pub status: String,
     /// Where a building run is: `refine`, `criteria_review`, `gate_a`,
     /// `build_queued`, `build` or `pr_review` ([`Stage`]). Null outside
@@ -84,6 +84,11 @@ pub struct FactoryRun {
     /// The ship stream carrying the PR once review passed. `None` before
     /// the hand-off, and after the stream was deleted.
     pub work_stream_id: Option<Uuid>,
+    /// Whether the factory opened that stream, rather than taking over one
+    /// already shipping the PR. Only a stream it opened is dropped when the
+    /// run ends early.
+    #[serde(skip)]
+    pub work_stream_owned: bool,
     /// The ship stream's stage as the factory last saw it. Set at the
     /// hand-off, so a run with this and no stream lost its stream.
     pub ship_stage: Option<String>,
@@ -166,6 +171,7 @@ impl FactoryRun {
             finished_at: None,
             updated_at: Timestamp(chrono::Utc::now()),
             work_stream_id: None,
+            work_stream_owned: false,
             ship_stage: None,
             ship_stage_changed_at: None,
             criteria_reviews: Vec::new(),
@@ -263,7 +269,7 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
-            WHERE status IN ('queued', 'building')
+            WHERE status IN ('queued', 'building', 'pr_open')
          DO NOTHING
          RETURNING id",
     )
@@ -290,6 +296,13 @@ pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> 
     sqlx::query_as(select_run!("WHERE f.id = $1"))
         .bind(id)
         .fetch_optional(db)
+        .await
+}
+
+/// Every shipping (`pr_open`) run, for the tick to follow.
+pub async fn shipping_runs(db: &PgPool) -> sqlx::Result<Vec<FactoryRun>> {
+    sqlx::query_as(select_run!("WHERE f.status = 'pr_open'"))
+        .fetch_all(db)
         .await
 }
 
@@ -856,9 +869,10 @@ pub struct Cancelled {
     /// The planner's workspace, whose session the caller stops. The engine
     /// archives it ([`planning_workspaces_to_archive`]).
     pub planning_workspace_id: Option<Uuid>,
-    /// The ship stream of a run that was shipping, which the caller drops.
+    /// The ship stream the factory opened for a run that was shipping, which
+    /// the caller drops. `None` for a stream it took over, which stays.
     /// The PR itself is left alone.
-    pub work_stream_id: Option<Uuid>,
+    pub owned_stream_id: Option<Uuid>,
 }
 
 /// Cancels a queued, building or shipping run. `None` when the run had
@@ -869,12 +883,13 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
         "UPDATE factory_runs
          SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
          WHERE id = $1 AND status IN ('queued', 'building', 'pr_open')
-         RETURNING workspace_id, planning_workspace_id, work_stream_id",
+         RETURNING workspace_id, planning_workspace_id,
+                   CASE WHEN work_stream_owned THEN work_stream_id END",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((workspace_id, planning_workspace_id, work_stream_id)) = cancelled else {
+    let Some((workspace_id, planning_workspace_id, owned_stream_id)) = cancelled else {
         return Ok(None);
     };
     end_live_step(&mut tx, id, StepStatus::Cancelled, None).await?;
@@ -885,7 +900,7 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
     Ok(Some(Cancelled {
         workspace_id,
         planning_workspace_id,
-        work_stream_id,
+        owned_stream_id,
     }))
 }
 

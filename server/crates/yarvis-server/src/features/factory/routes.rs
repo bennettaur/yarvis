@@ -58,10 +58,8 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
     let input: EnqueueBody = json_body(&body)?;
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
-    let number = i32::try_from(input.number)
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| ApiError::bad_request("number must be a positive issue number"))?;
+    // Out of range reads as not positive, which queue_ticket refuses.
+    let number = i32::try_from(input.number).unwrap_or(-1);
     let run = queue_ticket(
         &state,
         QueueTicket {
@@ -112,7 +110,7 @@ async fn cancel_route(
     )
     .await;
     // A shipping run's stream is dropped; its PR stays for the user.
-    if let Some(stream) = cancelled.work_stream_id {
+    if let Some(stream) = cancelled.owned_stream_id {
         drop_ship_stream(db, stream).await;
     }
     tick_soon(&state);
@@ -212,6 +210,10 @@ async fn answer_route(
         Answered::Ended => json!({ "ok": true, "ended": true }),
         Answered::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
         Answered::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
+        Answered::RequeueRefused { reason } => {
+            json!({ "ok": true, "ended": true, "requeueRefused": reason })
+        }
+        Answered::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
     })
     .into_response())
 }

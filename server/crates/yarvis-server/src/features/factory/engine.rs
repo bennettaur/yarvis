@@ -3,7 +3,6 @@
 
 use chrono::Utc;
 use sqlx::PgPool;
-use yarvis_forge::types::pr::PrRef;
 
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
@@ -18,9 +17,6 @@ use super::store::{
     claim_next, fail_run, finish_build, record_event, set_workspace,
 };
 use crate::AppState;
-use crate::features::attention::nav_target::pr_nav_target;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
 use crate::features::issues::service::{TicketTextFence, UpsertLinkInput, upsert_link};
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -289,37 +285,6 @@ async fn settle(
             })
         }
     }
-}
-
-/// Rings once the PR passed review and is handed to its ship stream. Keyed
-/// by run, so a run reviewed again later doesn't ring twice.
-pub(super) async fn tell_user_pr_is_ready(
-    db: &PgPool,
-    run: &FactoryRun,
-    number: i32,
-) -> sqlx::Result<()> {
-    let title = format!(
-        "Factory PR ready: {}/{}#{number}",
-        run.repo_owner, run.repo_name
-    );
-    raise_attention(
-        db,
-        RaiseAttention {
-            body: Some(format!(
-                "The factory built #{} ({}). The PR is a draft waiting for your review.",
-                run.source_number, run.source_title
-            )),
-            nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.repo_owner.clone(),
-                repo: run.repo_name.clone(),
-                number: i64::from(number),
-            })),
-            dedupe_key: Some(format!("factory-pr:{}", run.id)),
-            ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
-        },
-    )
-    .await?;
-    Ok(())
 }
 
 /// Opens the run's workspace and starts its builder session in the
