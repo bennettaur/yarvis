@@ -188,7 +188,7 @@ pub const NO_LINKED_PR: &str = "No open pull request is linked yet. Open it on t
 pub const NEXT_AFTER_BUILD: &str = "The factory has your pull request, and its PR reviewer reads it next. End your turn now; if it needs fixes, they arrive as your next instruction.";
 
 /// Refuses a fix round's report that names another PR than the run's.
-pub fn keep_the_runs_pr(run_pr: i32) -> String {
+pub fn wrong_pr_for_fix(run_pr: i32) -> String {
     format!(
         "This run's pull request is #{run_pr}. Push your fixes there and report done with that PR; don't open another one."
     )

@@ -9,7 +9,8 @@
 //! What the user allowed is decided from state a pass can't write. A pass
 //! reads tickets, messages and recaps that anyone can author, so "this
 //! workspace is linked to a stream" only counts when a chat turn made the
-//! link, never when the pass did.
+//! link, never when the pass did. A link the factory made is not the user's
+//! go-ahead either: acting on a PR only the factory linked always asks.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -321,9 +322,15 @@ pub async fn decide_call(
     if starts_planned_work(db, tool, args).await? {
         return Ok(CallDecision::Run);
     }
+    // Review prep and planned work above only read a PR or start on a ticket.
+    // Anything past here that acts on a factory PR waits for the user, even
+    // through a tool allowed unattended or a session the loop may steer: the
+    // user merges every factory PR, and the factory's links aren't their
+    // go-ahead. Their own approval of the exact call below still is.
     let needs_user = opts.merge_held
         || (!opts.within_working_hours && is_merge_call(tool, args))
-        || reverts_or_deploys(tool, args);
+        || reverts_or_deploys(tool, args)
+        || touches_factory_pr(db, tool, args).await?;
     if WORKSPACE_TOOLS.contains(&tool)
         && !needs_user
         && let Some(workspace_id) =
@@ -423,6 +430,12 @@ pub fn merge_call_target(tool: &str, args: &Value) -> Option<MergeTarget> {
     {
         return None;
     }
+    pr_target_in_args(args)
+}
+
+/// The PR a call's arguments name: a GitHub PR URL, or a PR number with the
+/// repo beside it. The repo is empty when the arguments give only a number.
+fn pr_target_in_args(args: &Value) -> Option<MergeTarget> {
     for key in ["url", "prUrl", "pr_url", "pullRequestUrl"] {
         if let Some(m) = string_arg(args, key).and_then(|url| PR_URL_RE.captures(url)) {
             return Some(MergeTarget {
@@ -648,21 +661,8 @@ fn never_auto_approved(tool: &str, args: &Value) -> bool {
 /// the wording, so every instruction waits for the user. The workspace counts
 /// when a stream links it, or links a PR the workspace has.
 async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
-    let urls: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
-         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
-         WHERE workspace_repos.workspace_id = $1",
-    )
-    .bind(workspace_id)
-    .fetch_all(db)
-    .await?;
     let mut ref_keys = vec![workspace_key(workspace_id)];
-    ref_keys.extend(urls.into_iter().flatten().map(|url| {
-        ref_key_of(&WorkStreamLinkRef::Pr {
-            provider: PrProvider::Github,
-            url,
-        })
-    }));
+    ref_keys.extend(workspace_pr_keys(db, workspace_id).await?);
     let stages: Vec<&str> = AFTER_MERGE_STAGES.iter().map(|s| s.as_str()).collect();
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -676,6 +676,119 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .bind(stages)
     .fetch_one(db)
     .await
+}
+
+/// The work-stream ref keys of the PRs a workspace has.
+async fn workspace_pr_keys(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String>> {
+    let urls: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
+         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
+         WHERE workspace_repos.workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?;
+    Ok(urls
+        .into_iter()
+        .flatten()
+        .map(|url| {
+            ref_key_of(&WorkStreamLinkRef::Pr {
+                provider: PrProvider::Github,
+                url,
+            })
+        })
+        .collect())
+}
+
+fn pr_key(target: &MergeTarget) -> String {
+    ref_key_of(&WorkStreamLinkRef::Pr {
+        provider: PrProvider::Github,
+        url: format!("https://github.com/{}/pull/{}", target.repo, target.number),
+    })
+}
+
+/// A PR the factory put on an open stream that no chat turn has linked to an
+/// open stream. The user merges every factory PR, and a link the factory made
+/// is the app's own bookkeeping, not the user handing the PR over.
+async fn is_factory_only_pr(db: &PgPool, ref_key: &str) -> sqlx::Result<bool> {
+    let factory: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM work_stream_links
+             JOIN work_streams ON work_streams.id = work_stream_links.stream_id
+             WHERE work_stream_links.ref_key = $1 AND work_stream_links.created_by = 'factory'
+               AND work_streams.status::text = ANY($2))",
+    )
+    .bind(ref_key)
+    .bind(open_statuses())
+    .fetch_one(db)
+    .await?;
+    Ok(factory && !is_chat_linked_to_open_stream(db, ref_key).await?)
+}
+
+/// Every string in a call's arguments, one per line.
+fn text_in_args(args: &Value, out: &mut String) {
+    match args {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(items) => items.iter().for_each(|v| text_in_args(v, out)),
+        Value::Object(map) => map.values().for_each(|v| text_in_args(v, out)),
+        _ => {}
+    }
+}
+
+/// Marking a PR ready, taking it out of draft, or asking for reviews. With
+/// [`is_merge_instruction`], what an instruction to a session can't ask for
+/// on a factory PR.
+static READY_OR_REVIEW: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\bready[- ]for[- ]review\b|\bmark\w*\b[^.\n]*\bready\b|\bgh\s+pr\s+ready\b|\bun-?draft|\bout of draft\b|\bdraft\s*[:=]\s*false\b|\breviewers?\b|\brequest\w*\b[^.\n]*\breviews?\b",
+    )
+});
+
+/// Whether a call may act on a PR only the factory linked, which waits for
+/// the user whatever else would let it run. The PRs a call may act on are the
+/// one its arguments target (a GitHub URL, or a number with its repo) and any
+/// its text links or names as `owner/repo#N`, so a message posting a review
+/// request for one counts; a bare `#N` names no repo and isn't matched. An MCP
+/// tool named as a read (`get_…`, `list_…`) only looks, so it never counts.
+/// An instruction to a workspace's session also counts when it asks to merge,
+/// mark ready or request reviews and the workspace has a factory PR, since the
+/// session acts on its own PR without naming it.
+async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Result<bool> {
+    if tool.starts_with("mcp:") && is_read_only_name(&name_words(tool)) {
+        return Ok(false);
+    }
+    let mut targets: Vec<MergeTarget> = pr_target_in_args(args)
+        .filter(|t| !t.repo.is_empty())
+        .into_iter()
+        .collect();
+    let mut text = String::new();
+    text_in_args(args, &mut text);
+    targets.extend(pr_refs_in(&text).named);
+    for target in &targets {
+        if is_factory_only_pr(db, &pr_key(target)).await? {
+            return Ok(true);
+        }
+    }
+    let Some(Some(told)) = session_text(tool, args) else {
+        return Ok(false);
+    };
+    if !is_merge_instruction(Some(&told)) && !READY_OR_REVIEW.is_match(&readable(&told)) {
+        return Ok(false);
+    }
+    let Some(workspace_id) =
+        string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(false);
+    };
+    for key in workspace_pr_keys(db, workspace_id).await? {
+        if is_factory_only_pr(db, &key).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A call that merges a PR, through an MCP tool or by telling a workspace's session to.
@@ -1141,13 +1254,14 @@ impl PassHooks {
         let question = approval_question(tool);
         let situation = approval_situation(tool, args);
         // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert and a deploy are never the
-        // decision model's to allow.
+        // merge outside working hours, a revert, a deploy and anything acting
+        // on a factory PR are never the decision model's to allow.
+        let reviewable = self.opts.review.is_some()
+            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+            && !never_auto_approved(tool, args)
+            && !touches_factory_pr(db, tool, args).await?;
         let reason = match &self.opts.review {
-            Some(review)
-                if (self.opts.within_working_hours || !is_merge_call(tool, args))
-                    && !never_auto_approved(tool, args) =>
-            {
+            Some(review) if reviewable => {
                 let call = AutoApproveCall {
                     tool: tool.to_string(),
                     args: args.clone(),

@@ -170,6 +170,19 @@ pub struct PrStatus {
     pub checks: ChecksSummary,
 }
 
+/// Where a pull request's branches point, read fresh from the forge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrHead {
+    /// The head commit, a full SHA.
+    pub head_sha: String,
+    /// The branch the PR targets.
+    pub base_ref: String,
+    /// "open" | "closed".
+    pub state: String,
+    pub merged: bool,
+}
+
 /// A merge strategy the repo allows, in GitHub's GraphQL vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]

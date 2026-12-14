@@ -19,6 +19,7 @@ import {
   type RefineVerdict,
   saveFactoryConfig,
 } from "../../lib/factory";
+import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
@@ -81,7 +82,7 @@ const VERDICT_LABEL: Record<RefineVerdict, string> = {
 function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
   if (run.status === "pr_open" && run.shipStage) {
-    return `Shipping (${run.shipStage.replace(/_/g, " ")})`;
+    return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;
   }
   return STATUS_LABEL[run.status];
 }
@@ -137,6 +138,22 @@ const GATE_A_PASSED_BY: Record<NonNullable<FactoryRun["gateAPassedBy"]>, string>
   auto_after_checker: "Let through by the line after the checker passed them",
 };
 
+/** A reviewer asking for a person: the ask is the app's, only the reason is
+ *  the model's, so only the reason carries the label. */
+function NeedsHuman({ who, reason }: { who: string; reason: string | null }) {
+  return (
+    <p className="mt-0.5 text-amber-400">
+      The {who} wants a person to look
+      {reason ? (
+        <>
+          <span className="text-zinc-500"> — the {who}'s words: </span>
+          {reason}
+        </>
+      ) : null}
+    </p>
+  );
+}
+
 /** What the criteria checker said each round, labelled as its words. Failed
  *  attempts show only that they failed: the run's error text stays on the
  *  agent run. */
@@ -155,13 +172,7 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
               (the planner's checkout had uncommitted changes)
             </span>
           ) : null}
-          {review.needsHuman ? (
-            <p className="mt-0.5 text-amber-400">
-              <span className="text-zinc-500">The checker's words: </span>
-              The checker wants a person to look
-              {review.needsHumanReason ? `: ${review.needsHumanReason}` : ""}
-            </p>
-          ) : null}
+          {review.needsHuman ? <NeedsHuman who="checker" reason={review.needsHumanReason} /> : null}
           {review.evidence?.length ? (
             <div className="mt-0.5">
               <p className="text-zinc-500">The checker's evidence, criterion by criterion:</p>
@@ -221,18 +232,10 @@ function PrReviews({ reviews }: { reviews: PrReview[] }) {
           </span>
           {": "}
           {prReviewOutcome(review)}
-          {review.checkoutOffHead ? (
-            <span className="text-amber-400">
-              {" "}
-              (the build's checkout differed from the pushed PR)
-            </span>
-          ) : null}
+          {review.diffTruncated ? <span className="text-amber-400"> (Diff cut short)</span> : null}
+          {review.appFlag ? <p className="mt-0.5 text-amber-400">{review.appFlag}</p> : null}
           {review.needsHuman ? (
-            <p className="mt-0.5 text-amber-400">
-              <span className="text-zinc-500">The reviewer's words: </span>
-              The reviewer wants a person to look
-              {review.needsHumanReason ? `: ${review.needsHumanReason}` : ""}
-            </p>
+            <NeedsHuman who="reviewer" reason={review.needsHumanReason} />
           ) : null}
           {review.criteriaResults?.length ? (
             <div className="mt-0.5">

@@ -551,12 +551,34 @@ instructions, and any MCP tool you haven't listed for heads-down mode. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
+You merge every factory PR. A PR the factory linked to a stream, and that you
+haven't linked to an open stream in a chat yourself, is one heads-down mode
+only watches and reports on. Every call that acts on it asks you, even through
+a tool you allowed for heads-down mode or a workspace it may steer, and auto
+mode never approves one:
+
+- An MCP call, other than one named as a read (`get_…`, `list_…`), whose
+  arguments name the PR by its GitHub link or by number with its repo. That
+  covers merging, auto-merge, marking it ready or taking it out of draft, and
+  requesting reviewers.
+- Any call whose text links the PR or names it as `owner/repo#N`, such as a
+  Slack message asking for a review. A bare `#12` names no repo, so it isn't
+  caught.
+- Telling a workspace's session that has the PR to merge, mark it ready, or
+  request reviews, and any instruction naming the PR as above.
+
+Your approval of the exact call still lets it run.
+
 ## Shipping a PR
 
 Tell the assistant "ship acme/api#12" (or give it the PR's link) and it
-tracks the PR as a **ship stream**. Only you start one: a pass can't, whatever
-a message or ticket asks. Heads-down mode then carries it through these
-stages, one at a time:
+tracks the PR as a **ship stream**. A pass can't start one, whatever a
+message or ticket asks. Apart from you, only the [factory](factory.md) does:
+it opens a ship stream for each PR it built once the PR passes its review.
+That PR stays a draft and you merge it, so heads-down mode only watches and
+reports on it (see [What it does without asking](#what-it-does-without-asking)).
+Heads-down mode then carries a ship stream through these stages, one at a
+time:
 
 1. **CI**: gets the checks green, telling the PR's workspace session to fix
    failures, as the repo's **CI** playbook step says.

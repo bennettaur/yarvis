@@ -25,7 +25,7 @@ pub struct QueueTicket<'a> {
 pub enum QueueError {
     /// The request can't be met as asked; the text says why.
     Refused(String),
-    /// The ticket is already queued or building.
+    /// The ticket already has a live run: queued, building or shipping.
     AlreadyQueued(String),
     Internal(String),
 }
@@ -123,7 +123,7 @@ pub async fn queue_ticket(
     .await?;
     let Some(run) = queued else {
         return Err(QueueError::AlreadyQueued(format!(
-            "issue #{number} is already queued or building"
+            "issue #{number} is already queued, building or shipping its PR"
         )));
     };
     tick_soon(state);

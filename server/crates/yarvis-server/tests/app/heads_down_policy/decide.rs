@@ -677,3 +677,136 @@ mod reverts_and_deploys {
         assert_eq!(decide(&api, &run, tool, args).await, Run);
     }
 }
+
+mod factory_prs {
+    use yarvis_server::features::work_streams::types::PrProvider;
+
+    use super::*;
+
+    const PR_URL: &str = "https://github.com/acme/billing/pull/12";
+
+    fn factory_pr() -> WorkStreamLinkRef {
+        WorkStreamLinkRef::Pr {
+            provider: PrProvider::Github,
+            url: PR_URL.into(),
+        }
+    }
+
+    /// The ship stream the factory opens for a PR whose review passed.
+    async fn factory_stream(db: &PgPool) -> Uuid {
+        stream_linking(db, factory_pr(), WorkStreamLinkSource::Factory).await
+    }
+
+    #[tokio::test]
+    async fn asks_before_merging_or_readying_a_pr_only_the_factory_linked_and_runs_once_the_user_links_it()
+     {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let merge = "mcp:github:merge_pull_request";
+        let update = "mcp:github:update_pull_request";
+        let read = "mcp:github:get_pull_request";
+        for tool in [merge, update, read] {
+            allow_unattended(api.db(), tool).await;
+        }
+        let ready = json!({ "owner": "acme", "repo": "billing", "pullNumber": 12, "draft": false });
+        assert_eq!(decide(&api, &run, merge, pr_args(12)).await, Run);
+        assert_eq!(decide(&api, &run, update, ready.clone()).await, Run);
+
+        factory_stream(api.db()).await;
+        assert_eq!(decide(&api, &run, merge, pr_args(12)).await, Ask);
+        let by_url = json!({ "url": format!("{PR_URL}/files") });
+        assert_eq!(decide(&api, &run, merge, by_url).await, Ask);
+        assert_eq!(decide(&api, &run, update, ready.clone()).await, Ask);
+        // Reading it is watching it, and another PR is untouched.
+        assert_eq!(decide(&api, &run, read, pr_args(12)).await, Run);
+        assert_eq!(decide(&api, &run, merge, pr_args(13)).await, Run);
+
+        // The user's own approval of the exact call is their go-ahead.
+        user_answers(api.db(), "approve", update, ready.clone()).await;
+        assert_eq!(decide(&api, &run, update, ready).await, Run);
+
+        // A chat link puts the PR in the loop's hands as before.
+        stream_linking(api.db(), factory_pr(), WorkStreamLinkSource::Chat).await;
+        assert_eq!(decide(&api, &run, merge, pr_args(12)).await, Run);
+    }
+
+    #[tokio::test]
+    async fn asks_before_a_message_that_names_a_factory_pr_but_not_one_that_doesnt() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let post = "mcp:slack:post_message";
+        allow_unattended(api.db(), post).await;
+        factory_stream(api.db()).await;
+
+        let request = |text: &str| json!({ "channel": "#billing", "text": text });
+        assert_eq!(
+            decide(
+                &api,
+                &run,
+                post,
+                request(&format!("Could someone review {PR_URL}?"))
+            )
+            .await,
+            Ask
+        );
+        assert_eq!(
+            decide(&api, &run, post, request("Review please: acme/billing#12")).await,
+            Ask
+        );
+        assert_eq!(
+            decide(&api, &run, post, request("Review please: acme/billing#40")).await,
+            Run
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_before_telling_a_session_to_ready_or_merge_its_factory_pr_but_not_before_other_steering()
+     {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        seed_workspace(api.db(), 5).await;
+        let repo: Uuid = sqlx::query_scalar(
+            "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+             VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', '/tmp/billing')
+             RETURNING id",
+        )
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        let workspace_repo: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
+             VALUES ($1, $2, 'fix', 'main', '/tmp/ws/billing') RETURNING id",
+        )
+        .bind(workspace_id())
+        .bind(repo)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, pr_state)
+             VALUES ($1, 12, $2, 'open')",
+        )
+        .bind(workspace_repo)
+        .bind(PR_URL)
+        .execute(api.db())
+        .await
+        .unwrap();
+        // The user put the workspace on a stream; only the factory linked its PR.
+        stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+        factory_stream(api.db()).await;
+
+        let tool = "send_workspace_instruction";
+        assert_eq!(
+            decide(&api, &run, tool, steer("fix the failing test")).await,
+            Run
+        );
+        for told in [
+            "Mark the PR ready for review",
+            "run gh pr ready",
+            "Squash-merge the PR now that CI is green",
+            "request a review from alex",
+        ] {
+            assert_eq!(decide(&api, &run, tool, steer(told)).await, Ask, "{told}");
+        }
+    }
+}

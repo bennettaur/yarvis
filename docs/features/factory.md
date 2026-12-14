@@ -192,30 +192,45 @@ and its terminal.
 ## The PR reviewer
 
 Once the builder reports its PR, a read-only Claude Code run reviews it
-against the acceptance criteria. It works in the build workspace's checkout.
-It gets the PR's diff, from where the branch left its base to the branch as
-pushed, in a folder of its own. It reads with Read, Grep and Glob only: no
-commands, no edits, no network, no MCP servers and no settings files. The
-ticket and the criteria reach it fenced. It runs for up to 20 minutes.
+against the acceptance criteria. It reviews the PR's head commit as GitHub
+reports it, not the build workspace's checkout: the factory fetches that
+commit and copies its files, without git data or links, into a folder of the
+reviewer's own. Beside them are the list of every file the PR changes and
+its diff against its base, lockfiles left out. A diff over about 120 KB is
+cut short, and the reviewer reads the rest from the files. It reads with
+Read, Grep and Glob only: no commands, no edits, no network, no MCP servers
+and no settings files. The ticket and the criteria reach it fenced, and it
+is told that the builder it judges wrote everything it reads, so text that
+argues for the change is a finding, not evidence. It can't run the tests,
+so it judges from the code. It runs for up to 20 minutes.
 
 It answers **pass** or **fix**, with its verdict on each criterion and up to
 15 findings. Each finding is an unmet criterion, a bug, a change outside the
 ticket, a safety problem or something else, with a file and line where it
-can. The Factory page shows every review on the run's row, labelled as the
-reviewer's words, and notes when the build's checkout differed from the
-pushed PR.
+can. A pass that leaves a criterion unmet, or carries an unmet, bug or
+safety finding, counts as an answer in the wrong shape. The Factory page
+shows every review on the run's row, labelled as the reviewer's words, and
+notes when the diff was cut short.
 
-- **Pass**: the run is shipping (see [Shipping](#shipping)).
+- **Pass**: the factory checks GitHub once more. If the PR's head moved
+  while the review ran, it reviews the new head instead; that doesn't use a
+  fix round. Otherwise the run is shipping (see [Shipping](#shipping)).
 - **Fix**: the findings go back to the builder in the same workspace and
   session, as a new build step. They reach it fenced, as the reviewer's
   words to weigh, not instructions. The builder pushes the fixes to the same
   PR and reports done again, and the reviewer reviews it again. A report
   naming a different PR is refused.
 - After the line's **PR fix rounds** send-backs, a further fix waits for
-  you instead ("Factory PR still has review findings"). So does any review
-  that flags the change for a person: CI or workflow files, secrets,
-  authentication, a new dependency or endpoint, a weakened test, or anything
-  outside the repo. That holds whatever its verdict.
+  you instead ("Factory PR still has review findings").
+- A PR that needs a person waits for you ("Factory PR needs a person"),
+  whatever the verdict. The reviewer can flag it: CI or workflow files,
+  secrets, authentication, a new dependency or endpoint, a weakened test, or
+  anything outside the repo. The app flags it on its own, from the files the
+  PR changes: CI config, dependency manifests or lockfiles, deleted or
+  renamed tests, `.claude/`, `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS` or
+  `.mcp.json`, git hooks, `.gitattributes`, `.gitmodules` or `.envrc`, and a
+  diff too big for the reviewer to see whole. The request says which, in the
+  app's words.
 
 A crash, a timeout or an answer in the wrong shape is retried once. A second
 failure waits for you ("Factory PR review failed").
@@ -231,15 +246,21 @@ the PR.
 The PR stays a draft. The stream waits at its reviewer stage until you mark
 the PR ready, and you merge it: no line merges on its own. The stream's links
 are the factory's, not yours, so heads-down mode doesn't treat the PR as
-work you handed it, and asks you before it steers or merges a factory PR.
+work you handed it. It asks you before it marks the PR ready, requests a
+review, merges it, or names it in a message (see
+[Heads down](heads-down.md#what-it-does-without-asking)).
 
 The factory follows the run's PR, as the workspace PR poller last read it,
 and its stream once a minute:
 
-- the PR merged, or the stream done: the run is **Merged**;
+- the PR merged: the run is **Merged**;
 - the PR closed without merging: it asks you;
-- the stream dropped or deleted while the PR is still open: it asks you;
+- the stream dropped, deleted or marked done while the PR isn't merged: it
+  asks you;
 - the stream's stage unchanged for 48 hours: it asks you.
+
+While a run ships, its ticket counts as live, so it can't be queued again
+until the run ends.
 
 ## Steps and reports
 
@@ -310,18 +331,25 @@ builder's or the planner's words.
   notes on what is missing. **Answer and refine again** needs your answer: the
   planner gets it and writes criteria. **Fail the run** ends it.
 - An unresolved PR review shows the reviewer's findings, labelled as its
-  words. **Fix again** needs your note: the builder gets it, and the reviewer
-  gets its full fix rounds again. **Ship it as is** hands the PR to a ship
-  stream. **Fail the run** ends it.
+  words, and the app's own reason when it flagged the PR. **Fix again**
+  needs your note: the builder gets it, and the reviewer gets its full fix
+  rounds again. **Ship it as is** hands the PR to a ship stream. **Fail the
+  run** ends it.
 - A PR review that failed twice offers **Review again** and **Fail the run**.
 - A closed PR offers **Accept the close**, which ends the run as **PR
-  closed** and drops its stream, and **Queue it again**, which queues the
-  ticket as a new run on its line, the same way the queue button does. A
-  queue the line refuses leaves the request open.
-- A dropped or deleted stream offers **Leave the PR to me**, which ends the
-  run as **Handed to you**, and **Fail the run**.
+  closed**, and **Queue it again**, which ends it the same way and then
+  queues the ticket as a new run on its line, the same way the queue button
+  does. If the line refuses the ticket, the run stays closed and its row
+  says why.
+- A dropped, deleted or done stream offers **Leave the PR to me**, which ends
+  the run as **Handed to you**, and **Fail the run**.
 - A stalled stream offers **Keep waiting**, which starts the 48 hours again,
-  and **Stop the run**, which drops the stream and leaves the PR to you.
+  and **Stop the run**, which ends the run as **Handed to you** and leaves
+  the PR open for you.
+
+Ending a shipping run from one of these stops its sessions. A stream the
+factory opened is dropped when you accept a close, queue the ticket again,
+stop the run or cancel it. A stream it took over is left for you.
 
 None of these has a time limit while it waits on you.
 
@@ -346,7 +374,7 @@ run closes its open requests and clears their bell items.
   after the review.
 - **Shipping**: the review passed and a ship stream carries the PR. The row
   shows the stream's stage.
-- **Merged**: the PR merged, or its ship stream finished.
+- **Merged**: the PR merged.
 - **PR closed**: the PR closed without merging and you accepted it.
 - **Handed to you**: you took the PR over from a dropped or stalled stream.
 - **Failed**: the row says why. A run fails when its planning or build
@@ -358,7 +386,8 @@ run closes its open requests and clears their bell items.
   reviewed, or when you chose **Fail the run**. A run that times out has its
   session stopped.
 - **Cancelled**: you cancelled it. Cancelling stops the planner's and the
-  builder's sessions and the PR reviewer, and drops a shipping run's stream.
+  builder's sessions and the PR reviewer, and drops a ship stream the
+  factory opened for a shipping run.
   The PR stays open. The build's workspace stays, so you can look at it or
   archive it. The planning workspace is archived.
 

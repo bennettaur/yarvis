@@ -34,8 +34,9 @@ use super::transport::{HttpRequest, HttpResponse};
 use crate::types::issues::{IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary};
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
-    NewComment, PrDetail, PrFile, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
+    NewComment, PrDetail, PrFile, PrHead, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
     ReviewDecision, ReviewThread, ReviewerState, ScanAlert, StackEntry, Viewer, ViewerReview,
+    is_commit_sha,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -1081,6 +1082,29 @@ impl GithubClient {
             || self.pr_status_via_rest(&path, number),
         )
         .await
+    }
+
+    /// A PR's head commit, base branch and state, from one REST read. For a
+    /// caller that has to act on exactly the commit the PR holds now. A head
+    /// that isn't a full commit SHA is an error rather than a guess.
+    pub async fn pr_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<PrHead, ClientError> {
+        let path = repo_path(owner, repo)?;
+        let pr = self.api(&format!("{path}/pulls/{number}")).await?;
+        let head_sha = str_or(&pr["head"]["sha"], "");
+        if !is_commit_sha(&head_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
+        }
+        Ok(PrHead {
+            head_sha,
+            base_ref: str_or(&pr["base"]["ref"], ""),
+            state: str_or(&pr["state"], "open"),
+            merged: truthy(&pr["merged"]),
+        })
     }
 
     async fn pr_status_via_rest(&self, path: &str, number: i64) -> Result<PrStatus, ClientError> {

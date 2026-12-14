@@ -43,8 +43,8 @@
 //! | run     | building → failed            | the session reporting failed; the engine (workspace |
 //! |         |                              | error, archived, time limit); the user failing it   |
 //! |         |                              | from an escalation                                  |
-//! | run     | pr_open → merged             | the engine seeing the PR merged, or the ship stream |
-//! |         |                              | done                                                |
+//! | run     | pr_open → merged             | the tick following the PR (`ship.rs`) seeing it     |
+//! |         |                              | merged                                              |
 //! | run     | pr_open → closed/handed_off/ | the user, from a shipping request (`ship.rs`)       |
 //! |         | failed                       |                                                     |
 //! | run     | queued/building/pr_open →    | the user's Cancel                                   |
