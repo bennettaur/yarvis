@@ -202,6 +202,22 @@ pub fn harness_still_startable(state: &AppState, harness: &str) -> bool {
     list_agent_harnesses(state).iter().any(|h| h.id == harness)
 }
 
+/// Whether `harness` is one the user may start: the built-in one or any they
+/// saved, whether or not the assistant may start it too. A creation the user
+/// made is checked against this wider list, not [`list_agent_harnesses`]'s:
+/// the user's own launches go through the client, which has no assistant
+/// restriction. Settings that can't be read count as yes, the same
+/// fail-open as [`harness_still_startable`].
+pub fn harness_user_launchable(state: &AppState, harness: &str) -> bool {
+    if !state.settings.settings_are_readable() {
+        return true;
+    }
+    HarnessSettings::from_state(state)
+        .all()
+        .iter()
+        .any(|k| k.harness.id == harness)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
