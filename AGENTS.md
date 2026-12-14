@@ -495,9 +495,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   sends the criteria to the user at gate A whatever the line says. The PR
   reviewer (`factory/pr_review/`) is the same kind of run, but never in the
   builder's live checkout: it reads an export (`git archive`, links removed)
-  of the PR head GitHub reports, fetched into the clone, plus the diff and
-  changed-file list beside it, and a pass is checked against GitHub's head
-  again before the hand-off. Its findings reach the builder fenced, as the
+  of the PR head GitHub reports, plus the diff and changed-file list beside
+  it. All of that git (`pr_review/snapshot.rs`) runs on the primary clone's
+  git data with `--git-dir`, `--bare` and the empty tree as attribute
+  source, never in the worktree, whose `.git` file the builder's session
+  can repoint; it runs only after `check_before_write` finds nothing. A pass
+  is checked against GitHub's head again before the hand-off, and a head
+  that moves while the PR ships asks the user. Its findings reach the builder fenced, as the
   reviewer's words. Its safety flag, or the app's own from the files the PR
   touches (`pr_review/floor.rs`), sends the PR to the user whatever the
   verdict. A passed PR goes to a ship stream the factory opens itself

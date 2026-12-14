@@ -1115,8 +1115,14 @@ impl GithubClient {
         if !is_commit_sha(&head_sha) {
             return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
         }
+        let base_sha = str_or(&pr["base"]["sha"], "");
+        if !is_commit_sha(&base_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s base commit")));
+        }
         Ok(PrHead {
             head_sha,
+            base_sha,
+            node_id: str_or(&pr["node_id"], ""),
             base_ref: str_or(&pr["base"]["ref"], ""),
             state: str_or(&pr["state"], "open"),
             merged: truthy(&pr["merged"]),

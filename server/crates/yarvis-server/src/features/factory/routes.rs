@@ -205,6 +205,7 @@ async fn answer_route(
         Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
         Answered::Approved => json!({ "ok": true, "approved": true }),
         Answered::Restarted => json!({ "ok": true, "restarted": true }),
+        Answered::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
         Answered::Failed => json!({ "ok": true, "failed": true }),
         Answered::Shipped => json!({ "ok": true, "shipped": true }),
         Answered::Ended => json!({ "ok": true, "ended": true }),

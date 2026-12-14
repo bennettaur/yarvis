@@ -424,9 +424,10 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.pr_number.ok_or("the run has no PR")?;
-    let worktree: String = sqlx::query_scalar(
-        "SELECT worktree_path FROM workspace_repos
-         WHERE workspace_id = $1 AND repo_id = $2 LIMIT 1",
+    let (worktree, clone): (String, String) = sqlx::query_as(
+        "SELECT wr.worktree_path, r.primary_clone_path FROM workspace_repos wr
+         JOIN repos r ON r.id = wr.repo_id
+         WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
     )
     .bind(workspace)
     .bind(run.repo_id)
@@ -441,14 +442,12 @@ async fn launch(
         .tempdir()
         .map_err(|e| format!("couldn't make the review's context folder: {e}"))?;
     let head = forge_head(state, &run, pr_number).await?;
-    let read = snapshot::take(
-        state,
-        Path::new(&worktree),
-        pr_number,
-        &head,
-        context.path(),
-    )
-    .await?;
+    let checkout = snapshot::Checkout {
+        clone: Path::new(&clone),
+        worktree: Path::new(&worktree),
+        repo_lock: run.repo_id.to_string(),
+    };
+    let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
     sqlx::query(
         "UPDATE factory_pr_reviews SET head_sha = $2, diff_truncated = $3, app_flag = $4
          WHERE id = $1",
@@ -460,6 +459,14 @@ async fn launch(
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
+    if !head.node_id.is_empty() {
+        sqlx::query("UPDATE factory_runs SET pr_node_id = $2 WHERE id = $1")
+            .bind(run_id)
+            .bind(&head.node_id)
+            .execute(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
 
     let context_dir = context.path().to_string_lossy().into_owned();
     let criteria = run.criteria().len();

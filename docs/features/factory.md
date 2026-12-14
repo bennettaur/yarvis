@@ -193,11 +193,17 @@ and its terminal.
 
 Once the builder reports its PR, a read-only Claude Code run reviews it
 against the acceptance criteria. It reviews the PR's head commit as GitHub
-reports it, not the build workspace's checkout: the factory fetches that
-commit and copies its files, without git data or links, into a folder of the
-reviewer's own. Beside them are the list of every file the PR changes and
-its diff against its base, lockfiles left out. A diff over about 120 KB is
-cut short, and the reviewer reads the rest from the files. It reads with
+reports it, not the build workspace's checkout. The factory fetches that
+commit and the base into the repo's own clone, reads them from the clone's
+git data alone (never through the builder's worktree), and copies the head's
+files, without git data or links, into a folder of the reviewer's own. The
+PR's `.gitattributes` are ignored throughout, so they can't hide a diff,
+drop or rewrite a file in that copy, or run a filter. A clone or checkout
+that shows signs of tampering stops the review. Beside the files are the
+list of every file the PR changes and its diff against its base, lockfiles
+left out. A diff over about 120 KB is cut short, and the reviewer reads the
+rest from the files. A head commit over 512 MB isn't copied, and the review
+fails. It reads with
 Read, Grep and Glob only: no commands, no edits, no network, no MCP servers
 and no settings files. The ticket and the criteria reach it fenced, and it
 is told that the builder it judges wrote everything it reads, so text that
@@ -227,11 +233,27 @@ notes when the diff was cut short.
   whatever the verdict. The reviewer can flag it: CI or workflow files,
   secrets, authentication, a new dependency or endpoint, a weakened test, or
   anything outside the repo. The app flags it on its own, from the files the
-  PR changes: CI config, dependency manifests or lockfiles, deleted or
-  renamed tests, `.claude/`, `CLAUDE.md`, `AGENTS.md`, `CODEOWNERS` or
-  `.mcp.json`, git hooks, `.gitattributes`, `.gitmodules` or `.envrc`, and a
-  diff too big for the reviewer to see whole. The request says which, in the
-  app's words.
+  PR changes, matched whatever their case:
+  - CI config (`.github/`, `.gitlab/`, `.gitea/`, `.forgejo/`,
+    `.woodpecker/`, `.circleci/`, `.buildkite/`, the usual root CI files and
+    `Jenkinsfile`);
+  - build scripts and tool config (`build.rs`, `.cargo/config`, makefiles,
+    Dockerfiles, `.npmrc`, `.yarnrc`, `.pnpmfile.cjs`, `rust-toolchain`,
+    `.devcontainer/`, `.vscode/tasks.json`);
+  - dependency manifests, lockfiles and toolchain pins (mise and
+    `.tool-versions`, `.nvmrc`, `.python-version` among them);
+  - deleted or renamed tests;
+  - instructions agents read (`.claude/`, `.cursor/`, `.codex/`, `.yarvis/`,
+    `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`,
+    `.cursorrules`, `CODEOWNERS`, `.mcp.json`);
+  - git hooks and shell setup (`.githooks/` and `.husky/` at any depth,
+    lefthook and pre-commit config, `.gitattributes`, `.gitmodules`,
+    `.envrc`);
+  - a submodule bump;
+  - a text file whose diff git shows as binary;
+  - a diff too big for the reviewer to see whole.
+
+  The request says which, in the app's words.
 
 A crash, a timeout or an answer in the wrong shape is retried once. A second
 failure waits for you ("Factory PR review failed").
@@ -260,7 +282,10 @@ and its stream once a minute:
   checks the PR on GitHub, since the poller stops reading a PR whose build
   workspace was archived. Merged ends the run as **Merged**, closed asks as
   a closed PR does, and open asks you;
-- the stream's stage unchanged for 48 hours: it asks you.
+- the stream's stage unchanged for 48 hours: it asks you;
+- the PR's head moved past the commit its review read, as the poller sees it
+  and GitHub confirms: it asks you ("Factory PR changed after review"). The
+  row shows the commit the run ships ("Reviewed at …").
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
@@ -349,6 +374,10 @@ builder's or the planner's words.
 - A stalled stream offers **Keep waiting**, which starts the 48 hours again,
   and **Stop the run**, which ends the run as **Handed to you** and leaves
   the PR open for you.
+- A PR that changed after its review offers **Review again**, which sends
+  it back to the PR reviewer (the run shows **Reviewing the PR** until the
+  review settles, and keeps its ship stream), and **Ship it as is**, which
+  keeps shipping the PR as it is now.
 
 Ending a shipping run from one of these stops its sessions. A stream the
 factory opened is dropped when you accept a close, queue the ticket again,

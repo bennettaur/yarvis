@@ -759,27 +759,47 @@ mod factory_prs {
         );
     }
 
-    #[tokio::test]
-    async fn asks_before_telling_a_session_to_ready_or_merge_its_factory_pr_but_not_before_other_steering()
-     {
-        let api = Api::new().await;
-        let run = run(api.db(), None).await;
-        seed_workspace(api.db(), 5).await;
-        let repo: Uuid = sqlx::query_scalar(
+    /// The billing repo, registered.
+    async fn billing_repo(db: &PgPool) -> Uuid {
+        sqlx::query_scalar(
             "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
              VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', '/tmp/billing')
              RETURNING id",
         )
-        .fetch_one(api.db())
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    /// A factory run that opened PR 12 on the billing repo.
+    async fn factory_run(db: &PgPool, repo: Uuid, status: &str, node_id: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body, source_url,
+                 position, status, pr_number, pr_url, pr_node_id)
+             VALUES ($1, 'github_issue', 7, 'Ticket', 'Do it.',
+                 'https://github.com/acme/billing/issues/7', 1, $2, 12, $3, $4)",
+        )
+        .bind(repo)
+        .bind(status)
+        .bind(PR_URL)
+        .bind(node_id)
+        .execute(db)
         .await
         .unwrap();
+    }
+
+    /// The workspace, on a stream the user made, with PR 12 as its own PR.
+    async fn workspace_with_pr(db: &PgPool) {
+        seed_workspace(db, 5).await;
+        let repo = billing_repo(db).await;
         let workspace_repo: Uuid = sqlx::query_scalar(
             "INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
              VALUES ($1, $2, 'fix', 'main', '/tmp/ws/billing') RETURNING id",
         )
         .bind(workspace_id())
         .bind(repo)
-        .fetch_one(api.db())
+        .fetch_one(db)
         .await
         .unwrap();
         sqlx::query(
@@ -788,25 +808,207 @@ mod factory_prs {
         )
         .bind(workspace_repo)
         .bind(PR_URL)
-        .execute(api.db())
+        .execute(db)
         .await
         .unwrap();
-        // The user put the workspace on a stream; only the factory linked its PR.
-        stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
-        factory_stream(api.db()).await;
+        stream_linking(db, workspace_ref(), WorkStreamLinkSource::Chat).await;
+    }
 
-        let tool = "send_workspace_instruction";
+    #[tokio::test]
+    async fn asks_before_any_steering_of_a_session_whose_pr_is_a_factory_pr() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        workspace_with_pr(api.db()).await;
+        let slash = json!({ "workspaceId": WORKSPACE_ID, "command": "/test" });
+        let start = json!({ "workspaceId": WORKSPACE_ID, "prompt": "pick up where you left off" });
         assert_eq!(
-            decide(&api, &run, tool, steer("fix the failing test")).await,
+            decide(
+                &api,
+                &run,
+                "send_workspace_instruction",
+                steer("fix the failing test")
+            )
+            .await,
             Run
         );
+        assert_eq!(
+            decide(&api, &run, "start_workspace_session", start.clone()).await,
+            Run
+        );
+
+        factory_stream(api.db()).await;
         for told in [
+            "fix the failing test",
             "Mark the PR ready for review",
-            "run gh pr ready",
             "Squash-merge the PR now that CI is green",
-            "request a review from alex",
         ] {
-            assert_eq!(decide(&api, &run, tool, steer(told)).await, Ask, "{told}");
+            assert_eq!(
+                decide(&api, &run, "send_workspace_instruction", steer(told)).await,
+                Ask,
+                "{told}"
+            );
+        }
+        assert_eq!(
+            decide(&api, &run, "send_workspace_slash_command", slash).await,
+            Ask
+        );
+        assert_eq!(
+            decide(&api, &run, "start_workspace_session", start.clone()).await,
+            Ask
+        );
+
+        // Once the user links the PR in a chat, the session is theirs to steer again.
+        stream_linking(api.db(), factory_pr(), WorkStreamLinkSource::Chat).await;
+        assert_eq!(
+            decide(
+                &api,
+                &run,
+                "send_workspace_instruction",
+                steer("fix the failing test")
+            )
+            .await,
+            Run
+        );
+        assert_eq!(
+            decide(&api, &run, "start_workspace_session", start).await,
+            Run
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_the_pr_under_any_key_at_any_depth_but_only_its_own_number_and_repo() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let tool = "mcp:github:update_issue";
+        allow_unattended(api.db(), tool).await;
+        factory_stream(api.db()).await;
+
+        let asks = [
+            json!({ "repository_owner": "ACME", "repository_name": "Billing", "issue_number": "12" }),
+            json!({ "pr": { "repository": { "owner": "acme", "name": "billing" }, "number": 12 } }),
+            json!({ "target": "acme/billing", "items": [{ "id": 12 }] }),
+            json!({ "method": "PUT", "path": "/repos/acme/billing/pulls/12/merge" }),
+            json!({ "endpoint": "repos/acme/billing/pulls/12/reviews" }),
+            json!({ "url": "https://api.github.com/repos/acme/billing/issues/12/labels" }),
+            json!({ "body": "see https://github.com/acme/billing/issues/12#issuecomment-1" }),
+        ];
+        for args in asks {
+            assert_eq!(decide(&api, &run, tool, args.clone()).await, Ask, "{args}");
+        }
+        let runs = [
+            json!({ "repository_owner": "acme", "repository_name": "billing", "issue_number": 120 }),
+            json!({ "owner": "acme", "repo": "billing-v2", "number": 12 }),
+            json!({ "owner": "acme", "repo": "ledger", "number": 12 }),
+            json!({ "target": "acme/billing-v2", "number": 12 }),
+            // A number inside free text isn't a key's value.
+            json!({ "repo": "acme/billing", "text": "12 tests failed" }),
+            json!({ "path": "/repos/acme/billing/pulls/120/merge" }),
+            json!({ "url": "https://github.com/acme/billing/pull/120" }),
+            json!({ "text": "acme/billing#120 and acme/ledger#12" }),
+        ];
+        for args in runs {
+            assert_eq!(decide(&api, &run, tool, args.clone()).await, Run, "{args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn asks_for_a_pr_a_factory_run_has_open_even_with_no_link_and_matches_its_node_id() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let tool = "mcp:github:graphql";
+        allow_unattended(api.db(), tool).await;
+        let repo = billing_repo(api.db()).await;
+        let mutation = |node: &str| {
+            json!({ "query": format!(
+                "mutation {{ markPullRequestReadyForReview(input: {{pullRequestId: \"{node}\"}}) {{ clientMutationId }} }}"
+            ) })
+        };
+        assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Run);
+
+        factory_run(api.db(), repo, "pr_open", Some("PR_kwDOAbc123")).await;
+        assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Ask);
+        assert_eq!(
+            decide(&api, &run, tool, mutation("PR_kwDOAbc123")).await,
+            Ask
+        );
+        assert_eq!(
+            decide(&api, &run, tool, mutation("PR_kwDOOther")).await,
+            Run
+        );
+        assert_eq!(decide(&api, &run, tool, pr_args(13)).await, Run);
+    }
+
+    #[tokio::test]
+    async fn a_finished_run_alone_protects_nothing() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let tool = "mcp:github:merge_pull_request";
+        allow_unattended(api.db(), tool).await;
+        let repo = billing_repo(api.db()).await;
+        factory_run(api.db(), repo, "failed", Some("PR_kwDOAbc123")).await;
+        assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Run);
+    }
+
+    #[tokio::test]
+    async fn keeps_asking_once_the_factory_stream_is_closed() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        let tool = "mcp:github:merge_pull_request";
+        allow_unattended(api.db(), tool).await;
+        let stream = factory_stream(api.db()).await;
+        for status in [WorkStreamStatus::Done, WorkStreamStatus::Dropped] {
+            update_stream(
+                api.db(),
+                stream,
+                UpdateStreamInput {
+                    status: Some(status),
+                    ..UpdateStreamInput::default()
+                },
+                UpdateOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                decide(&api, &run, tool, pr_args(12)).await,
+                Ask,
+                "{status:?}"
+            );
+        }
+        // A chat link on a closed stream isn't the user handing it over.
+        let chat = stream_linking(api.db(), factory_pr(), WorkStreamLinkSource::Chat).await;
+        update_stream(
+            api.db(),
+            chat,
+            UpdateStreamInput {
+                status: Some(WorkStreamStatus::Done),
+                ..UpdateStreamInput::default()
+            },
+            UpdateOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Ask);
+    }
+
+    #[tokio::test]
+    async fn read_names_that_also_merge_review_or_comment_are_not_exempt() {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        factory_stream(api.db()).await;
+        for tool in [
+            "mcp:github:get_and_merge_pr",
+            "mcp:github:list_reviews",
+            "mcp:github:get_merge_status",
+            "mcp:github:getReadyState",
+            "mcp:github:fetch_comments",
+            "mcp:github:list_closed_prs",
+        ] {
+            allow_unattended(api.db(), tool).await;
+            assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Ask, "{tool}");
+        }
+        for tool in ["mcp:github:get_pull_request", "mcp:github:list_files"] {
+            allow_unattended(api.db(), tool).await;
+            assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Run, "{tool}");
         }
     }
 }

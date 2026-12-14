@@ -104,6 +104,8 @@ pub enum RequestPurpose {
     PrClosed,
     /// The ship stream was dropped with the PR still open.
     StreamDropped,
+    /// The PR's head moved past the one the run ships.
+    PrHeadChanged,
 }
 
 impl RequestPurpose {
@@ -120,6 +122,7 @@ impl RequestPurpose {
             Self::ShipStalled => "ship_stalled",
             Self::PrClosed => "pr_closed",
             Self::StreamDropped => "stream_dropped",
+            Self::PrHeadChanged => "pr_head_changed",
         }
     }
 
@@ -136,6 +139,7 @@ impl RequestPurpose {
             "ship_stalled" => Self::ShipStalled,
             "pr_closed" => Self::PrClosed,
             "stream_dropped" => Self::StreamDropped,
+            "pr_head_changed" => Self::PrHeadChanged,
             _ => return None,
         })
     }
@@ -151,7 +155,8 @@ impl RequestPurpose {
             | Self::Unreported
             | Self::ShipStalled
             | Self::PrClosed
-            | Self::StreamDropped => None,
+            | Self::StreamDropped
+            | Self::PrHeadChanged => None,
         }
     }
 }
@@ -597,6 +602,8 @@ pub enum Answered {
     /// The run ended as closed, but the queue refused the ticket, for this
     /// reason in the app's words.
     RequeueRefused { reason: String },
+    /// The PR goes back to the PR reviewer.
+    ReviewingAgain,
     /// The user took the PR over; the run ended as handed off.
     HandedOff,
 }
@@ -680,7 +687,10 @@ pub async fn answer_request(
             return answer_pr_review(state, &request, choice, text).await;
         }
         Some(
-            RequestPurpose::ShipStalled | RequestPurpose::PrClosed | RequestPurpose::StreamDropped,
+            RequestPurpose::ShipStalled
+            | RequestPurpose::PrClosed
+            | RequestPurpose::StreamDropped
+            | RequestPurpose::PrHeadChanged,
         ) if escalation && request.body_source() == BodySource::App => {
             return answer_ship(state, &request, choice, text).await;
         }

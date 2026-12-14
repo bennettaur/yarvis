@@ -176,6 +176,10 @@ pub struct PrStatus {
 pub struct PrHead {
     /// The head commit, a full SHA.
     pub head_sha: String,
+    /// The commit the base branch is at, a full SHA.
+    pub base_sha: String,
+    /// GitHub's GraphQL node ID for the PR, which other API calls can name it by.
+    pub node_id: String,
     /// The branch the PR targets.
     pub base_ref: String,
     /// "open" | "closed".

@@ -157,7 +157,8 @@ export type FactoryRequestPurpose =
   | "pr_review_failed"
   | "ship_stalled"
   | "pr_closed"
-  | "stream_dropped";
+  | "stream_dropped"
+  | "pr_head_changed";
 
 export interface FactoryRequestOption {
   label: string;
@@ -230,6 +231,8 @@ export interface FactoryRun {
   prUrl: string | null;
   /** The ship stream's stage as the factory last saw it. */
   shipStage: ShipStage | null;
+  /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
+  shippedHeadSha: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -337,6 +340,7 @@ export interface FactoryAnswerResult {
   /** The run ended as closed, but the queue refused the ticket, for this reason. */
   requeueRefused?: string;
   handedOff?: boolean;
+  reviewingAgain?: boolean;
 }
 
 /** Answers a request with one of its options, the user's own words, or both. */

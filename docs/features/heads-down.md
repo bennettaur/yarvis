@@ -551,21 +551,31 @@ instructions, and any MCP tool you haven't listed for heads-down mode. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
-You merge every factory PR. A PR the factory linked to a stream, and that you
-haven't linked to an open stream in a chat yourself, is one heads-down mode
-only watches and reports on. Every call that acts on it asks you, even through
-a tool you allowed for heads-down mode or a workspace it may steer, and auto
-mode never approves one:
+You merge every factory PR. A factory PR is one a factory run still has open,
+or one the factory ever linked to a stream, even after that stream is done or
+dropped. Heads-down mode only watches and reports on it until you link it to
+an open, unpaused work stream in a chat yourself. Until then, these calls ask
+you, even through a tool you allowed for heads-down mode or a workspace it may
+steer, and auto mode never approves one:
 
-- An MCP call, other than one named as a read (`get_…`, `list_…`), whose
-  arguments name the PR by its GitHub link or by number with its repo. That
-  covers merging, auto-merge, marking it ready or taking it out of draft, and
-  requesting reviewers.
-- Any call whose text links the PR or names it as `owner/repo#N`, such as a
-  Slack message asking for a review. A bare `#12` names no repo, so it isn't
-  caught.
-- Telling a workspace's session that has the PR to merge, mark it ready, or
-  request reviews, and any instruction naming the PR as above.
+- Any call whose arguments, at any depth, name the PR's repo (owner and repo
+  as separate values, or `owner/repo` in any text) and give its number as the
+  value of some field, whatever the field is called. A number only mentioned
+  inside a sentence doesn't count.
+- Any call with text containing the PR's link (`github.com/owner/repo/pull/N`
+  or `…/issues/N`), its API path (`repos/owner/repo/pulls/N` or
+  `…/issues/N`, with or without `https://api.github.com`), `owner/repo#N`, or
+  its GitHub node ID when the factory recorded one. A bare `#12` names no repo,
+  so it isn't caught.
+- Telling a workspace's session anything, running a slash command in it, or
+  starting a session in it, when the PR is the workspace's own, whatever the
+  instruction says.
+
+An MCP tool named as a read (`get_…`, `list_…`) can still look at the PR, unless
+its name also contains `merge`, `ready`, `approve`, `label`, `comment`,
+`review` or `close`. This goes by tool names and arguments, so a call that
+reaches the PR some other way, such as a GraphQL mutation by node ID when the
+node ID wasn't recorded, isn't caught.
 
 Your approval of the exact call still lets it run.
 

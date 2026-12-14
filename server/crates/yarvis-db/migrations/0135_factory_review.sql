@@ -77,6 +77,12 @@ ALTER TABLE factory_runs ADD COLUMN work_stream_owned boolean NOT NULL DEFAULT f
 -- a stream stuck in one stage can be raised with the user.
 ALTER TABLE factory_runs ADD COLUMN ship_stage text;
 ALTER TABLE factory_runs ADD COLUMN ship_stage_changed_at timestamp with time zone;
+-- GitHub's node ID for the run's PR, read when the PR is reviewed. Heads-down
+-- matches it in a call's arguments, since GraphQL names a PR by it.
+ALTER TABLE factory_runs ADD COLUMN pr_node_id text;
+-- The PR head a shipping run ships: what its last review read, or what the
+-- user chose to ship after the PR changed. A head that moves past it asks.
+ALTER TABLE factory_runs ADD COLUMN shipped_head_sha text;
 
 CREATE INDEX factory_runs_work_stream_id ON factory_runs (work_stream_id);
 
