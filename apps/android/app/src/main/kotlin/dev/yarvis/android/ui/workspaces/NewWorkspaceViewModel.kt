@@ -2,6 +2,7 @@ package dev.yarvis.android.ui.workspaces
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dev.yarvis.android.api.AgentConfig
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.Repo
 import dev.yarvis.android.api.WorkspaceSummary
@@ -32,6 +33,11 @@ data class NewWorkspaceState(
     /** The existing branch picked per repo id; absent is a new branch. */
     val chosenBranch: Map<String, String> = emptyMap(),
     val taskId: String? = null,
+    /** The configured harnesses, for the picker. Empty when the config can't be
+     * read, which hides the picker and lets the default run. */
+    val agentConfig: AgentConfig = AgentConfig(),
+    /** The harness the picker settled on; null is the user's default. */
+    val pickedHarness: String? = null,
     val busy: Boolean = false,
     val error: String? = null,
     /** Set once the workspace exists; the screen moves to its detail. */
@@ -65,6 +71,22 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             }
             _state.update { it.copy(tasks = tasks) }
         }
+        viewModelScope.launch {
+            // The agent picker is a choice, not a requirement: a config that
+            // can't be read leaves it hidden and the default runs.
+            val config = try {
+                api.agentConfig()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                AgentConfig()
+            }
+            _state.update { it.copy(agentConfig = config) }
+        }
+    }
+
+    fun pickHarness(id: String) {
+        _state.update { it.copy(pickedHarness = id) }
     }
 
     fun setName(name: String) {
@@ -121,6 +143,7 @@ class NewWorkspaceViewModel(private val api: WorkspacesApi) : ViewModel() {
             repoIds = repoIds,
             existingBranches = branches.ifEmpty { null },
             taskId = current.taskId,
+            harness = current.pickedHarness,
         )
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
