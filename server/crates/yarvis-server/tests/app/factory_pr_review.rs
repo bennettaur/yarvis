@@ -68,6 +68,33 @@ fn answer(verdict: &str, findings: Value, needs_human: bool) -> Value {
 /// The PR's head commit as the fake GitHub first reports it.
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const NEW_HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
+/// The PR's base commit as GitHub reports it.
+const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+/// `git diff --raw -z` for name-status lines. A status ending in `G` is a
+/// submodule entry.
+fn raw_from_names(names: &str) -> String {
+    let mut raw = String::new();
+    for line in names.lines() {
+        let mut parts = line.split('\t');
+        let status = parts.next().unwrap();
+        let mode = if status.ends_with('G') {
+            "160000"
+        } else {
+            "100644"
+        };
+        let status = status.trim_end_matches('G');
+        raw.push_str(&format!(":{mode} {mode} aaaaaaa bbbbbbb {status}\0"));
+        for path in parts {
+            raw.push_str(path);
+            raw.push('\0');
+        }
+    }
+    raw
+}
+
+/// One git call: its args and the folder it ran in.
+type GitCall = (Vec<String>, Option<PathBuf>);
 
 /// What the fake git and GitHub answer, which a test can change.
 #[derive(Clone)]
@@ -80,6 +107,8 @@ struct Forge {
     merged: Arc<Mutex<bool>>,
     /// Whether GitHub fails every read of the PR.
     down: Arc<Mutex<bool>>,
+    /// The reviewer's git calls and the folder each ran in.
+    calls: Arc<Mutex<Vec<GitCall>>>,
 }
 
 impl Forge {
@@ -89,6 +118,7 @@ impl Forge {
             names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
             merged: Arc::new(Mutex::new(false)),
             down: Arc::new(Mutex::new(false)),
+            calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -116,18 +146,37 @@ impl Forge {
     /// writes a real tar of one file, so the export unpacks.
     fn git(&self) -> FakeGitRunner {
         let forge = self.clone();
-        FakeGitRunner::new(move |args| {
+        FakeGitRunner::with_options(move |args, opts| {
             let mut rest = args;
-            while rest.first().map(String::as_str) == Some("-c") {
-                rest = &rest[2..];
+            loop {
+                match rest.first().map(String::as_str) {
+                    Some("-c") => rest = &rest[2..],
+                    Some(flag) if flag.starts_with("--") => rest = &rest[1..],
+                    _ => break,
+                }
+            }
+            if matches!(
+                rest.first().map(String::as_str),
+                Some("fetch" | "rev-parse" | "merge-base" | "diff" | "archive")
+            ) {
+                forge
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .push((args.to_vec(), opts.cwd.clone()));
             }
             match rest.first().map(String::as_str) {
                 Some("fetch") | Some("status") => stdout(""),
-                Some("rev-parse") => stdout(&format!("{}\n", forge.head())),
-                Some("merge-base") => stdout("base000\n"),
-                Some("diff") if rest.iter().any(|a| a == "--name-status") => {
-                    stdout(&forge.names.lock().unwrap())
+                // The commit asked about, as a clone that has it answers.
+                Some("rev-parse") => {
+                    let asked = rest.last().unwrap().trim_end_matches("^{commit}");
+                    stdout(&format!("{asked}\n"))
                 }
+                Some("merge-base") => stdout("base000\n"),
+                Some("diff") if rest.iter().any(|a| a == "--raw") => {
+                    stdout(&raw_from_names(&forge.names.lock().unwrap()))
+                }
+                Some("diff") if rest.iter().any(|a| a == "--numstat") => stdout(""),
                 Some("diff") => stdout("diff --git a/src/a.rs b/src/a.rs\n+devices\n"),
                 Some("archive") => {
                     let out = rest
@@ -170,7 +219,8 @@ impl Forge {
                         "state": if merged { "closed" } else { "open" },
                         "merged": merged,
                         "head": { "sha": forge.head(), "ref": "factory/7" },
-                        "base": { "ref": "main" },
+                        "base": { "ref": "main", "sha": BASE },
+                        "node_id": "PR_kwDOfactory41",
                     }),
                 )
             }
@@ -274,11 +324,12 @@ impl Review {
         sqlx::query(
             "INSERT INTO workspace_repo_pr
                 (workspace_repo_id, pr_number, pr_url, pr_state, head_sha)
-             SELECT id, $2, 'https://github.com/acme/widget/pull/' || $2, 'open', 'abc123'
+             SELECT id, $2, 'https://github.com/acme/widget/pull/' || $2, 'open', $3
              FROM workspace_repos WHERE workspace_id = $1",
         )
         .bind(self.workspace)
         .bind(number)
+        .bind(HEAD)
         .execute(self.db())
         .await
         .unwrap();
@@ -1583,4 +1634,197 @@ async fn a_stream_the_factory_left_from_a_failed_hand_off_is_taken_over_as_its_o
         .await;
     assert_eq!(review.run().await.work_stream_id, Some(stream));
     assert!(review.stream_owned().await);
+}
+
+impl Review {
+    /// The repo's primary clone, where the reviewer's git runs.
+    async fn clone_path(&self) -> PathBuf {
+        let path: String = sqlx::query_scalar(
+            "SELECT r.primary_clone_path FROM repos r
+             JOIN factory_runs f ON f.repo_id = r.id WHERE f.id = $1",
+        )
+        .bind(self.run_id)
+        .fetch_one(self.db())
+        .await
+        .unwrap();
+        PathBuf::from(path)
+    }
+}
+
+#[tokio::test]
+async fn the_reviewers_git_reads_the_clone_with_no_work_tree_and_no_attributes() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let clone = review.clone_path().await;
+    let git_dir = format!("--git-dir={}", clone.join(".git").display());
+    let calls = review.forge.calls.lock().unwrap().clone();
+    assert!(!calls.is_empty());
+    for (args, cwd) in &calls {
+        assert_eq!(cwd.as_deref(), Some(clone.as_path()), "{args:?}");
+        assert_eq!(args[0], git_dir, "{args:?}");
+        assert!(args.iter().any(|a| a == "--bare"), "{args:?}");
+        assert!(
+            args.iter()
+                .any(|a| a == "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+            "{args:?}"
+        );
+    }
+    let archive = calls
+        .iter()
+        .find(|(args, _)| args.iter().any(|a| a == "archive"))
+        .unwrap();
+    assert!(archive.0.iter().any(|a| a == "--worktree-attributes"));
+    let merge_base = calls
+        .iter()
+        .find(|(args, _)| args.iter().any(|a| a == "merge-base"))
+        .unwrap();
+    assert!(merge_base.0.iter().any(|a| a == BASE), "{merge_base:?}");
+    let node_id: Option<String> =
+        sqlx::query_scalar("SELECT pr_node_id FROM factory_runs WHERE id = $1")
+            .bind(review.run_id)
+            .fetch_one(review.db())
+            .await
+            .unwrap();
+    assert_eq!(node_id.as_deref(), Some("PR_kwDOfactory41"));
+}
+
+#[tokio::test]
+async fn a_submodule_bump_or_a_path_git_would_quote_needs_a_person() {
+    let review = Review::start(2, vec![pass()]).await;
+    review
+        .forge
+        .set_names("MG\tvendor/lib\nA\t.github/workflows/c\u{e9}\t.yml\n");
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(body.contains("submodules (vendor/lib)"), "{body}");
+    assert!(body.contains("CI config"), "{body}");
+}
+
+#[tokio::test]
+async fn a_tampered_clone_stops_the_review_before_any_fetch() {
+    let review = Review::start(2, vec![]).await;
+    let clone = tempfile::tempdir().unwrap();
+    sqlx::query(
+        "UPDATE repos SET primary_clone_path = $2
+         WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
+    )
+    .bind(review.run_id)
+    .bind(clone.path().to_string_lossy().as_ref())
+    .execute(review.db())
+    .await
+    .unwrap();
+    let git_dir = clone.path().join(".git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    std::fs::write(git_dir.join("commondir"), "/elsewhere\n").unwrap();
+    let request = review.request_until("pr_review_failed").await;
+    assert!(
+        request["body"].as_str().unwrap().contains("couldn't start"),
+        "{request}"
+    );
+    let reviews = review.reviews().await;
+    assert!(
+        reviews[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("signs of tampering"),
+        "{reviews:?}"
+    );
+    let fetched = review
+        .forge
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(args, _)| args.iter().any(|a| a == "fetch"));
+    assert!(!fetched);
+}
+
+impl Review {
+    /// The PR's head as the workspace poller stores it.
+    async fn set_polled_head(&self, sha: &str) {
+        sqlx::query(
+            "UPDATE workspace_repo_pr SET head_sha = $2
+             WHERE pr_number = 41 AND workspace_repo_id IN
+                (SELECT id FROM workspace_repos WHERE workspace_id = $1)",
+        )
+        .bind(self.workspace)
+        .bind(sha)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_pr_that_changes_after_review_asks_and_can_ship_as_is() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let run = review.run_json().await;
+    assert_eq!(run["shippedHeadSha"], HEAD, "{run}");
+    review.set_polled_head(HEAD).await;
+    review.tick().await;
+    assert!(review.open_request().await.is_none());
+
+    review.forge.set_head(NEW_HEAD);
+    review.set_polled_head(NEW_HEAD).await;
+    let request = review.request_until("pr_head_changed").await;
+    assert_eq!(
+        request["title"],
+        "Factory PR changed after review: acme/widget#7"
+    );
+    assert!(
+        request["body"].as_str().unwrap().contains("0123456"),
+        "{request}"
+    );
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Ship it as is" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["shipped"], true);
+    let run = review.run().await;
+    assert_eq!(run.status, "pr_open");
+    assert_eq!(run.shipped_head_sha.as_deref(), Some(NEW_HEAD));
+    review.tick().await;
+    assert!(review.open_request().await.is_none());
+}
+
+#[tokio::test]
+async fn a_pr_that_changes_after_review_can_go_back_to_the_reviewer() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id;
+    review.forge.set_head(NEW_HEAD);
+    review.set_polled_head(NEW_HEAD).await;
+    let request = review.request_until("pr_head_changed").await;
+    review.queue_replies(vec![pass()]);
+    let (status, body) = review
+        .answer(&request, json!({ "choice": "Review again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reviewingAgain"], true);
+    review.review_until_shipping().await;
+    let run = review.run().await;
+    assert_eq!(run.shipped_head_sha.as_deref(), Some(NEW_HEAD));
+    assert_eq!(run.work_stream_id, stream, "the ship stream stays");
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 2, "{reviews:?}");
+    assert_eq!(reviews[1]["headSha"], NEW_HEAD);
+}
+
+#[tokio::test]
+async fn a_poller_behind_the_reviewed_head_doesnt_ask() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass())), pass()]).await;
+    review.tick().await;
+    review.agent_run_until(0).await;
+    review.forge.set_head(NEW_HEAD);
+    review.release(1);
+    review.review_until_shipping().await;
+    assert_eq!(
+        review.run().await.shipped_head_sha.as_deref(),
+        Some(NEW_HEAD)
+    );
+    // The poller still has the old head; GitHub has the reviewed one.
+    review.tick().await;
+    review.tick().await;
+    assert!(review.open_request().await.is_none());
 }

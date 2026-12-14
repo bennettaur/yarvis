@@ -661,6 +661,11 @@ export default function FactoryPanel({
               <Criteria run={run} />
               <CriteriaReviews reviews={run.criteriaReviews ?? []} />
               <PrReviews reviews={run.prReviews ?? []} />
+              {run.status === "pr_open" && run.shippedHeadSha ? (
+                <p className="mt-1 text-xs text-zinc-500">
+                  Reviewed at {run.shippedHeadSha.slice(0, 7)}
+                </p>
+              ) : null}
               {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
             </li>
           );

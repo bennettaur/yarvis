@@ -37,6 +37,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   ship_stalled: null,
   pr_closed: null,
   stream_dropped: null,
+  pr_head_changed: null,
 };
 
 /** Who wrote a request's body, as its label says. The title is the app's. */

@@ -32,6 +32,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
+use super::engine::tick_soon;
 use super::pr_review::snapshot::forge_head;
 use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
@@ -39,9 +40,10 @@ use super::report::ticket;
 use super::requests::{
     ACCEPT_CLOSE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FactoryRequest, KEEP_WAITING_OPTION, LEAVE_PR_OPTION, NewRunRequest, QUEUE_AGAIN_OPTION,
-    RequestKind, RequestOption, RequestPurpose, STOP_RUN_OPTION, answer_pool, choose_one_of,
-    insert_run_request, record_answer, ring_for,
+    REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose, SHIP_AS_IS_OPTION,
+    STOP_RUN_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
 };
+use super::steps::{StepKind, start_step};
 use super::store::{
     FactoryRun, ShipEnd, clear_request_bells, end_shipping_run_in, lock_and_get_run, record_event,
     shipping_runs,
@@ -222,6 +224,8 @@ struct Followed {
     id: Uuid,
     /// The PR's state as the workspace PR poller last stored it.
     pr_state: Option<String>,
+    /// The PR's head as the poller last stored it.
+    pr_head_sha: Option<String>,
     /// `None` when the run has no stream or it was deleted.
     stream_status: Option<WorkStreamStatus>,
     stream_stage: Option<String>,
@@ -244,6 +248,11 @@ pub(super) async fn follow_shipping_runs(state: &AppState, db: &PgPool) -> sqlx:
                  WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
                    AND p.pr_number = r.pr_number
                  LIMIT 1) AS pr_state,
+                (SELECT p.head_sha FROM workspace_repo_pr p
+                 JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
+                 WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
+                   AND p.pr_number = r.pr_number
+                 LIMIT 1) AS pr_head_sha,
                 s.status AS stream_status,
                 s.ship->>'stage' AS stream_stage,
                 EXISTS (SELECT 1 FROM factory_requests q
@@ -275,6 +284,7 @@ enum Seen {
     StreamDropped,
     StageMoved(String),
     Stalled,
+    HeadChanged,
     Nothing,
 }
 
@@ -318,12 +328,24 @@ fn judge(
     Seen::Nothing
 }
 
+/// Whether the PR's head, as the poller last read it, moved past the one the
+/// run ships. Pushes after the review weren't reviewed.
+fn head_moved(run: &FactoryRun, facts: &Followed) -> bool {
+    matches!(
+        (facts.pr_head_sha.as_deref(), run.shipped_head_sha.as_deref()),
+        (Some(now), Some(shipped)) if now != shipped
+    )
+}
+
 async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let stream = facts
         .stream_status
         .map(|status| (status, facts.stream_stage.as_deref().and_then(parse_stage)));
-    let seen = judge(run, facts.pr_state.as_deref(), stream, Utc::now());
+    let seen = match judge(run, facts.pr_state.as_deref(), stream, Utc::now()) {
+        Seen::Nothing | Seen::Stalled if head_moved(run, facts) => Seen::HeadChanged,
+        seen => seen,
+    };
     let ask_about = match seen {
         Seen::Nothing => return Ok(()),
         Seen::NeedsStream => return hand_off(state, run.id).await,
@@ -344,6 +366,7 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         Seen::PrClosed => Ask::PrClosed,
         Seen::StreamDropped => Ask::StreamDropped,
         Seen::Stalled => Ask::Stalled,
+        Seen::HeadChanged => Ask::HeadChanged,
     };
     if facts.waiting {
         return Ok(());
@@ -354,6 +377,20 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
             PrOnGithub::Closed => Ask::PrClosed,
             PrOnGithub::Open => Ask::StreamDropped,
             PrOnGithub::Unknown => return Ok(()),
+        },
+        // The poller can lag a pass; only GitHub's head says the PR changed.
+        Ask::HeadChanged => match forge_head(state, run, run.pr_number.unwrap_or_default()).await {
+            Ok(head) if Some(head.head_sha.as_str()) != run.shipped_head_sha.as_deref() => {
+                Ask::HeadChanged
+            }
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                tracing::warn!(
+                    "[factory] couldn't read run {}'s PR, trying again: {e}",
+                    run.id
+                );
+                return Ok(());
+            }
         },
         other => other,
     };
@@ -434,6 +471,14 @@ enum Ask {
     PrClosed,
     StreamDropped,
     Stalled,
+    HeadChanged,
+}
+
+fn short_sha(sha: Option<&str>) -> String {
+    sha.map_or_else(
+        || "an unknown commit".into(),
+        |sha| sha.chars().take(7).collect(),
+    )
 }
 
 /// Files a shipping request, unless the run already waits on one.
@@ -465,6 +510,15 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
                 SHIP_STALL_LIMIT.num_hours()
             ),
             [KEEP_WAITING_OPTION, STOP_RUN_OPTION],
+        ),
+        Ask::HeadChanged => (
+            RequestPurpose::PrHeadChanged,
+            format!("Factory PR changed after review: {}", ticket(run)),
+            format!(
+                "PR #{number} has commits its review didn't read: the review read {}. Review again sends it back to the PR reviewer. Ship it as is keeps shipping the PR as it is now.",
+                short_sha(run.shipped_head_sha.as_deref())
+            ),
+            [REVIEW_AGAIN_OPTION, SHIP_AS_IS_OPTION],
         ),
     };
     let options = labels.map(|label| RequestOption {
@@ -518,6 +572,12 @@ pub(super) async fn answer_ship(
         }
         (Some(RequestPurpose::PrClosed), Some(QUEUE_AGAIN_OPTION)) => {
             return queue_again(state, request, text).await;
+        }
+        (Some(RequestPurpose::PrHeadChanged), Some(SHIP_AS_IS_OPTION)) => {
+            return ship_new_head(state, request, text).await;
+        }
+        (Some(RequestPurpose::PrHeadChanged), Some(REVIEW_AGAIN_OPTION)) => {
+            return review_new_head(state, request, text).await;
         }
         (Some(RequestPurpose::ShipStalled), Some(STOP_RUN_OPTION)) => (ShipEnd::HandedOff, true),
         (Some(RequestPurpose::PrClosed), Some(ACCEPT_CLOSE_OPTION)) => (ShipEnd::Closed, true),
@@ -574,6 +634,82 @@ async fn after_ending(state: &AppState, run: &FactoryRun, drop_stream: bool) {
     {
         drop_ship_stream(db, stream).await;
     }
+}
+
+/// Keeps shipping the PR as it is now: its current head becomes the one the
+/// run ships, so the same change doesn't ask again.
+async fn ship_new_head(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    let db = answer_pool(state)?;
+    let mut tx = db.begin().await?;
+    let run = lock_and_get_run(&mut tx, request.run_id)
+        .await?
+        .ok_or(AnswerError::NotFound)?;
+    if !record_answer(&mut tx, request.id, text, Some(SHIP_AS_IS_OPTION)).await? {
+        return Err(AnswerError::Closed);
+    }
+    if run.status != "pr_open" {
+        return Err(AnswerError::Closed);
+    }
+    sqlx::query(
+        "UPDATE factory_runs r SET updated_at = now(), shipped_head_sha = COALESCE(
+             (SELECT p.head_sha FROM workspace_repo_pr p
+              JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
+              WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
+                AND p.pr_number = r.pr_number
+              LIMIT 1),
+             r.shipped_head_sha)
+         WHERE r.id = $1",
+    )
+    .bind(run.id)
+    .execute(&mut *tx)
+    .await?;
+    record_event(&mut *tx, run.id, "pr_change_shipped", None).await?;
+    tx.commit().await?;
+    clear_request_bells(db, &[request.id]).await;
+    Ok(Answered::Shipped)
+}
+
+/// Sends a PR that changed after its review back to the PR reviewer. The run
+/// is building again until the review settles; its ship stream stays.
+async fn review_new_head(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    let db = answer_pool(state)?;
+    let mut tx = db.begin().await?;
+    let run = lock_and_get_run(&mut tx, request.run_id)
+        .await?
+        .ok_or(AnswerError::NotFound)?;
+    let Some(workspace) = run.workspace_id else {
+        return Err(AnswerError::Invalid(
+            "the build workspace is gone, so the PR can't be reviewed".into(),
+        ));
+    };
+    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION)).await? {
+        return Err(AnswerError::Closed);
+    }
+    let moved = sqlx::query(
+        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now()
+         WHERE id = $1 AND status = 'pr_open'",
+    )
+    .bind(run.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if moved != 1 {
+        return Err(AnswerError::Closed);
+    }
+    start_step(&mut tx, run.id, StepKind::PrReview, workspace).await?;
+    record_event(&mut *tx, run.id, "pr_review_again", None).await?;
+    tx.commit().await?;
+    clear_request_bells(db, &[request.id]).await;
+    tick_soon(state);
+    Ok(Answered::ReviewingAgain)
 }
 
 /// Starts the stall clock again.

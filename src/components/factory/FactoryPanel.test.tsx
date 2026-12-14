@@ -58,6 +58,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     criteriaReviews: [],
     prReviews: [],
     shipStage: null,
+    shippedHeadSha: null,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -768,6 +769,7 @@ describe("FactoryPanel", () => {
         prNumber: 41,
         prUrl: "https://github.com/acme/widget/pull/41",
         shipStage: "staging_test",
+        shippedHeadSha: "abc1234def",
         prReviews: [
           {
             id: "p1",
@@ -804,6 +806,7 @@ describe("FactoryPanel", () => {
     );
     await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the runs");
     expect(host.textContent).toContain("Shipping (Staging test)");
+    expect(host.textContent).toContain("Reviewed at abc1234");
     expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
     expect(host.textContent).toContain("(Diff cut short)");
     expect(host.textContent).toContain("The change touches CI config: .github/workflows/ci.yml");
