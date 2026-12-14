@@ -108,9 +108,10 @@ has a name, an id, a kind, a command and, optionally:
   first, then enter each value. A session won't start while one is missing.
 
 Pick the **default** harness there too. Opening a workspace starts the
-default. When more than one harness is configured, the workspace header has a
-picker beside the start-session button, and the agent tab is titled after the
-harness that session runs.
+default. When more than one harness is configured, the New Workspace form has a
+picker, and so does the workspace header beside the start-session button; the
+form's pick carries over to the session the new workspace starts, and the agent
+tab is titled after the harness that session runs.
 
 The assistant can start a session with a named harness when you ask it to, but
 only the default, the built-in agent, and harnesses you tick **The assistant may
@@ -125,6 +126,13 @@ When the assistant starts work on a ticket with a named harness and the
 session doesn't launch right away, Yarvis retries it on the next start. If by
 then you've removed that harness or unticked it, the retry uses your default
 instead.
+
+A session the server launches itself — any **Start work**, whether started
+straight from an issue or task or through the New Workspace form — goes
+through the assistant's list: a pick that isn't on it runs on your default
+instead.
+The picker in the form offers every harness you configured, because a session
+you start from the workspace itself has no such limit.
 
 A Claude Code harness whose command runs `claude` itself, or an OpenCode or
 Pi harness whose command runs `opencode` or `pi` itself, not through a wrapper such as
@@ -217,7 +225,9 @@ There are four ways to start one.
 3. Tick the repos the work needs, and pick a branch for each. Leave all repos
    unticked for a scratch workspace: a plain folder to run an agent in.
 4. Optionally link a task.
-5. Press **Create**.
+5. With more than one harness configured, pick the **agent** the workspace's
+   session runs. It starts on your default until you choose another.
+6. Press **Create**.
 
 **From an issue or task.** Press **Start work** on a GitHub issue, a JIRA
 ticket, an Azure Boards work item, or a task. Yarvis creates the workspace, writes the work into

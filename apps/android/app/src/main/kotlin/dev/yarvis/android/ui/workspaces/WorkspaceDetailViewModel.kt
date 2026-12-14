@@ -61,8 +61,11 @@ class WorkspaceDetailViewModel(
     private val api: WorkspacesApi,
     private val pty: PtyApi,
     private val id: String,
+    /** The harness the New Workspace form picked, seeding the detail's pick so
+     * its first start runs on it; null is the user's default. */
+    initialHarness: String? = null,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(WorkspaceDetailState())
+    private val _state = MutableStateFlow(WorkspaceDetailState(pickedHarness = initialHarness))
     val state: StateFlow<WorkspaceDetailState> = _state.asStateFlow()
 
     /** A terminal the screen should open next: set by a start, cleared once opened. */

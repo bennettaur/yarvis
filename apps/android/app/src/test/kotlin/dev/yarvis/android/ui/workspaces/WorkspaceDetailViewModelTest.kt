@@ -44,6 +44,23 @@ class WorkspaceDetailViewModelTest {
     }
 
     @Test
+    fun `it starts on the harness the creation flow carried over`() = runTest {
+        api.details += detail()
+        api.config = AgentConfig(
+            harnesses = listOf(AgentHarness("claude", "Claude"), AgentHarness("pi", "Pi")),
+            defaultHarness = "claude",
+        )
+        val vm = WorkspaceDetailViewModel(api, api, "w1", initialHarness = "pi")
+        advanceUntilIdle()
+        assertEquals("pi", vm.state.value.pickedHarness)
+
+        vm.openOrStartAgent()
+        advanceUntilIdle()
+
+        assertTrue("startAgent:w1:pi" in api.calls)
+    }
+
+    @Test
     fun `a running agent opens without starting another`() = runTest {
         api.details += detail()
         api.sessions += session(PtyIds.agent("w1"), kind = "agent")

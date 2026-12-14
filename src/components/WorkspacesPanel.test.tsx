@@ -123,14 +123,18 @@ stubSidecarApi({
   }),
   getDbHealth: async () => ({ configured: true, reachable: true }),
   sidecarFetch: async (url: string, init?: RequestInit) => {
+    const path = url.split("?")[0]!;
     if (init?.method && init.method !== "GET") {
       writes.push({ path: url, method: init.method });
+      if (path === "/api/workspaces") {
+        lastCreationBody = JSON.parse(init.body as string) as Record<string, unknown>;
+        return json(JUST_CREATED);
+      }
       return stopFails ? json({ error: "database unavailable" }, 500) : json({ ok: true });
     }
     requested.push(url);
     // The panel flags its reads for the PR poller (`?badges=1`, `?viewing=1`),
     // which doesn't change what they return.
-    const path = url.split("?")[0]!;
     if (path === "/api/workspaces")
       return json([{ ...EXISTING, lastActiveAt: new Date().toISOString() }, IDLE]);
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
@@ -147,6 +151,10 @@ stubSidecarApi({
 let writes: { path: string; method: string }[] = [];
 /** Makes the server refuse the agent-tab stop, as when its database write fails. */
 let stopFails = false;
+/** The body of the last workspace-creation POST, which is what a create sends. */
+let lastCreationBody: Record<string, unknown> | null = null;
+/** Whether the core reports an agent session alive in the new workspace. */
+let agentLive = true;
 
 /** Harnesses the core reports beyond the built-in one; empty for most tests. */
 let extraHarnesses: { id: string; name: string; kind: string; command: string }[] = [];
@@ -158,7 +166,7 @@ let started: unknown[] = [];
 // The agent tab shows only while the core reports its session alive.
 mock.module("@tauri-apps/api/core", () => ({
   invoke: async (command: string, args?: { id?: string }) => {
-    if (command === "pty_exists") return args?.id === `ws-claude:${JUST_CREATED.id}`;
+    if (command === "pty_exists") return agentLive && args?.id === `ws-claude:${JUST_CREATED.id}`;
     if (command === "pty_session_harness") return liveHarness;
     if (command === "pty_start_claude") {
       started.push(args);
@@ -320,9 +328,7 @@ describe("WorkspacesPanel agent tab", () => {
         await waitFor(() => host.querySelector('select[aria-label="Agent harness"]') !== null);
         return host.querySelector<HTMLSelectElement>('select[aria-label="Agent harness"]')!;
       })();
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-      setter?.call(picker, "pi");
-      picker.dispatchEvent(new Event("change", { bubbles: true }));
+      pickOption(picker, "pi");
       await waitFor(() => host.textContent?.includes("Start Pi session") ?? false);
       Array.from(host.querySelectorAll("button"))
         .find((b) => b.textContent === "Start Pi session")
@@ -341,6 +347,98 @@ describe("WorkspacesPanel agent tab", () => {
       expect(host.textContent).toContain("may come back after a restart");
     } finally {
       stopFails = false;
+    }
+  });
+
+  /** Opens the New Workspace form from the sidebar's New button. */
+  async function openNewWorkspaceForm(): Promise<HTMLElement> {
+    const mounted = await mountForInteraction(<WorkspacesPanel />, 200);
+    unmount = mounted.unmount;
+    const findNew = () =>
+      Array.from(mounted.host.querySelectorAll("button")).find((b) => b.textContent === "New");
+    await waitFor(() => findNew() !== undefined);
+    findNew()!.click();
+    await waitFor(() => mounted.host.textContent?.includes("New workspace") ?? false);
+    return mounted.host;
+  }
+
+  const pickOption = (select: HTMLSelectElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    setter?.call(select, value);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+
+  it("offers the agent picker in the new-workspace form only when there is a choice", async () => {
+    const builtinOnly = await openNewWorkspaceForm();
+    expect(builtinOnly.querySelector('select[aria-label="Agent"]')).toBeNull();
+    unmount?.();
+    unmount = null;
+
+    extraHarnesses = [{ id: "pi", name: "Pi", kind: "pi", command: "pi" }];
+    try {
+      const host = await openNewWorkspaceForm();
+      const picker = await (async () => {
+        await waitFor(() => host.querySelector('select[aria-label="Agent"]') !== null);
+        return host.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
+      })();
+      expect(picker.querySelectorAll("option")).toHaveLength(2);
+      // The user's default is what's selected until they pick another.
+      expect(picker.value).toBe("claude");
+    } finally {
+      extraHarnesses = [];
+    }
+  });
+
+  it("creates the workspace on the agent the form picked, and starts its session on it", async () => {
+    extraHarnesses = [{ id: "pi", name: "Pi", kind: "pi", command: "pi" }];
+    // No live session, so opening the created workspace auto-starts one.
+    agentLive = false;
+    started = [];
+    lastCreationBody = null;
+    try {
+      const host = await openNewWorkspaceForm();
+      const name = host.querySelector<HTMLInputElement>('input[placeholder="rename the API"]')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(name, "Fix the focus bug");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      const picker = await (async () => {
+        await waitFor(() => host.querySelector('select[aria-label="Agent"]') !== null);
+        return host.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
+      })();
+      pickOption(picker, "pi");
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent === "Create")
+        ?.click();
+      await waitFor(() => started.length > 0);
+      expect(lastCreationBody).toMatchObject({ name: "Fix the focus bug", harness: "pi" });
+      expect(started[0]).toMatchObject({ workspaceId: JUST_CREATED.id, harness: "pi" });
+    } finally {
+      extraHarnesses = [];
+      agentLive = true;
+    }
+  });
+
+  it("sends no harness when the form's picker is left on the default", async () => {
+    extraHarnesses = [{ id: "pi", name: "Pi", kind: "pi", command: "pi" }];
+    lastCreationBody = null;
+    try {
+      const host = await openNewWorkspaceForm();
+      const name = host.querySelector<HTMLInputElement>('input[placeholder="rename the API"]')!;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(name, "Fix the focus bug");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
+      // The picker shows the default selected, but nothing was picked.
+      await waitFor(() => host.querySelector('select[aria-label="Agent"]') !== null);
+      Array.from(host.querySelectorAll("button"))
+        .find((b) => b.textContent === "Create")
+        ?.click();
+      await waitFor(() => lastCreationBody !== null);
+      // No harness rides the create, so the workspace opens on the user's
+      // default rather than pinning one into the row.
+      const body = lastCreationBody!;
+      expect("harness" in body).toBe(false);
+    } finally {
+      extraHarnesses = [];
     }
   });
 });
