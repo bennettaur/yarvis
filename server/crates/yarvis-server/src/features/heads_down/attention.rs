@@ -37,6 +37,13 @@ pub struct MergeReview {
     pub prs: Vec<Value>,
     /// Why the feedback couldn't be checked, when it couldn't.
     pub unchecked: Option<String>,
+    /// The held call's tool, so the modal can say what it would do.
+    pub action: String,
+    /// What the call would type into a workspace's session, when it types
+    /// something. The modal shows it, since an instruction that only mentions
+    /// merging is held the same way as one that merges.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 fn nav(target: &AttentionNavTarget) -> Value {

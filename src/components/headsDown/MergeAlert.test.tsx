@@ -175,6 +175,20 @@ afterEach(() => {
   answerResponse = () => new Response("{}", { headers: { "content-type": "application/json" } });
 });
 
+function directionsBox(host: HTMLElement): HTMLTextAreaElement {
+  const box = host.querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Directions with a denial"]',
+  );
+  if (!box) throw new Error("no directions box");
+  return box;
+}
+
+/** Types as a user would, through React's change handling. */
+function typeInto(box: HTMLTextAreaElement, text: string) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(box, text);
+  box.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 describe("MergeAlert", () => {
   it("pops up a pending merge with its risk, and ignores other bell items", async () => {
     pending = [MERGE, OTHER];
@@ -316,6 +330,34 @@ describe("MergeAlert with a merge held for review feedback", () => {
     // Marking it read would undo the resolve the answer made.
     expect(patches).toEqual([]);
     expect(opened).toEqual([]);
+  });
+
+  it("passes the user's directions on with a denial", async () => {
+    pending = [HELD];
+    const host = await mount();
+    typeInto(directionsBox(host), "  Ask sam whether the retry matters first  ");
+    button(host, "Review, don't merge")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+
+    expect(posts).toEqual([
+      {
+        path: "/api/heads-down/questions/q9/answer",
+        body: { choice: "deny", answer: "Ask sam whether the retry matters first" },
+      },
+    ]);
+  });
+
+  it("shows a held instruction as one, with the text it would send", async () => {
+    const instruction = "Address the review comments, then merge PR #12.";
+    pending = [held("q10", {}, { action: "send_workspace_instruction", instruction })];
+    const host = await mount();
+
+    expect(dialogText(host)).toContain("wants to send an instruction that reads as a merge");
+    expect(dialogText(host)).toContain(instruction);
+    expect(button(host, "Approve merge")).toBeUndefined();
+    button(host, "Approve sending it")?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "approve" });
   });
 
   it("can't be answered by a click that lands as it appears", async () => {

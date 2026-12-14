@@ -116,6 +116,60 @@ fn tells_an_instruction_to_merge_a_pr_from_one_about_merge_conflicts_or_the_base
 }
 
 #[test]
+fn doesnt_count_a_merge_the_instruction_rules_out_or_leaves_to_someone_else() {
+    assert!(!is_merge_instruction(Some(
+        "Audit the review comments on PR #12 before we merge"
+    )));
+    assert!(!is_merge_instruction(Some(
+        "Don't merge PR #12 yet; just reply to the open threads"
+    )));
+    assert!(!is_merge_instruction(Some(
+        "Fix the comments on PR #12, but do not auto-merge it"
+    )));
+    assert!(!is_merge_instruction(Some(
+        "Keep fixing PR #12 until I merge it"
+    )));
+}
+
+#[test]
+fn still_counts_a_merge_asked_for_beside_a_ruled_out_one() {
+    assert!(is_merge_instruction(Some(
+        "Don't merge PR #12; merge PR #13 instead"
+    )));
+    assert!(is_merge_instruction(Some(
+        "Before we merge, fix the comments, then merge PR #12"
+    )));
+    // The session is the one merging here, so the words around the verb don't excuse it.
+    assert!(is_merge_instruction(Some(
+        "Run the tests before you merge PR #12"
+    )));
+    assert!(is_merge_instruction(Some("Don't hesitate to merge PR #12")));
+}
+
+#[test]
+fn quotes_what_a_session_call_would_send_and_names_other_calls_by_tool() {
+    let question = call_question(
+        "send_workspace_instruction",
+        &json!({ "workspaceId": "w1", "instruction": "Audit PR #12\u{200b}'s comments" }),
+    );
+    assert_eq!(
+        question,
+        "Heads-down mode wants to send this to workspace w1's session:\n\nAudit PR #12's comments"
+    );
+    assert_eq!(
+        call_question(
+            "send_workspace_slash_command",
+            &json!({ "workspaceId": "w1", "command": "/review", "arguments": "PR 12" })
+        ),
+        "Heads-down mode wants to send this to workspace w1's session:\n\n/review PR 12"
+    );
+    assert_eq!(
+        call_question("mcp:gh:merge_pull_request", &json!({ "pullNumber": 12 })),
+        "Heads-down mode wants to run mcp:gh:merge_pull_request."
+    );
+}
+
+#[test]
 fn counts_auto_merge_a_merge_queue_and_enqueueing_a_pr_as_merging() {
     assert!(is_merge_instruction(Some(
         "Turn on auto-merge once CI is green"

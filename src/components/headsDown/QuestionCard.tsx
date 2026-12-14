@@ -3,10 +3,20 @@ import { answerQuestion, dismissQuestion, type HeadsDownQuestion } from "../../l
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import WorkspaceMentionText from "../WorkspaceMentionText";
 
+/** The server takes an answer of up to this many characters. */
+export const MAX_ANSWER_CHARS = 4000;
+
+/** A denial, with the user's directions for the next pass when they gave any. */
+export function denial(directions: string): { choice: "deny"; answer?: string } {
+  const answer = directions.trim();
+  return answer ? { choice: "deny", answer } : { choice: "deny" };
+}
+
 /**
  * One thing heads-down mode is waiting on the user for. A question offers the
  * options the loop gave plus a free-text answer; an approval shows the exact
  * call it would make, since approving lets that call, and only that one, run.
+ * A denial can carry directions, which the next pass reads as the user's.
  */
 export default function QuestionCard({
   question,
@@ -22,6 +32,7 @@ export default function QuestionCard({
   onAllowTool?: (toolId: string) => Promise<void>;
 }) {
   const [answerText, setAnswerText] = useState("");
+  const [directions, setDirections] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const workspaceNames = useWorkspaceNames();
@@ -78,7 +89,7 @@ export default function QuestionCard({
       <p className="whitespace-pre-wrap text-sm text-zinc-100">
         <WorkspaceMentionText text={question.question} names={workspaceNames} />
       </p>
-      {question.situation && !isApproval && (
+      {question.situation && (
         <p className="mt-1 whitespace-pre-wrap text-xs text-zinc-400">
           <WorkspaceMentionText text={question.situation} names={workspaceNames} />
         </p>
@@ -103,10 +114,10 @@ export default function QuestionCard({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void send({ choice: "deny" })}
+              onClick={() => void send(denial(directions))}
               className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             >
-              Deny
+              {directions.trim() ? "Deny with directions" : "Deny"}
             </button>
             {mcpTool && onAllowTool && (
               <button
@@ -133,6 +144,18 @@ export default function QuestionCard({
           ))
         )}
       </div>
+
+      {isApproval && (
+        <textarea
+          value={directions}
+          onChange={(e) => setDirections(e.target.value)}
+          placeholder="If you deny it, what should heads down do instead? (optional)"
+          aria-label="Directions with a denial"
+          maxLength={MAX_ANSWER_CHARS}
+          rows={2}
+          className="mt-2 w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm"
+        />
+      )}
 
       {!isApproval && (
         <form

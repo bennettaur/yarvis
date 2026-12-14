@@ -229,6 +229,10 @@ async fn review_payload(db: &PgPool) -> Option<Value> {
     .unwrap()
 }
 
+/// Bell items that open the merge review modal.
+const MERGE_REVIEWS: &str =
+    "SELECT count(*) FROM attention_items WHERE payload ? 'headsDownMergeReview'";
+
 async fn held_reason(db: &PgPool) -> Option<String> {
     review_payload(db)
         .await
@@ -605,7 +609,9 @@ mod merging_with_open_feedback {
     #[test]
     fn tells_the_session_to_leave_a_thread_it_wont_change_open_for_the_user() {
         let instruction = feedback_instruction("acme/billing", 12);
-        assert!(instruction.contains("Resolve only the threads your pushed change addresses."));
+        assert!(instruction.contains("Resolve only the threads your pushed change addresses"));
+        assert!(instruction.contains("A thread marked outdated isn't addressed by that alone"));
+        assert!(instruction.contains("reply with your question and leave it open for the user"));
         assert!(instruction.contains("leave it open for the user"));
         assert!(!instruction.contains("Resolve the threads you've handled"));
     }
@@ -700,6 +706,112 @@ mod merging_with_open_feedback {
             .request("s2", "send_workspace_instruction", steer("fix CI"))
             .await;
         assert!(approved(&api, "s2").await);
+    }
+
+    #[tokio::test]
+    async fn labels_an_audit_instruction_as_a_send_and_quotes_it_rather_than_asking_to_merge() {
+        let api = Api::new().await;
+        let db = api.db();
+        let workspace_id = billing_workspace(db).await;
+        let run = run(db, None).await;
+        let hooks = Hooks::new(&api, &run, holding(with_feedback(&api), None));
+        let instruction =
+            "Audit the open review comments on PR #12 and fix what still applies before we merge.";
+
+        hooks
+            .request_because(
+                "a1",
+                "send_workspace_instruction",
+                json!({ "workspaceId": workspace_id, "instruction": instruction }),
+                Some("Checking the PR's comments are handled"),
+            )
+            .await;
+        assert!(!approved(&api, "a1").await);
+        let (question, situation): (String, String) =
+            sqlx::query_as("SELECT question, situation FROM heads_down_questions")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            question,
+            format!(
+                "Heads-down mode wants to send this to workspace {workspace_id}'s session:\n\n{instruction}"
+            )
+        );
+        assert!(!question.contains("Merge"));
+        assert!(situation.ends_with("The pass's reason: Checking the PR's comments are handled"));
+        assert_eq!(count(db, MERGE_REVIEWS).await, 0);
+    }
+
+    #[tokio::test]
+    async fn names_a_held_instruction_as_a_send_and_carries_its_text_to_the_modal() {
+        let api = Api::new().await;
+        let db = api.db();
+        let workspace_id = billing_workspace(db).await;
+        let run = run(db, None).await;
+        let hooks = Hooks::new(&api, &run, holding(with_feedback(&api), None));
+        let instruction = "Address the review comments, then merge PR #12.";
+
+        hooks
+            .request(
+                "h1",
+                "send_workspace_instruction",
+                json!({ "workspaceId": workspace_id, "instruction": instruction }),
+            )
+            .await;
+        assert!(!approved(&api, "h1").await);
+        let question: String = sqlx::query_scalar("SELECT question FROM heads_down_questions")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(
+            question,
+            format!(
+                "Send this to workspace {workspace_id}'s session? It reads as a request to merge acme/billing#12, so it is held. It has open review feedback.\n\n{instruction}"
+            )
+        );
+        let review = review_payload(db).await.unwrap();
+        assert_eq!(review["action"], "send_workspace_instruction");
+        assert_eq!(review["instruction"], instruction);
+    }
+
+    #[tokio::test]
+    async fn an_approved_audit_instruction_doesnt_let_a_merge_instruction_run() {
+        let api = Api::new().await;
+        let db = api.db();
+        let workspace_id = billing_workspace(db).await;
+        let run = run(db, None).await;
+        let hooks = Hooks::new(&api, &run, holding(with_feedback(&api), None));
+        let steer =
+            |instruction: &str| json!({ "workspaceId": workspace_id, "instruction": instruction });
+
+        hooks
+            .request(
+                "p1",
+                "send_workspace_instruction",
+                steer("Audit the comments on PR #12."),
+            )
+            .await;
+        let audit: Uuid = sqlx::query_scalar("SELECT id FROM heads_down_questions")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        answer(db, audit, "approve").await;
+
+        hooks
+            .request("p2", "send_workspace_instruction", steer("Merge PR #12."))
+            .await;
+        assert!(!approved(&api, "p2").await);
+        assert_eq!(count(db, MERGE_REVIEWS).await, 1);
+
+        hooks
+            .request(
+                "p3",
+                "send_workspace_instruction",
+                steer("Audit the comments on PR #12."),
+            )
+            .await;
+        assert!(approved(&api, "p3").await);
     }
 
     #[tokio::test]

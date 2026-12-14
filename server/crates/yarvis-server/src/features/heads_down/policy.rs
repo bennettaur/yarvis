@@ -30,7 +30,7 @@ use super::auto_approve::{
 };
 use super::merge_feedback::{
     MergeFeedbackLoader, MergeFeedbackResult, MergeSubject, PrFeedback, feedback_summary,
-    hand_off_feedback, holds_merge, with_handoffs,
+    hand_off_feedback, holds_merge, utf16_prefix, with_handoffs,
 };
 use super::service::{
     AutoApprovalInput, HeadsDownRun, QuestionInput, QuestionKind, denied_approval_exists,
@@ -448,6 +448,15 @@ pub fn merge_call_target(tool: &str, args: &Value) -> Option<MergeTarget> {
 
 static NOT_A_PR_MERGE: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)merge conflicts?|merge (in )?(the )?(main|master|base|origin)\b"));
+/// A merge the instruction rules out, or one someone other than the session
+/// does later: "don't merge PR #12", "audit PR #12's comments before we
+/// merge". The words must sit right before the verb, so "don't hesitate to
+/// merge PR #12" and "test it before you merge PR #12" still merge.
+static MERGE_NOT_ASKED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)\b((don['’]?t|do not|never)(\s+you)?|(before|until)\s+(we|i))\s+((squash[- ])?merge|auto[- ]?merge|enqueue)\b",
+    )
+});
 static MERGES_LATER: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\bauto[- ]?merge\b|\bmerge[- ]queue\b"));
 static NAMES_PR: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(PRs?|pull requests?)\b|#\d+"));
@@ -455,7 +464,9 @@ static MERGE_VERB: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i)\b(squash[- ])?merge\b|\benqueue\b"));
 
 /// Whether an instruction to a workspace's session asks it to merge a PR.
-/// "Resolve the merge conflicts" or "merge main into the branch" doesn't.
+/// "Resolve the merge conflicts", "merge main into the branch" and "don't
+/// merge PR #12 yet" don't. It errs toward a merge, since one missed here
+/// skips the feedback check and the working-hours hold.
 /// Auto-merge and a merge queue count on their own, since a session can only
 /// apply them to its own PR; "enqueue" needs a PR named, like "merge" does.
 pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
@@ -463,6 +474,7 @@ pub fn is_merge_instruction(instruction: Option<&str>) -> bool {
         return false;
     };
     let text = NOT_A_PR_MERGE.replace_all(instruction, "");
+    let text = MERGE_NOT_ASKED.replace_all(&text, "");
     if MERGES_LATER.is_match(&text) {
         return true;
     }
@@ -1134,12 +1146,14 @@ impl PassHooks {
             CallDecision::Ask => {}
         }
         if let Some(feedback) = feedback.filter(|_| held) {
-            let answer = self.hold_merge(tool, args, feedback).await?;
+            let answer = self
+                .hold_merge(tool, args, request.reason.as_deref(), feedback)
+                .await?;
             (self.on_changed)();
             return Ok(answer);
         }
-        let question = approval_question(tool);
-        let situation = approval_situation(tool, args);
+        let question = call_question(tool, args);
+        let situation = with_reason(approval_situation(tool, args), request.reason.as_deref());
         // A failed review is a no, never a reason to drop the question. A
         // merge outside working hours, a revert and a deploy are never the
         // decision model's to allow.
@@ -1197,6 +1211,7 @@ impl PassHooks {
         &self,
         tool: &str,
         args: &Value,
+        reason: Option<&str>,
         feedback: MergeFeedbackResult,
     ) -> sqlx::Result<ApprovalRequested> {
         let db = &self.db;
@@ -1237,9 +1252,14 @@ impl PassHooks {
             });
         }
         let (question, why) = match &feedback.unchecked {
-            Some(reason) => (
-                "Merge this PR? Heads down couldn't check it for open review feedback.".to_string(),
-                format!("Couldn't check the PR for open review feedback: {reason}."),
+            Some(unchecked) => (
+                held_merge_question(
+                    tool,
+                    args,
+                    "this PR",
+                    "Heads down couldn't check it for open review feedback.",
+                ),
+                format!("Couldn't check the PR for open review feedback: {unchecked}."),
             ),
             None => {
                 let labels: Vec<String> = prs
@@ -1248,18 +1268,25 @@ impl PassHooks {
                     .collect();
                 let summaries: Vec<String> = prs.iter().map(feedback_summary).collect();
                 (
-                    format!("Merge {}? It has open review feedback.", labels.join(", ")),
+                    held_merge_question(
+                        tool,
+                        args,
+                        &labels.join(", "),
+                        "It has open review feedback.",
+                    ),
                     format!("{}.", summaries.join(". ")),
                 )
             }
         };
-        let situation = format!("{why} {}", approval_situation(tool, args));
+        let situation = with_reason(format!("{why} {}", approval_situation(tool, args)), reason);
         let review = MergeReview {
             prs: prs
                 .iter()
                 .map(|pr| serde_json::to_value(pr).expect("PR feedback serializes"))
                 .collect(),
             unchecked: feedback.unchecked.clone(),
+            action: tool.to_string(),
+            instruction: session_text_shown(tool, args),
         };
         ask_user(
             db,
@@ -1268,6 +1295,63 @@ impl PassHooks {
         )
         .await?;
         Ok(denied(QUEUED_FOR_APPROVAL))
+    }
+}
+
+/// At most this much of an instruction goes into an approval's question.
+const MAX_INSTRUCTION_IN_QUESTION: usize = 2000;
+/// At most this much of the pass's reason for a call goes into its situation.
+const MAX_REASON_IN_SITUATION: usize = 300;
+
+/// What a call would type into a workspace's session, as the user should see
+/// it: invisible characters dropped, so the text shown is the text sent.
+pub fn session_text_shown(tool: &str, args: &Value) -> Option<String> {
+    let text = session_text(tool, args)??;
+    Some(utf16_prefix(
+        &strip_invisible(&text).text,
+        MAX_INSTRUCTION_IN_QUESTION,
+    ))
+}
+
+fn workspace_label(args: &Value) -> String {
+    string_arg(args, "workspaceId")
+        .map_or_else(|| "a workspace".to_string(), |id| format!("workspace {id}"))
+}
+
+/// The approval question for a call. A call that types into a workspace's
+/// session says so and quotes the text, so the user approves what is sent.
+pub fn call_question(tool: &str, args: &Value) -> String {
+    match session_text_shown(tool, args) {
+        Some(text) => format!(
+            "Heads-down mode wants to send this to {}'s session:\n\n{text}",
+            workspace_label(args)
+        ),
+        None => approval_question(tool),
+    }
+}
+
+/// The question for a merge held for review feedback. `why` says what about
+/// the PR holds it, as in "It has open review feedback."
+fn held_merge_question(tool: &str, args: &Value, merge_label: &str, why: &str) -> String {
+    match session_text_shown(tool, args) {
+        Some(text) => format!(
+            "Send this to {}'s session? It reads as a request to merge {merge_label}, so it is held. {why}\n\n{text}",
+            workspace_label(args)
+        ),
+        None => format!("Merge {merge_label}? {why}"),
+    }
+}
+
+/// The situation with the pass's own account of why it made the call. That
+/// is the model's claim, shown so the user can see its intent.
+fn with_reason(situation: String, reason: Option<&str>) -> String {
+    let reason = reason.map(|r| strip_invisible(r.trim()).text);
+    match reason.filter(|r| !r.is_empty()) {
+        Some(reason) => format!(
+            "{situation}\nThe pass's reason: {}",
+            utf16_prefix(&reason, MAX_REASON_IN_SITUATION)
+        ),
+        None => situation,
     }
 }
 

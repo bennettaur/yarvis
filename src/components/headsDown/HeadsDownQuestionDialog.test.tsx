@@ -190,6 +190,40 @@ describe("HeadsDownQuestionDialog", () => {
     ]);
   });
 
+  it("denies an approval with the user's directions for the next pass", async () => {
+    open = [
+      {
+        ...CLICKED,
+        situation: "A heads-down pass called it.\nThe pass's reason: Asking for review",
+      },
+    ];
+    const host = await mount();
+    expect(host.textContent).toContain("The pass's reason: Asking for review");
+    const box = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Directions with a denial"]',
+    );
+    if (!box) throw new Error("no directions box");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      box,
+      "Post it in #billing-reviews instead",
+    );
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(
+      () => host.textContent?.includes("Deny with directions") ?? false,
+      "the deny button to say it sends directions",
+    );
+
+    button(host, "Deny with directions").click();
+    await waitFor(() => closed === 1, "the dialog to close");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "deny", answer: "Post it in #billing-reviews instead" },
+      },
+    ]);
+  });
+
   it("says so when nothing is open, without closing on its own", async () => {
     open = [];
     const host = await mount();

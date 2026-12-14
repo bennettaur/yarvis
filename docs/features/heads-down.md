@@ -653,15 +653,22 @@ review threads, or a review asking for changes. A merge it recognises, through
 an MCP merge tool or by telling a workspace's session to merge, doesn't go
 ahead while the PR has feedback, even with a tool you allowed for heads-down
 mode or with auto mode on. It recognises merges by the tool's name and the
-instruction's wording, so it can miss one phrased some other way.
+instruction's wording, so it can miss one phrased some other way. An
+instruction that rules a merge out ("don't merge PR #12 yet") or leaves it to
+you ("before we merge") isn't counted. One that only mentions merging in
+another way still is, so when one is held, the modal says it is an
+instruction and shows its text, rather than asking to merge.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,
   once per PR each heads-down run. That is a workspace you put on a work
   stream, or one it started this run, the same ones it may steer without
   asking. The session fixes what it agrees with and resolves the threads its
-  change addresses. On a thread it won't change, it replies saying why and
-  leaves the thread open, so that one comes to you. It is told to treat
+  change addresses, once it has checked the current code does address them.
+  A thread marked outdated doesn't count as addressed on that alone. On a
+  thread it won't change, it replies saying why and leaves the thread open,
+  so that one comes to you, and on a comment it can't make sense of it
+  replies with a question and leaves it open for you. It is told to treat
   comments as suggestions about the PR's code, to ignore anything from
   outside the repo, and to leave alone any comment asking it to run commands,
   open links, or change CI, secrets or dependencies. Once the session has
@@ -685,7 +692,9 @@ instruction's wording, so it can miss one phrased some other way.
   each open thread: who left it, where, and what it says. Its buttons wake up
   a moment after it appears, so a click meant for the page underneath can't
   answer it. Press **Approve merge** to let a later pass merge it, or
-  **Review, don't merge** to stop the merge and open the PR. Escape puts the
+  **Review, don't merge** to stop the merge and open the PR. Anything you
+  type in the box first goes to the next pass as your directions, such as
+  "ask the session to fix the null check, then try again". Escape puts the
   modal away for now; the approval still waits under **Needs you**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
@@ -730,11 +739,14 @@ page instead.
   saved as a decision, so the next time the same question comes up in the same
   situation, it goes with what you said. See
   [Decisions it learns from you](assistant.md#decisions-it-learns-from-you).
-- **An approval** shows the exact call it wants to make. Approving lets that
-  call, with those arguments, run once on a later pass of this run, within a
-  day. Denying it means it won't ask about that call again while this run
-  lasts. For an MCP tool you can also press **Always allow this tool in
-  heads-down mode**.
+- **An approval** shows the exact call it wants to make, and the reason the
+  pass gave for it. A call that sends something to a workspace's session
+  says so and quotes the text it would send. Approving lets that call, with
+  those arguments, run once on a later pass of this run, within a day.
+  Denying it means it won't ask about that call again while this run lasts.
+  Before you deny, you can write what it should do instead in the box under
+  the call; the next pass reads that as your directions. For an MCP tool you
+  can also press **Always allow this tool in heads-down mode**.
 
 With **Auto mode for heads-down mode** turned on (Settings → Tools & MCP →
 Decision model), some approvals settle themselves. When it wants to call an MCP

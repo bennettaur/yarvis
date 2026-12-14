@@ -182,6 +182,13 @@ export interface MergeReview {
   prs: PrFeedback[];
   /** Why the feedback couldn't be checked, when it couldn't. */
   unchecked: string | null;
+  /** The held call's tool. Missing on items raised before the server sent it. */
+  action?: string;
+  /**
+   * What the call would type into a workspace's session. An instruction that
+   * only mentions merging is held like one that merges, so the modal shows it.
+   */
+  instruction?: string;
 }
 
 /** The held merge an attention item asks about, if it is one. */
