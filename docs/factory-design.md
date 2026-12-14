@@ -795,32 +795,55 @@ that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
 
 The replacement is an approval signed by a key that only one of your devices
-holds, unlocked by your fingerprint or face for each approval. It works from
-the phone as well as the Mac, so approving doesn't need you at the machine
-running yarvis-server.
+holds, unlocked by your fingerprint, face or security key for each approval.
+It works from any client you've registered, so approving doesn't need you at
+the machine running yarvis-server.
 
-1. **Registering a device.** The Android app creates a signing key in Android
-   Keystore (StrongBox where the phone has it, the TEE otherwise). The key
-   needs a strong biometric for every use (`setUserAuthenticationRequired`,
-   `BiometricPrompt` with a `CryptoObject`, `BIOMETRIC_STRONG`) and is
-   invalidated when a new fingerprint is enrolled. The Mac app does the same
-   with a Secure Enclave key (`kSecAccessControlBiometryCurrentSet`). The
-   private key never leaves the chip. The device sends the public key, and on
-   Android the key attestation chain, which proves the key is hardware-backed
-   and biometric-bound.
+Each client keeps its key where its platform offers hardware-held keys:
+
+| Client | Where the key lives | What unlocks it |
+|---|---|---|
+| Android app | Android Keystore (StrongBox, or the TEE), with key attestation | `BiometricPrompt` with a `CryptoObject`, `BIOMETRIC_STRONG`; key invalidated on new enrollment |
+| Mac app | Secure Enclave (`kSecAccessControlBiometryCurrentSet`) | Touch ID |
+| Web, any browser | A WebAuthn credential | The authenticator's user verification |
+
+The native apps sign the challenge directly. The web UI uses WebAuthn, with
+the challenge set to a hash of the approval, so the assertion signs the
+approval. Both are P-256 ECDSA, so the server and the GitHub Action verify
+either with the same code plus a WebAuthn wrapper.
+
+1. **Registering a client.** The client creates the key and sends its public
+   key, with an attestation where the platform gives one. The private key
+   never leaves the chip.
 2. **Asking.** You tap Approve. The server makes a challenge: a single-use
    nonce, the repo, the PR number, the head SHA, the action (approve or merge)
    and an expiry about 2 minutes out. It stores the challenge.
-3. **Signing.** The device shows what it is about to sign, rendered from the
-   challenge itself rather than from text the server sends beside it. A
-   successful biometric unlocks the key for one signature over that payload.
+3. **Signing.** The client shows what it is about to sign, and a successful
+   biometric or security-key touch unlocks one signature over it.
 4. **Checking.** The server checks the signature against the registered key,
    that the nonce is unused and unexpired, and that the PR's head is still the
    signed SHA. It posts the signed approval to the PR and has the bot approve.
 5. **CI verifies it too.** A required GitHub Action checks the posted
-   signature against the device public keys committed in the repo, and fails
-   unless the signed SHA is the PR's head. So a compromised yarvis-server,
-   which holds the app's key, still can't produce an approval that passes.
+   signature against the public keys committed in the repo, and fails unless
+   the signed SHA is the PR's head. So a compromised yarvis-server, which
+   holds the app's key, still can't produce an approval that passes.
+
+The web is weaker in two ways:
+
+- **What you see.** The native apps render the payload from their own code.
+  On the web, the page that shows "approve #123 at abc1234" is served by
+  yarvis-server, and the browser's own WebAuthn prompt names only the site.
+  A compromised server could show one PR and ask you to sign another. The CI
+  check still binds the signature to a real PR and SHA, but not to the one
+  you thought you were approving.
+- **Which device.** Browsers keep passkeys in a synced password manager
+  (Google Password Manager, iCloud Keychain, 1Password), so the key isn't tied
+  to one device, and the user check can be a PIN or a password. A hardware
+  security key (a YubiKey, say) is device-bound, and its attestation proves
+  it. The server asks for attestation at registration and can accept only
+  authenticators known to be device-bound. I haven't checked whether Chrome
+  can be made to create a non-synced platform passkey on a Mac or Windows
+  machine; if it can't, the web path means a security key.
 
 Why this shape:
 
@@ -828,9 +851,9 @@ Why this shape:
   came from a device you registered, that someone passed its biometric just
   now, and which commit they approved. A push after the approval changes the
   head, so the approval no longer matches.
-- **Not passkeys.** WebAuthn passkeys are synced across your Google or Apple
-  devices, so they prove the account rather than a device, and their user
-  check can be satisfied with a PIN.
+- **Native keys where there's an app.** The apps could use passkeys too, but
+  a synced passkey proves the account rather than a device, and its user
+  check can be a PIN. A key the app makes in the chip proves both.
 - **Not the 1Password CLI.** Its approval lasts for the whole terminal
   session, up to 10 minutes idle, and covers child processes such as a Claude
   Code session in the same tab. It would also hand over the app's long-lived
@@ -839,10 +862,10 @@ Why this shape:
   agents, a stolen device token and the factory's own sessions, but not a
   compromised server. Verifying against keys in the repo does.
 
-Registering a key is the root of trust, so a new device is approved by one
+Registering a key is the root of trust, so a new client is approved by one
 already registered, or registered in person on the Mac with a TOTP code.
 Adding a public key to the repo is itself a PR that needs a signed approval.
-Register at least two devices, the phone and the Mac, so losing one doesn't
+Register at least two, such as the phone and the Mac, so losing one doesn't
 leave you unable to merge.
 
 I haven't checked how the Android app pairs today, or whether it already keeps
