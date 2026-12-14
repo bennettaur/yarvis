@@ -231,6 +231,8 @@ struct Followed {
     stream_stage: Option<String>,
     /// The run already has a request open.
     waiting: bool,
+    /// What the open request is for, when there is one.
+    open_purpose: Option<String>,
 }
 
 /// Follows every shipping run's PR and stream: one query for the runs, one
@@ -256,7 +258,9 @@ pub(super) async fn follow_shipping_runs(state: &AppState, db: &PgPool) -> sqlx:
                 s.status AS stream_status,
                 s.ship->>'stage' AS stream_stage,
                 EXISTS (SELECT 1 FROM factory_requests q
-                        WHERE q.run_id = r.id AND q.status = 'open') AS waiting
+                        WHERE q.run_id = r.id AND q.status = 'open') AS waiting,
+                (SELECT q.purpose FROM factory_requests q
+                 WHERE q.run_id = r.id AND q.status = 'open' LIMIT 1) AS open_purpose
          FROM factory_runs r
          LEFT JOIN work_streams s ON s.id = r.work_stream_id
          WHERE r.id = ANY($1)",
@@ -369,6 +373,9 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         Seen::HeadChanged => Ask::HeadChanged,
     };
     if facts.waiting {
+        if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
+            return recheck_dropped(state, run).await;
+        }
         return Ok(());
     }
     let ask_about = match ask_about {
@@ -395,6 +402,58 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         other => other,
     };
     ask(state, run, ask_about).await
+}
+
+/// How often a run waiting on the user about a dropped stream reads its PR
+/// from GitHub.
+const DROPPED_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
+
+/// While the user hasn't answered about a dropped stream, the PR can still
+/// merge or close, and with the build workspace archived the poller won't
+/// see it. A merge ends the run; a close swaps the request for the closed-PR
+/// one.
+async fn recheck_dropped(state: &AppState, run: &FactoryRun) -> Result<(), String> {
+    let due = run
+        .pr_checked_at
+        .as_ref()
+        .is_none_or(|at| Utc::now() - at.0 > DROPPED_RECHECK);
+    if !due {
+        return Ok(());
+    }
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    sqlx::query("UPDATE factory_runs SET pr_checked_at = now() WHERE id = $1")
+        .bind(run.id)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    match pr_state_on_github(state, run).await {
+        PrOnGithub::Merged => end_as_merged(state, run.id).await,
+        PrOnGithub::Closed => {
+            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+            let Some(locked) = lock_and_get_run(&mut tx, run.id)
+                .await
+                .map_err(|e| e.to_string())?
+            else {
+                return Ok(());
+            };
+            if locked.status != "pr_open" {
+                return Ok(());
+            }
+            let cancelled: Vec<Uuid> = sqlx::query_scalar(
+                "UPDATE factory_requests SET status = 'cancelled'
+                 WHERE run_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
+            )
+            .bind(run.id)
+            .bind(RequestPurpose::StreamDropped.as_str())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            clear_request_bells(db, &cancelled).await;
+            ask(state, run, Ask::PrClosed).await
+        }
+        PrOnGithub::Open | PrOnGithub::Unknown => Ok(()),
+    }
 }
 
 enum PrOnGithub {

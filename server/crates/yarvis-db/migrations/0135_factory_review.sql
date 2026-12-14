@@ -83,6 +83,9 @@ ALTER TABLE factory_runs ADD COLUMN pr_node_id text;
 -- The PR head a shipping run ships: what its last review read, or what the
 -- user chose to ship after the PR changed. A head that moves past it asks.
 ALTER TABLE factory_runs ADD COLUMN shipped_head_sha text;
+-- When the tick last read a shipping run's PR from GitHub while it waited on
+-- the user about a dropped stream, so it reads at most every few minutes.
+ALTER TABLE factory_runs ADD COLUMN pr_checked_at timestamp with time zone;
 
 CREATE INDEX factory_runs_work_stream_id ON factory_runs (work_stream_id);
 
