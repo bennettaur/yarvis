@@ -197,7 +197,8 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
         // A failed attempt left behind by a server that died mid-settle.
         return settle_failure(state, tx, &run, step_id, planning).await;
     }
-    let Some(ended) = ended_run(state, &mut tx, &attempt, REVIEW_TIMEOUT).await? else {
+    let Some(ended) = ended_run(state, &mut tx, Review::Criteria, &attempt, REVIEW_TIMEOUT).await?
+    else {
         return Ok(Due::Nothing);
     };
     let answer = ended

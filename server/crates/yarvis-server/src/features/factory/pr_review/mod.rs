@@ -31,7 +31,7 @@
 
 mod floor;
 mod reviewer;
-mod snapshot;
+pub(super) mod snapshot;
 
 use std::path::Path;
 use std::time::Duration;
@@ -59,7 +59,7 @@ use super::requests::{
     SHIP_AS_IS_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
 };
 use super::review_run::{
-    ALLOWED_TOOLS, ATTEMPTS_PER_ROUND, Attempt, DISALLOWED_TOOLS, EndedStep, Review,
+    ALLOWED_TOOLS, ATTEMPTS_PER_ROUND, Attempt, DISALLOWED_TOOLS, EndedStep, HEAD_MOVED, Review,
     attempt_in_flight, cancel_attempts, end_review_step, ended_run, fail_attempt_row,
     failure_reason, failures, latest_attempt, live_review_step, mark_failed, pool,
     record_agent_run,
@@ -67,8 +67,8 @@ use super::review_run::{
 use super::ship::hand_off;
 use super::steps::{StepKind, StepStatus, start_step};
 use super::store::{
-    FactoryRun, Stage, clear_request_bells, fail_run_in, lock_and_get_run, pass_pr_review_in,
-    record_event, set_stage,
+    FactoryRun, Stage, clear_request_bells, fail_run_in, get_run, lock_and_get_run,
+    pass_pr_review_in, record_event, set_stage,
 };
 use crate::AppState;
 use crate::factory_lines::DEFAULT_FIX_ROUNDS;
@@ -87,8 +87,6 @@ const REVIEW_MAX_TURNS: u32 = 100;
 
 /// The run's error when its build workspace went away before review.
 pub const BUILD_WORKSPACE_GONE: &str = "The build workspace is gone, so the PR can't be reviewed";
-/// The error on an attempt whose pass no longer matched the PR.
-const HEAD_MOVED: &str = "the PR's head moved during the review";
 
 /// One attempt at reviewing a run's PR, as the Factory page shows it.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
@@ -187,6 +185,47 @@ pub async fn advance(state: &AppState, run_id: Uuid) -> Result<(), String> {
     Ok(())
 }
 
+/// The PR's head as GitHub reports it, read for the attempt that is about to
+/// settle as a pass. Read before the run is locked, so a slow GitHub never
+/// holds the lock that cancel, answers and the tick wait on.
+struct CheckedHead {
+    attempt_id: Uuid,
+    head: Result<String, String>,
+}
+
+/// Reads the forge head when the live review's latest attempt has a pass
+/// waiting to settle, and `None` otherwise. Settling re-checks everything
+/// under the lock; this only decides whether GitHub is worth asking.
+async fn head_for_pending_pass(
+    state: &AppState,
+    run_id: Uuid,
+) -> sqlx::Result<Option<CheckedHead>> {
+    let db = pool(state)?;
+    let pending: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM factory_pr_reviews r
+         JOIN factory_steps s ON s.id = r.step_id
+         JOIN agent_runs a ON a.id = r.agent_run_id
+         WHERE r.run_id = $1 AND s.status IN ('running', 'waiting')
+           AND r.verdict IS NULL AND r.error IS NULL
+           AND a.status = 'succeeded' AND a.result->>'verdict' = 'pass'
+         ORDER BY r.created_at DESC, r.id DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(db)
+    .await?;
+    let Some(attempt_id) = pending else {
+        return Ok(None);
+    };
+    let Some(run) = get_run(db, run_id).await? else {
+        return Ok(None);
+    };
+    let head = match run.pr_number {
+        Some(number) => forge_head(state, &run, number).await.map(|h| h.head_sha),
+        None => Err("the run has no PR".to_string()),
+    };
+    Ok(Some(CheckedHead { attempt_id, head }))
+}
+
 /// What launching an attempt recorded on its row, which settling needs.
 #[derive(sqlx::FromRow)]
 struct Read {
@@ -199,6 +238,7 @@ struct Read {
 /// behind: an attempt whose run never registered, one whose run outlived its
 /// timeout, and one marked failed but never settled.
 async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<Due> {
+    let checked = head_for_pending_pass(state, run_id).await?;
     let db = pool(state)?;
     let mut tx = db.begin().await?;
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
@@ -232,7 +272,8 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
         // A failed attempt left behind by a server that died mid-settle.
         return settle_failure(state, tx, &run, step_id, workspace).await;
     }
-    let Some(ended) = ended_run(state, &mut tx, &attempt, PR_REVIEW_TIMEOUT).await? else {
+    let Some(ended) = ended_run(state, &mut tx, Review::Pr, &attempt, PR_REVIEW_TIMEOUT).await?
+    else {
         return Ok(Due::Nothing);
     };
     let answer = ended
@@ -253,18 +294,18 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     let clean_pass =
         answer.verdict == PrVerdict::Pass && !answer.needs_human && read.app_flag.is_none();
     if clean_pass {
-        // Checked under the lock, so nothing settles the run meanwhile.
-        let head = match run.pr_number {
-            Some(number) => forge_head(state, &run, number).await,
-            None => Err("the run has no PR".to_string()),
+        // A pass that ended after the unlocked read, or a GitHub that didn't
+        // answer, waits for the next tick: neither is the reviewer's failure.
+        let head = match checked {
+            Some(CheckedHead { attempt_id, head }) if attempt_id == attempt.id => head,
+            _ => return Ok(Due::Nothing),
         };
         match head {
             Err(e) => {
-                let error = format!("couldn't confirm the PR's head: {e}");
-                mark_failed(&mut tx, Review::Pr, attempt.id, &error).await?;
-                return settle_failure(state, tx, &run, step_id, workspace).await;
+                tracing::warn!("[factory] couldn't confirm the PR's head, trying again: {e}");
+                return Ok(Due::Nothing);
             }
-            Ok(head) if read.head_sha.as_deref() != Some(head.head_sha.as_str()) => {
+            Ok(head) if read.head_sha.as_deref() != Some(head.as_str()) => {
                 return review_new_head(tx, &run, step_id, workspace, &attempt).await;
             }
             Ok(_) => {}

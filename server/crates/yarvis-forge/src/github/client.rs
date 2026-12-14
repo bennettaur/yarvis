@@ -50,6 +50,10 @@ const VIEWER_LOGIN_TTL_MS: i64 = 10 * 60_000;
 /// Nesting is a nicety, so it must not hold the list itself hostage.
 const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// A caller that acts on a PR's exact head (the factory's PR reviewer) waits
+/// this long for it, so a stalled GitHub can't hold up its tick.
+const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -1094,7 +1098,19 @@ impl GithubClient {
         number: i64,
     ) -> Result<PrHead, ClientError> {
         let path = repo_path(owner, repo)?;
-        let pr = self.api(&format!("{path}/pulls/{number}")).await?;
+        let request_path = format!("{path}/pulls/{number}");
+        let request = self
+            .rest_request(
+                Method::GET,
+                format!("{}{request_path}", self.api_base()),
+                JSON_MEDIA_TYPE,
+            )
+            .timeout(PR_HEAD_TIMEOUT);
+        let response = self.rest_send(request).await?;
+        if !response.ok() {
+            return Err(self.error_from(&response, &request_path));
+        }
+        let pr = Self::parse_json(&response, &request_path)?;
         let head_sha = str_or(&pr["head"]["sha"], "");
         if !is_commit_sha(&head_sha) {
             return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
