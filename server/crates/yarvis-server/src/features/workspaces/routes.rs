@@ -26,6 +26,7 @@ use super::service::{
 use super::tracker::RepoTracker;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
 mod views;
@@ -242,6 +243,8 @@ struct UpdateRepoBody {
     /// Null goes back to the app's defaults; leaving it out keeps it.
     #[serde(default)]
     verification_checks: Patch<Vec<String>>,
+    /// `user` or `app`: how factory builds on this repo reach GitHub.
+    github_identity: Option<GithubIdentity>,
 }
 
 async fn update_repo(
@@ -267,6 +270,7 @@ async fn update_repo(
         tracker,
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
+        github_identity: body.github_identity,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());

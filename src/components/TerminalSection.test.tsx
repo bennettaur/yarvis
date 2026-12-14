@@ -32,6 +32,7 @@ function defaultSettings(): Settings {
     jiraBaseUrl: null,
     jiraEmail: null,
     googleClientId: null,
+    factoryGithubAppClientId: null,
     telegramOtpWindowMinutes: null,
     defaultTelegramOtpWindowMinutes: 120,
     secretBackend: null,

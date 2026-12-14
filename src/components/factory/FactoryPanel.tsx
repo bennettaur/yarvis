@@ -40,6 +40,8 @@ const STATUS_LABEL: Record<FactoryRunStatus, string> = {
   queued: "Queued",
   building: "Building",
   pr_open: "PR ready",
+  merged: "Merged",
+  closed: "PR closed",
   failed: "Failed",
   cancelled: "Cancelled",
 };
@@ -48,6 +50,8 @@ const STATUS_CLASS: Record<FactoryRunStatus, string> = {
   queued: "text-zinc-400",
   building: "text-amber-400",
   pr_open: "text-emerald-400",
+  merged: "text-violet-400",
+  closed: "text-zinc-500",
   failed: "text-red-400",
   cancelled: "text-zinc-500",
 };

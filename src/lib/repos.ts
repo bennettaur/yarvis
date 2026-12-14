@@ -93,9 +93,13 @@ export interface Repo {
   playbooks: RepoPlaybooks;
   /** The verification sections its PRs run when none are picked; null for Yarvis's defaults. */
   verificationChecks: ReportSection[] | null;
+  /** How factory builds reach GitHub: the user's own login, or the GitHub App. */
+  githubIdentity: GithubIdentity;
   createdAt: string;
   updatedAt: string;
 }
+
+export type GithubIdentity = "user" | "app";
 
 export type RepoTracker =
   | { provider: "github" }
@@ -122,6 +126,7 @@ export interface UpdateRepoInput {
   tracker?: RepoTracker | null;
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
+  githubIdentity?: GithubIdentity;
 }
 
 /**

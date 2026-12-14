@@ -81,6 +81,19 @@ pub struct FactoryRun {
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub updated_at: Timestamp,
+    /// `user` or `app` ([`GithubIdentity`]), as the repo was when the build
+    /// started. Null before then, which counts as `user`.
+    ///
+    /// [`GithubIdentity`]: super::app_identity::GithubIdentity
+    pub github_identity: Option<String>,
+    /// The branch the engine publishes to, on the app identity.
+    pub pr_branch: Option<String>,
+    /// The last commit the engine published there.
+    pub published_head_sha: Option<String>,
+    /// The approval the engine submitted for the user's tap, and the commit
+    /// it approved. Only this approval lets the engine merge.
+    pub approval_review_id: Option<i64>,
+    pub approval_sha: Option<String>,
     /// The criteria checker's attempts, oldest first. Filled by
     /// [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
@@ -103,6 +116,10 @@ impl FactoryRun {
 
     pub fn criteria(&self) -> &[String] {
         self.criteria.as_ref().map_or(&[], |c| c.0.as_slice())
+    }
+
+    pub fn github_identity(&self) -> super::app_identity::GithubIdentity {
+        super::app_identity::GithubIdentity::parse(self.github_identity.as_deref())
     }
 
     pub fn gate_a_passed_by(&self) -> Option<GateAPassedBy> {
@@ -845,6 +862,9 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
             WHERE wr.workspace_id = f.workspace_id
               AND wr.repo_id = f.repo_id
               AND NOT p.dismissed
+              -- On the app identity the engine opens the PR itself, so a PR
+              -- the builder linked never finishes the build.
+              AND f.github_identity IS DISTINCT FROM 'app'
             ORDER BY p.pr_number
             LIMIT 1
          ) pr ON true

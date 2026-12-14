@@ -125,6 +125,7 @@ pub async fn run(pty: &PtyManager, command: &str, args: Value) -> Result<Option<
                     None,
                     None,
                     p.harness.as_deref(),
+                    false,
                 )
                 .map_err(ApiError::bad_request)?;
                 Ok(None)

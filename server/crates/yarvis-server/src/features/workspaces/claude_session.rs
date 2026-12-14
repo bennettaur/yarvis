@@ -27,6 +27,7 @@ use crate::features::channel::send::{channel_messaging_enabled, send_over_channe
 use crate::features::channel::state::ChannelHub;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::app_identity::builder_uses_app;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartClaudeSessionInput {
@@ -98,6 +99,7 @@ pub async fn start_claude_session(
             remote_control: input.remote_control,
             instruction: input.instruction,
             harness: input.harness,
+            github_app: builder_uses_app(state, input.workspace_id).await,
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -140,8 +142,13 @@ pub async fn resume_agent_sessions(state: &AppState) {
         db,
         |grant| {
             let core = core.clone();
+            let state = state.clone();
             async move {
-                core.resume_agent_session(grant)
+                let github_app = match Uuid::parse_str(grant.workspace_id()) {
+                    Ok(id) => builder_uses_app(&state, id).await,
+                    Err(_) => false,
+                };
+                core.resume_agent_session(grant, github_app)
                     .await
                     .map_err(|e| e.to_string())
             }

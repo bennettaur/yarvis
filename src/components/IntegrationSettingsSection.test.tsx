@@ -31,6 +31,7 @@ function defaultSettings(): Settings {
     jiraBaseUrl: null,
     jiraEmail: null,
     googleClientId: null,
+    factoryGithubAppClientId: null,
     telegramOtpWindowMinutes: null,
     defaultTelegramOtpWindowMinutes: 120,
     secretBackend: null,
@@ -53,6 +54,7 @@ const SET_COMMANDS: Record<string, keyof Settings> = {
   set_jira_base_url: "jiraBaseUrl",
   set_jira_email: "jiraEmail",
   set_google_client_id: "googleClientId",
+  set_factory_github_app_client_id: "factoryGithubAppClientId",
 };
 
 mock.module("@tauri-apps/api/core", () => ({
@@ -168,6 +170,18 @@ describe("IntegrationSettingsSection", () => {
     expect(invoked).toContainEqual({
       command: "set_google_client_id",
       args: { value: "abc.apps.googleusercontent.com" },
+    });
+    cleanup();
+  });
+
+  it("sends the factory's GitHub App client ID to the core", async () => {
+    const { host, cleanup } = await mount();
+    type(host, 4, "Iv23li-placeholder");
+    await clickSave(host, 4);
+
+    expect(invoked).toContainEqual({
+      command: "set_factory_github_app_client_id",
+      args: { value: "Iv23li-placeholder" },
     });
     cleanup();
   });

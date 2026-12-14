@@ -72,6 +72,10 @@ pub enum RequestPurpose {
     VagueRefine,
     /// The escalation after the criteria checker failed twice.
     ReviewFailed,
+    /// The escalation when the engine couldn't publish an app-identity build.
+    PublishFailed,
+    /// The user's approval of a PR the bot opened.
+    ApprovePr,
 }
 
 impl RequestPurpose {
@@ -83,6 +87,8 @@ impl RequestPurpose {
             Self::Gate => "gate",
             Self::VagueRefine => "vague_refine",
             Self::ReviewFailed => "review_failed",
+            Self::PublishFailed => "publish_failed",
+            Self::ApprovePr => "approve_pr",
         }
     }
 
@@ -94,6 +100,8 @@ impl RequestPurpose {
             "gate" => Self::Gate,
             "vague_refine" => Self::VagueRefine,
             "review_failed" => Self::ReviewFailed,
+            "publish_failed" => Self::PublishFailed,
+            "approve_pr" => Self::ApprovePr,
             _ => return None,
         })
     }
@@ -587,6 +595,11 @@ pub async fn answer_request(
             if escalation && request.body_source() == BodySource::App =>
         {
             return answer_review_failed(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::ApprovePr)
+            if request.kind == RequestKind::Gate && request.body_source() == BodySource::App =>
+        {
+            return super::app_identity::approve::answer_approval(state, &request, choice).await;
         }
         _ => {}
     }

@@ -61,6 +61,7 @@ impl Core {
                 None,
                 req.instruction.as_deref(),
                 req.harness.as_deref(),
+                req.github_app,
             )
         })
         .await
@@ -71,7 +72,13 @@ impl Core {
     ///
     /// Without Remote Control: the restart happened at the machine, and the
     /// session can turn it on from inside.
-    pub async fn resume_agent_session(&self, grant: ResumeGrant) -> Result<(), CoreError> {
+    /// `github_app` as for [`SpawnAgentSession`], so a factory builder that
+    /// comes back after a restart still has only the read-only `gh`.
+    pub async fn resume_agent_session(
+        &self,
+        grant: ResumeGrant,
+        github_app: bool,
+    ) -> Result<(), CoreError> {
         validate_workspace_id(grant.workspace_id()).map_err(CoreError::Refused)?;
         self.blocking(move |pty, _| {
             pty.check_feature_harness(Some(grant.harness()), true)?;
@@ -83,6 +90,7 @@ impl Core {
                 Some(grant.claude_session_id()),
                 None,
                 Some(grant.harness()),
+                github_app,
             )
         })
         .await
@@ -227,6 +235,10 @@ pub struct SpawnAgentSession {
     pub instruction: Option<String>,
     /// A saved harness id; `None` is the user's default. Never a command.
     pub harness: Option<String>,
+    /// A factory builder on a repo that uses the GitHub App identity: its
+    /// `gh` is the read-only wrapper and its commits go unsigned. Only the
+    /// core decides what that puts on the launch line.
+    pub github_app: bool,
 }
 
 pub struct SpawnReviewSession {
