@@ -153,6 +153,25 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(chosenHarness(config, picked: nil)?.id == "pi")
     }
 
+    @Test func aStartUsesThePickAndResolvesItOnlyOnceTheConfigHasAnswered() {
+        let two = AgentConfig(name: "Claude", harnesses: [AgentHarness(id: "claude", name: "Claude"),
+                                                          AgentHarness(id: "pi", name: "Pi")],
+                              defaultHarness: "claude")
+        #expect(startHarness(two, picked: "pi") == "pi")
+        #expect(startHarness(two, picked: "gone") == "claude")
+        #expect(startHarness(two, picked: nil) == "claude")
+
+        let one = AgentConfig(name: "Claude", harnesses: [AgentHarness(id: "claude", name: "Claude")],
+                              defaultHarness: "claude")
+        // One harness: the default runs, and there is nothing to name.
+        #expect(startHarness(one, picked: nil) == nil)
+
+        // The config hasn't answered: a carried pick goes straight through,
+        // rather than resolving to the default out of an empty list.
+        #expect(startHarness(.fallback, picked: "pi") == "pi")
+        #expect(startHarness(.fallback, picked: nil) == nil)
+    }
+
     @Test func theProvisionLogShowsReposAndErrors() {
         let events: [ProvisionEvent] = [
             .repoStart(workspaceRepoId: "a", repo: "api"), .log(workspaceRepoId: "a", text: "cloning\n"),
@@ -326,6 +345,16 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object([
             "name": .string("W"), "repoIds": .array([.string("r1"), .string("r2")]),
             "existingBranches": .object(["r1": .string("main")]),
+        ]))
+    }
+
+    @Test func createCarriesThePickedHarness() async throws {
+        let (c, id) = client(201, #"{"id":"w","name":"W","status":"creating","rootPath":"/w"}"#)
+        _ = try await c.createWorkspace(NewWorkspace(name: "W", repoIds: ["r1"], harness: "pi"))
+        // The harness rides along only when picked: the test above shows the
+        // key absent when it isn't.
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object([
+            "name": .string("W"), "repoIds": .array([.string("r1")]), "harness": .string("pi"),
         ]))
     }
 
