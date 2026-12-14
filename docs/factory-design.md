@@ -794,61 +794,67 @@ Today `verify.yml` is also how your own PRs merge. The bot approves them on a
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
 
-The plan for now is a command in the server binary, `yarvis-server
-approve-own-pr <number> <sha>`, that you run in your own terminal. It sits
-beside `browser-host` and `channel-relay`. It never reads the bot's key
-itself. It asks the running yarvis-server, which already holds the key for the
-factory, to do the approval:
+The replacement is an approval signed by a key that only one of your devices
+holds, unlocked by your fingerprint or face for each approval. It works from
+the phone as well as the Mac, so approving doesn't need you at the machine
+running yarvis-server.
 
-1. You pass the PR number and the head SHA you reviewed.
-2. The server checks that you authored the PR and that its head is still that
-   SHA.
-3. The server asks for Touch ID through macOS LocalAuthentication. The prompt
-   names the PR number, its title and the short SHA.
-4. On approval, it mints an installation token limited to the yarvis repo,
-   with `contents: write` and `pull_requests: write`. It has the bot approve
-   that SHA and squash-merge with the same SHA.
+1. **Registering a device.** The Android app creates a signing key in Android
+   Keystore (StrongBox where the phone has it, the TEE otherwise). The key
+   needs a strong biometric for every use (`setUserAuthenticationRequired`,
+   `BiometricPrompt` with a `CryptoObject`, `BIOMETRIC_STRONG`) and is
+   invalidated when a new fingerprint is enrolled. The Mac app does the same
+   with a Secure Enclave key (`kSecAccessControlBiometryCurrentSet`). The
+   private key never leaves the chip. The device sends the public key, and on
+   Android the key attestation chain, which proves the key is hardware-backed
+   and biometric-bound.
+2. **Asking.** You tap Approve. The server makes a challenge: a single-use
+   nonce, the repo, the PR number, the head SHA, the action (approve or merge)
+   and an expiry about 2 minutes out. It stores the challenge.
+3. **Signing.** The device shows what it is about to sign, rendered from the
+   challenge itself rather than from text the server sends beside it. A
+   successful biometric unlocks the key for one signature over that payload.
+4. **Checking.** The server checks the signature against the registered key,
+   that the nonce is unused and unexpired, and that the PR's head is still the
+   signed SHA. It posts the signed approval to the PR and has the bot approve.
+5. **CI verifies it too.** A required GitHub Action checks the posted
+   signature against the device public keys committed in the repo, and fails
+   unless the signed SHA is the PR's head. So a compromised yarvis-server,
+   which holds the app's key, still can't produce an approval that passes.
 
 Why this shape:
 
-- **One prompt, one action.** The 1Password CLI was the first idea, but its
-  approval lasts for the whole terminal session, up to 10 minutes idle, and
-  covers child processes such as a Claude Code session in the same tab. It
-  would also hand over the app's long-lived key. With that key, a session
-  could have the bot approve any PR, which undoes "only your Yarvis approval
-  counts" for factory PRs. LocalAuthentication asks every time and the key
-  stays in the server.
-- **The prompt names the PR.** A 1Password prompt names only the app asking,
-  so it looks the same as a routine signing prompt. This one says which PR is
-  being merged.
-- **The SHA is yours.** Passing the SHA you reviewed means a push after your
-  review fails the check. The ruleset's "dismiss stale approvals" covers a
-  push after the approval.
+- **It proves the device and the person.** The signature shows the request
+  came from a device you registered, that someone passed its biometric just
+  now, and which commit they approved. A push after the approval changes the
+  head, so the approval no longer matches.
+- **Not passkeys.** WebAuthn passkeys are synced across your Google or Apple
+  devices, so they prove the account rather than a device, and their user
+  check can be satisfied with a PIN.
+- **Not the 1Password CLI.** Its approval lasts for the whole terminal
+  session, up to 10 minutes idle, and covers child processes such as a Claude
+  Code session in the same tab. It would also hand over the app's long-lived
+  key.
+- **The CI check, not only the server's.** A check only in the server stops
+  agents, a stolen device token and the factory's own sessions, but not a
+  compromised server. Verifying against keys in the repo does.
 
-A session can still run the command and trigger the prompt. The protection is
-that you read the prompt and decline one you didn't start. There is no y/N
-question, since a session could answer it.
+Registering a key is the root of trust, so a new device is approved by one
+already registered, or registered in person on the Mac with a TOTP code.
+Adding a public key to the repo is itself a PR that needs a signed approval.
+Register at least two devices, the phone and the Mac, so losing one doesn't
+leave you unable to merge.
 
-I haven't checked whether yarvis-server can show a LocalAuthentication prompt
-when it runs under launchd rather than from the app. If it can't, the prompt
-goes through the Tauri app over its bridge instead.
-
-The command reaches the server on its loopback port. A session could make
-the same call: the web UI's device token sits in browser localStorage, which a
-session can read off disk. So the connection isn't the gate; the Touch ID
-prompt is.
+I haven't checked how the Android app pairs today, or whether it already keeps
+a key in Keystore.
 
 Two options I didn't pick:
 
 - **A button in the Chrome extension.** The browser token sits in a discovery
-  file under `~/.yarvis/browser/instances/` that sessions can read, so this
-  would be weaker than any of the above. The extension also refuses page
-  controls that send or change things, and this would be one.
+  file under `~/.yarvis/browser/instances/` that sessions can read, and the
+  extension refuses page controls that send or change things.
 - **Being a bypass actor on main's ruleset.** Simplest, but then any session
   using your login can merge anything.
-
-If the app goes on more repos, the same server action can get a button in
-Yarvis, behind the same Touch ID prompt.
 
 #### What each identity offers
 
@@ -977,8 +983,8 @@ stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
 and `docs/features/pr-review.md` describe the gate and need the same update.
 
 Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after `yarvis-server approve-own-pr`
-exists for your own PRs, so there's no gap with neither.
+and merge PRs on the yarvis repo, and after signed device approvals
+work for your own PRs, so there's no gap with neither.
 
 ### Protected paths on the yarvis repo
 
@@ -1195,7 +1201,8 @@ Each phase is usable on its own.
    - **Approve** in Yarvis, submitting your GitHub approval, and merging
      through the app.
 2. **Retire the verify gate.**
-   - `yarvis-server approve-own-pr` for your own PRs, before anything is
+   - Signed device approvals for your own PRs (device registration, the
+     challenge and signature, and the GitHub Action that verifies it), before anything is
      removed.
    - Main's ruleset: dismiss stale approvals, require approval of the most
      recent push, no bypass actors.
