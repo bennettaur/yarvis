@@ -11,8 +11,10 @@ use yarvis_db::Timestamp;
 
 use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
+use super::pr_review::answer_pr_review;
 use super::protocol::{resume_message, send_to_session};
 use super::refine::{answer_gate, answer_vague, stop_run_sessions};
+use super::ship::answer_ship;
 use super::steps::{
     StepKind, StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
@@ -44,16 +46,35 @@ pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
 /// The first option on the escalation after the criteria checker failed
 /// twice.
 pub const REVIEW_AGAIN_OPTION: &str = "Review again";
+/// The options when the PR reviewer still wants fixes at the line's cap, or
+/// flagged the PR for a person, beside [`FAIL_OPTION`].
+pub const FIX_AGAIN_OPTION: &str = "Fix again";
+pub const SHIP_AS_IS_OPTION: &str = "Ship it as is";
+/// The options when the ship stream stopped moving.
+pub const KEEP_WAITING_OPTION: &str = "Keep waiting";
+pub const STOP_RUN_OPTION: &str = "Stop the run";
+/// The options when the PR closed without merging.
+pub const ACCEPT_CLOSE_OPTION: &str = "Accept the close";
+pub const QUEUE_AGAIN_OPTION: &str = "Queue it again";
+/// The first option when the ship stream was dropped with the PR still open.
+pub const LEAVE_PR_OPTION: &str = "Leave the PR to me";
 
 /// Labels only the app's own requests offer. A session can't offer them, so
 /// a button with one of these labels is always the app's.
-const RESERVED_OPTIONS: [&str; 6] = [
+const RESERVED_OPTIONS: [&str; 13] = [
     CONTINUE_OPTION,
     FAIL_OPTION,
     APPROVE_OPTION,
     SEND_BACK_OPTION,
     REFINE_AGAIN_OPTION,
     REVIEW_AGAIN_OPTION,
+    FIX_AGAIN_OPTION,
+    SHIP_AS_IS_OPTION,
+    KEEP_WAITING_OPTION,
+    STOP_RUN_OPTION,
+    ACCEPT_CLOSE_OPTION,
+    QUEUE_AGAIN_OPTION,
+    LEAVE_PR_OPTION,
 ];
 
 /// What a request is for. Set by the app when it files the request, so an
@@ -72,6 +93,17 @@ pub enum RequestPurpose {
     VagueRefine,
     /// The escalation after the criteria checker failed twice.
     ReviewFailed,
+    /// The PR reviewer still wants fixes after the line's fix rounds, or
+    /// flagged the PR for a person.
+    PrReviewUnresolved,
+    /// The escalation after the PR reviewer failed twice.
+    PrReviewFailed,
+    /// The ship stream's stage hasn't moved for too long.
+    ShipStalled,
+    /// The PR closed without merging.
+    PrClosed,
+    /// The ship stream was dropped with the PR still open.
+    StreamDropped,
 }
 
 impl RequestPurpose {
@@ -83,6 +115,11 @@ impl RequestPurpose {
             Self::Gate => "gate",
             Self::VagueRefine => "vague_refine",
             Self::ReviewFailed => "review_failed",
+            Self::PrReviewUnresolved => "pr_review_unresolved",
+            Self::PrReviewFailed => "pr_review_failed",
+            Self::ShipStalled => "ship_stalled",
+            Self::PrClosed => "pr_closed",
+            Self::StreamDropped => "stream_dropped",
         }
     }
 
@@ -94,8 +131,22 @@ impl RequestPurpose {
             "gate" => Self::Gate,
             "vague_refine" => Self::VagueRefine,
             "review_failed" => Self::ReviewFailed,
+            "pr_review_unresolved" => Self::PrReviewUnresolved,
+            "pr_review_failed" => Self::PrReviewFailed,
+            "ship_stalled" => Self::ShipStalled,
+            "pr_closed" => Self::PrClosed,
+            "stream_dropped" => Self::StreamDropped,
             _ => return None,
         })
+    }
+
+    /// Who wrote a request's `checker_notes`, as the bell and the page name
+    /// them.
+    pub fn notes_speaker(self) -> &'static str {
+        match self {
+            Self::PrReviewUnresolved => "The PR reviewer",
+            _ => "The criteria checker",
+        }
     }
 }
 
@@ -357,8 +408,9 @@ pub struct NewRunRequest<'a> {
     pub options: &'a [RequestOption],
 }
 
-/// Files a request on a building run that has no live step. The caller
-/// holds the run lock. `None` when the run already has an open request.
+/// Files a request on a building or shipping run that has no live step. The
+/// caller holds the run lock. `None` when the run already has an open
+/// request.
 pub async fn insert_run_request(
     conn: &mut PgConnection,
     input: &NewRunRequest<'_>,
@@ -369,7 +421,8 @@ pub async fn insert_run_request(
         "INSERT INTO factory_requests
             (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
-         WHERE EXISTS (SELECT 1 FROM factory_runs WHERE id = $1 AND status = 'building')
+         WHERE EXISTS (SELECT 1 FROM factory_runs
+                       WHERE id = $1 AND status IN ('building', 'pr_open'))
            AND NOT EXISTS (SELECT 1 FROM factory_requests
                            WHERE run_id = $1 AND status = 'open')
            AND NOT EXISTS (SELECT 1 FROM factory_steps
@@ -441,7 +494,10 @@ fn bell_body(request: &FactoryRequest) -> Option<String> {
         Some(speaker) => format!("{speaker} says: {body}"),
     };
     if let Some(notes) = request.checker_notes.as_deref() {
-        text.push_str(&format!("\n\nThe criteria checker says: {notes}"));
+        let speaker = request
+            .purpose()
+            .map_or("The criteria checker", RequestPurpose::notes_speaker);
+        text.push_str(&format!("\n\n{speaker} says: {notes}"));
     }
     Some(text)
 }
@@ -521,6 +577,14 @@ pub enum Answered {
     Approved,
     /// The user failed the run.
     Failed,
+    /// The PR goes to its ship stream.
+    Shipped,
+    /// The run ended as the user chose, without failing.
+    Ended,
+    /// The user chose to keep waiting on a stalled ship stream.
+    KeptWaiting,
+    /// The run ended and its ticket was queued again as a new run.
+    Requeued { run_id: Uuid },
 }
 
 /// The user's answer to a request: an option label, free text, or both.
@@ -587,6 +651,16 @@ pub async fn answer_request(
             if escalation && request.body_source() == BodySource::App =>
         {
             return answer_review_failed(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::PrReviewUnresolved | RequestPurpose::PrReviewFailed)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return answer_pr_review(state, &request, choice, text).await;
+        }
+        Some(
+            RequestPurpose::ShipStalled | RequestPurpose::PrClosed | RequestPurpose::StreamDropped,
+        ) if escalation && request.body_source() == BodySource::App => {
+            return answer_ship(state, &request, choice, text).await;
         }
         _ => {}
     }

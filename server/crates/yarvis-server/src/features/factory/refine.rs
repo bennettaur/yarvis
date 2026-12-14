@@ -610,10 +610,11 @@ fn pool(state: &AppState) -> Result<&PgPool, AnswerError> {
 }
 
 /// Stops every agent session a run started, so nothing carries on for a run
-/// the user ended: the checker, then the sessions in `workspaces` (its build
+/// the user ended: the two reviewers, then the sessions in `workspaces` (its build
 /// and planning workspaces). The workspaces stay.
 pub async fn stop_run_sessions(state: &AppState, run_id: Uuid, workspaces: [Option<Uuid>; 2]) {
     cancel_checker(state, run_id).await;
+    super::pr_review::cancel_reviewer(state, run_id).await;
     for workspace_id in workspaces.into_iter().flatten() {
         if let Err(e) = stop_claude_session(state, workspace_id).await {
             tracing::warn!("[factory] couldn't stop the session in workspace {workspace_id}: {e}");

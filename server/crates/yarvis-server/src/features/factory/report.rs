@@ -10,11 +10,12 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::engine::{tell_user_pr_is_ready, tick_soon};
+use super::engine::tick_soon;
 use super::protocol::{
-    BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_WAITING, NO_LINKED_PR,
-    NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE, QUESTION_ALREADY_OPEN,
-    REFINE_TASK, STEP_WAITING, pr_not_linked, question_rounds_used,
+    BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_BUILD, NEXT_AFTER_WAITING,
+    NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE,
+    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, keep_the_runs_pr, pr_not_linked,
+    question_rounds_used,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
@@ -27,7 +28,7 @@ use super::steps::{
     lock_step, record_report,
 };
 use super::store::{
-    FactoryRun, clear_request_bells, fail_run_in, finish_with_pr_in, get_run, record_event,
+    FactoryRun, clear_request_bells, fail_run_in, finish_build_in, get_run, record_event,
 };
 use crate::AppState;
 use crate::features::issues::service::TicketTextFence;
@@ -85,7 +86,7 @@ pub(super) fn ticket(run: &FactoryRun) -> String {
 fn session_source(kind: StepKind) -> BodySource {
     match kind {
         StepKind::Refine => BodySource::Planner,
-        StepKind::CriteriaReview => BodySource::App,
+        StepKind::CriteriaReview | StepKind::PrReview => BodySource::App,
         StepKind::Build => BodySource::Builder,
     }
 }
@@ -95,6 +96,7 @@ fn session_role(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Refine => "planner",
         StepKind::CriteriaReview => "criteria checker",
+        StepKind::PrReview => "PR reviewer",
         StepKind::Build => "builder",
     }
 }
@@ -110,7 +112,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
     // step isn't shown any.
     let linked = match step.kind {
         StepKind::Build => linked_prs(db, step.id).await?,
-        StepKind::Refine | StepKind::CriteriaReview => Vec::new(),
+        StepKind::Refine | StepKind::CriteriaReview | StepKind::PrReview => Vec::new(),
     };
     let fence = TicketTextFence::new();
     let mut step_json = json!({
@@ -126,7 +128,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
             step_json["questionRoundsLeft"] = json!(left);
         }
         // Never bound to a terminal, so no session asks for its context.
-        StepKind::CriteriaReview => {}
+        StepKind::CriteriaReview | StepKind::PrReview => {}
         StepKind::Build => {
             // The planner wrote these from the ticket, so they are fenced too.
             let criteria: Vec<String> =
@@ -159,6 +161,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
 fn task(kind: StepKind) -> &'static str {
     match kind {
         StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
+        StepKind::PrReview => BUILD_TASK,
         StepKind::Build => BUILD_TASK,
     }
 }
@@ -273,11 +276,19 @@ async fn report_done(
     }
     let linked = linked_prs(db, step.id).await?;
     let wanted = report.data.get("prNumber").and_then(Value::as_i64);
-    let pr = match wanted {
-        Some(n) => linked
+    // A fix round reports on the PR the run already has.
+    if let Some(run_pr) = run.pr_number
+        && (wanted.is_some_and(|n| n != i64::from(run_pr))
+            || !linked.iter().any(|pr| pr.usable && pr.number == run_pr))
+    {
+        return Err(caller(keep_the_runs_pr(run_pr)));
+    }
+    let pr = match (run.pr_number, wanted) {
+        (Some(run_pr), _) => linked.iter().find(|pr| pr.usable && pr.number == run_pr),
+        (None, Some(n)) => linked
             .iter()
             .find(|pr| pr.usable && i64::from(pr.number) == n),
-        None => linked.iter().find(|pr| pr.usable),
+        (None, None) => linked.iter().find(|pr| pr.usable),
     };
     let Some(pr) = pr else {
         return Err(caller(match wanted {
@@ -289,17 +300,14 @@ async fn report_done(
         return Err(caller(NO_LONGER_LIVE));
     }
     let Some(cancelled) =
-        finish_with_pr_in(&mut tx, run.id, pr.number, pr.url.as_deref(), None).await?
+        finish_build_in(&mut tx, run.id, pr.number, pr.url.as_deref(), None).await?
     else {
         return Err(caller(NO_LONGER_LIVE));
     };
     tx.commit().await?;
     clear_request_bells(db, &cancelled).await;
-    if let Err(e) = tell_user_pr_is_ready(db, run, pr.number).await {
-        tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
-    }
     tick_soon(state);
-    Ok(json!({ "status": "done", "prNumber": pr.number }))
+    Ok(json!({ "status": "done", "prNumber": pr.number, "next": NEXT_AFTER_BUILD }))
 }
 
 async fn report_failed(

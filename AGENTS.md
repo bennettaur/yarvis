@@ -492,7 +492,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   criteria is a `start_claude_run` run in that checkout with `--tools`
   limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
   no session or factory tools (`factory/criteria_review/`). Its safety flag
-  sends the criteria to the user at gate A whatever the line says.
+  sends the criteria to the user at gate A whatever the line says. The PR
+  reviewer (`factory/pr_review/`) is the same kind of run in the build
+  workspace's checkout, with the PR's diff in a context folder it reads
+  through `--add-dir`. Its findings reach the builder fenced, as the
+  reviewer's words, and its safety flag sends the PR to the user whatever
+  the verdict. A passed PR goes to a ship stream the factory opens itself
+  (`factory/ship.rs`), with `factory`-sourced links, so heads-down never
+  counts it as work the user handed over. The PR stays a draft and the user
+  merges it.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

@@ -14,6 +14,8 @@ import {
   getFactoryConfig,
   listFactoryRuns,
   moveFactoryRun,
+  type PrFinding,
+  type PrReview,
   type RefineVerdict,
   saveFactoryConfig,
 } from "../../lib/factory";
@@ -25,8 +27,9 @@ import FactoryRequests from "./FactoryRequests";
 
 /**
  * The factory's queue: tickets waiting, the ones being built in a workspace,
- * and the draft PRs they produced. The server runs everything; this page
- * queues tickets, reorders and cancels them, and shows where each one is.
+ * and the draft PRs they produced, through review and their ship stream.
+ * The server runs everything; this page queues tickets, reorders and cancels
+ * them, and shows where each one is.
  */
 
 /** Builds finish on the server's minute tick, so the list re-reads on its own. */
@@ -39,7 +42,10 @@ const NO_LINES: FactoryLine[] = [];
 const STATUS_LABEL: Record<FactoryRunStatus, string> = {
   queued: "Queued",
   building: "Building",
-  pr_open: "PR ready",
+  pr_open: "Shipping",
+  merged: "Merged",
+  closed: "PR closed",
+  handed_off: "Handed to you",
   failed: "Failed",
   cancelled: "Cancelled",
 };
@@ -48,6 +54,9 @@ const STATUS_CLASS: Record<FactoryRunStatus, string> = {
   queued: "text-zinc-400",
   building: "text-amber-400",
   pr_open: "text-emerald-400",
+  merged: "text-emerald-400",
+  closed: "text-zinc-500",
+  handed_off: "text-zinc-400",
   failed: "text-red-400",
   cancelled: "text-zinc-500",
 };
@@ -59,6 +68,7 @@ const STAGE_LABEL: Record<FactoryStage, string> = {
   gate_a: "Criteria to approve",
   build_queued: "Starting build",
   build: "Building",
+  pr_review: "Reviewing the PR",
 };
 
 const VERDICT_LABEL: Record<RefineVerdict, string> = {
@@ -70,6 +80,9 @@ const VERDICT_LABEL: Record<RefineVerdict, string> = {
 
 function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
+  if (run.status === "pr_open" && run.shipStage) {
+    return `Shipping (${run.shipStage.replace(/_/g, " ")})`;
+  }
   return STATUS_LABEL[run.status];
 }
 
@@ -181,16 +194,91 @@ function CriteriaReviews({ reviews }: { reviews: CriteriaReview[] }) {
   );
 }
 
+const FINDING_LABEL: Record<PrFinding["kind"], string> = {
+  unmet: "criterion not met",
+  bug: "bug",
+  out_of_scope: "out of scope",
+  safety: "safety",
+  other: "other",
+};
+
+function prReviewOutcome(review: PrReview): string {
+  if (review.verdict === "pass") return "the reviewer passed it";
+  if (review.verdict === "fix") return "the reviewer asked for fixes";
+  return review.error ? "the review failed" : "reviewing";
+}
+
+/** What the PR reviewer said each time, labelled as its words. Failed
+ *  attempts show only that they failed. */
+function PrReviews({ reviews }: { reviews: PrReview[] }) {
+  if (reviews.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-1 text-xs">
+      {reviews.map((review) => (
+        <li key={review.id} className="text-zinc-400">
+          <span className="font-medium text-zinc-300">
+            PR review of #{review.prNumber}, round {review.round}
+          </span>
+          {": "}
+          {prReviewOutcome(review)}
+          {review.checkoutOffHead ? (
+            <span className="text-amber-400">
+              {" "}
+              (the build's checkout differed from the pushed PR)
+            </span>
+          ) : null}
+          {review.needsHuman ? (
+            <p className="mt-0.5 text-amber-400">
+              <span className="text-zinc-500">The reviewer's words: </span>
+              The reviewer wants a person to look
+              {review.needsHumanReason ? `: ${review.needsHumanReason}` : ""}
+            </p>
+          ) : null}
+          {review.criteriaResults?.length ? (
+            <div className="mt-0.5">
+              <p className="text-zinc-500">The reviewer's evidence, criterion by criterion:</p>
+              <ul className="list-disc space-y-0.5 pl-5 text-zinc-400">
+                {review.criteriaResults.map((item) => (
+                  <li key={item.n}>
+                    Criterion {item.n}: {item.met ? "met" : "not met"} — {item.evidence}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {review.findings?.length ? (
+            <ul className="mt-0.5 list-disc space-y-0.5 pl-5 text-zinc-400">
+              {review.findings.map((finding, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a review's findings never reorder
+                <li key={i}>
+                  <span className="text-zinc-500">
+                    The reviewer says ({FINDING_LABEL[finding.kind]}
+                    {finding.criterion ? `, criterion ${finding.criterion}` : ""}
+                    {finding.location ? `, ${finding.location}` : ""}):{" "}
+                  </span>
+                  {finding.detail}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 const STEP_KIND_LABEL: Record<FactoryStepKind, string> = {
   refine: "Refine",
   criteria_review: "Criteria check",
+  pr_review: "PR review",
   build: "Build",
 };
 
-/** Whose words a step's report is. The criteria check has no session, so
- *  its summary is always the app's. */
+/** Whose words a step's report is. The two reviews have no session, so
+ *  their summary is always the app's. */
 const STEP_SPEAKER: Record<FactoryStepKind, string | null> = {
   criteria_review: null,
+  pr_review: null,
   refine: "planner",
   build: "builder",
 };
@@ -373,7 +461,8 @@ export default function FactoryPanel({
       <p className="text-sm text-zinc-500">
         Queue a GitHub issue and the factory builds it: a planner writes acceptance criteria, your
         line approves them or asks you to, then a builder writes the code in a workspace of its own
-        and opens a draft PR for you to review.
+        and opens a draft PR. A PR reviewer checks it against the criteria and sends fixes back,
+        then a ship stream carries it. It stays a draft until you mark it ready, and you merge it.
         {config?.paused ? " Paused: queued tickets wait until you resume." : ""}
       </p>
 
@@ -546,7 +635,9 @@ export default function FactoryPanel({
                     PR #{run.prNumber}
                   </a>
                 ) : null}
-                {run.status === "queued" || run.status === "building" ? (
+                {run.status === "queued" ||
+                run.status === "building" ||
+                run.status === "pr_open" ? (
                   <button
                     type="button"
                     className="rounded-lg border border-zinc-800 px-2 py-1 text-xs text-zinc-400 hover:border-red-800 hover:text-red-300"
@@ -566,6 +657,7 @@ export default function FactoryPanel({
               ) : null}
               <Criteria run={run} />
               <CriteriaReviews reviews={run.criteriaReviews ?? []} />
+              <PrReviews reviews={run.prReviews ?? []} />
               {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
             </li>
           );

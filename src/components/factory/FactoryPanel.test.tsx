@@ -27,6 +27,7 @@ function line(over: Partial<FactoryLine>): FactoryLine {
     gateA: "auto",
     criteriaReview: "on",
     criteriaReviewRounds: 2,
+    fixRounds: 2,
     ...over,
   };
 }
@@ -55,6 +56,9 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     tooBig: false,
     gateAPassedBy: null,
     criteriaReviews: [],
+    prReviews: [],
+    workStreamId: null,
+    shipStage: null,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -196,7 +200,7 @@ describe("FactoryPanel", () => {
     );
     await waitFor(() => host.textContent?.includes("Being built") ?? false, "the runs");
     expect(host.textContent).toContain("Building");
-    expect(host.textContent).toContain("PR ready");
+    expect(host.textContent).toContain("Shipping");
     expect(host.textContent).toContain("PR #41");
     const workspaceButton = [...host.querySelectorAll("button")].find(
       (b) => b.textContent === "Workspace",
@@ -737,6 +741,98 @@ describe("FactoryPanel", () => {
     expect(host.textContent).toContain("Criterion 1: met — The list view renders devices.");
     expect(host.textContent).toContain("Criterion 2: not met — Nothing in the code decides this.");
     expect(host.textContent).toContain("The checker says (other): Wording is loose.");
+    unmount();
+  });
+
+  it("shows the PR reviewer's findings as its words, and a shipping run's stage", async () => {
+    runs = [
+      run({
+        status: "pr_open",
+        sourceTitle: "Shipping it",
+        prNumber: 41,
+        prUrl: "https://github.com/acme/widget/pull/41",
+        shipStage: "staging_test",
+        prReviews: [
+          {
+            id: "p1",
+            runId: "f1",
+            stepId: "s3",
+            round: 1,
+            prNumber: 41,
+            headSha: "abc123",
+            agentRunId: "a2",
+            verdict: "fix",
+            findings: [
+              {
+                kind: "unmet",
+                criterion: 1,
+                location: "src/a.rs:3",
+                detail: "The page doesn't list devices.",
+              },
+            ],
+            criteriaResults: [{ n: 1, met: false, evidence: "No list in src/a.rs." }],
+            criteria: ["The page lists devices"],
+            needsHuman: false,
+            needsHumanReason: null,
+            checkoutOffHead: true,
+            error: null,
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T10:01:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the runs");
+    expect(host.textContent).toContain("Shipping (staging test)");
+    expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
+    expect(host.textContent).toContain("(the build's checkout differed from the pushed PR)");
+    expect(host.textContent).toContain("Criterion 1: not met — No list in src/a.rs.");
+    expect(host.textContent).toContain(
+      "The reviewer says (criterion not met, criterion 1, src/a.rs:3): The page doesn't list devices.",
+    );
+    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Cancel")).toBe(true);
+    unmount();
+  });
+
+  it("labels the PR reviewer's notes and fixes again only with the user's words", async () => {
+    runs = [run({ status: "building", stage: "pr_review" })];
+    requests = [
+      request({
+        kind: "escalation",
+        purpose: "pr_review_unresolved",
+        bodySource: "app",
+        title: "Factory PR still has review findings: acme/widget#7",
+        body: "The PR reviewer still wants fixes.",
+        checkerNotes: "unmet (criterion 1) at src/a.rs:3: The page doesn't list devices.",
+        options: [
+          { label: "Fix again", recommended: true },
+          { label: "Ship it as is", recommended: false },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
+    await waitFor(() => note() !== null, "the escalation");
+    expect(host.textContent).toContain("The PR reviewer says:");
+    expect(host.textContent).not.toContain("The criteria checker says:");
+    const fixAgain = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Fix again"));
+    expect(fixAgain()?.disabled).toBe(true);
+    const input = note();
+    if (!input) throw new Error("no note box");
+    expect(input.placeholder).toContain("needed to fix again");
+    await typeInto(input, "List them in a table");
+    await waitFor(() => fixAgain()?.disabled === false, "fix again enabled");
+    fixAgain()?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]?.body).toEqual({ choice: "Fix again", answer: "List them in a table" });
     unmount();
   });
 
