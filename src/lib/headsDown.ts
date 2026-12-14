@@ -182,11 +182,10 @@ export interface MergeReview {
   prs: PrFeedback[];
   /** Why the feedback couldn't be checked, when it couldn't. */
   unchecked: string | null;
-  /** The held call's tool. Missing on items raised before the server sent it. */
-  action?: string;
   /**
-   * What the call would type into a workspace's session. An instruction that
-   * only mentions merging is held like one that merges, so the modal shows it.
+   * The text the call would type into a workspace's session, when it types
+   * any. An instruction that only mentions merging is held like one that
+   * merges, so the modal shows it.
    */
   instruction?: string;
 }
@@ -506,6 +505,15 @@ export const sendHeadsDownMessage = (body: string) =>
   request<HeadsDownMessage>("/api/heads-down/messages", "POST", { body });
 
 export const listOpenQuestions = () => request<HeadsDownQuestion[]>("/api/heads-down/questions");
+
+/** Mirrors the answer limit in the server's heads-down `routes.rs`. */
+export const MAX_ANSWER_CHARS = 4000;
+
+/** A denial, carrying the user's directions for the next pass when they gave any. */
+export function denialAnswer(directions: string): { choice: "deny"; answer?: string } {
+  const answer = directions.trim();
+  return answer ? { choice: "deny", answer } : { choice: "deny" };
+}
 
 export const answerQuestion = (id: string, input: { choice?: string; answer?: string }) =>
   request<HeadsDownQuestion>(`/api/heads-down/questions/${id}/answer`, "POST", input);

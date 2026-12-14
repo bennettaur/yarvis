@@ -118,6 +118,20 @@ fn nothing_open() -> MergeFeedbackLoader {
     })
 }
 
+/// A loader that couldn't read anything, as with no provider token.
+fn cant_check() -> MergeFeedbackLoader {
+    Arc::new(|_| {
+        async {
+            MergeFeedbackResult {
+                prs: Vec::new(),
+                unchecked: Some("no token".into()),
+                checked: None,
+            }
+        }
+        .boxed()
+    })
+}
+
 fn subject() -> MergeSubject {
     MergeSubject::Pr {
         repo: "acme/billing".into(),
@@ -230,7 +244,7 @@ async fn review_payload(db: &PgPool) -> Option<Value> {
 }
 
 /// Bell items that open the merge review modal.
-const MERGE_REVIEWS: &str =
+const MERGE_REVIEW_COUNT: &str =
     "SELECT count(*) FROM attention_items WHERE payload ? 'headsDownMergeReview'";
 
 async fn held_reason(db: &PgPool) -> Option<String> {
@@ -607,12 +621,16 @@ mod merging_with_open_feedback {
     use super::*;
 
     #[test]
-    fn tells_the_session_to_leave_a_thread_it_wont_change_open_for_the_user() {
+    fn tells_the_session_to_resolve_only_threads_it_checked_and_leave_the_rest_for_the_user() {
         let instruction = feedback_instruction("acme/billing", 12);
         assert!(instruction.contains("Resolve only the threads your pushed change addresses"));
-        assert!(instruction.contains("A thread marked outdated isn't addressed by that alone"));
+        assert!(instruction.contains(
+            "On a thread you won't change, reply saying why and leave it open for the user."
+        ));
+        assert!(
+            instruction.contains("Don't treat a thread as addressed because it is marked outdated")
+        );
         assert!(instruction.contains("reply with your question and leave it open for the user"));
-        assert!(instruction.contains("leave it open for the user"));
         assert!(!instruction.contains("Resolve the threads you've handled"));
     }
 
@@ -715,8 +733,7 @@ mod merging_with_open_feedback {
         let workspace_id = billing_workspace(db).await;
         let run = run(db, None).await;
         let hooks = Hooks::new(&api, &run, holding(with_feedback(&api), None));
-        let instruction =
-            "Audit the open review comments on PR #12 and fix what still applies before we merge.";
+        let instruction = "Audit the open review comments on PR #12 and fix what still applies.";
 
         hooks
             .request_because(
@@ -740,7 +757,7 @@ mod merging_with_open_feedback {
         );
         assert!(!question.contains("Merge"));
         assert!(situation.ends_with("The pass's reason: Checking the PR's comments are handled"));
-        assert_eq!(count(db, MERGE_REVIEWS).await, 0);
+        assert_eq!(count(db, MERGE_REVIEW_COUNT).await, 0);
     }
 
     #[tokio::test]
@@ -767,12 +784,58 @@ mod merging_with_open_feedback {
         assert_eq!(
             question,
             format!(
-                "Send this to workspace {workspace_id}'s session? It reads as a request to merge acme/billing#12, so it is held. It has open review feedback.\n\n{instruction}"
+                "Send this to workspace {workspace_id}'s session? It mentions merging acme/billing#12, so it is held. It has open review feedback.\n\n{instruction}"
             )
         );
         let review = review_payload(db).await.unwrap();
-        assert_eq!(review["action"], "send_workspace_instruction");
         assert_eq!(review["instruction"], instruction);
+    }
+
+    #[tokio::test]
+    async fn names_a_held_instruction_it_couldnt_check_and_a_held_slash_command_as_sends() {
+        let api = Api::new().await;
+        let db = api.db();
+        let workspace_id = billing_workspace(db).await;
+        let run = run(db, None).await;
+
+        Hooks::new(&api, &run, holding(cant_check(), None))
+            .request_because(
+                "u1",
+                "send_workspace_instruction",
+                json!({ "workspaceId": workspace_id, "instruction": "Merge PR #12." }),
+                Some("CI is green"),
+            )
+            .await;
+        let (question, situation): (String, String) =
+            sqlx::query_as("SELECT question, situation FROM heads_down_questions")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(
+            question,
+            format!(
+                "Send this to workspace {workspace_id}'s session? It mentions merging this PR, so it is held. Heads down couldn't check it for open review feedback.\n\nMerge PR #12."
+            )
+        );
+        assert!(situation.starts_with("Couldn't check the PR for open review feedback: no token."));
+        assert!(situation.ends_with("\nThe pass's reason: CI is green"));
+        let review = review_payload(db).await.unwrap();
+        assert_eq!(review["unchecked"], "no token");
+        assert_eq!(review["instruction"], "Merge PR #12.");
+
+        sqlx::query("TRUNCATE attention_items, heads_down_questions")
+            .execute(db)
+            .await
+            .unwrap();
+        Hooks::new(&api, &run, holding(with_feedback(&api), None))
+            .request(
+                "u2",
+                "send_workspace_slash_command",
+                json!({ "workspaceId": workspace_id, "command": "/merge-pr", "arguments": "PR #12" }),
+            )
+            .await;
+        let review = review_payload(db).await.unwrap();
+        assert_eq!(review["instruction"], "/merge-pr PR #12");
     }
 
     #[tokio::test]
@@ -802,7 +865,7 @@ mod merging_with_open_feedback {
             .request("p2", "send_workspace_instruction", steer("Merge PR #12."))
             .await;
         assert!(!approved(&api, "p2").await);
-        assert_eq!(count(db, MERGE_REVIEWS).await, 1);
+        assert_eq!(count(db, MERGE_REVIEW_COUNT).await, 1);
 
         hooks
             .request(

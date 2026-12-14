@@ -263,7 +263,7 @@ pub fn build_pass_prompt(ctx: &PassContext) -> String {
             )
         });
         sections.push(format!(
-            "The user answered these since the last pass. Each question, and the situation it gave, is between <{TAG}-{nonce}> tags; the answer after it is theirs. When the answer agrees to send something, send exactly what the situation shows, where it shows, and nothing else. An approval answered deny (…) carries the user's words in the parentheses, which are their directions for what to do instead: follow them, and don't make the denied call again:\n{}",
+            "The user answered these since the last pass. Each question, and the situation it gave, is between <{TAG}-{nonce}> tags; the answer after it is theirs. When the answer agrees to send something, send exactly what the situation shows, where it shows, and nothing else. A denial the user added directions to reads deny (their words): do what those directions say instead, and don't make the denied call again:\n{}",
             lines.collect::<Vec<_>>().join("\n")
         ));
     }
@@ -568,7 +568,7 @@ mod tests {
             ..base()
         });
         assert!(prompt.contains("Answer: deny (Ask the session to fix the null check first)"));
-        assert!(prompt.contains("directions for what to do instead"));
+        assert!(prompt.contains("do what those directions say instead"));
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import { HEADS_DOWN_CACHE_KEYS, type HeadsDownQuestion } from "../../lib/headsDown";
 import { cachedFetch, primeCache } from "../../lib/resourceCache";
-import { mountForInteraction, waitFor } from "../../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import HeadsDownQuestionDialog from "./HeadsDownQuestionDialog";
 
@@ -203,11 +203,7 @@ describe("HeadsDownQuestionDialog", () => {
       'textarea[aria-label="Directions with a denial"]',
     );
     if (!box) throw new Error("no directions box");
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
-      box,
-      "Post it in #billing-reviews instead",
-    );
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    typeInto(box, "Post it in #billing-reviews instead");
     await waitFor(
       () => host.textContent?.includes("Deny with directions") ?? false,
       "the deny button to say it sends directions",

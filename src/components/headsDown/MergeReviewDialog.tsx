@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
-import { answerQuestion, type MergeReview, type PrFeedback } from "../../lib/headsDown";
+import {
+  answerQuestion,
+  denialAnswer,
+  MAX_ANSWER_CHARS,
+  type MergeReview,
+  type PrFeedback,
+} from "../../lib/headsDown";
 import { AUTO_OPEN_ARMING_MS } from "../attention/PermissionRequestModal";
-import { denial, MAX_ANSWER_CHARS } from "./QuestionCard";
 
 /**
  * Asks the user about a merge heads-down mode held back because the PR has
  * open review feedback. Approve lets the merge run on the next pass. Review
- * denies it and opens the PR, so the user can look at the feedback themselves,
- * and passes on any directions they wrote to the next pass. A held instruction
- * to a workspace's session is shown as that, with its text, since one that
- * only mentions merging is held the same way. Escape puts it away for now; it
- * still waits under Needs you.
+ * denies it and opens the PR, and passes any directions the user typed to the
+ * next pass. When the held call is an instruction to a workspace's session
+ * (held because it mentions merging), the modal says so and shows its text.
+ * Escape puts it away for now; it still waits under Needs you.
  */
 export default function MergeReviewDialog({
   item,
@@ -69,7 +73,10 @@ export default function MergeReviewDialog({
     setBusy(true);
     setError(null);
     try {
-      await answerQuestion(review.questionId, choice === "deny" ? denial(directions) : { choice });
+      await answerQuestion(
+        review.questionId,
+        choice === "deny" ? denialAnswer(directions) : { choice },
+      );
       if (choice === "deny") {
         const [owner, repo] = firstPr?.repo.split("/") ?? [];
         // With no PR to open (one it couldn't check), the Heads down page has the merge.
@@ -85,15 +92,13 @@ export default function MergeReviewDialog({
     }
   };
 
-  const instruction = review.instruction ?? null;
-  const heading =
-    instruction !== null
-      ? review.unchecked !== null
-        ? "Heads down wants to send an instruction that reads as a merge, and couldn't check the PR for feedback"
-        : "Heads down wants to send an instruction that reads as a merge of a PR with open feedback"
-      : review.unchecked !== null
-        ? "Heads down wants to merge a PR it couldn't check for feedback"
-        : "Heads down wants to merge a PR with open feedback";
+  const instruction = review.instruction;
+  const sendsInstruction = instruction !== undefined;
+  const whichPr =
+    review.unchecked !== null ? "a PR it couldn't check for feedback" : "a PR with open feedback";
+  const heading = sendsInstruction
+    ? `Heads down wants to send an instruction that mentions merging ${whichPr}`
+    : `Heads down wants to merge ${whichPr}`;
   const disabled = busy || !armed;
 
   return (
@@ -103,7 +108,7 @@ export default function MergeReviewDialog({
         role="alertdialog"
         aria-modal="true"
         aria-label={
-          instruction !== null
+          sendsInstruction
             ? `Heads down wants to send an instruction about ${label}`
             : `Heads down wants to merge ${label}`
         }
@@ -113,7 +118,7 @@ export default function MergeReviewDialog({
           <div className="text-xs font-semibold uppercase tracking-wide text-amber-300">
             {heading}
           </div>
-          {instruction !== null && (
+          {sendsInstruction && (
             <div>
               <div className="text-xs text-zinc-400">
                 It would send this to the workspace's session:
@@ -156,7 +161,7 @@ export default function MergeReviewDialog({
             onClick={() => void answer("deny")}
             className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
           >
-            {instruction !== null ? "Review, don't send" : "Review, don't merge"}
+            {sendsInstruction ? "Review, don't send" : "Review, don't merge"}
           </button>
           <button
             type="button"
@@ -164,7 +169,7 @@ export default function MergeReviewDialog({
             onClick={() => void answer("approve")}
             className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
           >
-            {instruction !== null ? "Approve sending it" : "Approve merge"}
+            {sendsInstruction ? "Approve sending it" : "Approve merge"}
           </button>
         </footer>
       </div>

@@ -653,11 +653,12 @@ review threads, or a review asking for changes. A merge it recognises, through
 an MCP merge tool or by telling a workspace's session to merge, doesn't go
 ahead while the PR has feedback, even with a tool you allowed for heads-down
 mode or with auto mode on. It recognises merges by the tool's name and the
-instruction's wording, so it can miss one phrased some other way. An
-instruction that rules a merge out ("don't merge PR #12 yet") or leaves it to
-you ("before we merge") isn't counted. One that only mentions merging in
-another way still is, so when one is held, the modal says it is an
-instruction and shows its text, rather than asking to merge.
+instruction's wording, so it can miss one phrased some other way. Any
+instruction that mentions merging a PR counts, even "don't merge PR #12 until
+CI is green", since a session can read that as a go-ahead once CI passes. So
+an instruction that is really an audit can be held too. When one is held,
+the modal says it is an instruction, shows the text it would send, and its
+buttons read **Approve sending it** and **Review, don't send**.
 
 - **A workspace it is pushing has the PR:** within your working hours, the
   first try has Yarvis tell the workspace's session to address the feedback,

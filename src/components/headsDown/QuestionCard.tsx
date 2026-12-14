@@ -1,16 +1,13 @@
 import { useState } from "react";
-import { answerQuestion, dismissQuestion, type HeadsDownQuestion } from "../../lib/headsDown";
+import {
+  answerQuestion,
+  denialAnswer,
+  dismissQuestion,
+  type HeadsDownQuestion,
+  MAX_ANSWER_CHARS,
+} from "../../lib/headsDown";
 import { useWorkspaceNames } from "../../lib/workspaceMentions";
 import WorkspaceMentionText from "../WorkspaceMentionText";
-
-/** The server takes an answer of up to this many characters. */
-export const MAX_ANSWER_CHARS = 4000;
-
-/** A denial, with the user's directions for the next pass when they gave any. */
-export function denial(directions: string): { choice: "deny"; answer?: string } {
-  const answer = directions.trim();
-  return answer ? { choice: "deny", answer } : { choice: "deny" };
-}
 
 /**
  * One thing heads-down mode is waiting on the user for. A question offers the
@@ -114,7 +111,7 @@ export default function QuestionCard({
             <button
               type="button"
               disabled={busy}
-              onClick={() => void send(denial(directions))}
+              onClick={() => void send(denialAnswer(directions))}
               className="rounded-md border border-zinc-700 px-3 py-1 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
             >
               {directions.trim() ? "Deny with directions" : "Deny"}
@@ -153,6 +150,7 @@ export default function QuestionCard({
           aria-label="Directions with a denial"
           maxLength={MAX_ANSWER_CHARS}
           rows={2}
+          disabled={busy}
           className="mt-2 w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-sm"
         />
       )}
