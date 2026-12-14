@@ -1,5 +1,6 @@
 use std::sync::{Arc, OnceLock};
 
+use yarvis_forge::github::app::AppJwtSigner;
 use yarvis_forge::github::{GithubConfig, GithubEndpoints};
 use yarvis_forge::rest::Transport;
 
@@ -23,6 +24,9 @@ struct Inner {
     /// Where JIRA requests go instead of the network. Tests only, for the
     /// same reason: the client refuses any host but `*.atlassian.net`.
     jira_transport: Option<Arc<dyn Transport>>,
+    /// What signs the factory's GitHub App JWTs in place of the stored
+    /// private key. Tests only, so they need no real key.
+    app_signer: Option<Arc<dyn AppJwtSigner>>,
 }
 
 impl Inner {
@@ -32,6 +36,7 @@ impl Inner {
             device_flow: OnceLock::new(),
             azure_transport: None,
             jira_transport: None,
+            app_signer: None,
         }
     }
 }
@@ -63,6 +68,20 @@ impl State {
     /// The transport JIRA clients use instead of the network, set only in tests.
     pub fn jira_transport(&self) -> Option<Arc<dyn Transport>> {
         self.0.jira_transport.clone()
+    }
+
+    /// The signer set in place of the stored GitHub App key, in tests.
+    pub fn app_signer(&self) -> Option<Arc<dyn AppJwtSigner>> {
+        self.0.app_signer.clone()
+    }
+
+    /// For tests: the factory's GitHub App JWTs are signed by `signer`.
+    #[doc(hidden)]
+    pub fn with_app_signer(endpoints: GithubEndpoints, signer: Arc<dyn AppJwtSigner>) -> Self {
+        Self(Arc::new(Inner {
+            app_signer: Some(signer),
+            ..Inner::new(endpoints)
+        }))
     }
 
     /// For tests: sign-in runs through `flow`, or is off with `None`.

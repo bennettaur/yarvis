@@ -91,6 +91,9 @@ pub struct Repo {
     /// for the app's defaults.
     #[sqlx(json(nullable))]
     pub verification_checks: Option<Vec<String>>,
+    /// How factory builds reach GitHub: `user` (the user's own login) or
+    /// `app` (the yarvis GitHub App).
+    pub github_identity: String,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

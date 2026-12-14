@@ -72,6 +72,7 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_channel_messaging", Scope::Admin),
     ("set_factory_lines", Scope::Admin),
     ("set_factory_in_flight_warning", Scope::Admin),
+    ("set_factory_github_app_client_id", Scope::Admin),
     ("set_attention_animation", Scope::Admin),
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
@@ -440,6 +441,7 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_jira_email" => text(TextField::JiraEmail, args),
         "set_google_client_id" => text(TextField::GoogleClientId, args),
         "set_color_theme" => text(TextField::ColorTheme, args),
+        "set_factory_github_app_client_id" => text(TextField::FactoryGithubAppClientId, args),
         "set_telegram_otp_window_minutes" => {
             let Optional::<u32> { value: v } = parse(args)?;
             settings

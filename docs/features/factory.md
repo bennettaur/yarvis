@@ -185,6 +185,43 @@ didn't write.
 You can watch any build: press **Workspace** on its row to open the workspace
 and its terminal.
 
+## Building as the GitHub App
+
+A repo can be set to have the factory build as the yarvis GitHub App instead
+of your login: edit the repo in **Settings → Repositories** and set
+**Factory builds as** to **The yarvis GitHub App**. A build on such a repo
+works differently:
+
+- The builder can only read GitHub. Its `gh` gets a read-only token for that
+  one repo on every call, so it can read the repo, PRs and CI logs but can't
+  push, comment, approve or merge. If no token can be had, `gh` fails; it
+  never falls back to your login.
+- The builder commits on its branch and reports done, without pushing or
+  opening a PR. Yarvis then publishes its commits as one commit, which GitHub
+  signs as the bot, and opens a draft PR as the bot. The PR's description
+  says `Closes #<n>`, quotes the builder's summary as its own words, and lists
+  the criteria.
+- Some changes can't be published that way: a file with the executable bit,
+  a symlink, a submodule, anything under `.github/workflows/`, more than 300
+  files, a file over 1 MiB or more than 8 MiB in all. The build then waits on
+  you with **Factory couldn't publish**, saying why. Push the change yourself,
+  then choose **Continue** or **Fail the run**.
+- When the PR is open, the run waits for your approval: **Approve factory
+  PR** on the Factory page and the bell. **Approve** submits your own GitHub
+  approval, through your saved GitHub token, on the commit Yarvis published.
+  It's refused if the PR's head has moved. An approval made on GitHub instead
+  doesn't count; the request then asks you to approve in Yarvis.
+- Once your approval stands and CI has passed, Yarvis marks the PR ready and
+  merges it through the app, pinned to the commit you approved. If your
+  approval is dismissed, or the PR changes, it asks you again. If CI fails or
+  GitHub refuses the merge, the bell says so. A PR merged or closed on GitHub
+  ends the run as **Merged** or **PR closed**.
+
+This needs the app's client ID and private key (see
+[Configuration](../configuration.md#secrets)) and the app installed on the
+repo with read and write access to contents and pull requests, and read
+access to checks, commit statuses and actions.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine
@@ -272,7 +309,10 @@ run closes its open requests and clears their bell items.
   on you (see [Waiting on you](#waiting-on-you)).
 - **PR ready**: the session reported the build done with its linked PR, or
   linked a PR without reporting. The attention bell shows
-  "Factory PR ready" with a link to the PR.
+  "Factory PR ready" with a link to the PR. On a repo that builds as the
+  GitHub App, the run waits here for your approval.
+- **Merged** and **PR closed**: a GitHub App build's PR was merged, or
+  closed without merging.
 - **Failed**: the row says why. A run fails when its planning or build
   workspace couldn't be created or didn't provision, or was archived or
   deleted before refine finished or a PR was linked. It also fails when
@@ -338,5 +378,5 @@ design. Not yet built:
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
 - checking the change in a test environment;
-- merging, and the line settings that go with it. You review and merge
-  factory PRs as you would any other.
+- merging on repos that build with your login, and the line settings that
+  go with it. You review and merge those factory PRs as you would any other.

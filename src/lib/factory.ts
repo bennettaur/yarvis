@@ -6,7 +6,14 @@ import { ensureOk, sidecarFetch } from "./api";
  * rows.
  */
 
-export type FactoryRunStatus = "queued" | "building" | "pr_open" | "failed" | "cancelled";
+export type FactoryRunStatus =
+  | "queued"
+  | "building"
+  | "pr_open"
+  | "merged"
+  | "closed"
+  | "failed"
+  | "cancelled";
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 

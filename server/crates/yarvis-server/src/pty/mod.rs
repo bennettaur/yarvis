@@ -42,7 +42,7 @@ pub use env::SessionAccess;
 use env::{harness_token, session_env, ssh_auth_sock};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
-    prepare_slash_command,
+    prepare_slash_command, shell_single_quote,
 };
 pub use review::review_session_id;
 use review::{
@@ -72,6 +72,27 @@ const CLIENT_QUEUE: usize = 256;
 const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
 
 /// Variable carrying an agent session's harness id into its shell.
+/// The argument the `gh` wrapper runs the server binary with.
+pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
+
+/// The folder, under the settings folder's `bin`, holding the factory's `gh`
+/// wrapper. The wrapper drops it from `PATH` to find the real `gh`.
+pub const FACTORY_GH_SHIM_DIR: &str = "factory-github";
+
+/// What goes before the launch command of a factory builder on a repo that
+/// uses the GitHub App identity. Its `PATH` starts with the folder holding
+/// the read-only `gh` wrapper, and git commits unsigned, so the user's
+/// signing key never signs a builder's commits: the engine publishes them as
+/// commits GitHub signs. Set on the command line rather than the PTY's
+/// environment because the login shell's profile rebuilds `PATH` before the
+/// command runs.
+fn factory_app_launch_prefix(shim_dir: &Path) -> String {
+    format!(
+        "PATH={}:\"$PATH\" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false ",
+        shell_single_quote(&shim_dir.to_string_lossy())
+    )
+}
+
 const AGENT_HARNESS_ENV: &str = "YARVIS_AGENT_HARNESS";
 /// Variable carrying `harness_token` for that id.
 const AGENT_HARNESS_TOKEN_ENV: &str = "YARVIS_AGENT_HARNESS_TOKEN";
@@ -701,6 +722,42 @@ impl PtyManager {
         }
     }
 
+    /// Writes the `gh` a factory builder on an app-identity repo runs, and
+    /// returns its folder. The script runs this server binary as
+    /// `github-credential`, which asks the session listener for a read-only
+    /// installation token on every call and runs the real `gh` with it. It
+    /// sits beside `settings.json`, outside every workspace.
+    fn write_factory_gh_shim(&self) -> Result<PathBuf, String> {
+        let base = self
+            .inner
+            .settings
+            .path()
+            .parent()
+            .ok_or("the settings file has no folder")?;
+        let dir = base.join("bin").join(FACTORY_GH_SHIM_DIR);
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("couldn't find the server binary for the gh wrapper: {e}"))?;
+        let script = format!(
+            "#!/bin/sh\nexec {} {} \"$@\"\n",
+            shell_single_quote(&exe.to_string_lossy()),
+            GITHUB_CREDENTIAL_ARG
+        );
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
+        let path = dir.join("gh");
+        // Written under a temp name and renamed, so a session starting now
+        // never runs a half-written script.
+        let temp = dir.join(format!(".gh.{}", std::process::id()));
+        std::fs::write(&temp, script)
+            .and_then(|()| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .map_err(|e| format!("couldn't write the gh wrapper: {e}"))?;
+        Ok(dir)
+    }
+
     /// Starts an agent session in `cwd` under the stable id
     /// `ws-claude:<workspace_id>`, which clients later attach to. Returns once
     /// the session is registered; it keeps running until killed or the server
@@ -726,6 +783,9 @@ impl PtyManager {
     /// `harness` is the id of a saved harness; `None` means the default. An id
     /// that names no saved harness is refused rather than replaced by the
     /// default.
+    ///
+    /// `github_app` marks a factory builder on a repo that uses the GitHub App
+    /// identity: see [`factory_app_launch_prefix`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_claude_session(
         &self,
@@ -736,12 +796,13 @@ impl PtyManager {
         resume: Option<&str>,
         instruction: Option<&str>,
         harness: Option<&str>,
+        github_app: bool,
     ) -> Result<(), String> {
         let (harness, env) = self.launch_harness(harness)?;
         check_resume(harness.kind, resume)?;
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
-        let command = agent_launch_command(
+        let mut command = agent_launch_command(
             &harness.command,
             name,
             remote_control,
@@ -749,6 +810,10 @@ impl PtyManager {
             instruction,
             harness.prompt_args.as_deref(),
         );
+        if github_app {
+            let shim_dir = self.write_factory_gh_shim()?;
+            command = format!("{}{command}", factory_app_launch_prefix(&shim_dir));
+        }
         self.spawn_into_state(
             &id,
             SpawnSpec {

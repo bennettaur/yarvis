@@ -40,6 +40,29 @@ report again when you next stop. If you can't go on, report `blocked` or
 `failed` with a summary saying why. If a report is refused, do what the
 refusal says and report again.";
 
+/// The reporting part of the builder's brief on a repo that uses the GitHub
+/// App, where Yarvis publishes the commits and opens the PR.
+pub const APP_BRIEF_REPORTING: &str = "\
+5. Report to the factory: call the Yarvis MCP tool `factory_complete_step`
+   with outcome `done` and your summary. Yarvis then publishes your commits
+   and opens the pull request. If it can't, the user is asked what to do.
+
+If you need a decision from the user, call `factory_ask_human` with your
+question, then `factory_complete_step` with outcome `waiting_for_human`, and
+end your turn. Their answer arrives as your next instruction; carry on, and
+report again when you next stop. If you can't go on, report `blocked` or
+`failed` with a summary saying why. If a report is refused, do what the
+refusal says and report again.";
+
+/// What a build step is for on a repo that uses the GitHub App.
+pub const APP_BUILD_TASK: &str = "Build the ticket in this workspace and commit your work on the workspace's branch. Don't push or open a pull request. Then report done with factory_complete_step: Yarvis publishes the commits and opens the PR.";
+
+pub const NOTHING_TO_PUBLISH: &str = "Your branch has no commits Yarvis hasn't already published. Commit your work on this workspace's branch, then report done again.";
+
+/// Said to the builder when the engine couldn't publish its work. The user
+/// is asked what to do; their answer arrives as the next instruction.
+pub const NEXT_AFTER_PUBLISH_FAILED: &str = "Yarvis couldn't publish your commits, and the user has been asked what to do. End your turn now. If they want you to carry on, that arrives as your next instruction.";
+
 /// Added to the MCP endpoint's instructions for a session bound to a step.
 pub const MCP_INSTRUCTIONS: &str = "This session is a step of a Yarvis factory run. Read the run with `factory_get_context`. Report with `factory_complete_step` before you end your turn, and ask the user only with `factory_ask_human`, which returns at once.";
 

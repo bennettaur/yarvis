@@ -17,6 +17,7 @@ use super::{
 };
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::EventType;
+use crate::features::factory::app_identity::builder_uses_app;
 use crate::features::issues::service::sanitize_issue_text;
 use crate::features::workspaces::brief::{
     ResolveBriefInput, WORKSPACE_BRIEF_FILE, kick_off_result, resolve_workspace_brief,
@@ -80,6 +81,7 @@ async fn launch(ctx: &Ctx, detail: &WorkspaceDetail, harness: Option<String>) ->
         remote_control: ctx.remote_control,
         instruction: None,
         harness: harness.clone(),
+        github_app: builder_uses_app(&ctx.state, detail.id).await,
     };
     match spawn(ctx, request).await {
         Ok(()) => {

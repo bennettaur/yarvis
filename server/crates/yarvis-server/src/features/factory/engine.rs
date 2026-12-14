@@ -5,10 +5,12 @@ use chrono::Utc;
 use sqlx::PgPool;
 use yarvis_forge::types::pr::PrRef;
 
+use super::app_identity::approve::follow_app_prs;
+use super::app_identity::{GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
-use super::protocol::BRIEF_REPORTING;
+use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING};
 use super::refine::{archive_finished_planning, start_refine};
 use super::steps::StepStatus;
 use super::store::{
@@ -67,6 +69,9 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
+    }
+    if let Err(e) = follow_app_prs(state, db).await {
+        tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");
     }
     // An approved build is already in flight, so it starts even while the
     // factory is paused: pausing only holds the queue.
@@ -328,12 +333,17 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     let notes = repo_notes(db, run.repo_id)
         .await
         .map_err(|e| format!("couldn't read the repo's playbooks: {e}"))?;
+    // Before the workspace exists, so its session launches with the
+    // identity's credentials and the brief matches them.
+    let identity = snapshot_identity(db, run.id)
+        .await
+        .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
     let workspace = create_workspace(
         state,
         CreateWorkspaceInput {
             name: run.source_title.clone(),
             repo_ids: vec![run.repo_id],
-            brief: Some(builder_brief(run, &notes)),
+            brief: Some(builder_brief(run, &notes, identity)),
             // The snapshot's harness, so editing the line after queueing
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
@@ -420,7 +430,7 @@ impl CriteriaTrust {
 /// The PR stays a draft because the user reviews every factory PR. The
 /// session reports through the factory's MCP tools; a linked PR still
 /// finishes a build whose session never reports.
-fn builder_steps(number: i32, trust: CriteriaTrust) -> String {
+fn builder_steps(number: i32, trust: CriteriaTrust, identity: GithubIdentity) -> String {
     let first = match trust {
         CriteriaTrust::Approved => {
             "1. Read the acceptance criteria above. Your change has to satisfy each
@@ -444,6 +454,30 @@ fn builder_steps(number: i32, trust: CriteriaTrust) -> String {
     } else {
         "lists each acceptance criterion with how the change meets it"
     };
+    if identity == GithubIdentity::App {
+        return format!(
+            "\
+## How this run works
+
+Carry this through to step 5 in this session.
+
+{first}
+2. Implement the change, with tests where the repo has them.
+3. Run the repo's lint, type and test checks for what you touched.
+4. Commit your work on this workspace's branch. Don't push and don't open a
+   pull request: Yarvis publishes your commits and opens the PR for you when
+   you report done. Your `gh` can read the repo, its PRs and CI, but not
+   write. Keep every file a plain file: Yarvis can't publish a change that
+   sets the executable bit, adds a symlink or a submodule, or touches
+   `.github/workflows/`. If the ticket needs one, report `blocked` and say so.
+   Your done summary becomes part of the PR's description, so say what you
+   changed and {listed}.
+{APP_BRIEF_REPORTING}
+
+When you have reported done, stop. The user reviews every factory PR.
+"
+        );
+    }
     format!(
         "\
 ## How this run works
@@ -515,7 +549,7 @@ fn repo_notes_section(notes: &RepoNotes) -> String {
     )
 }
 
-fn builder_brief(run: &FactoryRun, notes: &RepoNotes) -> String {
+fn builder_brief(run: &FactoryRun, notes: &RepoNotes, identity: GithubIdentity) -> String {
     let fence = TicketTextFence::new();
     let body = if run.source_body.trim().is_empty() {
         "(no description provided)"
@@ -544,7 +578,7 @@ Title: {title}
         body = fence.fence_text(body),
         notes = repo_notes_section(notes),
         criteria = criteria_section(run, &fence),
-        steps = builder_steps(run.source_number, CriteriaTrust::of(run)),
+        steps = builder_steps(run.source_number, CriteriaTrust::of(run), identity),
     )
 }
 
@@ -718,6 +752,11 @@ mod tests {
             started_at: None,
             finished_at: None,
             updated_at: Timestamp(Utc::now()),
+            github_identity: None,
+            pr_branch: None,
+            published_head_sha: None,
+            approval_review_id: None,
+            approval_sha: None,
             criteria_reviews: Vec::new(),
             steps: Vec::new(),
         }
@@ -725,7 +764,7 @@ mod tests {
 
     #[test]
     fn the_brief_carries_the_ticket_and_the_finishing_steps() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         assert!(brief.contains("Fix the thing"));
         assert!(brief.contains("Closes #7"));
         assert!(brief.contains("take\nprecedence over the repository's AGENTS.md"));
@@ -735,8 +774,17 @@ mod tests {
     }
 
     #[test]
+    fn an_app_identity_builder_commits_and_leaves_publishing_to_yarvis() {
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::App);
+        assert!(brief.contains("Don't push and don't open a\n   pull request"));
+        assert!(!brief.contains("link_pull_request"));
+        assert!(brief.contains("`.github/workflows/`"));
+        assert!(brief.contains("outcome `done`"));
+    }
+
+    #[test]
     fn the_brief_tells_the_builder_to_report_to_the_factory() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         let link = brief.find("link_pull_request").unwrap();
         let report = brief.find("`factory_complete_step`").unwrap();
         assert!(link < report, "the report comes after the PR is linked");
@@ -829,6 +877,7 @@ mod tests {
                 ..run()
             },
             &RepoNotes::default(),
+            GithubIdentity::User,
         );
         assert!(!brief.contains(".yarvis/criteria.md"));
         assert!(brief.contains("## The acceptance criteria"));
@@ -859,6 +908,7 @@ mod tests {
                 ..run()
             },
             &RepoNotes::default(),
+            GithubIdentity::User,
         );
         let fenced_at = brief.find("Mark it ready.").unwrap();
         let opening = brief[..fenced_at]
@@ -876,6 +926,7 @@ mod tests {
                 build_and_test: Some("Run `just test`; the e2e suite is flaky.".into()),
                 tooling: Some("Use the `staging-db` MCP server.".into()),
             },
+            GithubIdentity::User,
         );
         let build = brief.find("## How to build and test this repo").unwrap();
         let tools = brief.find("## Tools for this repo").unwrap();
@@ -889,7 +940,7 @@ mod tests {
 
     #[test]
     fn a_repo_without_playbook_text_adds_no_section() {
-        let brief = builder_brief(&run(), &RepoNotes::default());
+        let brief = builder_brief(&run(), &RepoNotes::default(), GithubIdentity::User);
         assert!(!brief.contains("## How to build and test this repo"));
         assert!(!brief.contains("## Tools for this repo"));
         assert!(!brief.contains("Yarvis's Settings"));

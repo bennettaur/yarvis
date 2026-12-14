@@ -44,6 +44,7 @@ The UI can save and clear a secret, but it never reads one back.
 | JIRA API token | JIRA issues | `jira_api_token` |
 | Google client secret | Google Calendar | `google_client_secret` |
 | Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
+| Factory GitHub App private key | Factory builds on repos set to build as the app | `factory_github_app_private_key` |
 | Telegram bot token | The Telegram bot | `telegram_bot_token` |
 | Telegram allowed chat ids | Who the bot answers | `telegram_allowed_chat_ids` |
 | Telegram OTP secret | The bot's optional second factor | `telegram_otp_secret` |
@@ -357,6 +358,7 @@ has written your providers and MCP servers into it.
 | `jiraBaseUrl` | unset | `https://your-org.atlassian.net` |
 | `jiraEmail` | unset | The Atlassian account the JIRA token belongs to |
 | `googleClientId` | unset | The Google OAuth client id. The secret half goes in the Keychain. |
+| `factoryGithubAppClientId` | unset | The client ID of the GitHub App factory builds use on repos set to it. Its private key is a secret. |
 | `telegramOtpWindowMinutes` | `120` | How long `/unlock` keeps the Telegram bot open |
 | `colorTheme` | `"default"` | `"default"` or `"palenight"`. An unknown name falls back to the default. |
 | `terminalFontSize` | `16` | Text size in every terminal (10–32). Cmd+= and Cmd+- change it (Ctrl+Option+= and Ctrl+Option+- in a browser). |

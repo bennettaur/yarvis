@@ -38,6 +38,10 @@ use crate::types::pr::{
     ReviewDecision, ReviewThread, ReviewerState, ScanAlert, StackEntry, Viewer, ViewerReview,
 };
 
+mod factory_calls;
+
+pub use factory_calls::{ApprovalReview, CommitOnBranch, CreatedPr, NewPullRequest, PrReviewState};
+
 const API_VERSION: &str = "2022-11-28";
 const JSON_MEDIA_TYPE: &str = "application/vnd.github+json";
 

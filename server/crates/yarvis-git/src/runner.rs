@@ -214,6 +214,65 @@ async fn run_checked(
     })
 }
 
+/// Runs `git --git-dir=<clone>/.git <args>` against a clone's own git
+/// directory, never discovering a repository from a worktree, whose `.git`
+/// file a session can point anywhere. Global and system config are off, the
+/// hardened config is on top, and the clone's git data gets the same symlink
+/// scan as every other git the server runs. stdout stays bytes, for reading
+/// file contents. Fails with git's stderr on a non-zero exit.
+pub async fn git_pinned_bytes(
+    clone: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    timeout: Option<Duration>,
+) -> Result<Vec<u8>, GitError> {
+    let scanned = clone.to_path_buf();
+    let refusal = tokio::task::spawn_blocking(move || symlink_refusal(Some(&scanned)))
+        .await
+        .map_err(|e| GitError::Refused(format!("checking the clone's git data failed: {e}")))?;
+    if let Some(reason) = refusal {
+        return Err(GitError::Refused(reason));
+    }
+    let git_dir = clone.join(".git");
+    let mut argv = vec![
+        "git".to_string(),
+        format!("--git-dir={}", git_dir.display()),
+    ];
+    argv.extend(args.iter().map(|a| (*a).to_string()));
+    let mut env: BTreeMap<String, String> = GIT_BASE_ENV
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    env.insert("GIT_CONFIG_GLOBAL".into(), "/dev/null".into());
+    env.insert("GIT_CONFIG_NOSYSTEM".into(), "1".into());
+    env.extend(hardened_git_env());
+    let result = exec::run_bytes(
+        &argv,
+        RunOptions {
+            cwd: Some(clone.to_path_buf()),
+            timeout,
+            env,
+            stdin,
+            without_env: Vec::new(),
+        },
+    )
+    .await?;
+    if result.exit_code != 0 {
+        return Err(GitError::Failed {
+            args: args.join(" "),
+            code: result.exit_code,
+            stderr: result.stderr.trim().to_string(),
+        });
+    }
+    Ok(result.stdout)
+}
+
+/// [`git_pinned_bytes`], with stdout read as text.
+pub async fn git_pinned(clone: &Path, args: &[&str]) -> Result<String, GitError> {
+    let out = git_pinned_bytes(clone, args, None, None).await?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// The fully qualified remote-tracking ref for `branch`. A short
 /// `origin/<branch>` resolves a tag or local branch of that name first, and a
 /// workspace session's sandbox may be able to create one, so the server
