@@ -131,6 +131,28 @@ class WorkspacesClientTest {
     }
 
     @Test
+    fun `create carries the picked harness`() = runTest {
+        server.enqueue(
+            json(
+                201,
+                """{"id":"$workspaceId","name":"Fix login","slug":"fix-login","status":"creating","rootPath":"/w/fix-login",
+                    "summary":null,"mergedPrUrl":null,"error":null,"archivedAt":null,"createdAt":"2026-11-20T10:00:00.000Z",
+                    "repoNames":["yarvis"]}""",
+            ),
+        )
+        client.createWorkspace(
+            NewWorkspace(name = "Fix login", repoIds = listOf("r1"), harness = "pi"),
+        )
+
+        val request = server.next()
+        // The test above shows the key absent when nothing was picked.
+        assertEquals(
+            Json.parseToJsonElement("""{"name":"Fix login","repoIds":["r1"],"harness":"pi"}"""),
+            bodyOf(request),
+        )
+    }
+
+    @Test
     fun `provision posts and decodes every event type`() = runTest {
         server.enqueue(
             sse(
