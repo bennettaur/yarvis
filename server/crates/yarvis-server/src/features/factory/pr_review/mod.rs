@@ -75,6 +75,10 @@ use crate::factory_lines::DEFAULT_FIX_ROUNDS;
 use crate::features::agent_runs::service::{
     ClaudeRunOptions, OutputSpec, RunDeps, start_claude_run,
 };
+use crate::features::attention::raise::{
+    RaisableKind, RaiseAttention, raise_attention, raised_session_key, resolve_raised_attention,
+};
+use crate::features::attention::service::{AttentionCategory, AttentionSource};
 
 pub const PR_REVIEW_RUN_KIND: &str = "factory-pr-review";
 /// The prefix of a review's context folder in the temp folder, which the
@@ -201,8 +205,8 @@ async fn head_for_pending_pass(
     run_id: Uuid,
 ) -> sqlx::Result<Option<CheckedHead>> {
     let db = pool(state)?;
-    let pending: Option<Uuid> = sqlx::query_scalar(
-        "SELECT r.id FROM factory_pr_reviews r
+    let pending: Option<(Uuid, Option<Timestamp>)> = sqlx::query_as(
+        "SELECT r.id, a.finished_at FROM factory_pr_reviews r
          JOIN factory_steps s ON s.id = r.step_id
          JOIN agent_runs a ON a.id = r.agent_run_id
          WHERE r.run_id = $1 AND s.status IN ('running', 'waiting')
@@ -213,7 +217,7 @@ async fn head_for_pending_pass(
     .bind(run_id)
     .fetch_optional(db)
     .await?;
-    let Some(attempt_id) = pending else {
+    let Some((attempt_id, passed_at)) = pending else {
         return Ok(None);
     };
     let Some(run) = get_run(db, run_id).await? else {
@@ -223,7 +227,64 @@ async fn head_for_pending_pass(
         Some(number) => forge_head(state, &run, number).await.map(|h| h.head_sha),
         None => Err("the run has no PR".to_string()),
     };
+    match &head {
+        Ok(_) => clear_head_bell(db, attempt_id).await,
+        Err(_) => {
+            let waited = passed_at.map(|at| chrono::Utc::now() - at.0);
+            if waited.is_some_and(|waited| waited > HEAD_BELL_AFTER) {
+                ring_head_unconfirmed(db, &run, attempt_id).await;
+            }
+        }
+    }
     Ok(Some(CheckedHead { attempt_id, head }))
+}
+
+/// How long a pass may wait on GitHub for its head before the user hears.
+const HEAD_BELL_AFTER: chrono::Duration = chrono::Duration::hours(1);
+
+fn head_bell_key(attempt_id: Uuid) -> String {
+    format!("factory-pr-head:{attempt_id}")
+}
+
+/// Tells the user, once per attempt, that a pass is stuck waiting on GitHub.
+/// Once only: an item already raised under the key, even one the user
+/// dismissed, isn't raised again.
+async fn ring_head_unconfirmed(db: &PgPool, run: &FactoryRun, attempt_id: Uuid) {
+    let key = head_bell_key(attempt_id);
+    let raised: sqlx::Result<bool> =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM attention_items WHERE session_key = $1)")
+            .bind(raised_session_key(AttentionSource::System, &key))
+            .fetch_one(db)
+            .await;
+    if !matches!(raised, Ok(false)) {
+        return;
+    }
+    let rung = raise_attention(
+        db,
+        RaiseAttention {
+            body: Some(
+                "The factory couldn't confirm the PR's head with GitHub for an hour. It keeps retrying."
+                    .into(),
+            ),
+            dedupe_key: Some(key),
+            ..RaiseAttention::new(
+                AttentionCategory::Build,
+                RaisableKind::Message,
+                format!("Factory PR review waiting on GitHub: {}", ticket(run)),
+            )
+        },
+    )
+    .await;
+    if let Err(e) = rung {
+        tracing::warn!("[factory] couldn't ring for run {}'s PR head: {e}", run.id);
+    }
+}
+
+async fn clear_head_bell(db: &PgPool, attempt_id: Uuid) {
+    let key = head_bell_key(attempt_id);
+    if let Err(e) = resolve_raised_attention(db, &key, AttentionSource::System).await {
+        tracing::warn!("[factory] couldn't clear the PR head bell: {e}");
+    }
 }
 
 /// What launching an attempt recorded on its row, which settling needs.
@@ -786,6 +847,18 @@ async fn settle_failure(
 /// their runs here.
 pub async fn cancel_reviewer(state: &AppState, run_id: Uuid) {
     cancel_attempts(state, Review::Pr, run_id).await;
+    let Ok(db) = pool(state) else {
+        return;
+    };
+    let attempts: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_pr_reviews WHERE run_id = $1")
+            .bind(run_id)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    for attempt in attempts {
+        clear_head_bell(db, attempt).await;
+    }
 }
 
 /// The user's answer to a PR review request: after the reviewer failed

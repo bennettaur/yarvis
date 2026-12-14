@@ -220,7 +220,9 @@ notes when the diff was cut short.
 
 - **Pass**: the factory checks GitHub once more. If the PR's head moved
   while the review ran, it reviews the new head instead; that doesn't use a
-  fix round. If GitHub doesn't answer, it tries again on the next check.
+  fix round. If GitHub doesn't answer, it tries again on the next check,
+  and after an hour of that the attention bell says so once ("Factory PR
+  review waiting on GitHub"); the bell clears once the review settles.
   Otherwise the run is shipping (see [Shipping](#shipping)).
 - **Fix**: the findings go back to the builder in the same workspace and
   session, as a new build step. They reach it fenced, as the reviewer's
@@ -281,7 +283,9 @@ and its stream once a minute:
 - the stream dropped, deleted or marked done while the PR isn't merged: it
   checks the PR on GitHub, since the poller stops reading a PR whose build
   workspace was archived. Merged ends the run as **Merged**, closed asks as
-  a closed PR does, and open asks you;
+  a closed PR does, and open asks you. While that question waits, it reads
+  the PR from GitHub every 10 minutes: a merge ends the run as **Merged**,
+  and a close replaces the question with the closed-PR one;
 - the stream's stage unchanged for 48 hours: it asks you;
 - the PR's head moved past the commit its review read, as the poller sees it
   and GitHub confirms: it asks you ("Factory PR changed after review"). The

@@ -97,6 +97,8 @@ pub struct FactoryRun {
     /// The PR head the run ships: the one its last review read, or the one
     /// the user chose to ship after the PR changed.
     pub shipped_head_sha: Option<String>,
+    #[serde(skip)]
+    pub pr_checked_at: Option<Timestamp>,
     pub error: Option<String>,
     pub created_at: Timestamp,
     pub started_at: Option<Timestamp>,
@@ -178,6 +180,7 @@ impl FactoryRun {
             ship_stage: None,
             ship_stage_changed_at: None,
             shipped_head_sha: None,
+            pr_checked_at: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),
             steps: Vec::new(),

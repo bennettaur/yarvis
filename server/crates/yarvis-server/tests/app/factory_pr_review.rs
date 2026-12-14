@@ -105,6 +105,8 @@ struct Forge {
     names: Arc<Mutex<String>>,
     /// Whether GitHub reports the PR merged.
     merged: Arc<Mutex<bool>>,
+    /// Whether GitHub reports the PR closed without merging.
+    closed: Arc<Mutex<bool>>,
     /// Whether GitHub fails every read of the PR.
     down: Arc<Mutex<bool>>,
     /// The reviewer's git calls and the folder each ran in.
@@ -118,12 +120,17 @@ impl Forge {
             names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
             merged: Arc::new(Mutex::new(false)),
             down: Arc::new(Mutex::new(false)),
+            closed: Arc::new(Mutex::new(false)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn set_merged(&self) {
         *self.merged.lock().unwrap() = true;
+    }
+
+    fn set_closed(&self) {
+        *self.closed.lock().unwrap() = true;
     }
 
     fn set_down(&self, down: bool) {
@@ -216,7 +223,7 @@ impl Forge {
                     200,
                     &json!({
                         "number": 41,
-                        "state": if merged { "closed" } else { "open" },
+                        "state": if merged || *forge.closed.lock().unwrap() { "closed" } else { "open" },
                         "merged": merged,
                         "head": { "sha": forge.head(), "ref": "factory/7" },
                         "base": { "ref": "main", "sha": BASE },
@@ -1827,4 +1834,98 @@ async fn a_poller_behind_the_reviewed_head_doesnt_ask() {
     review.tick().await;
     review.tick().await;
     assert!(review.open_request().await.is_none());
+}
+
+#[tokio::test]
+async fn a_pass_waiting_an_hour_on_github_rings_once_and_clears_when_it_settles() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass()))]).await;
+    review.tick().await;
+    let agent_run = review.agent_run_until(0).await;
+    review.forge.set_down(true);
+    review.release(1);
+    until("the reviewer to finish", || async {
+        (review.agent_run_status(&agent_run).await == "succeeded").then_some(())
+    })
+    .await;
+    let title = "Factory PR review waiting on GitHub: acme/widget#7";
+    review.tick().await;
+    assert!(!review.has_bell(title).await, "not before the hour");
+
+    sqlx::query("UPDATE agent_runs SET finished_at = now() - interval '61 minutes' WHERE id = $1")
+        .bind(Uuid::parse_str(&agent_run).unwrap())
+        .execute(review.db())
+        .await
+        .unwrap();
+    review.tick().await;
+    assert!(review.has_bell(title).await);
+    review.tick().await;
+    let items: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM attention_items WHERE title = $1")
+        .bind(title)
+        .fetch_one(review.db())
+        .await
+        .unwrap();
+    assert_eq!(items, 1);
+    assert!(review.open_request().await.is_none(), "no request");
+    assert_eq!(
+        review.run().await.status,
+        "building",
+        "the run doesn't fail"
+    );
+
+    review.forge.set_down(false);
+    review.review_until_shipping().await;
+    assert!(!review.has_bell(title).await);
+}
+
+#[tokio::test]
+async fn a_dropped_stream_request_ends_the_run_when_github_reports_a_merge() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
+        .bind(stream)
+        .execute(review.db())
+        .await
+        .unwrap();
+    review.request_until("stream_dropped").await;
+    review.forge.set_merged();
+    review
+        .tick_until("the run to end as merged", |run| run.status == "merged")
+        .await;
+    assert!(review.open_request().await.is_none());
+    assert!(
+        !review
+            .has_bell("Factory PR's ship stream ended: acme/widget#7")
+            .await
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_reports_a_close() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    sqlx::query("UPDATE work_streams SET status = 'dropped' WHERE id = $1")
+        .bind(stream)
+        .execute(review.db())
+        .await
+        .unwrap();
+    review.request_until("stream_dropped").await;
+    review.forge.set_closed();
+    review.tick().await;
+    let request = review.request_until("pr_closed").await;
+    assert_eq!(request["title"], "Factory PR closed: acme/widget#7");
+    assert!(
+        !review
+            .has_bell("Factory PR's ship stream ended: acme/widget#7")
+            .await
+    );
+    // Read at most every few minutes.
+    let checked: bool =
+        sqlx::query_scalar("SELECT pr_checked_at IS NOT NULL FROM factory_runs WHERE id = $1")
+            .bind(review.run_id)
+            .fetch_one(review.db())
+            .await
+            .unwrap();
+    assert!(checked);
 }
