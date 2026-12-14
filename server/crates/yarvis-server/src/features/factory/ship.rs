@@ -32,6 +32,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
+use super::pr_review::snapshot::forge_head;
 use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
 use super::report::ticket;
@@ -105,7 +106,10 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
     let (stream_id, stage, owned) = match existing {
         Some(stream) => {
             let stage = stream.ship.as_ref().map_or(ShipStage::Ci, |s| s.stage);
-            (stream.id, stage, false)
+            let owned = factory_opened(db, stream.id)
+                .await
+                .map_err(|e| e.to_string())?;
+            (stream.id, stage, owned)
         }
         None => {
             let repo = format!("{}/{}", run.repo_owner, run.repo_name);
@@ -171,6 +175,20 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether only the factory linked anything to the stream. A hand-off whose
+/// commit failed leaves such a stream behind, and the next try takes it over
+/// as its own; a stream the user or heads-down linked to is theirs.
+async fn factory_opened(db: &PgPool, stream_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM work_stream_links WHERE stream_id = $1)
+            AND NOT EXISTS (SELECT 1 FROM work_stream_links
+                            WHERE stream_id = $1 AND created_by <> 'factory')",
+    )
+    .bind(stream_id)
+    .fetch_one(db)
+    .await
+}
+
 /// Rings when the PR is handed to its ship stream. Keyed by run, so ringing
 /// again for the same run (a hand-off retried after a crash) is harmless.
 async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
@@ -211,7 +229,8 @@ struct Followed {
     waiting: bool,
 }
 
-/// Follows every shipping run's PR and stream, reading them in one query.
+/// Follows every shipping run's PR and stream: one query for the runs, one
+/// for what their PRs and streams say.
 pub(super) async fn follow_shipping_runs(state: &AppState, db: &PgPool) -> sqlx::Result<()> {
     let runs = shipping_runs(db).await?;
     if runs.is_empty() {
@@ -329,7 +348,44 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
     if facts.waiting {
         return Ok(());
     }
+    let ask_about = match ask_about {
+        Ask::StreamDropped => match pr_state_on_github(state, run).await {
+            PrOnGithub::Merged => return end_as_merged(state, run.id).await,
+            PrOnGithub::Closed => Ask::PrClosed,
+            PrOnGithub::Open => Ask::StreamDropped,
+            PrOnGithub::Unknown => return Ok(()),
+        },
+        other => other,
+    };
     ask(state, run, ask_about).await
+}
+
+enum PrOnGithub {
+    Merged,
+    Closed,
+    Open,
+    Unknown,
+}
+
+/// The PR's state read from GitHub, not the workspace poller, which stops
+/// refreshing a PR once its build workspace is archived. A stream that ended
+/// may have ended because the PR merged, so this is checked before asking.
+async fn pr_state_on_github(state: &AppState, run: &FactoryRun) -> PrOnGithub {
+    let Some(number) = run.pr_number else {
+        return PrOnGithub::Open;
+    };
+    match forge_head(state, run, number).await {
+        Ok(head) if head.merged => PrOnGithub::Merged,
+        Ok(head) if head.state == "closed" => PrOnGithub::Closed,
+        Ok(_) => PrOnGithub::Open,
+        Err(e) => {
+            tracing::warn!(
+                "[factory] couldn't read run {}'s PR, trying again: {e}",
+                run.id
+            );
+            PrOnGithub::Unknown
+        }
+    }
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever

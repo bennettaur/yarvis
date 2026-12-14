@@ -76,6 +76,10 @@ struct Forge {
     head: Arc<Mutex<String>>,
     /// `git diff --name-status`'s answer.
     names: Arc<Mutex<String>>,
+    /// Whether GitHub reports the PR merged.
+    merged: Arc<Mutex<bool>>,
+    /// Whether GitHub fails every read of the PR.
+    down: Arc<Mutex<bool>>,
 }
 
 impl Forge {
@@ -83,7 +87,17 @@ impl Forge {
         Self {
             head: Arc::new(Mutex::new(HEAD.into())),
             names: Arc::new(Mutex::new("M\tsrc/a.rs\n".into())),
+            merged: Arc::new(Mutex::new(false)),
+            down: Arc::new(Mutex::new(false)),
         }
+    }
+
+    fn set_merged(&self) {
+        *self.merged.lock().unwrap() = true;
+    }
+
+    fn set_down(&self, down: bool) {
+        *self.down.lock().unwrap() = down;
     }
 
     fn head(&self) -> String {
@@ -144,16 +158,22 @@ impl Forge {
     fn answer_github(&self, github: &Fake) {
         let forge = self.clone();
         github.answer(move |seen| match seen.path.as_str() {
-            "/repos/acme/widget/pulls/41" => json_reply(
-                200,
-                &json!({
-                    "number": 41,
-                    "state": "open",
-                    "merged": false,
-                    "head": { "sha": forge.head(), "ref": "factory/7" },
-                    "base": { "ref": "main" },
-                }),
-            ),
+            "/repos/acme/widget/pulls/41" if *forge.down.lock().unwrap() => {
+                json_reply(502, &json!({ "message": "GitHub is down" }))
+            }
+            "/repos/acme/widget/pulls/41" => {
+                let merged = *forge.merged.lock().unwrap();
+                json_reply(
+                    200,
+                    &json!({
+                        "number": 41,
+                        "state": if merged { "closed" } else { "open" },
+                        "merged": merged,
+                        "head": { "sha": forge.head(), "ref": "factory/7" },
+                        "base": { "ref": "main" },
+                    }),
+                )
+            }
             "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
             "/repos/acme/widget/issues/7" => json_reply(200, &issue_json(7, "open")),
             "/repos/acme/widget/issues/7/comments" => json_reply(200, &json!([])),
@@ -1252,7 +1272,7 @@ async fn cancelling_while_the_reviewer_failed_closes_its_request_and_bell() {
 #[tokio::test]
 async fn a_pr_review_attempt_whose_run_never_registered_fails_after_the_grace() {
     let review = Review::start(2, vec![pass()]).await;
-    review.insert_attempt(None, 3, None).await;
+    review.insert_attempt(None, 7, None).await;
     review.review_until_shipping().await;
     let reviews = review.reviews().await;
     assert_eq!(reviews[0]["error"], "the run never started");
@@ -1481,4 +1501,86 @@ async fn a_public_repos_builder_cant_recall_while_its_pr_ships() {
     for offered in ["recall", "list_memories", "remember"] {
         assert!(tools.iter().any(|t| t == offered), "{offered}: {tools:?}");
     }
+}
+
+#[tokio::test]
+async fn a_pr_review_attempt_gets_time_to_fetch_before_it_counts_as_never_started() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.insert_attempt(None, 3, None).await;
+    review.tick().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0]["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_pass_waits_while_github_cant_confirm_the_head() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass()))]).await;
+    review.tick().await;
+    let agent_run = review.agent_run_until(0).await;
+    review.forge.set_down(true);
+    review.release(1);
+    until("the reviewer to finish", || async {
+        (review.agent_run_status(&agent_run).await == "succeeded").then_some(())
+    })
+    .await;
+    review.tick().await;
+    review.tick().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(
+        reviews[0]["error"],
+        Value::Null,
+        "not the reviewer's failure"
+    );
+    assert_eq!(reviews[0]["verdict"], Value::Null);
+    assert_eq!(review.run().await.stage.as_deref(), Some("pr_review"));
+
+    review.forge.set_down(false);
+    review.review_until_shipping().await;
+    let reviews = review.reviews().await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0]["verdict"], "pass");
+}
+
+#[tokio::test]
+async fn a_merge_github_reports_ends_the_run_when_the_poller_missed_it() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    // The workspace was archived, so its PR row still says open.
+    review.forge.set_merged();
+    sqlx::query("UPDATE work_streams SET status = 'done' WHERE id = $1")
+        .bind(stream)
+        .execute(review.db())
+        .await
+        .unwrap();
+    review
+        .tick_until("the run to end as merged", |run| run.status == "merged")
+        .await;
+    assert!(review.open_request().await.is_none());
+}
+
+#[tokio::test]
+async fn a_stream_the_factory_left_from_a_failed_hand_off_is_taken_over_as_its_own() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let stream = review.run().await.work_stream_id.unwrap();
+    // As if the hand-off's commit had failed after the stream was made.
+    sqlx::query(
+        "UPDATE factory_runs SET work_stream_id = NULL, work_stream_owned = false,
+                ship_stage = NULL, ship_stage_changed_at = NULL
+         WHERE id = $1",
+    )
+    .bind(review.run_id)
+    .execute(review.db())
+    .await
+    .unwrap();
+    review
+        .tick_until("the stream to be taken over", |run| {
+            run.work_stream_id.is_some()
+        })
+        .await;
+    assert_eq!(review.run().await.work_stream_id, Some(stream));
+    assert!(review.stream_owned().await);
 }

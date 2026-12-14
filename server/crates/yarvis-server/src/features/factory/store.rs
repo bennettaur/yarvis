@@ -260,7 +260,7 @@ pub struct NewRun<'a> {
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
-/// has a run that is queued or building.
+/// has a run that is queued, building or shipping its PR.
 pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<FactoryRun>> {
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs

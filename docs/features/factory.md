@@ -214,7 +214,8 @@ notes when the diff was cut short.
 
 - **Pass**: the factory checks GitHub once more. If the PR's head moved
   while the review ran, it reviews the new head instead; that doesn't use a
-  fix round. Otherwise the run is shipping (see [Shipping](#shipping)).
+  fix round. If GitHub doesn't answer, it tries again on the next check.
+  Otherwise the run is shipping (see [Shipping](#shipping)).
 - **Fix**: the findings go back to the builder in the same workspace and
   session, as a new build step. They reach it fenced, as the reviewer's
   words to weigh, not instructions. The builder pushes the fixes to the same
@@ -256,7 +257,9 @@ and its stream once a minute:
 - the PR merged: the run is **Merged**;
 - the PR closed without merging: it asks you;
 - the stream dropped, deleted or marked done while the PR isn't merged: it
-  asks you;
+  checks the PR on GitHub, since the poller stops reading a PR whose build
+  workspace was archived. Merged ends the run as **Merged**, closed asks as
+  a closed PR does, and open asks you;
 - the stream's stage unchanged for 48 hours: it asks you.
 
 While a run ships, its ticket counts as live, so it can't be queued again
