@@ -145,6 +145,9 @@ data class NewWorkspace(
     /** An existing remote branch per repo id; a repo left out gets a new branch. */
     val existingBranches: Map<String, String>? = null,
     val taskId: String? = null,
+    /** Id of the agent harness the workspace's session runs; null is the user's
+     * default. The server keeps it only for a kick-off it launches itself. */
+    val harness: String? = null,
 )
 
 /** What the archive dialog sends (`POST /api/workspaces/{id}/archive`). */
