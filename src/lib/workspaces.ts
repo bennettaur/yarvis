@@ -526,12 +526,15 @@ export interface StackMergeResult {
  * `expect` is the plan the user confirmed (see `mergePlan`). The server
  * re-reads the stack and refuses if it no longer matches, so a restack landing
  * between the confirmation and this call can't quietly widen what merges.
+ * `expectHeads` is each layer's head commit as the user saw it, by PR number;
+ * a layer that gained commits since is refused too.
  */
 export async function mergeWorkspaceRepoStack(
   workspaceId: string,
   workspaceRepoId: string,
   upTo: number,
   expect: number[],
+  expectHeads: Record<number, string>,
   method?: MergeMethod,
   worktree?: string,
 ): Promise<StackMergeResult> {
@@ -540,7 +543,7 @@ export async function mergeWorkspaceRepoStack(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ upTo, expect, method, worktree }),
+      body: JSON.stringify({ upTo, expect, expectHeads, method, worktree }),
     },
   );
   if (!res.ok) return readError(res, "merge stack");

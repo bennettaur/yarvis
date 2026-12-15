@@ -181,7 +181,7 @@ impl Forge {
                     .push((args.to_vec(), opts.cwd.clone()));
             }
             match rest.first().map(String::as_str) {
-                Some("init" | "fetch" | "status") => stdout(""),
+                Some("init" | "fetch" | "status" | "update-ref") => stdout(""),
                 Some("ls-tree") => stdout(&forge.tree.lock().unwrap()),
                 // The commit asked about, as a clone that has it answers.
                 Some("rev-parse") => {
@@ -1821,6 +1821,12 @@ async fn a_pr_retargeted_while_it_ships_asks_without_the_poller() {
     let body = request["body"].as_str().unwrap();
     assert!(body.contains("on main"), "{body}");
     assert!(body.contains("on release"), "{body}");
+    assert!(
+        body.contains(
+            "The PR now targets release, not main, the branch the run was built against."
+        ),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -2066,4 +2072,46 @@ async fn a_dropped_stream_request_becomes_a_closed_pr_request_when_github_report
             .await
             .unwrap();
     assert!(checked);
+}
+
+#[tokio::test]
+async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let refused = |status: StatusCode, body: &Value| {
+        status == StatusCode::CONFLICT
+            && body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("changed after its review"))
+    };
+    for route in ["merge", "auto-merge"] {
+        let path = format!("/api/github/pr/acme/widget/41/{route}");
+        let (status, body) = review
+            .api
+            .call("POST", &path, Some(json!({ "headSha": NEW_HEAD })))
+            .await;
+        assert!(refused(status, &body), "{route}: {status} {body}");
+        // The reviewed head gets past the guard to GitHub.
+        let (status, body) = review
+            .api
+            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .await;
+        assert!(!refused(status, &body), "{route}: {status} {body}");
+    }
+
+    review.forge.set_head(NEW_HEAD);
+    review.set_polled_head(NEW_HEAD).await;
+    review.request_until("pr_head_changed").await;
+    let (status, body) = review
+        .api
+        .call(
+            "POST",
+            "/api/github/pr/acme/widget/41/merge",
+            Some(json!({ "headSha": HEAD })),
+        )
+        .await;
+    assert!(
+        refused(status, &body),
+        "an open request blocks: {status} {body}"
+    );
 }

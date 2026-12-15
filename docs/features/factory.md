@@ -200,7 +200,10 @@ can write that repo, and it shares no objects with the repo's clone, whose
 object store every session on the repo writes to commit (git doesn't
 re-check an object it reads, so an object rewritten there could show the
 reviewer different files under the same commit). The first review of a repo
-downloads its history, so it takes longer. The factory then copies the
+downloads its history, so it takes longer. That repo has no size limit
+beyond the fetch timeout (8 minutes), and the factory never prunes it: it
+drops each PR's ref once a review has read it and leaves the rest to git's
+own garbage collection. The factory then copies the
 head's files, without git data or links, into a folder of the reviewer's
 own. The PR's `.gitattributes` are ignored throughout, so they can't hide a
 diff, drop or rewrite a file in that copy, or run a filter. A clone or
@@ -281,7 +284,10 @@ its progress shows. The attention bell says "Factory PR ready" with a link to
 the PR.
 
 The PR stays a draft. The stream waits at its reviewer stage until you mark
-the PR ready, and you merge it: no line merges on its own. The stream's links
+the PR ready, and you merge it: no line merges on its own. While the PR has
+commits its review didn't read, or a "changed after review" question is
+open, Yarvis won't merge it or turn on auto-merge; answer the question first,
+or merge on GitHub yourself. The stream's links
 are the factory's, not yours, so heads-down mode doesn't treat the PR as
 work you handed it. It asks you before it marks the PR ready, requests a
 review, merges it, or names it in a message (see

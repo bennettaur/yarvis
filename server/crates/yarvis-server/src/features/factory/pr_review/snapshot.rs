@@ -16,7 +16,9 @@ use tokio::process::Command;
 use yarvis_forge::types::pr::{PrHead, is_commit_sha};
 use yarvis_git::runner::{GitRunner, git};
 
-use super::floor::{LOCKFILES, app_flag, binary_paths, changed_files_text, parse_raw};
+use super::floor::{
+    FloorInput, LOCKFILES, app_flag, binary_paths, case_clashes, changed_files_text, parse_raw,
+};
 use super::reviewer::{CHANGES_FILE, DIFF_FILE, EXPORT_DIR};
 use crate::AppState;
 use crate::features::factory::store::FactoryRun;
@@ -121,7 +123,7 @@ async fn run_git(
 }
 
 /// A branch name safe to hand git as a refspec: no option, no refspec syntax.
-fn checked_branch(branch: &str) -> Result<&str, String> {
+pub fn checked_branch(branch: &str) -> Result<&str, String> {
     let bad = branch.is_empty()
         || branch.starts_with('-')
         || branch.chars().any(|c| {
@@ -297,11 +299,30 @@ pub async fn take(
     std::fs::write(context.join(DIFF_FILE), &text)
         .map_err(|e| format!("couldn't write the PR's diff: {e}"))?;
 
-    export(runner, repo, sha, context).await?;
+    let tree = export(runner, repo, sha, context).await?;
+    // Every review fetches the PR again, so its ref has done its job. The
+    // objects go when git next collects garbage.
+    {
+        let _lock = state
+            .workspaces
+            .repo_locks()
+            .lock(&checkout.repo_lock)
+            .await;
+        let pull_ref = format!("refs/factory/pull/{pr_number}");
+        if let Err(e) = run_git(runner, repo, &["update-ref", "-d", &pull_ref], None).await {
+            tracing::warn!("[factory] couldn't drop {pull_ref} from the snapshot repo: {e}");
+        }
+    }
+    let case_clashes = case_clashes(tree.paths.iter().map(String::as_str));
     Ok(Snapshot {
         head_sha: sha.to_string(),
         diff_truncated,
-        app_flag: app_flag(&changes, &binary, diff_truncated),
+        app_flag: app_flag(&FloorInput {
+            changes: &changes,
+            binary: &binary,
+            case_clashes: &case_clashes,
+            diff_truncated,
+        }),
     })
 }
 
@@ -330,12 +351,15 @@ async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> 
 struct TreeListing {
     bytes: u64,
     links: Vec<String>,
+    /// Every path, links and submodules included.
+    paths: Vec<String>,
 }
 
 fn parse_tree_listing(listing: &str) -> TreeListing {
     let mut out = TreeListing {
         bytes: 0,
         links: Vec::new(),
+        paths: Vec::new(),
     };
     for entry in listing.split('\0').filter(|e| !e.is_empty()) {
         let Some((meta, path)) = entry.split_once('\t') else {
@@ -347,6 +371,7 @@ fn parse_tree_listing(listing: &str) -> TreeListing {
             .nth(2)
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(0);
+        out.paths.push(path.to_string());
         if mode == "120000" {
             out.links.push(path.to_string());
         } else {
@@ -369,7 +394,7 @@ async fn export(
     repo: &Path,
     sha: &str,
     context: &Path,
-) -> Result<(), String> {
+) -> Result<TreeListing, String> {
     let listing = run_git(runner, repo, &["ls-tree", "-r", "-l", "-z", sha], None)
         .await
         .map_err(|e| format!("couldn't list the PR's head: {e}"))?;
@@ -428,7 +453,8 @@ async fn export(
         ));
     }
     std::fs::remove_file(&archive).map_err(|e| format!("couldn't clear the archive: {e}"))?;
-    remove_symlinks(&dir).map_err(|e| format!("couldn't clear links from the export: {e}"))
+    remove_symlinks(&dir).map_err(|e| format!("couldn't clear links from the export: {e}"))?;
+    Ok(tree)
 }
 
 fn remove_symlinks(dir: &Path) -> std::io::Result<()> {
