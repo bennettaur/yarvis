@@ -155,7 +155,7 @@ async fn resume_for_activity(db: &PgPool, step: &FactoryStep) -> Result<bool, Re
     if lock_run(&mut tx, step.run_id).await?.as_deref() != Some("building") {
         return Ok(false);
     }
-    let resumed = resume_step(&mut tx, step.id).await?;
+    let resumed = resume_step(&mut tx, step.id, false).await?;
     tx.commit().await?;
     if resumed {
         record_event(

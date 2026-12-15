@@ -361,7 +361,8 @@ pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<O
 
 /// Starts a step of `kind` in `workspace_id`. A step with a session is bound
 /// to the workspace's agent terminal; the criteria checker's isn't, so the
-/// planner's terminal never gets the factory tools for it.
+/// planner's terminal never gets the factory tools for it. A step with a
+/// session takes no live notes until its opening message has been sent.
 pub async fn start_step(
     conn: &mut PgConnection,
     run_id: Uuid,
@@ -369,14 +370,15 @@ pub async fn start_step(
     workspace_id: Uuid,
 ) -> sqlx::Result<Uuid> {
     sqlx::query_scalar(
-        "INSERT INTO factory_steps (run_id, kind, workspace_id, session_key)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO factory_steps (run_id, kind, workspace_id, session_key, awaiting_message)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING id",
     )
     .bind(run_id)
     .bind(kind.as_str())
     .bind(workspace_id)
     .bind(kind.has_session().then(|| agent_session_key(workspace_id)))
+    .bind(kind.has_session())
     .fetch_one(conn)
     .await
 }
@@ -573,15 +575,21 @@ pub async fn hold_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<b
 }
 
 /// Puts a waiting step back to running with a fresh time limit and turn
-/// count. False when it wasn't waiting.
-pub async fn resume_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<bool> {
+/// count. False when it wasn't waiting. `awaiting_message` holds live notes
+/// back until the message that resumes it (an answer) has been sent.
+pub async fn resume_step(
+    conn: &mut PgConnection,
+    step_id: Uuid,
+    awaiting_message: bool,
+) -> sqlx::Result<bool> {
     let rows = sqlx::query(
         "UPDATE factory_steps
          SET status = 'running', running_since = now(), unreported_turns = 0,
-             held_turn_ended = false, updated_at = now()
+             held_turn_ended = false, awaiting_message = $2, updated_at = now()
          WHERE id = $1 AND status = 'waiting'",
     )
     .bind(step_id)
+    .bind(awaiting_message)
     .execute(conn)
     .await?
     .rows_affected();
@@ -589,10 +597,12 @@ pub async fn resume_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result
 }
 
 /// Starts a running step's unreported-turn count again, for an answer that
-/// reaches a session still at work.
+/// reaches a session still at work, and holds live notes back until the
+/// answer has been sent.
 pub async fn reset_unreported_turns(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<()> {
     sqlx::query(
-        "UPDATE factory_steps SET unreported_turns = 0, updated_at = now()
+        "UPDATE factory_steps
+         SET unreported_turns = 0, awaiting_message = true, updated_at = now()
          WHERE id = $1 AND status = 'running'",
     )
     .bind(step_id)

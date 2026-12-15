@@ -459,7 +459,7 @@ While it is paused, the run:
   meanwhile, so a checker's send-back or a reviewer's verdict waits until you
   resume;
 - takes no answers to its requests: answering one says "This run is paused.
-  Resume it to answer.";
+  Resume it to answer, or cancel the run.";
 - doesn't take a build slot or hold up its line if it is queued, so the next
   run goes ahead of it.
 

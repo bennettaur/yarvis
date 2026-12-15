@@ -1307,7 +1307,7 @@ struct FakeSession {
 }
 
 impl FakeSession {
-    fn sender(&self, takes: bool) -> impl FnOnce(Uuid, String) -> std::future::Ready<bool> {
+    fn sender(&self, takes: bool) -> impl FnMut(Uuid, String) -> std::future::Ready<bool> {
         let sent = self.sent.clone();
         move |workspace, text| {
             sent.lock().unwrap().push((workspace, text));
@@ -1587,6 +1587,118 @@ async fn a_note_reaches_the_working_builder_now_after_the_users_lead_in() {
     .await;
     assert!(delivered);
     assert_eq!(later.sent()[0].1, "Fix it.");
+}
+
+#[tokio::test]
+async fn a_step_waiting_for_its_opening_message_gets_no_note_until_it_has_gone() {
+    let build = Build::start().await;
+    // The gap between an answer's commit and the answer reaching the session.
+    sqlx::query(
+        "UPDATE factory_steps SET awaiting_message = true
+         WHERE run_id = $1 AND status = 'running'",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
+    let session = FakeSession::default();
+    assert_eq!(
+        build.note("Use v2.", &session, true).await,
+        NoteOutcome::Saved
+    );
+    assert!(session.sent().is_empty());
+
+    let answer = FakeSession::default();
+    let state = &build.api().state;
+    assert!(
+        send_step_message_with(
+            state,
+            build.run_id,
+            build.workspace_id,
+            "Your answer.",
+            answer.sender(true)
+        )
+        .await
+    );
+    let sent = answer.sent();
+    assert!(sent[0].1.starts_with("Your answer.") && sent[0].1.contains("Use v2."));
+    assert_eq!(
+        build.note("Then the docs.", &session, true).await,
+        NoteOutcome::Delivered
+    );
+}
+
+#[tokio::test]
+async fn an_answer_to_a_working_session_holds_notes_until_it_is_sent() {
+    let build = Build::start().await;
+    let id = build.ask(json!({ "question": "Which?" })).await;
+    // No session runs here, so the answer isn't delivered, but it has gone.
+    let (status, _) = build.answer(&id, json!({ "answer": "The first." })).await;
+    assert_eq!(status, StatusCode::OK);
+    let awaiting: bool = sqlx::query_scalar(
+        "SELECT awaiting_message FROM factory_steps WHERE run_id = $1 AND status = 'running'",
+    )
+    .bind(build.run_id)
+    .fetch_one(build.db())
+    .await
+    .unwrap();
+    assert!(!awaiting);
+}
+
+#[tokio::test]
+async fn many_unread_notes_go_in_several_sends_each_marked_read() {
+    let build = Build::start().await;
+    let quiet = FakeSession::default();
+    for n in 0..4 {
+        let text = format!("{n}{}", "x".repeat(MAX_NOTE_CHARS - 1));
+        build.note(&text, &quiet, false).await;
+    }
+    let session = FakeSession::default();
+    let state = &build.api().state;
+    assert!(
+        send_step_message_with(
+            state,
+            build.run_id,
+            build.workspace_id,
+            "Fix it.",
+            session.sender(true)
+        )
+        .await
+    );
+    let sent = session.sent();
+    assert_eq!(
+        sent.len(),
+        2,
+        "{:?}",
+        sent.iter().map(|s| s.1.len()).collect::<Vec<_>>()
+    );
+    assert!(sent[0].1.starts_with("Fix it."));
+    assert!(sent[1].1.starts_with("From the user: "));
+    assert!(sent[1].1.contains(&format!("3{}", "x".repeat(10))));
+    assert_eq!(build.unread().await, "");
+}
+
+#[tokio::test]
+async fn a_later_send_that_fails_leaves_its_notes_unread() {
+    let build = Build::start().await;
+    let quiet = FakeSession::default();
+    for n in 0..4 {
+        let text = format!("{n}{}", "x".repeat(MAX_NOTE_CHARS - 1));
+        build.note(&text, &quiet, false).await;
+    }
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    // Takes the first send, refuses the second.
+    let send = move |_, _| {
+        let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::future::ready(n == 0)
+    };
+    let state = &build.api().state;
+    assert!(send_step_message_with(state, build.run_id, build.workspace_id, "Fix it.", send).await);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let left = build.unread().await;
+    assert!(left.contains(&format!("3{}", "x".repeat(10))));
+    assert!(!left.contains(&format!("0{}", "x".repeat(10))));
 }
 
 #[tokio::test]

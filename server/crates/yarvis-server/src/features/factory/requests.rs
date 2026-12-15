@@ -662,7 +662,7 @@ impl Answered {
 }
 
 /// The refusal for an answer to a paused run.
-pub const PAUSED_REFUSAL: &str = "This run is paused. Resume it to answer.";
+pub const PAUSED_REFUSAL: &str = "This run is paused. Resume it to answer, or cancel the run.";
 
 /// Where the user gave an answer, recorded on the request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -815,7 +815,7 @@ pub async fn answer_request(
             reset_unreported_turns(&mut tx, step_id).await?;
             true
         }
-        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id).await?,
+        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id, true).await?,
         _ => false,
     };
     tx.commit().await?;
