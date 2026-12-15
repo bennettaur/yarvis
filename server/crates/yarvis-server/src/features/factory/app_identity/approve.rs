@@ -237,6 +237,14 @@ enum MergeBlock {
 }
 
 impl MergeBlock {
+    fn purpose(&self) -> RequestPurpose {
+        match self {
+            Self::ChecksFailed => RequestPurpose::AppChecksFailed,
+            Self::HeadMoved => RequestPurpose::AppHeadMoved,
+            Self::Refused(_) => RequestPurpose::AppMergeRefused,
+        }
+    }
+
     fn reason(&self, number: i64) -> String {
         match self {
             Self::ChecksFailed => format!("PR #{number}'s CI failed"),
@@ -256,7 +264,7 @@ async fn ask_about_blocked_merge(db: &PgPool, run: &FactoryRun, block: MergeBloc
         db,
         run.id,
         RequestKind::Escalation,
-        RequestPurpose::AppMergeBlocked,
+        block.purpose(),
         |run| {
             let number = i64::from(run.pr_number?);
             (run.status == "pr_open").then(|| {
@@ -415,9 +423,14 @@ pub(in crate::features::factory) async fn answer_app_pr(
         (Some(RequestPurpose::AppPrUnpublished), Some(REVIEW_AGAIN_OPTION)) => {
             review_shipping_pr_again(state, request, text).await
         }
-        (Some(RequestPurpose::AppMergeBlocked), Some(FIX_AGAIN_OPTION)) => {
-            fix_app_pr(state, request, text).await
-        }
+        (
+            Some(
+                RequestPurpose::AppChecksFailed
+                | RequestPurpose::AppHeadMoved
+                | RequestPurpose::AppMergeRefused,
+            ),
+            Some(FIX_AGAIN_OPTION),
+        ) => fix_app_pr(state, request, text).await,
         _ => Err(AnswerError::Invalid(choose_one_of(request))),
     }
 }
@@ -697,7 +710,9 @@ async fn settle_ended_pr(
             .bind(run.id)
             .bind([
                 RequestPurpose::ApprovePr.as_str(),
-                RequestPurpose::AppMergeBlocked.as_str(),
+                RequestPurpose::AppChecksFailed.as_str(),
+                RequestPurpose::AppHeadMoved.as_str(),
+                RequestPurpose::AppMergeRefused.as_str(),
                 RequestPurpose::AppPrUnpublished.as_str(),
             ])
             .fetch_all(&mut *tx)

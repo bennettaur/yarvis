@@ -113,9 +113,12 @@ pub enum RequestPurpose {
     /// An app-identity PR the review passed holds commits the engine didn't
     /// publish, so it can't be approved.
     AppPrUnpublished,
-    /// An approved app-identity PR the engine can't merge: CI failed, its
-    /// head moved past the approval, or GitHub refused the merge.
-    AppMergeBlocked,
+    /// An approved app-identity PR's CI failed.
+    AppChecksFailed,
+    /// An approved app-identity PR's head moved past the approved commit.
+    AppHeadMoved,
+    /// GitHub refused the engine's merge of an approved app-identity PR.
+    AppMergeRefused,
 }
 
 impl RequestPurpose {
@@ -136,7 +139,9 @@ impl RequestPurpose {
             Self::StreamDropped => "stream_dropped",
             Self::PrHeadChanged => "pr_head_changed",
             Self::AppPrUnpublished => "app_pr_unpublished",
-            Self::AppMergeBlocked => "app_merge_blocked",
+            Self::AppChecksFailed => "app_checks_failed",
+            Self::AppHeadMoved => "app_head_moved",
+            Self::AppMergeRefused => "app_merge_refused",
         }
     }
 
@@ -157,7 +162,9 @@ impl RequestPurpose {
             "stream_dropped" => Self::StreamDropped,
             "pr_head_changed" => Self::PrHeadChanged,
             "app_pr_unpublished" => Self::AppPrUnpublished,
-            "app_merge_blocked" => Self::AppMergeBlocked,
+            "app_checks_failed" => Self::AppChecksFailed,
+            "app_head_moved" => Self::AppHeadMoved,
+            "app_merge_refused" => Self::AppMergeRefused,
             _ => return None,
         })
     }
@@ -178,7 +185,9 @@ impl RequestPurpose {
             | Self::PublishFailed
             | Self::ApprovePr
             | Self::AppPrUnpublished
-            | Self::AppMergeBlocked => None,
+            | Self::AppChecksFailed
+            | Self::AppHeadMoved
+            | Self::AppMergeRefused => None,
         }
     }
 }
@@ -712,9 +721,12 @@ pub async fn answer_request(
             return super::app_identity::approve::answer_approval(state, &request, choice, text)
                 .await;
         }
-        Some(RequestPurpose::AppPrUnpublished | RequestPurpose::AppMergeBlocked)
-            if escalation && request.body_source() == BodySource::App =>
-        {
+        Some(
+            RequestPurpose::AppPrUnpublished
+            | RequestPurpose::AppChecksFailed
+            | RequestPurpose::AppHeadMoved
+            | RequestPurpose::AppMergeRefused,
+        ) if escalation && request.body_source() == BodySource::App => {
             return super::app_identity::approve::answer_app_pr(state, &request, choice, text)
                 .await;
         }

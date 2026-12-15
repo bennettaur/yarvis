@@ -60,6 +60,8 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     shipStage: null,
     githubIdentity: null,
     approvalReviewId: null,
+    prReadyAt: null,
+    openRequestPurpose: null,
     shippedHeadSha: null,
     priority: 0,
     position: 1,
@@ -226,24 +228,37 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("labels an app run waiting on approval and one approved, not as shipping", async () => {
+  it("labels an app run by what it waits on, not as shipping", async () => {
+    const app = (id: string, sourceTitle: string, extra: Partial<FactoryRun>) =>
+      run({ id, status: "pr_open", githubIdentity: "app", sourceTitle, ...extra });
     runs = [
-      run({ id: "a", status: "pr_open", githubIdentity: "app", sourceTitle: "Bot PR" }),
-      run({
-        id: "b",
-        status: "pr_open",
-        githubIdentity: "app",
-        approvalReviewId: 9,
-        sourceTitle: "Approved PR",
-      }),
+      app("a", "Bot PR", { openRequestPurpose: "approve_pr" }),
+      app("b", "Marking PR", { approvalReviewId: 9 }),
+      app("c", "Approved PR", { approvalReviewId: 9, prReadyAt: "2026-01-01T00:00:00Z" }),
+      app("d", "Closed PR", { openRequestPurpose: "pr_closed" }),
+      app("e", "Red PR", { approvalReviewId: 9, openRequestPurpose: "app_checks_failed" }),
+      app("f", "Refused PR", { approvalReviewId: 9, openRequestPurpose: "app_merge_refused" }),
+      app("g", "Moved PR", { openRequestPurpose: "app_head_moved" }),
+      app("h", "Foreign PR", { openRequestPurpose: "app_pr_unpublished" }),
     ];
     const { host, unmount } = await mountForInteraction(
       createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
     );
-    await waitFor(() => host.textContent?.includes("Approved PR") ?? false, "the runs");
-    expect(host.textContent).toContain("Waiting for your approval");
-    expect(host.textContent).toContain("Approved, merging");
-    expect(host.textContent).not.toContain("Shipping");
+    await waitFor(() => host.textContent?.includes("Foreign PR") ?? false, "the runs");
+    const text = host.textContent ?? "";
+    for (const label of [
+      "Waiting for your approval",
+      "Approved, marking ready",
+      "Approved, merging once CI passes",
+      "PR closed on GitHub",
+      "CI failed",
+      "GitHub refused the merge",
+      "PR moved after your approval",
+      "PR has commits the factory didn't publish",
+    ]) {
+      expect(text).toContain(label);
+    }
+    expect(text).not.toContain("Shipping");
     unmount();
   });
 

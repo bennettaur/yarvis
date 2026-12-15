@@ -237,6 +237,10 @@ export interface FactoryRun {
   githubIdentity: "user" | "app" | null;
   /** The GitHub approval Yarvis submitted for the user on an `app` run. */
   approvalReviewId: number | null;
+  /** When Yarvis took an approved `app` run's PR out of draft; only checks after it count toward the merge. */
+  prReadyAt: string | null;
+  /** The purpose of the run's open request, if it has one: what the run is waiting on. */
+  openRequestPurpose: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
