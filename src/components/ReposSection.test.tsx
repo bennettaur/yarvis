@@ -113,4 +113,17 @@ describe("ReposSection container setup", () => {
     );
     expect(script).toBeDefined();
   });
+
+  it("shows the container setup script once Builds on Linux is ticked", async () => {
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    expect(host.textContent).not.toContain("Container setup");
+    const linux = [...host.querySelectorAll("label")]
+      .find((l) => l.textContent?.includes("Builds on Linux"))
+      ?.querySelector("input");
+    if (!linux) throw new Error("no Builds on Linux checkbox");
+    linux.click();
+    await waitFor(() => host.textContent?.includes("Container setup") ?? false, "the field");
+  });
 });

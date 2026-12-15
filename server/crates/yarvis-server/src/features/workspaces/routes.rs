@@ -26,6 +26,7 @@ use super::service::{
 use super::tracker::RepoTracker;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::{Patch, QueryPairs, is_web_link, json_body, parse_uuid};
 
@@ -249,6 +250,12 @@ struct UpdateRepoBody {
     verification_checks: Patch<Vec<String>>,
     /// `user` or `app`: how factory builds on this repo reach GitHub.
     github_identity: Option<GithubIdentity>,
+    /// The least builder isolation factory runs on this repo get. Null
+    /// clears the floor; leaving it out keeps it.
+    #[serde(default)]
+    min_builder_isolation: Patch<BuilderIsolation>,
+    /// Whether the repo builds and tests on Linux.
+    container_builds: Option<bool>,
 }
 
 async fn update_repo(
@@ -275,6 +282,8 @@ async fn update_repo(
         playbooks: validated_playbooks(body.playbooks)?,
         verification_checks,
         github_identity: body.github_identity,
+        min_builder_isolation: body.min_builder_isolation.into_option(),
+        container_builds: body.container_builds,
     };
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());

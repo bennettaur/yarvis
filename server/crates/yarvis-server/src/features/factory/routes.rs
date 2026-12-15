@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::feeder::feed_skips;
+use super::metrics::get_run_metrics;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
 use super::queue::{QueueError, QueueTicket, abandon_run, pause_refusal, pause_run, queue_ticket};
 use super::requests::{
@@ -101,11 +102,13 @@ async fn detail_route(
     let events = list_events(db, id).await?;
     let requests = run_requests(db, id).await?;
     let unread_notes = unread_note_ids(db, id).await?;
+    let metrics = get_run_metrics(db, id).await?;
     Ok(Json(json!({
         "run": run,
         "events": events,
         "requests": requests,
         "unreadNoteIds": unread_notes,
+        "metrics": metrics,
     }))
     .into_response())
 }

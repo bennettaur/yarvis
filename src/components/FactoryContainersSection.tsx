@@ -10,7 +10,7 @@ import {
   type ImageFreshness,
   rebuildContainerImage,
 } from "../lib/factoryContainers";
-import { listRepos, type Repo, repoContainerBuilds } from "../lib/repos";
+import { listRepos, type Repo } from "../lib/repos";
 
 /** How often the section re-reads while an image is building. */
 const BUILDING_POLL_MS = 5000;
@@ -187,7 +187,7 @@ export default function FactoryContainersSection() {
   const runtime = status?.runtime;
   const ready = runtime ? runtime.problems.length === 0 : false;
   const image = (key: string) => status?.images.find((i) => i.key === key);
-  const containerRepos = repos.filter(repoContainerBuilds);
+  const containerRepos = repos.filter((r) => r.containerBuilds);
 
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">

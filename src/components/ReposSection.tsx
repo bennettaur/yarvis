@@ -12,7 +12,6 @@ import {
   type Repo,
   type RepoPlaybooks,
   type RepoTracker,
-  repoContainerBuilds,
   updateRepo,
 } from "../lib/repos";
 import { invalidatePrefix } from "../lib/resourceCache";
@@ -22,6 +21,11 @@ import {
   type ReportSection,
   SECTION_LABEL,
 } from "../lib/reviewWorkspaces/verification";
+import {
+  AVAILABLE_BUILDER_ISOLATION,
+  BUILDER_ISOLATION_LABEL,
+  type BuilderIsolation,
+} from "../lib/settings";
 
 interface Draft {
   id?: string;
@@ -40,6 +44,9 @@ interface Draft {
   /** Null keeps Yarvis's default checks, which change with the app. */
   verificationChecks: ReportSection[] | null;
   githubIdentity: GithubIdentity;
+  /** "" means no floor. */
+  minBuilderIsolation: "" | BuilderIsolation;
+  containerBuilds: boolean;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -63,6 +70,8 @@ function blankDraft(): Draft {
     playbooks: playbookDraft({}),
     verificationChecks: null,
     githubIdentity: "user",
+    minBuilderIsolation: "",
+    containerBuilds: false,
   };
 }
 
@@ -82,6 +91,8 @@ function draftFromRepo(r: Repo): Draft {
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
     githubIdentity: r.githubIdentity ?? "user",
+    minBuilderIsolation: r.minBuilderIsolation ?? "",
+    containerBuilds: r.containerBuilds ?? false,
   };
 }
 
@@ -184,7 +195,12 @@ export default function ReposSection() {
         verificationChecks: draft.verificationChecks,
       };
       if (draft.id) {
-        await updateRepo(draft.id, { ...payload, githubIdentity: draft.githubIdentity });
+        await updateRepo(draft.id, {
+          ...payload,
+          githubIdentity: draft.githubIdentity,
+          minBuilderIsolation: draft.minBuilderIsolation || null,
+          containerBuilds: draft.containerBuilds,
+        });
       } else {
         await createRepo(payload);
       }
@@ -243,7 +259,6 @@ export default function ReposSection() {
       {isEditing && (
         <DraftEditor
           draft={draft}
-          containerBuilds={repos.some((r) => r.id === editingId && repoContainerBuilds(r))}
           setDraft={setDraft}
           onSave={() => void saveDraft()}
           onCancel={cancelEdit}
@@ -271,14 +286,11 @@ export default function ReposSection() {
 
 function DraftEditor({
   draft,
-  containerBuilds,
   setDraft,
   onSave,
   onCancel,
 }: {
   draft: Draft;
-  /** Shows the container setup script, which only a repo that builds in a container runs. */
-  containerBuilds: boolean;
   setDraft: (updater: (prev: Draft) => Draft) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -378,6 +390,52 @@ function DraftEditor({
             </span>
           </Labeled>
         )}
+        {draft.id && (
+          <Labeled label="Least builder isolation" full>
+            <select
+              value={draft.minBuilderIsolation}
+              onChange={(e) =>
+                setDraft((d) => ({
+                  ...d,
+                  minBuilderIsolation: e.target.value as Draft["minBuilderIsolation"],
+                }))
+              }
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+            >
+              <option value="">No floor: the line decides</option>
+              {(["host", "locked", "container"] as const).map((mode) => (
+                <option
+                  key={mode}
+                  value={mode}
+                  disabled={!AVAILABLE_BUILDER_ISOLATION.includes(mode)}
+                >
+                  {BUILDER_ISOLATION_LABEL[mode]}
+                </option>
+              ))}
+            </select>
+            <span className="mt-1 block normal-case tracking-normal text-zinc-500">
+              A factory build on this repo never runs less isolated than this, whatever its line
+              says. Only the host builder exists so far.
+            </span>
+          </Labeled>
+        )}
+        {draft.id && (
+          <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
+            <input
+              type="checkbox"
+              checked={draft.containerBuilds}
+              onChange={(e) => setDraft((d) => ({ ...d, containerBuilds: e.target.checked }))}
+              className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-800 accent-indigo-600"
+            />
+            <span>
+              Builds on Linux
+              <span className="mt-0.5 block text-xs text-zinc-500">
+                The repo builds and tests in a Linux container. The factory refuses container builds
+                on a repo without this.
+              </span>
+            </span>
+          </label>
+        )}
         {draft.trackerProvider === "azure-boards" && (
           <>
             <Labeled label="Azure project">
@@ -418,21 +476,26 @@ function DraftEditor({
           Your own instructions for working in this repo and shipping a PR from it. Agents read them
           as written here and never from the repo itself.
         </p>
-        {PLAYBOOK_FIELDS.filter((f) => containerBuilds || !("containerOnly" in f)).map((f) => (
-          <label key={f.key} className="mb-3 block text-xs text-zinc-400">
-            <span className="block uppercase tracking-wide">{f.label}</span>
-            <span className="mb-1 block text-zinc-500">{f.hint}</span>
-            <textarea
-              value={draft.playbooks[f.key]}
-              maxLength={PLAYBOOK_MAX_CHARS}
-              rows={3}
-              onChange={(e) =>
-                setDraft((d) => ({ ...d, playbooks: { ...d.playbooks, [f.key]: e.target.value } }))
-              }
-              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
-            />
-          </label>
-        ))}
+        {PLAYBOOK_FIELDS.filter((f) => draft.containerBuilds || !("containerOnly" in f)).map(
+          (f) => (
+            <label key={f.key} className="mb-3 block text-xs text-zinc-400">
+              <span className="block uppercase tracking-wide">{f.label}</span>
+              <span className="mb-1 block text-zinc-500">{f.hint}</span>
+              <textarea
+                value={draft.playbooks[f.key]}
+                maxLength={PLAYBOOK_MAX_CHARS}
+                rows={3}
+                onChange={(e) =>
+                  setDraft((d) => ({
+                    ...d,
+                    playbooks: { ...d.playbooks, [f.key]: e.target.value },
+                  }))
+                }
+                className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+              />
+            </label>
+          ),
+        )}
       </div>
 
       <VerificationChecks

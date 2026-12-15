@@ -12,6 +12,7 @@ use super::remote::{
 };
 use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::workspaces::tracker::RepoTracker;
 
@@ -43,6 +44,8 @@ pub struct UpdateRepoInput {
     pub playbooks: Option<Value>,
     pub verification_checks: Option<Option<Vec<String>>>,
     pub github_identity: Option<GithubIdentity>,
+    pub min_builder_isolation: Option<Option<BuilderIsolation>>,
+    pub container_builds: Option<bool>,
 }
 
 fn json_or_null<T: serde::Serialize>(value: Option<&T>) -> Option<Value> {
@@ -167,6 +170,21 @@ pub async fn update_repo(
         query
             .push(", github_identity = ")
             .push_bind(identity.as_str());
+    }
+    if let Some(floor) = patch.min_builder_isolation {
+        if let Some(mode) = floor
+            && !mode.is_available()
+        {
+            return Err(WorkspaceError::invalid(mode.unavailable_message()));
+        }
+        query
+            .push(", min_builder_isolation = ")
+            .push_bind(floor.map(BuilderIsolation::as_str));
+    }
+    if let Some(container_builds) = patch.container_builds {
+        query
+            .push(", container_builds = ")
+            .push_bind(container_builds);
     }
     if let Some(playbooks) = patch.playbooks {
         query.push(", playbooks = ").push_bind(playbooks);

@@ -3,7 +3,10 @@ import { FACTORY_CACHE_KEYS, lookupGithubUserId } from "../lib/factory";
 import { listRepos, type Repo } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
 import {
+  AVAILABLE_BUILDER_ISOLATION,
+  BUILDER_ISOLATION_LABEL,
   BUILTIN_HARNESS_ID,
+  type BuilderIsolation,
   type FactoryLine,
   type FactoryLineFeeder,
   type FactoryLineInFlightMode,
@@ -68,6 +71,7 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     fixRounds: 2,
     feeder: null,
     confirmFed: true,
+    builderIsolation: "host",
   };
 }
 
@@ -138,6 +142,26 @@ function LineEditor({
             {harnesses.map((h) => (
               <option key={h.id} value={h.id}>
                 {h.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Builder isolation">
+          <select
+            aria-label="Builder isolation"
+            value={line.builderIsolation ?? "host"}
+            onChange={(e) =>
+              onChange({ ...line, builderIsolation: e.target.value as BuilderIsolation })
+            }
+            className={inputClass}
+          >
+            {(["host", "locked", "container"] as const).map((mode) => (
+              <option
+                key={mode}
+                value={mode}
+                disabled={!AVAILABLE_BUILDER_ISOLATION.includes(mode)}
+              >
+                {BUILDER_ISOLATION_LABEL[mode]}
               </option>
             ))}
           </select>

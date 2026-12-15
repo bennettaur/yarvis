@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { ShipStage } from "./headsDown";
+import type { BuilderIsolation } from "./settings";
 
 /**
  * Client for the factory (`/api/factory`): a queue of tickets, each built in
@@ -250,6 +251,8 @@ export interface FactoryRun {
   approvalReviewId: number | null;
   /** When Yarvis took an approved `app` run's PR out of draft; only checks after it count toward the merge. */
   prReadyAt: string | null;
+  /** How the builder was isolated, fixed when the build started. Null before then. */
+  builderIsolation: BuilderIsolation | null;
   /** The purpose of the run's open request, if it has one: what the run is waiting on. */
   openRequestPurpose: FactoryRequestPurpose | null;
   /** When the user paused the run; the engine starts nothing new for it meanwhile. */
@@ -437,6 +440,31 @@ export interface FactoryRunDetail {
   requests: FactoryRequest[];
   /** The `user_note` events no session has been given yet. */
   unreadNoteIds: string[];
+  /** Recorded by the engine shortly after the run ends; null until then.
+   *  Absent from a server that predates them. */
+  metrics?: FactoryRunMetrics | null;
+}
+
+/** An ended run's numbers, for comparing builder isolation modes. A count
+ *  read from Claude Code transcripts is null when none was found. */
+export interface FactoryRunMetrics {
+  builderIsolation: BuilderIsolation | null;
+  outcome: string;
+  outcomeReason: string | null;
+  reviewerFixRounds: number;
+  /** Null on a run that builds as the user, whose CI the ship stream follows. */
+  ciFixRounds: number | null;
+  buildSeconds: number | null;
+  firstCommitSeconds: number | null;
+  mergeSeconds: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  transcripts: number;
+  sandboxDenials: number | null;
+  missingToolCommands: number | null;
+  bellItems: number;
 }
 
 export async function getFactoryRunDetail(id: string): Promise<FactoryRunDetail> {
