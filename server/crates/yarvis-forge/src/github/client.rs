@@ -2369,8 +2369,10 @@ impl GithubClient {
         let candidates = arr(&issues["nodes"])
             .iter()
             .map(feed_candidate)
-            // GraphQL matches any listed label; the feeder wants every one.
-            .filter(|c| labels.iter().all(|l| c.labels.contains(l)))
+            // GraphQL matches any listed label; the feeder wants every one. An
+            // issue with more labels than were read is kept for the feeder to
+            // refuse, rather than dropped unseen.
+            .filter(|c| !c.labels_complete || has_every_label(&c.labels, labels))
             .collect();
         let next = issues["pageInfo"]["hasNextPage"]
             .as_bool()
@@ -2981,28 +2983,53 @@ fn actor_id(actor: &Value) -> Option<u64> {
 
 fn feed_candidate(node: &Value) -> FeedCandidate {
     let edits = &node["userContentEdits"];
-    let renames = &node["timelineItems"];
+    let timeline = &node["timelineItems"];
+    let labels = &node["labels"];
     let editor_ids: Vec<Option<u64>> = arr(&edits["nodes"])
         .iter()
         .map(|e| actor_id(&e["editor"]))
         .collect();
-    let renamer_ids: Vec<Option<u64>> = arr(&renames["nodes"])
+    let events = arr(&timeline["nodes"]);
+    let of_type = |name: &'static str| {
+        events
+            .iter()
+            .filter(move |e| e["__typename"].as_str() == Some(name))
+    };
+    let label_names: Vec<String> = arr(&labels["nodes"])
         .iter()
-        .map(|e| actor_id(&e["actor"]))
+        .filter_map(|l| opt_str(&l["name"]))
         .collect();
     FeedCandidate {
         number: i64_or(&node["number"], 0),
         title: str_or(&node["title"], ""),
         body: str_or(&node["body"], ""),
         url: str_or(&node["url"], ""),
-        labels: arr(&node["labels"]["nodes"])
-            .iter()
-            .filter_map(|l| opt_str(&l["name"]))
-            .collect(),
+        created_at: str_or(&node["createdAt"], ""),
+        last_edited_at: opt_str(&node["lastEditedAt"]),
+        labels_complete: i64_or(&labels["totalCount"], i64::MAX) <= label_names.len() as i64,
+        labels: label_names,
         author_id: actor_id(&node["author"]),
+        author_login: str_or(&node["author"]["login"], ""),
         edits_complete: i64_or(&edits["totalCount"], i64::MAX) <= editor_ids.len() as i64,
         editor_ids,
-        renames_complete: i64_or(&renames["totalCount"], i64::MAX) <= renamer_ids.len() as i64,
-        renamer_ids,
+        renamer_ids: of_type("RenamedTitleEvent")
+            .map(|e| actor_id(&e["actor"]))
+            .collect(),
+        label_events: of_type("LabeledEvent")
+            .map(|e| (str_or(&e["label"]["name"], ""), actor_id(&e["actor"])))
+            .collect(),
+        transferred: of_type("TransferredEvent").next().is_some(),
+        converted: of_type("ConvertedFromDraftEvent")
+            .chain(of_type("ConvertedNoteToIssueEvent"))
+            .next()
+            .is_some(),
+        timeline_complete: i64_or(&timeline["totalCount"], i64::MAX) <= events.len() as i64,
     }
+}
+
+/// Whether `have` carries every label in `want`. GitHub's label names are
+/// case-insensitive.
+pub fn has_every_label(have: &[String], want: &[String]) -> bool {
+    want.iter()
+        .all(|w| have.iter().any(|h| h.eq_ignore_ascii_case(w)))
 }

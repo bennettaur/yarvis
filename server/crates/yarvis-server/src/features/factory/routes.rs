@@ -208,7 +208,7 @@ async fn put_config_route(
 
 /// The issues each line's feeder last passed over, and why.
 async fn feed_skips_route(State(state): State<AppState>) -> ApiResult<Response> {
-    let skips = feed_skips(state.db.pool()?).await?;
+    let skips = feed_skips(&state).await?;
     Ok(Json(json!({ "skips": skips })).into_response())
 }
 

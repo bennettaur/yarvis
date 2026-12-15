@@ -119,7 +119,7 @@ async fn queue_on(
             priority,
             line,
             repo_private: None,
-            fed: false,
+            fed: None,
         },
     )
     .await
@@ -207,7 +207,7 @@ async fn a_ticket_can_only_be_queued_once_while_live() {
             priority: 0,
             line: &line,
             repo_private: None,
-            fed: false,
+            fed: None,
         },
     )
     .await

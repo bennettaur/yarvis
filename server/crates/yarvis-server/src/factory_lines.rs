@@ -241,9 +241,22 @@ pub fn deserialize_lenient<'de, D: Deserializer<'de>>(
         entries
             .into_iter()
             .filter_map(|entry| serde_json::from_value(entry).ok())
+            .map(drop_invalid_feeder)
             .take(MAX_LINES)
             .collect(),
     ))
+}
+
+/// Saving validates a feeder, but a hand-edited file skips that, so a
+/// feeder that fails the rules is dropped on load rather than run.
+fn drop_invalid_feeder(mut line: FactoryLine) -> FactoryLine {
+    if let Some(feeder) = &line.feeder
+        && let Err(e) = validate_feeder(&line, feeder)
+    {
+        tracing::warn!("[factory] ignoring the {} line's feeder: {e}", line.id);
+        line.feeder = None;
+    }
+    line
 }
 
 pub fn is_valid_id(id: &str) -> bool {
@@ -369,6 +382,13 @@ fn validate_feeder(line: &FactoryLine, feeder: &Feeder) -> Result<(), String> {
                 "line \"{id}\": \"{label}\" isn't a label: up to {MAX_LABEL_CHARS} characters, no commas"
             ));
         }
+    }
+    // With no Start to read each ticket first, the labels are the only thing
+    // the user picks: without them every issue the authors open gets built.
+    if !line.confirm_fed && feeder.labels.is_empty() {
+        return Err(format!(
+            "line \"{id}\": a feeder that starts tickets without asking needs at least one label"
+        ));
     }
     Ok(())
 }
@@ -505,6 +525,61 @@ mod tests {
                     })
                 }),
             ),
+            (
+                "between 1 and 10 author ids",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        author_ids: (1..=11).collect(),
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "at most 10 labels",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: (0..11).map(|i| format!("l{i}")).collect(),
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec![" factory".into()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec!["fac\ttory".into()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec![String::new()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "needs at least one label",
+                Box::new(|l| {
+                    l.confirm_fed = false;
+                    l.feeder = Some(Feeder {
+                        labels: vec![],
+                        ..feeder()
+                    })
+                }),
+            ),
         ];
         for (message, edit) in cases {
             let mut bad = line();
@@ -550,5 +625,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(doc.lines.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stored_feeder_that_fails_the_rules_is_dropped_but_its_line_kept() {
+        #[derive(Deserialize)]
+        struct Doc {
+            #[serde(default, deserialize_with = "deserialize_lenient")]
+            lines: Option<Vec<FactoryLine>>,
+        }
+        let mut stored = line();
+        stored.confirm_fed = false;
+        stored.feeder = Some(Feeder {
+            labels: vec![],
+            ..feeder()
+        });
+        let mut good = line();
+        good.id = "good".into();
+        good.feeder = Some(feeder());
+        let doc: Doc = serde_json::from_value(json!({
+            "lines": [serde_json::to_value(stored).unwrap(), serde_json::to_value(good).unwrap()]
+        }))
+        .unwrap();
+        let lines = doc.lines.unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].feeder, None);
+        assert_eq!(lines[1].feeder, Some(feeder()));
     }
 }
