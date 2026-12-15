@@ -87,6 +87,20 @@ export interface Settings {
 export type FactoryLinePriority = "low" | "normal" | "high" | "urgent";
 export type FactoryLineInFlightMode = "hold" | "warn";
 
+/** A line's feeder; mirrors `Feeder` in the server's `factory_lines.rs`. */
+export interface FactoryLineFeeder {
+  kind: "github-issues";
+  /** One of the line's repo ids. */
+  repo: string;
+  /** Numeric GitHub user ids whose issues it may feed. Ids, not logins: a freed
+   *  login can be taken by someone else. */
+  authorIds: number[];
+  /** How many fed tickets the line keeps queued. */
+  keepQueued: number;
+  /** Only issues carrying every one of these labels. Empty means any. */
+  labels: string[];
+}
+
 /** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
 export interface FactoryLine {
   /** Lower-case letters, digits and dashes. Runs record it. */
@@ -117,6 +131,11 @@ export interface FactoryLine {
   /** How many times the PR reviewer may send the PR back to the builder
    *  before the user decides. 0 sends its first fix to the user. */
   fixRounds: number;
+  /** Keeps the line's queue topped up from GitHub issues. Absent or null for none. */
+  feeder?: FactoryLineFeeder | null;
+  /** Whether a fed ticket waits for the user to start it. The server treats a
+   *  missing value as true. */
+  confirmFed?: boolean;
 }
 
 /** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
@@ -130,6 +149,9 @@ export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
 
 /** The server's `MAX_FIX_ROUNDS`. */
 export const MAX_FIX_ROUNDS = 5;
+
+/** The server's `MAX_KEEP_QUEUED`: the most fed tickets a line keeps queued. */
+export const MAX_KEEP_QUEUED = 10;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */

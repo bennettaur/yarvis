@@ -5,6 +5,7 @@ import type { FactoryLine, Settings } from "../lib/settings";
 import { resetCore, stubCore } from "../test/coreApi";
 import { mountForInteraction, waitFor } from "../test/render";
 import { resetReposApi, stubReposApi } from "../test/reposApi";
+import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import FactoryLinesSection from "./FactoryLinesSection";
 
 const REPOS = [
@@ -33,6 +34,22 @@ const calls: { command: string; args: unknown }[] = [];
 let rejectWith: string | null = null;
 
 stubReposApi({ listRepos: async () => REPOS });
+const lookups: string[] = [];
+stubSidecarApi({
+  sidecarFetch: async (path: string) => {
+    lookups.push(path);
+    const login = new URL(path, "http://x").searchParams.get("login");
+    if (login !== "octocat") {
+      return new Response(JSON.stringify({ error: "Not Found" }), {
+        status: 400,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ id: 583231 }), {
+      headers: { "content-type": "application/json" },
+    });
+  },
+});
 stubCore({
   core: (async (command: string, args?: Record<string, unknown>) => {
     calls.push({ command, args });
@@ -51,10 +68,12 @@ stubCore({
 afterAll(() => {
   resetCore();
   resetReposApi();
+  resetSidecarApi();
 });
 
 beforeEach(() => {
   calls.length = 0;
+  lookups.length = 0;
   rejectWith = null;
   stored = {
     agentName: null,
@@ -145,8 +164,78 @@ describe("FactoryLinesSection", () => {
         criteriaReview: "on",
         criteriaReviewRounds: 2,
         fixRounds: 2,
+        feeder: null,
+        confirmFed: true,
       },
     ]);
+    unmount();
+  });
+
+  it("sets up a feeder, looking a login up to its id, and saves it with the line", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const field = <T extends HTMLElement>(label: string) =>
+      host.querySelector<T>(`[aria-label='${label}']`);
+    await waitFor(() => field("Feed from GitHub issues") !== null, "the feeder toggle");
+    field<HTMLInputElement>("Feed from GitHub issues")?.click();
+    await waitFor(() => field("Author ids") !== null, "the feeder fields");
+    const authors = field<HTMLInputElement>("Author ids");
+    const labels = field<HTMLInputElement>("Feeder labels");
+    const login = field<HTMLInputElement>("GitHub login");
+    if (!authors || !labels || !login) throw new Error("no feeder fields");
+    type(authors, "7, ");
+    await waitFor(() => authors.value === "7, ", "the half-typed list kept as typed");
+    type(labels, "factory, small");
+    await waitFor(() => labels.value === "factory, small", "the labels");
+    type(login, "octocat");
+    await waitFor(() => login.value === "octocat", "the login");
+    button(host, "Look up").click();
+    await waitFor(() => authors.value === "7, 583231", "the looked-up id");
+    expect(lookups).toEqual(["/api/factory/github-user-id?login=octocat"]);
+    type(login, "nobody");
+    await waitFor(() => login.value === "nobody", "the second login");
+    button(host, "Look up").click();
+    await waitFor(() => host.textContent?.includes("Not Found") ?? false, "the refusal");
+    field<HTMLInputElement>("Ask before building a fed ticket")?.click();
+
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = calls.find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.feeder).toEqual({
+      kind: "github-issues",
+      repo: "r1",
+      authorIds: [7, 583231],
+      keepQueued: 1,
+      labels: ["factory", "small"],
+    });
+    expect(saved.lines[0]?.confirmFed).toBe(false);
+    unmount();
+  });
+
+  it("turning the feeder off saves the line without one", async () => {
+    stored = {
+      ...stored,
+      factoryLines: [
+        {
+          ...SAVED,
+          feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 2, labels: [] },
+        },
+      ],
+    };
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(
+      () => host.querySelector<HTMLInputElement>("[aria-label='Author ids']")?.value === "7",
+      "the saved feeder",
+    );
+    host.querySelector<HTMLInputElement>("[aria-label='Feed from GitHub issues']")?.click();
+    await waitFor(() => host.querySelector("[aria-label='Author ids']") === null, "feeder off");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = calls.find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.feeder).toBeNull();
     unmount();
   });
 

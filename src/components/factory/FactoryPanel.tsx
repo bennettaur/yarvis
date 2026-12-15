@@ -19,6 +19,7 @@ import { errorText, NO_REQUESTS } from "./board";
 import FactoryBoard from "./FactoryBoard";
 import FactoryRequests from "./FactoryRequests";
 import FactoryRunPage from "./FactoryRunPage";
+import FeedSkips from "./FeedSkips";
 
 /**
  * The Factory page: the form that queues a ticket, the requests waiting on
@@ -308,6 +309,8 @@ export default function FactoryPanel({
         onOpen={setOpenRunId}
         onMove={(id, direction) => void act(() => moveFactoryRun(id, direction))}
       />
+
+      <FeedSkips lines={lines} />
     </div>
   );
 }

@@ -511,9 +511,10 @@ task. So it is strict:
   list.
 - Comments and linked issues or pages never go into the brief.
 - It refuses issues created by factory sessions or by unattended agents, such as
-  the `project-manager` specialist. For that, Yarvis starts recording the ids of
-  issues its own tools create. Issues filed through `file_yarvis_issue`, which always asks you,
-  are fine.
+  the `project-manager` specialist. For that, Yarvis records where each issue
+  its `create_repo_issue` tool opens came from (`factory_created_issues`), and
+  trusts only one opened from a chat the user was in. Issues filed through
+  `file_yarvis_issue`, which always asks you, are fine.
 
 Your account is the author for anything that runs with your GitHub login, so
 "authored by you" is a weaker check than it sounds. See

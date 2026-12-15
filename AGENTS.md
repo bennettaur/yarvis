@@ -526,6 +526,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/notes.rs`). Notes count as read only once a send got through or
   the step they briefed started. What the tools read back from a run is
   fenced.
+  A line's feeder (`factory/feeder.rs`) queues issues with no model
+  involved, under static trust rules: authors by numeric id, no edit or
+  rename by anyone else (GraphQL's edit history, failing closed when it
+  can't read all of it), and not opened by an unwatched turn through
+  `create_repo_issue`, which records each issue's origin in
+  `factory_created_issues` (`factory/created_issues.rs`). It copies the text
+  it checked, never re-reads it, and never feeds an issue that had a run on
+  the line. A line that confirms fed tickets holds each one
+  (`awaiting_confirm`) behind a `fed_confirm` request the engine's admission
+  respects.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

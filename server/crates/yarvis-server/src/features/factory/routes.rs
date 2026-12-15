@@ -1,7 +1,7 @@
 //! `/api/sidecar/api/factory`.
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
+use super::feeder::feed_skips;
 use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
 use super::queue::{QueueError, QueueTicket, abandon_run, pause_refusal, pause_run, queue_ticket};
 use super::requests::{
@@ -20,6 +21,7 @@ use super::requests::{
 use super::store::{Direction, get_run_detail, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
+use crate::features::github::github_client;
 use crate::features::{json_body, parse_uuid};
 
 /// Finished runs the list shows below the live ones.
@@ -35,6 +37,8 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/resume", post(resume_route))
         .route("/runs/{id}/notes", post(note_route))
         .route("/requests", get(requests_route))
+        .route("/feed-skips", get(feed_skips_route))
+        .route("/github-user-id", get(github_user_id_route))
         .route("/requests/{id}/answer", post(answer_route))
         .route("/config", get(get_config_route).put(put_config_route))
 }
@@ -200,6 +204,34 @@ async fn put_config_route(
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))
+}
+
+/// The issues each line's feeder last passed over, and why.
+async fn feed_skips_route(State(state): State<AppState>) -> ApiResult<Response> {
+    let skips = feed_skips(state.db.pool()?).await?;
+    Ok(Json(json!({ "skips": skips })).into_response())
+}
+
+#[derive(Deserialize)]
+struct LoginQuery {
+    login: String,
+}
+
+/// A GitHub login's numeric id, for a feeder's author list. Ids, not logins,
+/// are what a feeder trusts, since a freed login can be taken by someone else.
+async fn github_user_id_route(
+    State(state): State<AppState>,
+    Query(query): Query<LoginQuery>,
+) -> ApiResult<Response> {
+    let github = github_client(&state)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::bad_request("GitHub token not configured"))?;
+    let id = github
+        .user_id(query.login.trim())
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(json!({ "id": id })).into_response())
 }
 
 /// The requests waiting on the user, oldest first.

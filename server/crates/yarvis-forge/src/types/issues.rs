@@ -94,3 +94,31 @@ pub struct IssueRepoMeta {
     /// Whether each set filled its page, meaning the repo has more than is listed.
     pub truncated: IssueRepoMetaTruncated,
 }
+
+/// An open issue as a factory feeder sees it: who opened it and who has
+/// changed its text. A `None` id is an account GitHub no longer names, such
+/// as a deleted user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedCandidate {
+    pub number: i64,
+    pub title: String,
+    pub body: String,
+    pub url: String,
+    pub labels: Vec<String>,
+    pub author_id: Option<u64>,
+    /// Who edited the body, one entry per edit.
+    pub editor_ids: Vec<Option<u64>>,
+    /// False when the body has more edits than were read.
+    pub edits_complete: bool,
+    /// Who renamed the issue, one entry per rename.
+    pub renamer_ids: Vec<Option<u64>>,
+    /// False when the issue has more renames than were read.
+    pub renames_complete: bool,
+}
+
+/// One page of [`FeedCandidate`]s, oldest first, and the cursor for the next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPage {
+    pub candidates: Vec<FeedCandidate>,
+    pub next: Option<String>,
+}

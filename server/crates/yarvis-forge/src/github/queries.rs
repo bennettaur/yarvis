@@ -473,6 +473,33 @@ pub(crate) fn build_number_poll_query(count: usize) -> String {
     format!("query({}){{\n{fields}\n}}", number_ref_decls(count))
 }
 
+/// Open issues oldest first, with what a factory feeder checks before it
+/// trusts one: who opened it, who edited its body and who renamed it. Each
+/// list carries its total, so a caller can tell a complete history from the
+/// first page of a long one.
+pub(crate) const FEED_CANDIDATES_QUERY: &str = "
+query($owner:String!,$repo:String!,$labels:[String!],$cursor:String){
+  repository(owner:$owner,name:$repo){
+    issues(first:50, after:$cursor, states:[OPEN], filterBy:{labels:$labels},
+           orderBy:{field:CREATED_AT,direction:ASC}){
+      pageInfo{ hasNextPage endCursor }
+      nodes{
+        number title body url
+        labels(first:20){ nodes{ name } }
+        author{ __typename ... on User{ databaseId } ... on Bot{ databaseId } }
+        userContentEdits(first:50){
+          totalCount
+          nodes{ editor{ __typename ... on User{ databaseId } ... on Bot{ databaseId } } }
+        }
+        timelineItems(first:50, itemTypes:[RENAMED_TITLE_EVENT]){
+          totalCount
+          nodes{ ... on RenamedTitleEvent{ actor{ __typename ... on User{ databaseId } ... on Bot{ databaseId } } } }
+        }
+      }
+    }
+  }
+}";
+
 #[cfg(test)]
 mod tests {
     use super::*;

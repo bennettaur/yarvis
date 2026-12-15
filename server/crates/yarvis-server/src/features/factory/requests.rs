@@ -11,6 +11,7 @@ use yarvis_db::Timestamp;
 
 use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
+use super::feeder::answer_fed;
 use super::notes::send_step_message;
 use super::pr_review::answer_pr_review;
 use super::protocol::resume_message;
@@ -42,6 +43,9 @@ pub const FAIL_OPTION: &str = "Fail the run";
 /// Gate A's options, beside [`FAIL_OPTION`].
 pub const APPROVE_OPTION: &str = "Approve";
 pub const SEND_BACK_OPTION: &str = "Send back";
+/// The options on a fed ticket waiting for the user to start it.
+pub const START_FED_OPTION: &str = "Start";
+pub const DROP_FED_OPTION: &str = "Cancel the run";
 /// The first option on the escalation for a ticket too vague to refine.
 pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
 /// The first option on the escalation after the criteria checker failed
@@ -107,6 +111,8 @@ pub enum RequestPurpose {
     StreamDropped,
     /// The PR's head moved past the one the run ships.
     PrHeadChanged,
+    /// A ticket the line's feeder queued, waiting for the user to start it.
+    FedConfirm,
 }
 
 impl RequestPurpose {
@@ -124,6 +130,7 @@ impl RequestPurpose {
             Self::PrClosed => "pr_closed",
             Self::StreamDropped => "stream_dropped",
             Self::PrHeadChanged => "pr_head_changed",
+            Self::FedConfirm => "fed_confirm",
         }
     }
 
@@ -141,6 +148,7 @@ impl RequestPurpose {
             "pr_closed" => Self::PrClosed,
             "stream_dropped" => Self::StreamDropped,
             "pr_head_changed" => Self::PrHeadChanged,
+            "fed_confirm" => Self::FedConfirm,
             _ => return None,
         })
     }
@@ -157,7 +165,8 @@ impl RequestPurpose {
             | Self::ShipStalled
             | Self::PrClosed
             | Self::StreamDropped
-            | Self::PrHeadChanged => None,
+            | Self::PrHeadChanged
+            | Self::FedConfirm => None,
         }
     }
 }
@@ -636,6 +645,8 @@ pub enum Answered {
     ReviewingAgain,
     /// The user took the PR over; the run ended as handed off.
     HandedOff,
+    /// The user started a fed ticket; it builds when there is room.
+    Started,
 }
 
 impl Answered {
@@ -657,6 +668,7 @@ impl Answered {
                 json!({ "ok": true, "ended": true, "requeueRefused": reason })
             }
             Self::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
+            Self::Started => json!({ "ok": true, "started": true }),
         }
     }
 }
@@ -769,6 +781,11 @@ pub async fn answer_request(
             | RequestPurpose::PrHeadChanged,
         ) if escalation && request.body_source() == BodySource::App => {
             return answer_ship(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::FedConfirm)
+            if request.kind == RequestKind::Gate && request.body_source() == BodySource::App =>
+        {
+            return answer_fed(state, &request, choice, text, answer.via).await;
         }
         _ => {}
     }

@@ -100,6 +100,11 @@ pub struct FactoryRun {
     /// When the user paused the run. While set, the engine starts nothing new
     /// for it ([`set_paused`]).
     pub paused_at: Option<Timestamp>,
+    /// `user`, or `feeder` for a ticket the line's feeder queued.
+    pub queued_by: String,
+    /// A fed ticket waiting for the user to start it. The engine passes it
+    /// over until they do.
+    pub awaiting_confirm: bool,
     /// How far the run's sessions have read the user's notes (`notes.rs`).
     #[serde(skip)]
     pub notes_read_through: Option<Timestamp>,
@@ -189,6 +194,8 @@ impl FactoryRun {
             ship_stage_changed_at: None,
             shipped_head_sha: None,
             paused_at: None,
+            queued_by: "user".into(),
+            awaiting_confirm: false,
             notes_read_through: None,
             shipped_base_ref: None,
             pr_checked_at: None,
@@ -275,6 +282,9 @@ pub struct NewRun<'a> {
     pub line: &'a FactoryLine,
     /// What GitHub said about the repo's visibility; `None` when unknown.
     pub repo_private: Option<bool>,
+    /// Queued by the line's feeder rather than the user. A line that confirms
+    /// fed tickets holds it until the user starts it.
+    pub fed: bool,
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
@@ -283,8 +293,9 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
             (repo_id, source_kind, source_number, source_title, source_body,
-             source_url, priority, line_id, line_config, repo_private, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+             source_url, priority, line_id, line_config, repo_private,
+             queued_by, awaiting_confirm, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
             WHERE status IN ('queued', 'building', 'pr_open')
@@ -301,6 +312,8 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     .bind(&run.line.id)
     .bind(Json(run.line))
     .bind(run.repo_private)
+    .bind(if run.fed { "feeder" } else { "user" })
+    .bind(run.fed && run.line.confirm_fed)
     .fetch_optional(db)
     .await?;
     let Some(id) = id else {
@@ -461,10 +474,10 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         return Ok(None);
     }
     let queued: Vec<(Uuid, Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
-        // A paused run is passed over, so it holds up neither its line nor
-        // the queue.
+        // A paused run, or a fed one waiting for the user to start it, is
+        // passed over, so it holds up neither its line nor the queue.
         "SELECT id, line_id, line_config FROM factory_runs
-         WHERE status = 'queued' AND paused_at IS NULL
+         WHERE status = 'queued' AND paused_at IS NULL AND NOT awaiting_confirm
          ORDER BY priority DESC, position, id",
     )
     .fetch_all(&mut *tx)
@@ -481,7 +494,8 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
             "UPDATE factory_runs
              SET status = 'building', stage = 'refine', stage_changed_at = now(),
                  started_at = now(), updated_at = now()
-             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL",
+             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL
+               AND NOT awaiting_confirm",
         )
         .bind(id)
         .execute(&mut *tx)
