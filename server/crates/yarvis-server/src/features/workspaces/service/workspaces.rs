@@ -50,6 +50,9 @@ pub struct CreateWorkspaceInput {
     /// Claude Code tools the workspace's sessions start without (see
     /// [`Workspace::denied_tools`]).
     pub denied_tools: Vec<String>,
+    /// A factory build on a repo that uses the GitHub App: every agent
+    /// session in the workspace gets the builder's narrowed credentials.
+    pub factory_app_builder: bool,
 }
 
 /// Finds a slug not used by any non-archived workspace, suffixing if needed.
@@ -141,8 +144,9 @@ pub async fn create_workspace(
     let mut tx = db.begin().await?;
     let workspace: Workspace = sqlx::query_as(
         "INSERT INTO workspaces
-            (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools)
-         VALUES ($1, $2, $3, 'creating', $4, $5, $6) RETURNING *",
+            (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools,
+             factory_app_builder)
+         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7) RETURNING *",
     )
     .bind(input.name.trim())
     .bind(&slug)
@@ -150,6 +154,7 @@ pub async fn create_workspace(
     .bind(&pending_brief)
     .bind(&pending_harness)
     .bind(&input.denied_tools)
+    .bind(input.factory_app_builder)
     .fetch_one(&mut *tx)
     .await?;
     for (repo, existing) in &rows {

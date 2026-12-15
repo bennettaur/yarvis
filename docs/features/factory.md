@@ -328,8 +328,12 @@ works differently:
 
 - The builder's `gh` gets a read-only token for that one repo, so it can read
   the repo, PRs and CI logs. If no token can be had, that `gh` fails; it
-  never falls back to your login. A session you start yourself in the build
-  workspace's agent tab runs with your own `gh` login, as in any workspace.
+  never falls back to your login. Every agent session in the build
+  workspace's agent tab runs this way, with no SSH agent and unsigned
+  commits, including one you start or restart yourself there. If Yarvis
+  can't tell whether the workspace builds as the app, the session doesn't
+  start. A plain terminal you open in the Terminal tab is still your own
+  shell.
 - The builder commits on its branch and reports done, without pushing or
   opening a PR. Yarvis then publishes its commits as one commit, which GitHub
   signs as the bot, and opens a draft PR as the bot. The PR's description

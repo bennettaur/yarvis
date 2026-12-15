@@ -316,6 +316,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
             harness: run.line().map(|line| line.harness),
+            factory_app_builder: identity == GithubIdentity::App,
             denied_tools: match identity {
                 GithubIdentity::App => BUILDER_DENIED_READS.map(String::from).into(),
                 GithubIdentity::User => Vec::new(),
