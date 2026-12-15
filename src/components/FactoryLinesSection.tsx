@@ -1,15 +1,17 @@
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { FACTORY_CACHE_KEYS } from "../lib/factory";
+import { FACTORY_CACHE_KEYS, lookupGithubUserId } from "../lib/factory";
 import { listRepos, type Repo } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
 import {
   BUILTIN_HARNESS_ID,
   type FactoryLine,
+  type FactoryLineFeeder,
   type FactoryLineInFlightMode,
   type FactoryLinePriority,
   getSettings,
   MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_FIX_ROUNDS,
+  MAX_KEEP_QUEUED,
   MAX_LINE_IN_FLIGHT,
   MAX_QUESTION_ROUNDS,
   type Settings,
@@ -64,6 +66,8 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     criteriaReview: "on",
     criteriaReviewRounds: 2,
     fixRounds: 2,
+    feeder: null,
+    confirmFed: true,
   };
 }
 
@@ -279,7 +283,177 @@ function LineEditor({
           ))}
         </div>
       </fieldset>
+      <FeederEditor key={line.id} line={line} repos={repos} onChange={onChange} />
     </div>
+  );
+}
+
+/** Numbers from a comma- or space-separated list; anything else is dropped. */
+function parseIds(text: string): number[] {
+  return text
+    .split(/[\s,]+/)
+    .filter((part) => /^\d+$/.test(part))
+    .map(Number);
+}
+
+function parseLabels(text: string): string[] {
+  return text
+    .split(",")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+}
+
+/**
+ * Whether the line feeds itself from a repo's open issues, and whose. The
+ * author list holds numeric GitHub ids; a login is looked up to its id.
+ */
+function FeederEditor({
+  line,
+  repos,
+  onChange,
+}: {
+  line: FactoryLine;
+  repos: Repo[];
+  onChange: (next: FactoryLine) => void;
+}) {
+  const feeder = line.feeder ?? null;
+  // Kept as typed, so a half-written list isn't rewritten under the cursor.
+  const [authorsText, setAuthorsText] = useState(feeder?.authorIds.join(", ") ?? "");
+  const [labelsText, setLabelsText] = useState(feeder?.labels.join(", ") ?? "");
+  const [login, setLogin] = useState("");
+  const [lookupError, setLookupError] = useState<string | null>(null);
+  const lineRepos = repos.filter((r) => line.repos.includes(r.id));
+  const setFeeder = (next: FactoryLineFeeder | null) => onChange({ ...line, feeder: next });
+
+  const turnOn = () => {
+    setAuthorsText("");
+    setLabelsText("");
+    setFeeder({
+      kind: "github-issues",
+      repo: line.repos[0] ?? "",
+      authorIds: [],
+      keepQueued: 1,
+      labels: [],
+    });
+  };
+
+  const lookUp = async () => {
+    setLookupError(null);
+    try {
+      const id = await lookupGithubUserId(login.trim());
+      if (!feeder || feeder.authorIds.includes(id)) return;
+      const authorIds = [...feeder.authorIds, id];
+      setAuthorsText(authorIds.join(", "));
+      setFeeder({ ...feeder, authorIds });
+      setLogin("");
+    } catch (e) {
+      setLookupError(errorText(e));
+    }
+  };
+
+  return (
+    <fieldset className="mt-3 text-xs text-zinc-400">
+      <legend className="mb-1">Feeder</legend>
+      <label className="flex items-center gap-1">
+        <input
+          type="checkbox"
+          aria-label="Feed from GitHub issues"
+          checked={feeder !== null}
+          onChange={() => (feeder ? setFeeder(null) : turnOn())}
+        />
+        Keep this line queued from a repo's open issues, oldest first
+      </label>
+      {feeder ? (
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Field label="Issues from">
+            <select
+              aria-label="Feeder repo"
+              value={feeder.repo}
+              onChange={(e) => setFeeder({ ...feeder, repo: e.target.value })}
+              className={inputClass}
+            >
+              {!lineRepos.some((r) => r.id === feeder.repo) && (
+                <option value={feeder.repo}>Pick one of the line's repos</option>
+              )}
+              {lineRepos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.owner}/{r.repo}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Keep queued">
+            <input
+              aria-label="Keep queued"
+              type="number"
+              min={1}
+              max={MAX_KEEP_QUEUED}
+              value={feeder.keepQueued}
+              onChange={(e) => setFeeder({ ...feeder, keepQueued: Number(e.target.value) })}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Opened by (GitHub user ids)">
+            <input
+              aria-label="Author ids"
+              value={authorsText}
+              onChange={(e) => {
+                setAuthorsText(e.target.value);
+                setFeeder({ ...feeder, authorIds: parseIds(e.target.value) });
+              }}
+              className={`${inputClass} font-mono`}
+            />
+          </Field>
+          <Field label="Only with labels">
+            <input
+              aria-label="Feeder labels"
+              placeholder="Any"
+              value={labelsText}
+              onChange={(e) => {
+                setLabelsText(e.target.value);
+                setFeeder({ ...feeder, labels: parseLabels(e.target.value) });
+              }}
+              className={inputClass}
+            />
+          </Field>
+          <div className="col-span-full flex flex-wrap items-end gap-2">
+            <Field label="Add a login's id">
+              <input
+                aria-label="GitHub login"
+                value={login}
+                onChange={(e) => setLogin(e.target.value)}
+                className={`${inputClass} w-40`}
+              />
+            </Field>
+            <button
+              type="button"
+              disabled={login.trim() === ""}
+              onClick={() => void lookUp()}
+              className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+            >
+              Look up
+            </button>
+            {lookupError && <span className="text-red-400">{lookupError}</span>}
+          </div>
+          <label className="col-span-full flex items-center gap-1">
+            <input
+              type="checkbox"
+              aria-label="Ask before building a fed ticket"
+              checked={line.confirmFed ?? true}
+              onChange={(e) => onChange({ ...line, confirmFed: e.target.checked })}
+            />
+            Ask me before building each fed ticket
+          </label>
+          <p className="col-span-full text-zinc-500">
+            The feeder skips an issue anyone else opened, edited or renamed, and one a heads-down
+            pass, specialist or scheduled task opened through Yarvis. It can't tell an issue you
+            filed from one a builder session filed with your GitHub login, which is why it asks
+            first unless you turn that off. It never feeds an issue that already had a run on this
+            line.
+          </p>
+        </div>
+      ) : null}
+    </fieldset>
   );
 }
 

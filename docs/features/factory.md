@@ -31,6 +31,8 @@ Every ticket is queued on a line. A line is a named profile that says:
   **Auto** starts the build once they are written and checked, **Ask** waits
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
+- whether it feeds itself from a repo's open issues (see
+  [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
 See [Refine](#refine), [The criteria checker](#the-criteria-checker) and
 [The PR reviewer](#the-pr-reviewer) for what the refine and review settings
@@ -41,6 +43,59 @@ lines**, and press **Save lines**. Settings refuses the whole list when a line
 is incomplete, names a repo that isn't registered or a harness the assistant
 may not start. Only you can change lines: no route or assistant tool writes
 them, so neither the assistant nor a build can change what the factory runs.
+
+## Feeding a line from GitHub issues
+
+A line can keep its own queue topped up. Turn on **Keep this line queued from
+a repo's open issues** in the line's **Feeder** settings and pick:
+
+- **Issues from**: one of the line's repos;
+- **Keep queued**: how many fed tickets the line keeps waiting, 1 to 10;
+- **Opened by**: the numeric GitHub user ids whose issues it may feed. Type a
+  login under **Add a login's id** and press **Look up** to add its id. Ids,
+  not logins, because a login someone gives up can be registered by anyone;
+- **Only with labels**: only issues carrying every one of these labels. Empty
+  feeds any open issue.
+
+Every 10 minutes the feeder reads the repo's open issues, oldest first, and
+queues the first ones that pass its trust rules until the line has **Keep
+queued** tickets waiting. A fed ticket is queued like one you queued yourself:
+the run builds from a copy of the issue's title and body, never its comments.
+It still waits its turn behind the line's and the factory's build limits.
+
+It never feeds an issue that has had a run on that line before, whatever
+became of the run. To build one again, queue it yourself from the Factory page
+or ask the assistant.
+
+### Feeder trust
+
+The feeder decides what becomes a builder's task, so it is strict. Its rules
+are fixed checks, with no scoring. It skips an issue:
+
+- opened by anyone not on the **Opened by** list;
+- whose body was edited, or whose title was changed, by anyone not on the
+  list. An account GitHub no longer names counts as someone else;
+- with more edits or renames than it can read (50 of each), since it can't
+  check the rest;
+- opened through Yarvis's `create_repo_issue` tool by a heads-down pass, a
+  specialist or a scheduled task. Yarvis records where each issue its issue
+  tools open came from. One opened from a chat you were in, or through
+  `file_yarvis_issue`, which always asks you, is fine.
+
+The issues it passed over on its last look, and why, are under **Passed over
+by feeders** on the Factory page.
+
+Those rules can't catch everything that runs with your GitHub login. An issue
+a builder session opens with its own `gh issue create` on a host-mode
+workspace is filed as you, and isn't one of Yarvis's tools, so it passes.
+Builders in the planned locked and container modes, and on repos that use the
+factory's own GitHub App, can't open issues as you, which narrows this.
+
+That is why **Ask me before building each fed ticket** is on unless you turn
+it off. Each fed ticket then waits on the Factory page with a **Start fed
+ticket** request: **Start** lets it build when the line has room, **Cancel
+the run** drops it, and the feeder won't queue that issue again. The engine
+passes a waiting ticket over, so it holds up neither its line nor the queue.
 
 ## Queue a ticket
 
@@ -597,7 +652,8 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in automatically, or from a description rather than an issue;
+- feeding tickets in from a description rather than an issue, or from a
+  tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
 - checking the change in a test environment. There is no test environment

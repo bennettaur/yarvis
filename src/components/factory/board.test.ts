@@ -90,6 +90,7 @@ describe("waitingOn", () => {
     ["pr_closed", "PR closed"],
     ["stream_dropped", "Ship stream gone"],
     ["pr_head_changed", "PR changed"],
+    ["fed_confirm", "Start fed ticket"],
   ];
   for (const [purpose, label] of purposes) {
     it(`names the user first for a ${purpose} request`, () => {

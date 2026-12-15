@@ -22,6 +22,7 @@ use super::types::IssueSummary;
 use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::created_issues::{IssueOrigin, record_created_issue};
 use crate::features::parse_uuid;
 use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 
@@ -52,7 +53,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
                 scheduled_task_ok: true,
                 ..FamilyTool::plain(get_repo_issue(state.clone()))
             },
-            destructive(create_repo_issue(state.clone())),
+            destructive(create_repo_issue(state.clone(), IssueOrigin::of(deps))),
             destructive(update_repo_issue(state.clone())),
             destructive(comment_on_repo_issue(state.clone())),
             FamilyTool {
@@ -241,7 +242,7 @@ struct CreateInput {
     body: Option<String>,
 }
 
-fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
+fn create_repo_issue(state: AppState, origin: IssueOrigin) -> Arc<dyn Tool> {
     typed_tool::<CreateInput, _>(
         "create_repo_issue",
         "Open a new GitHub issue in a registered repo. Resolve the repo id with list_repos, and check its tracker is GitHub first. Returns the new issue's number and url. Set labels or assignees afterwards with update_repo_issue. Requires a configured GitHub token.",
@@ -273,6 +274,7 @@ fn create_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
+                record_created(&state, &t.owner, &t.repo, &created, origin).await;
                 Ok(changed_issue(&created))
             }
             .boxed()
@@ -481,9 +483,29 @@ fn file_yarvis_issue(state: AppState) -> Arc<dyn Tool> {
                     }),
                 )
                 .await;
+                record_created(&state, owner, repo, &created, IssueOrigin::Confirmed).await;
                 Ok(changed_issue(&created))
             }
             .boxed()
         },
     )
+}
+
+/// Notes an issue a tool just opened, so a factory feeder can tell who asked
+/// for it.
+async fn record_created(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    created: &IssueSummary,
+    origin: IssueOrigin,
+) {
+    let (Ok(db), Ok(number)) = (state.db.pool(), created.external_id.parse::<i64>()) else {
+        tracing::warn!(
+            "[issues] couldn't record who opened {owner}/{repo}#{}",
+            created.external_id
+        );
+        return;
+    };
+    record_created_issue(db, owner, repo, number, origin).await;
 }

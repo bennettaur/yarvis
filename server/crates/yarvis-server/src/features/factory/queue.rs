@@ -3,6 +3,7 @@
 //! after its PR was closed.
 
 use uuid::Uuid;
+use yarvis_forge::github::GithubClient;
 
 use super::engine::tick_soon;
 use super::lines::current_lines;
@@ -11,9 +12,9 @@ use super::review_run::pool;
 use super::ship::drop_ship_stream;
 use super::store::{FactoryRun, NewRun, cancel_run, enqueue, set_paused};
 use crate::AppState;
-use crate::factory_lines::LinePriority;
+use crate::factory_lines::{FactoryLine, LinePriority};
 use crate::features::github::github_client;
-use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{Repo, get_repo};
 
 /// What to queue.
 pub struct QueueTicket<'a> {
@@ -76,6 +77,31 @@ pub async fn queue_ticket(
     let repo = get_repo(db, input.repo_id)
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
+    // Held to the range the line priorities map onto, so a request can't jump
+    // every line's queue.
+    let priority = input.priority.map_or_else(
+        || line.priority.run_priority(),
+        |p| {
+            p.clamp(
+                LinePriority::Low.run_priority(),
+                LinePriority::Urgent.run_priority(),
+            )
+        },
+    );
+    let run = queue_issue(state, line, &repo, number, priority).await?;
+    tick_soon(state);
+    Ok(run)
+}
+
+/// Copies an open issue and queues it on `line`. The caller has checked that
+/// the line builds in `repo`.
+async fn queue_issue(
+    state: &AppState,
+    line: &FactoryLine,
+    repo: &Repo,
+    number: i32,
+    priority: i32,
+) -> Result<FactoryRun, QueueError> {
     let github = github_client(state)
         .await
         .map_err(QueueError::Internal)?
@@ -87,6 +113,39 @@ pub async fn queue_ticket(
     if issue.summary.state != "open" {
         return Err(QueueError::Refused(format!("issue #{number} isn't open")));
     }
+    let copy = IssueCopy {
+        number,
+        title: &issue.summary.title,
+        body: &issue.body,
+        url: &issue.summary.url,
+    };
+    enqueue_copy(state, &github, line, repo, &copy, priority, false).await
+}
+
+/// The issue text a run is built from, copied when it is queued.
+pub(super) struct IssueCopy<'a> {
+    pub number: i32,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub url: &'a str,
+}
+
+/// Queues a copied issue on `line`: the one path for the user's queueing and
+/// the line's feeder (`fed`).
+pub(super) async fn enqueue_copy(
+    state: &AppState,
+    github: &GithubClient,
+    line: &FactoryLine,
+    repo: &Repo,
+    issue: &IssueCopy<'_>,
+    priority: i32,
+    fed: bool,
+) -> Result<FactoryRun, QueueError> {
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| QueueError::Internal(e.to_string()))?;
+    let number = issue.number;
     // Snapshotted so a builder on a public repo is kept from the user's
     // memories. A failed read leaves it unknown, which counts as public.
     let repo_private = match github.repo_is_private(&repo.owner, &repo.repo).await {
@@ -103,25 +162,16 @@ pub async fn queue_ticket(
     let queued = enqueue(
         db,
         &NewRun {
-            repo_id: input.repo_id,
+            repo_id: repo.id,
             source_kind: "github_issue",
             source_number: number,
-            source_title: &issue.summary.title,
-            source_body: &issue.body,
-            source_url: &issue.summary.url,
-            // Held to the range the line priorities map onto, so a request
-            // can't jump every line's queue.
-            priority: input.priority.map_or_else(
-                || line.priority.run_priority(),
-                |p| {
-                    p.clamp(
-                        LinePriority::Low.run_priority(),
-                        LinePriority::Urgent.run_priority(),
-                    )
-                },
-            ),
+            source_title: issue.title,
+            source_body: issue.body,
+            source_url: issue.url,
+            priority,
             line,
             repo_private,
+            fed,
         },
     )
     .await?;
@@ -130,7 +180,6 @@ pub async fn queue_ticket(
             "issue #{number} is already queued, building or shipping its PR"
         )));
     };
-    tick_soon(state);
     Ok(run)
 }
 
