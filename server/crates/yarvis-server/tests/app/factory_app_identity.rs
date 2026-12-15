@@ -1808,6 +1808,38 @@ async fn a_branch_on_github_with_someone_elses_commits_is_refused() {
 }
 
 #[tokio::test]
+async fn an_object_rewritten_in_the_shared_clone_stops_the_publish() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, fork) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    // A session overwrites the base's README in the shared object store,
+    // keeping its id, as git doesn't re-hash what it reads.
+    let readme = git(&clone, &["rev-parse", &format!("{fork}:README.md")]);
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["init", "-q"]);
+    let evil = git_with(
+        other.path(),
+        &["hash-object", "-w", "--stdin"],
+        &[],
+        Some(b"evil\n".to_vec()),
+    );
+    let object = |repo: &Path, id: &str| repo.join("objects").join(&id[..2]).join(&id[2..]);
+    let target = object(&clone.join(".git"), &readme);
+    let mut perms = std::fs::metadata(&target).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    std::fs::set_permissions(&target, perms).unwrap();
+    std::fs::copy(object(&other.path().join(".git"), &evil), &target).unwrap();
+
+    let refused = build.publish_now().await.unwrap_err();
+    assert!(format!("{refused:?}").contains("quarantine"), "{refused:?}");
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+}
+
+#[tokio::test]
 async fn a_base_branch_rewritten_on_github_is_refused() {
     let build = AppBuild::start().await;
     build.gh().base_rewritten = true;

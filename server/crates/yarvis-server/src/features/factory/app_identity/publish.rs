@@ -141,6 +141,9 @@ struct Target {
     /// The builder's local branch, and the PR branch on GitHub.
     branch: String,
     base_branch: String,
+    /// The run's quarantine repo, which every read of the build goes to
+    /// ([`quarantine_repo`]).
+    quarantine: PathBuf,
     /// The private ref the PR branch is fetched into.
     fetched_ref: String,
     /// The app's bot account, `<slug>[bot]`, which authors the engine's
@@ -170,6 +173,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
         repo,
         branch,
         base_branch,
+        quarantine: PathBuf::new(),
         fetched_ref: format!("refs/yarvis/factory-published/{}", run.id),
         bot_login: String::new(),
     })
@@ -472,6 +476,85 @@ async fn fetch_pr_branch(target: &Target) -> Result<String, GitError> {
     Ok(fetched.trim().to_string())
 }
 
+/// How long filling a run's quarantine repo may take. The first fill copies
+/// the repo's whole history out of the local clone.
+const QUARANTINE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
+
+/// The server-owned bare repo a run's publish reads, beside `settings.json`
+/// like the PR reviewer's snapshot repos. Every workspace session can write
+/// the shared clone's object store, and git doesn't re-hash an object it
+/// reads there, so publishing reads nothing from it directly: the builder's
+/// branch is fetched in, which makes `index-pack` hash every object again.
+/// The repo is in no sandbox grant and no workspace folder, and borrows no
+/// objects. Built per run so a later step for the same build (a container
+/// bundle, say) can read the same verified objects.
+pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
+    state
+        .settings
+        .path()
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("factory")
+        .join("quarantine")
+        .join(run_id.to_string())
+}
+
+/// Makes `target.quarantine` afresh and fetches into it, from the shared
+/// clone, the builder's branch (`refs/factory/build`), the base branch as
+/// the clone last fetched it (`refs/factory/base`) and, when the run has
+/// published, the PR branch as just fetched from GitHub
+/// (`refs/factory/published`). The transfer goes through `upload-pack`, so a
+/// rewritten object fails the fetch rather than arriving; it is never a
+/// local clone, which would hardlink the clone's objects unchecked. Returns
+/// the builder's head.
+async fn fill_quarantine(target: &Target, published: bool) -> Result<String, PublishError> {
+    let dir = &target.quarantine;
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(format!("couldn't clear the quarantine repo: {e}"))),
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| failed(format!("couldn't make the quarantine repo: {e}")))?;
+    git_pinned(dir, &["init", "--bare", "--quiet", "--template="])
+        .await
+        .map_err(failed)?;
+    let clone = target
+        .clone
+        .to_str()
+        .filter(|path| path.starts_with('/'))
+        .ok_or_else(|| failed("the clone's path can't be given to git"))?;
+    let mut refspecs = vec![
+        format!("+refs/heads/{}:refs/factory/build", target.branch),
+        format!(
+            "+{}:refs/factory/base",
+            yarvis_git::remote_ref(&target.base_branch)
+        ),
+    ];
+    if published {
+        refspecs.push(format!("+{}:refs/factory/published", target.fetched_ref));
+    }
+    let mut args = vec![
+        "-c",
+        "protocol.file.allow=always",
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        clone,
+    ];
+    args.extend(refspecs.iter().map(String::as_str));
+    git_pinned_bytes(dir, &args, None, Some(QUARANTINE_FETCH_TIMEOUT))
+        .await
+        .map_err(|e| {
+            failed(format!(
+                "couldn't copy the build into the quarantine repo: {e}"
+            ))
+        })?;
+    rev_parse(dir, "refs/factory/build^{commit}").await
+}
+
 /// The commit the change goes on: the head the engine last published, or,
 /// on the first hand-off, where the builder's branch left the base branch,
 /// once GitHub confirms that commit is on the base branch.
@@ -482,18 +565,20 @@ async fn parent_of(
     head: &str,
 ) -> Result<String, PublishError> {
     if let Some(published) = &run.published_head_sha {
-        // GitHub made that commit, so the clone has it only once it fetched
-        // the PR branch.
-        if !has_commit(&target.clone, published).await {
-            fetch_pr_branch(target).await.map_err(failed)?;
+        // GitHub made that commit; the quarantine repo has it from the PR
+        // branch fetched before it was filled.
+        if !has_commit(&target.quarantine, published).await {
+            return Err(failed(
+                "the commit the factory last published isn't on the PR branch GitHub has",
+            ));
         }
-        if !is_ancestor(&target.clone, published, head).await? {
+        if !is_ancestor(&target.quarantine, published, head).await? {
             return Err(PublishError::NotOnPublished(published.clone()));
         }
         return Ok(published.clone());
     }
-    let base_ref = yarvis_git::remote_ref(&target.base_branch);
-    let fork = git_pinned(&target.clone, &["merge-base", head, &base_ref])
+    let base_ref = "refs/factory/base";
+    let fork = git_pinned(&target.quarantine, &["merge-base", head, base_ref])
         .await
         .map_err(failed)?
         .trim()
@@ -764,7 +849,7 @@ async fn is_unrecorded_publish(
         .git_commit(&target.owner, &target.repo, remote)
         .await
         .map_err(failed)?;
-    let head_tree = rev_parse(&target.clone, &format!("{head}^{{tree}}")).await?;
+    let head_tree = rev_parse(&target.quarantine, &format!("{head}^{{tree}}")).await?;
     let by_the_bot = commit.author_email.as_deref().is_some_and(|email| {
         email.ends_with(&format!("+{}@users.noreply.github.com", target.bot_login))
     });
@@ -853,6 +938,15 @@ pub async fn publish_build(
         Ok(None) => Err(failed("the run no longer exists")),
         Err(e) => Err(failed(e)),
     };
+    // Filled afresh by each publish, so nothing is kept between them.
+    if let Err(e) = std::fs::remove_dir_all(quarantine_repo(state, run.id))
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            "[factory] couldn't remove run {}'s quarantine repo: {e}",
+            run.id
+        );
+    }
     release_run(db, run.id, until).await;
     published
 }
@@ -872,11 +966,13 @@ async fn publish_claimed(
     let github = engine_client(state, &target.owner, &target.repo)
         .await
         .map_err(PublishError::Failed)?;
-    let head = rev_parse(
-        &target.clone,
-        &format!("refs/heads/{}^{{commit}}", target.branch),
-    )
-    .await?;
+    target.quarantine = quarantine_repo(state, run.id);
+    // GitHub made the published commit, so the clone has it only once it
+    // fetched the PR branch, and the quarantine repo only from there.
+    if run.published_head_sha.is_some() {
+        fetch_pr_branch(&target).await.map_err(failed)?;
+    }
+    let head = fill_quarantine(&target, run.published_head_sha.is_some()).await?;
     let parent = parent_of(&github, &target, run, &head).await?;
     if parent == head {
         // Everything is on GitHub already. A retry after the commit landed
@@ -895,7 +991,7 @@ async fn publish_claimed(
         };
     }
     let raw = git_pinned_bytes(
-        &target.clone,
+        &target.quarantine,
         &[
             "diff-tree",
             "-r",
@@ -917,7 +1013,7 @@ async fn publish_claimed(
         return Err(PublishError::NothingNew);
     }
     check_changes(&changes)?;
-    verify_history(&target.clone, &parent, &head).await?;
+    verify_history(&target.quarantine, &parent, &head).await?;
 
     // The first hand-off creates the PR branch at the fork point. A branch
     // somewhere else is either an earlier publish that wasn't recorded, or
@@ -950,7 +1046,7 @@ async fn publish_claimed(
         Some(_) => {}
     }
 
-    let additions = read_contents(&target.clone, &changes).await?;
+    let additions = read_contents(&target.quarantine, &changes).await?;
     let deletions: Vec<String> = changes
         .iter()
         .filter(|c| c.status == 'D')
@@ -959,7 +1055,7 @@ async fn publish_claimed(
     let range = format!("{parent}..{head}");
     let max = format!("--max-count={MAX_SUBJECTS}");
     let log = git_pinned_bytes(
-        &target.clone,
+        &target.quarantine,
         &["log", "--format=%s%x00", "--reverse", &max, &range],
         None,
         None,
