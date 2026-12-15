@@ -70,6 +70,10 @@ pub const PUBLISH_BUSY: &str = "Yarvis is still publishing your commits from an 
 /// Said to the builder when it reports done on a run the user paused.
 pub const PUBLISH_PAUSED: &str = "The user paused this run, so Yarvis won't publish your commits yet. End your turn now. Report done again once the user tells you the run is resumed.";
 
+/// Said to an app builder whose done report was refused while the run was
+/// paused, once the user resumes it.
+pub const RESUMED_PUBLISH: &str = "The user resumed this run. Report done again to publish.";
+
 /// Said to the builder when the engine couldn't publish its work. The user
 /// is asked what to do; their answer arrives as the next instruction.
 pub const NEXT_AFTER_PUBLISH_FAILED: &str = "Yarvis couldn't publish your commits, and the user has been asked what to do. End your turn now. If they want you to carry on, that arrives as your next instruction.";

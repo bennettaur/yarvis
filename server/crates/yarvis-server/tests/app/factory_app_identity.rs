@@ -26,6 +26,7 @@ use yarvis_server::features::factory::app_identity::publish::{
 use yarvis_server::features::factory::app_identity::{BUILDER_DENIED_READS, builder_uses_app};
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
+use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, get_run, set_paused};
@@ -997,8 +998,43 @@ async fn a_paused_build_isnt_published_until_the_run_resumes() {
         "nothing went to GitHub"
     );
 
+    let flagged = || async {
+        sqlx::query_scalar::<_, bool>("SELECT publish_paused FROM factory_steps WHERE id = $1")
+            .bind(step.id)
+            .fetch_one(build.db())
+            .await
+            .unwrap()
+    };
+    assert!(flagged().await);
+
+    // Resuming tells the builder to report again; a send that doesn't get
+    // through leaves the flag for the next try.
     set_paused(build.db(), build.run_id, false).await.unwrap();
+    nudge_paused_publish(&build.api.state, build.run_id, |_, _| async { false })
+        .await
+        .unwrap();
+    assert!(flagged().await);
+    let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = sent.clone();
+    nudge_paused_publish(&build.api.state, build.run_id, move |_, text| {
+        seen.lock().unwrap().push(text);
+        async { true }
+    })
+    .await
+    .unwrap();
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].contains("The user resumed this run. Report done again to publish."),
+        "{sent:?}"
+    );
+    assert!(!flagged().await);
+
     assert_eq!(build.report_done().await["status"], "done");
+    assert!(
+        build.fake.seen().iter().any(|s| s.method == "POST"),
+        "it published"
+    );
 }
 
 #[tokio::test]
