@@ -74,6 +74,8 @@ const REPO: WorkspaceRepoDetail = {
     playbooks: {},
     verificationChecks: null,
     githubIdentity: "user",
+    minBuilderIsolation: null,
+    containerBuilds: false,
     createdAt: "2026-06-01T09:00:00.000Z",
     updatedAt: "2026-06-01T09:00:00.000Z",
   },

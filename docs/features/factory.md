@@ -31,6 +31,8 @@ Every ticket is queued on a line. A line is a named profile that says:
   **Auto** starts the build once they are written and checked, **Ask** waits
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
+- how its builders are isolated from your credentials (**Builder isolation**;
+  see [Builder isolation](#builder-isolation)). Only **Host** exists for now.
 - whether it feeds itself from a repo's open issues (see
   [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
@@ -556,7 +558,8 @@ sets out to act as you can still get there:
   use** setting for SSH keys makes each use of a key ask you.
 
 A builder that can't be trusted needs to run as another OS user, in a
-container or in a VM, which Yarvis doesn't do.
+container or in a VM, which Yarvis doesn't do yet (see
+[Builder isolation](#builder-isolation)).
 
 This needs, in **Settings → Credentials**, the app's client ID (**Factory
 GitHub App client ID**) and its private key (the secret **Factory GitHub App
@@ -565,6 +568,25 @@ private key**, stored as `factory_github_app_private_key`; see
 repo with read and write access to contents and pull requests, and read
 access to checks, commit statuses, actions and metadata (which reads the
 branch protection and rulesets).
+
+## Builder isolation
+
+A line's **Builder isolation** says how far its builders are kept from your
+credentials. **Host**, the default, is the builder described above: your own
+Claude Code on your Mac. Two more modes are planned. **Locked** will run
+Claude Code's sandbox locked down, without your user settings. **Container**
+will run the builder in a Linux VM with nothing of yours inside it. Settings
+lists both, but refuses them until they can build.
+
+A repo can set a floor, **Least builder isolation**, so it never builds less
+isolated than that, whatever line its ticket is on. A run uses the stricter of
+its line's mode and its repo's floor. **Builds on Linux** says the repo builds
+and tests in a Linux container; the factory will refuse container builds on a
+repo without it. Both new modes will need the repo to build as the GitHub App,
+since a locked or container builder can't push.
+
+The mode is fixed when the build starts, and the run's page shows it. A run
+whose mode can't build fails before its workspace is made, saying why.
 
 ## Steps and reports
 

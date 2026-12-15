@@ -1,5 +1,6 @@
 import { ensureOk, sidecarFetch } from "./api";
 import type { ShipStage } from "./headsDown";
+import type { BuilderIsolation } from "./settings";
 
 /**
  * Client for the factory (`/api/factory`): a queue of tickets, each built in
@@ -250,6 +251,8 @@ export interface FactoryRun {
   approvalReviewId: number | null;
   /** When Yarvis took an approved `app` run's PR out of draft; only checks after it count toward the merge. */
   prReadyAt: string | null;
+  /** How the builder was isolated, fixed when the build started. Null before then. */
+  builderIsolation: BuilderIsolation | null;
   /** The purpose of the run's open request, if it has one: what the run is waiting on. */
   openRequestPurpose: FactoryRequestPurpose | null;
   /** When the user paused the run; the engine starts nothing new for it meanwhile. */

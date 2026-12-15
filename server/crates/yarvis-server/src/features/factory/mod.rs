@@ -8,6 +8,7 @@ pub mod created_issues;
 pub mod criteria_review;
 pub mod engine;
 pub mod feeder;
+pub mod isolation;
 pub mod lines;
 pub mod notes;
 pub mod pr_review;

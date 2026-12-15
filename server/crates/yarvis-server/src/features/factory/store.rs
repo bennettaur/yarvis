@@ -138,6 +138,9 @@ pub struct FactoryRun {
     /// When the engine took the PR out of draft. Only a check that finished
     /// after it counts toward the merge.
     pub pr_ready_at: Option<Timestamp>,
+    /// `host`, `locked` or `container`, as resolved when the build started
+    /// ([`super::isolation::snapshot_isolation`]). Null before then.
+    pub builder_isolation: Option<String>,
     /// The purpose of the run's open request, if it has one, so the list can
     /// say what the run waits on. Filled by [`list_runs`]; `None` elsewhere.
     #[sqlx(skip)]
@@ -237,6 +240,7 @@ impl FactoryRun {
             approval_review_id: None,
             approval_sha: None,
             pr_ready_at: None,
+            builder_isolation: None,
             open_request_purpose: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),

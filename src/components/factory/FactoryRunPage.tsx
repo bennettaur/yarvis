@@ -536,6 +536,14 @@ export default function FactoryRunPage({
           {run.lineName ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">{run.lineName}</span>
           ) : null}
+          {run.builderIsolation ? (
+            <span
+              className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400"
+              title="How the builder was isolated from your credentials"
+            >
+              Builder: {run.builderIsolation}
+            </span>
+          ) : null}
           {run.tooBig ? (
             <span className="rounded bg-amber-950 px-1.5 py-0.5 text-amber-300">
               Too big for one PR

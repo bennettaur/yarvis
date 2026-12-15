@@ -139,7 +139,22 @@ export interface FactoryLine {
   /** Whether a fed ticket waits for the user to start it. The server treats a
    *  missing value as true. */
   confirmFed?: boolean;
+  /** How the line's builders are kept from the user's credentials. The
+   *  server treats a missing value as `host`. */
+  builderIsolation?: BuilderIsolation;
 }
+
+/** Mirrors the server's `BuilderIsolation`, least isolated first. */
+export type BuilderIsolation = "host" | "locked" | "container";
+
+/** The modes the server accepts yet; the others are refused on save. */
+export const AVAILABLE_BUILDER_ISOLATION: readonly BuilderIsolation[] = ["host"];
+
+export const BUILDER_ISOLATION_LABEL: Record<BuilderIsolation, string> = {
+  host: "Host: runs as you",
+  locked: "Locked: Claude Code's sandbox, locked down (not yet)",
+  container: "Container: a Linux VM (not yet)",
+};
 
 /** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
 export const MAX_LINE_IN_FLIGHT = 8;

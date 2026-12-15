@@ -9,6 +9,7 @@ use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
+use super::isolation::snapshot_isolation;
 use super::lines::current_lines;
 use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
@@ -320,6 +321,14 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     let identity = snapshot_identity(db, run.id)
         .await
         .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
+    // Fails the run on a mode it can't build with, before any workspace.
+    snapshot_isolation(
+        db,
+        run.id,
+        run.line().map(|line| line.builder_isolation),
+        identity,
+    )
+    .await?;
     let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;

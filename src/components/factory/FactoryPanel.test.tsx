@@ -70,6 +70,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     githubIdentity: null,
     approvalReviewId: null,
     prReadyAt: null,
+    builderIsolation: null,
     openRequestPurpose: null,
     workStreamId: null,
     shippedHeadSha: null,

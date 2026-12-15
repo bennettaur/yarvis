@@ -1,6 +1,7 @@
 import { sidecarFetch } from "./api";
 import type { PrRef } from "./pr/types";
 import type { ReportSection } from "./reviewWorkspaces/verification";
+import type { BuilderIsolation } from "./settings";
 
 // Mirrors the server's MAX_PLAYBOOK_CHARS, PLAYBOOK_KEYS and RepoPlaybooks.
 export const PLAYBOOK_MAX_CHARS = 4000;
@@ -95,6 +96,10 @@ export interface Repo {
   verificationChecks: ReportSection[] | null;
   /** How factory builds reach GitHub: the user's own login, or the GitHub App. */
   githubIdentity: GithubIdentity;
+  /** The least isolation a factory build on this repo gets; null for none. */
+  minBuilderIsolation: BuilderIsolation | null;
+  /** Whether the repo builds and tests on Linux, which container builds need. */
+  containerBuilds: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -127,6 +132,8 @@ export interface UpdateRepoInput {
   playbooks?: RepoPlaybooks;
   verificationChecks?: ReportSection[] | null;
   githubIdentity?: GithubIdentity;
+  minBuilderIsolation?: BuilderIsolation | null;
+  containerBuilds?: boolean;
 }
 
 /**
