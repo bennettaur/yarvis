@@ -27,7 +27,10 @@ use yarvis_forge::github::{GithubClient, has_every_label};
 use yarvis_forge::types::issues::FeedCandidate;
 
 use super::config::get_factory_config;
-use super::created_issues::{pending_create_before, untrusted_edit, untrusted_origin};
+use super::created_issues::{
+    SameRepo, clear_old_pending_creates, pending_create_hold, same_repo, untrusted_edit,
+    untrusted_origin,
+};
 use super::engine::tick_soon;
 use super::lines::current_lines;
 use super::queue::{IssueCopy, QueueError, abandon_run, enqueue_copy};
@@ -85,6 +88,9 @@ pub async fn feed(state: &AppState) -> Result<FeedSummary, String> {
     }
     let lines = current_lines(state);
     drop_stale_skips(db, &lines)
+        .await
+        .map_err(|e| e.to_string())?;
+    clear_old_pending_creates(db)
         .await
         .map_err(|e| e.to_string())?;
     // Every waiting run, whatever its line says now, so turning a feeder or
@@ -177,6 +183,12 @@ async fn read_and_feed(
             }
         };
         pages_read += 1;
+        // Records are matched under every registered row of the repo, and
+        // under GitHub's id for it, so neither an alias nor a rename hides one.
+        let same = match same_repo(db, repo.id, page.repo_database_id).await {
+            Ok(same) => same,
+            Err(e) => return (pages_read, Some(e.to_string())),
+        };
         for candidate in &page.candidates {
             let Ok(number) = i32::try_from(candidate.number) else {
                 continue;
@@ -186,7 +198,7 @@ async fn read_and_feed(
                 title: candidate.title.clone(),
                 reason,
             };
-            let reason = match judge(db, line, feeder, &repo, candidate, number).await {
+            let reason = match judge(db, line, feeder, &repo, &same, candidate, number).await {
                 Ok(reason) => reason,
                 Err(e) => return (pages_read, Some(e.to_string())),
             };
@@ -226,6 +238,7 @@ async fn judge(
     line: &FactoryLine,
     feeder: &Feeder,
     repo: &Repo,
+    same: &SameRepo,
     candidate: &FeedCandidate,
     number: i32,
 ) -> sqlx::Result<Option<String>> {
@@ -241,7 +254,7 @@ async fn judge(
             "already had a run on this line; queue it by hand to build it again".into(),
         ));
     }
-    distrust(db, feeder, repo, candidate).await
+    distrust(db, feeder, same, candidate).await
 }
 
 async fn feed_issue(
@@ -313,22 +326,22 @@ async fn live_line(
 async fn distrust(
     db: &PgPool,
     feeder: &Feeder,
-    repo: &Repo,
+    repo: &SameRepo,
     issue: &FeedCandidate,
 ) -> sqlx::Result<Option<String>> {
     if let Some(reason) = distrust_history(feeder, issue) {
         return Ok(Some(reason));
     }
-    if let Some(o) = untrusted_origin(db, repo.id, issue.number).await? {
+    if let Some(o) = untrusted_origin(db, repo, issue.number).await? {
         return Ok(Some(format!("opened by {} through Yarvis", o.described())));
     }
-    if let Some(o) = untrusted_edit(db, repo.id, issue.number).await? {
+    if let Some(o) = untrusted_edit(db, repo, issue.number).await? {
         return Ok(Some(format!("edited by {} through Yarvis", o.described())));
     }
     let Some(opened_at) = parse_time(&issue.created_at) else {
         return Ok(Some("GitHub didn't say when it was opened".into()));
     };
-    if pending_create_before(db, repo.id, opened_at).await? {
+    if pending_create_hold(db, repo, &issue.title, opened_at).await? {
         return Ok(Some(
             "opened while an issue an unwatched turn was creating hadn't reported back".into(),
         ));
@@ -597,6 +610,15 @@ pub(super) async fn answer_fed(
         Some(DROP_FED_OPTION) => false,
         _ => return Err(choose_one_of(request)),
     };
+    // Start is a decision to build text someone else may have written, so the
+    // user makes it where they can read the ticket, not through the assistant.
+    if start && via != AnswerVia::FactoryPage {
+        return Err(AnswerError::Invalid(
+            "Start a fed ticket from the Factory page, where its text is shown. The assistant \
+             can only cancel the run."
+                .into(),
+        ));
+    }
     let db = state
         .db
         .pool()

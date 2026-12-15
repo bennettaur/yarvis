@@ -481,6 +481,7 @@ pub(crate) fn build_number_poll_query(count: usize) -> String {
 pub(crate) const FEED_CANDIDATES_QUERY: &str = "
 query($owner:String!,$repo:String!,$labels:[String!],$cursor:String){
   repository(owner:$owner,name:$repo){
+    databaseId
     issues(first:50, after:$cursor, states:[OPEN], filterBy:{labels:$labels},
            orderBy:{field:CREATED_AT,direction:ASC}){
       pageInfo{ hasNextPage endCursor }

@@ -5,6 +5,7 @@
 use uuid::Uuid;
 use yarvis_forge::github::GithubClient;
 
+use super::config::get_factory_config;
 use super::engine::tick_soon;
 use super::feeder::file_start_request;
 use super::lines::current_lines;
@@ -187,7 +188,11 @@ pub(super) async fn enqueue_copy(
     };
     let request = file_start_request(&mut tx, run_id).await?;
     tx.commit().await?;
-    if let Some(request) = request {
+    // While paused the request is filed but rings nothing; the page shows it.
+    let paused = get_factory_config(state).await.is_ok_and(|c| c.paused);
+    if let Some(request) = request
+        && !paused
+    {
         ring_for(db, request).await;
     }
     get_run(db, run_id)

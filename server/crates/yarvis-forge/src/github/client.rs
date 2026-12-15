@@ -33,6 +33,7 @@ use super::shapes::{
 use super::transport::{HttpRequest, HttpResponse};
 use crate::types::issues::{
     FeedCandidate, FeedPage, IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary,
+    RecentIssue,
 };
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
@@ -2379,7 +2380,46 @@ impl GithubClient {
             .unwrap_or(false)
             .then(|| opt_str(&issues["pageInfo"]["endCursor"]))
             .flatten();
-        Ok(FeedPage { candidates, next })
+        Ok(FeedPage {
+            candidates,
+            next,
+            repo_database_id: data["repository"]["databaseId"].as_i64(),
+        })
+    }
+
+    /// GitHub's id for a repo, which a rename doesn't change.
+    pub async fn repo_database_id(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<i64>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["id"].as_i64())
+    }
+
+    /// The newest issues `creator` opened on the repo, newest first, open or
+    /// closed. Pull requests are left out.
+    pub async fn recent_issues_by(
+        &self,
+        owner: &str,
+        repo: &str,
+        creator: &str,
+    ) -> Result<Vec<RecentIssue>, ClientError> {
+        let path = format!(
+            "{}/issues?state=all&sort=created&direction=desc&per_page=30&creator={}",
+            repo_path(owner, repo)?,
+            encode_uri_component(creator)
+        );
+        let data = self.api(&path).await?;
+        Ok(arr(&data)
+            .iter()
+            .filter(|i| i["pull_request"].is_null())
+            .map(|i| RecentIssue {
+                number: i64_or(&i["number"], 0),
+                title: str_or(&i["title"], ""),
+                created_at: str_or(&i["created_at"], ""),
+            })
+            .collect())
     }
 
     /// A GitHub login's numeric user id.
