@@ -200,7 +200,11 @@ async fn a_build_on_an_app_repo_takes_the_app_identity_and_its_brief() {
     let build = AppBuild::start().await;
     let started = run(&build.api, build.run_id).await;
     assert_eq!(started.github_identity.as_deref(), Some("app"));
-    assert!(builder_uses_app(&build.api.state, build.workspace_id).await);
+    assert!(
+        builder_uses_app(&build.api.state, build.workspace_id)
+            .await
+            .unwrap()
+    );
     let brief: String =
         sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
             .bind(build.workspace_id)
@@ -223,7 +227,7 @@ async fn a_build_on_a_user_repo_keeps_the_users_identity() {
         run(&api, queued.id).await.github_identity.as_deref(),
         Some("user")
     );
-    assert!(!builder_uses_app(&api.state, workspace_id).await);
+    assert!(!builder_uses_app(&api.state, workspace_id).await.unwrap());
 }
 
 #[tokio::test]

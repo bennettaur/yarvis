@@ -71,7 +71,6 @@ const CLIENT_QUEUE: usize = 256;
 /// value is a margin chosen by hand, not a measured threshold.
 const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
 
-/// Variable carrying an agent session's harness id into its shell.
 /// The argument the `gh` wrapper runs the server binary with.
 pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
 
@@ -79,20 +78,38 @@ pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
 /// wrapper. The wrapper drops it from `PATH` to find the real `gh`.
 pub const FACTORY_GH_SHIM_DIR: &str = "factory-github";
 
-/// What goes before the launch command of a factory builder on a repo that
-/// uses the GitHub App identity. Its `PATH` starts with the folder holding
-/// the read-only `gh` wrapper, and git commits unsigned, so the user's
-/// signing key never signs a builder's commits: the engine publishes them as
-/// commits GitHub signs. Set on the command line rather than the PTY's
-/// environment because the login shell's profile rebuilds `PATH` before the
-/// command runs.
-fn factory_app_launch_prefix(shim_dir: &Path) -> String {
+/// The empty folder, beside `settings.json`, that a factory builder's
+/// `GH_CONFIG_DIR` points at, so the real `gh` finds no stored login.
+pub const FACTORY_GH_CONFIG_DIR: &str = "factory-gh-config";
+
+/// What a factory builder on a repo that uses the GitHub App identity runs
+/// before its launch command, so its shell holds as little of the user's
+/// GitHub access as Yarvis can take away:
+///
+/// - `PATH` starts with the folder holding the read-only `gh` wrapper;
+/// - `GH_CONFIG_DIR` is an empty folder, so the real `gh` run by path finds
+///   no login;
+/// - no SSH agent, and git runs ssh with no agent, so a push can't use the
+///   user's keys through it;
+/// - git has no credential helper and never prompts;
+/// - commits aren't signed, so the user's key never signs a builder's work:
+///   the engine publishes it as commits GitHub signs.
+///
+/// Typed after the login shell's profile has run, since the profile can set
+/// `PATH` or `SSH_AUTH_SOCK` again. Commands the session runs can still set
+/// any of these back; the shell only starts without them.
+fn factory_app_launch_prefix(shim_dir: &Path, gh_config_dir: &Path) -> String {
     format!(
-        "PATH={}:\"$PATH\" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false ",
-        shell_single_quote(&shim_dir.to_string_lossy())
+        "unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN; export GH_CONFIG_DIR={config} \
+         GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o IdentityAgent=none' \
+         GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+         GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1=; PATH={shim}:\"$PATH\" ",
+        config = shell_single_quote(&gh_config_dir.to_string_lossy()),
+        shim = shell_single_quote(&shim_dir.to_string_lossy()),
     )
 }
 
+/// Variable carrying an agent session's harness id into its shell.
 const AGENT_HARNESS_ENV: &str = "YARVIS_AGENT_HARNESS";
 /// Variable carrying `harness_token` for that id.
 const AGENT_HARNESS_TOKEN_ENV: &str = "YARVIS_AGENT_HARNESS_TOKEN";
@@ -120,6 +137,9 @@ struct SpawnSpec {
     /// API-key auth). A harness that sets the key itself still gets it: its
     /// variables are applied after the strip.
     strip_provider_secrets: bool,
+    /// Give the shell no SSH agent, for a factory builder that must not push
+    /// with the user's keys.
+    no_ssh_agent: bool,
     /// The harness an agent session runs and the environment it adds. `None`
     /// for a plain terminal.
     agent: Option<SpawnAgent>,
@@ -453,8 +473,8 @@ impl PtyManager {
             server_agent.as_deref(),
             std::env::var_os("SSH_AUTH_SOCK"),
         ) {
-            Some(socket) => cmd.env("SSH_AUTH_SOCK", socket),
-            None => cmd.env_remove("SSH_AUTH_SOCK"),
+            Some(socket) if !spec.no_ssh_agent => cmd.env("SSH_AUTH_SOCK", socket),
+            _ => cmd.env_remove("SSH_AUTH_SOCK"),
         }
         if spec.strip_provider_secrets {
             cmd.env_remove("ANTHROPIC_API_KEY");
@@ -667,6 +687,7 @@ impl PtyManager {
                 cwd,
                 initial_command: None,
                 strip_provider_secrets: false,
+                no_ssh_agent: false,
                 agent: None,
                 start_offset,
             },
@@ -726,14 +747,19 @@ impl PtyManager {
     /// returns its folder. The script runs this server binary as
     /// `github-credential`, which asks the session listener for a read-only
     /// installation token on every call and runs the real `gh` with it. It
-    /// sits beside `settings.json`, outside every workspace.
-    fn write_factory_gh_shim(&self) -> Result<PathBuf, String> {
+    /// sits beside `settings.json`, outside every workspace. Also makes the
+    /// empty folder the builder's `GH_CONFIG_DIR` points at, and returns both.
+    fn write_factory_gh_shim(&self) -> Result<(PathBuf, PathBuf), String> {
+        static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let base = self
             .inner
             .settings
             .path()
             .parent()
             .ok_or("the settings file has no folder")?;
+        let config_dir = base.join(FACTORY_GH_CONFIG_DIR);
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("couldn't create {}: {e}", config_dir.display()))?;
         let dir = base.join("bin").join(FACTORY_GH_SHIM_DIR);
         let exe = std::env::current_exe()
             .map_err(|e| format!("couldn't find the server binary for the gh wrapper: {e}"))?;
@@ -746,16 +772,21 @@ impl PtyManager {
             .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
         let path = dir.join("gh");
         // Written under a temp name and renamed, so a session starting now
-        // never runs a half-written script.
-        let temp = dir.join(format!(".gh.{}", std::process::id()));
+        // never runs a half-written script. The counter keeps two spawns in
+        // this process from sharing a temp file.
+        let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = dir.join(format!(".gh.{}.{n}", std::process::id()));
         std::fs::write(&temp, script)
             .and_then(|()| {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
             })
             .and_then(|()| std::fs::rename(&temp, &path))
-            .map_err(|e| format!("couldn't write the gh wrapper: {e}"))?;
-        Ok(dir)
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("couldn't write the gh wrapper: {e}")
+            })?;
+        Ok((dir, config_dir))
     }
 
     /// Starts an agent session in `cwd` under the stable id
@@ -811,8 +842,16 @@ impl PtyManager {
             harness.prompt_args.as_deref(),
         );
         if github_app {
-            let shim_dir = self.write_factory_gh_shim()?;
-            command = format!("{}{command}", factory_app_launch_prefix(&shim_dir));
+            let (shim_dir, gh_config_dir) = self.write_factory_gh_shim()?;
+            command = format!(
+                "{}{command}",
+                factory_app_launch_prefix(&shim_dir, &gh_config_dir)
+            );
+            // macOS drops what passes 1024 bytes of a line typed before the
+            // shell's editor starts, which would lose the agent command.
+            if command.len() > review::MAX_LAUNCH_LINE_BYTES {
+                return Err("the factory builder's launch line is too long to type".into());
+            }
         }
         self.spawn_into_state(
             &id,
@@ -824,6 +863,7 @@ impl PtyManager {
                 cwd: Some(cwd),
                 initial_command: Some(command),
                 strip_provider_secrets: true,
+                no_ssh_agent: github_app,
                 agent: Some(SpawnAgent {
                     identity: SessionAgent {
                         program: harness.program(),
@@ -899,6 +939,7 @@ impl PtyManager {
                 cwd: Some(cwd),
                 initial_command: Some(launch),
                 strip_provider_secrets: true,
+                no_ssh_agent: false,
                 start_offset,
                 agent: None,
             },

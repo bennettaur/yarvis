@@ -192,34 +192,66 @@ of your login: edit the repo in **Settings → Repositories** and set
 **Factory builds as** to **The yarvis GitHub App**. A build on such a repo
 works differently:
 
-- The builder can only read GitHub. Its `gh` gets a read-only token for that
-  one repo on every call, so it can read the repo, PRs and CI logs but can't
-  push, comment, approve or merge. If no token can be had, `gh` fails; it
+- The builder's `gh` gets a read-only token for that one repo, so it can read
+  the repo, PRs and CI logs. If no token can be had, that `gh` fails; it
   never falls back to your login. A session you start yourself in the build
   workspace's agent tab runs with your own `gh` login, as in any workspace.
 - The builder commits on its branch and reports done, without pushing or
   opening a PR. Yarvis then publishes its commits as one commit, which GitHub
   signs as the bot, and opens a draft PR as the bot. The PR's description
   says `Closes #<n>`, quotes the builder's summary as its own words, and lists
-  the criteria.
+  the criteria. The commit message is the builder's commit subjects, without
+  trailers, CI skip markers (`[skip ci]` and the like, `skip-checks:`), and
+  with closing keywords such as `Fixes #12` turned into `refs #12`.
+- Before publishing, Yarvis hashes every commit, tree and file it reads again
+  and checks it matches its id, since sessions in other workspaces on the
+  repo share the clone's object store.
 - Some changes can't be published that way: a file with the executable bit,
-  a symlink, a submodule, anything under `.github/workflows/`, more than 300
-  files, a file over 1 MiB or more than 8 MiB in all. The build then waits on
-  you with **Factory couldn't publish**, saying why. Push the change yourself,
-  then choose **Continue** or **Fail the run**.
+  a symlink, a submodule, anything under `.github/workflows/` (in any case),
+  a file name with a `.git`, `.` or `..` segment, a backslash or a control
+  character, more than 300 files, a file over 1 MiB or more than 8 MiB in
+  all. The build then waits on you with **Factory couldn't publish**, with
+  what went wrong quoted as coming from the build. Choose **Continue** to
+  send the builder back to fix its commits (it publishes again when it
+  reports done), or **Fail the run**. Pushing the change yourself doesn't
+  help: the factory merges only commits it published.
 - When the PR is open, the run waits for your approval: **Approve factory
   PR** on the Factory page and the bell. **Approve** submits your own GitHub
-  approval, through your saved GitHub token, on the commit Yarvis published.
-  It's refused if the PR's head has moved. An approval made on GitHub instead
-  doesn't count; the request then asks you to approve in Yarvis.
-- Once your approval stands and CI has passed, Yarvis marks the PR ready and
-  merges it through the app, pinned to the commit you approved. If your
-  approval is dismissed, or the PR changes, it asks you again. If CI fails or
-  GitHub refuses the merge, the bell says so. A PR merged or closed on GitHub
-  ends the run as **Merged** or **PR closed**.
+  approval, through your saved GitHub token, on the commit Yarvis published,
+  and marks the PR ready for review. It's refused if the PR's head has
+  moved. An approval made on GitHub instead doesn't count; the request then
+  asks you to approve in Yarvis.
+- Once your approval stands, the PR is out of draft, at least one check has
+  run and every check has passed, Yarvis merges it through the app by
+  squash, pinned to the commit you approved. It never merges in the same
+  minute it takes the PR out of draft, so CI that starts on ready-for-review
+  gets to report. If your approval is dismissed, or the PR changes, it asks
+  you again. The bell says so once if CI fails, if no check has run 30
+  minutes after you approved, or if GitHub refuses the merge (the repo must
+  allow squash merging). A PR merged or closed on GitHub ends the run as
+  **Merged** or **PR closed**.
 
-This needs the app's client ID and private key (see
-[Configuration](../configuration.md#secrets)) and the app installed on the
+What this protects is the merge, not the builder. Only the approval Yarvis
+submitted for you, on the commit Yarvis published, lets the factory merge.
+The builder still runs as you on your Mac. Yarvis starts its shell with no
+SSH agent, an empty `gh` config folder, no git credential helper and
+unsigned commits, and its Claude Code sandbox can't read `~/.config/gh`,
+`~/.git-credentials`, `~/.ssh` and the like. A builder that sets out to act
+as you can still get there:
+
+- Claude Code's sandbox doesn't block the login Keychain, where `gh` and
+  git's osxkeychain helper keep your GitHub login.
+- A socket your own settings let the sandbox reach, such as the 1Password
+  SSH agent, still reaches your keys. Turning on 1Password's **approve each
+  use** setting for SSH keys makes each use of a key ask you.
+
+A builder that can't be trusted needs to run as another OS user, in a
+container or in a VM, which Yarvis doesn't do.
+
+This needs, in **Settings → Credentials**, the app's client ID (**Factory
+GitHub App client ID**) and its private key (the secret **Factory GitHub App
+private key**, stored as `factory_github_app_private_key`; see
+[Configuration](../configuration.md#secrets)), and the app installed on the
 repo with read and write access to contents and pull requests, and read
 access to checks, commit statuses and actions.
 

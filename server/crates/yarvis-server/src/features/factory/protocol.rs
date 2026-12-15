@@ -59,6 +59,9 @@ pub const APP_BUILD_TASK: &str = "Build the ticket in this workspace and commit 
 
 pub const NOTHING_TO_PUBLISH: &str = "Your branch has no commits Yarvis hasn't already published. Commit your work on this workspace's branch, then report done again.";
 
+/// Said to the builder when an earlier done report is still publishing.
+pub const PUBLISH_BUSY: &str = "Yarvis is still publishing your commits from an earlier report. Wait a minute, then report done again.";
+
 /// Said to the builder when the engine couldn't publish its work. The user
 /// is asked what to do; their answer arrives as the next instruction.
 pub const NEXT_AFTER_PUBLISH_FAILED: &str = "Yarvis couldn't publish your commits, and the user has been asked what to do. End your turn now. If they want you to carry on, that arrives as your next instruction.";

@@ -6,7 +6,7 @@ use sqlx::PgPool;
 use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::approve::follow_app_prs;
-use super::app_identity::{GithubIdentity, snapshot_identity};
+use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
@@ -348,6 +348,10 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
             harness: run.line().map(|line| line.harness),
+            denied_tools: match identity {
+                GithubIdentity::App => BUILDER_DENIED_READS.map(String::from).into(),
+                GithubIdentity::User => Vec::new(),
+            },
             ..CreateWorkspaceInput::default()
         },
     )

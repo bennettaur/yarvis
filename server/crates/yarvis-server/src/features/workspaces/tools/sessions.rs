@@ -74,6 +74,10 @@ async fn launch(ctx: &Ctx, detail: &WorkspaceDetail, harness: Option<String>) ->
     // A workspace provisioned before the session-registration hooks existed
     // gets them here, so the session about to start registers.
     write_claude_settings(detail);
+    let github_app = match builder_uses_app(&ctx.state, detail.id).await {
+        Ok(github_app) => github_app,
+        Err(e) => return json!({ "error": e, "workspaceId": detail.id }),
+    };
     let request = SpawnAgentSession {
         workspace_id: detail.id.to_string(),
         cwd: detail.root_path.clone(),
@@ -81,7 +85,7 @@ async fn launch(ctx: &Ctx, detail: &WorkspaceDetail, harness: Option<String>) ->
         remote_control: ctx.remote_control,
         instruction: None,
         harness: harness.clone(),
-        github_app: builder_uses_app(&ctx.state, detail.id).await,
+        github_app,
     };
     match spawn(ctx, request).await {
         Ok(()) => {

@@ -72,6 +72,7 @@ impl Core {
     ///
     /// Without Remote Control: the restart happened at the machine, and the
     /// session can turn it on from inside.
+    ///
     /// `github_app` as for [`SpawnAgentSession`], so a factory builder that
     /// comes back after a restart still has only the read-only `gh`.
     pub async fn resume_agent_session(

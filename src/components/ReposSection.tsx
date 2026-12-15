@@ -363,8 +363,11 @@ function DraftEditor({
               <option value="app">The yarvis GitHub App</option>
             </select>
             <span className="mt-1 block normal-case tracking-normal text-zinc-500">
-              With the app, factory builders can only read GitHub. Yarvis commits and opens the PR
-              as the bot, and merges once you approve it here and CI passes.
+              With the app, Yarvis commits and opens the PR as the bot, and merges only once you
+              approve it in Yarvis (Factory page or the bell) and CI passes. That protects the
+              merge, not the build: the builder still runs as you, and can reach credentials your
+              own setup allows, such as an SSH agent. Needs the app&apos;s client ID and private key
+              in Settings → Credentials, and the app installed on this repo.
             </span>
           </Labeled>
         )}

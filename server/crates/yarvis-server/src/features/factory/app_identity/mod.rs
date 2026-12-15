@@ -1,25 +1,40 @@
 //! The GitHub App identity for factory work on repos set to `app`.
 //!
-//! On such a repo the yarvis GitHub App is the factory's identity, so builder
-//! sessions hold no write credential and the engine does every write:
+//! On such a repo the yarvis GitHub App is the factory's identity, and the
+//! engine makes every write to GitHub:
 //!
 //! - the builder commits locally and reports done; the engine publishes its
 //!   change as one commit GitHub signs as the bot ([`publish`]) and opens the
 //!   PR as the bot;
 //! - the builder's `gh` is a wrapper that gets a read-only installation token
-//!   on every call ([`credential`]), never the user's write token;
+//!   ([`credential`]);
 //! - the user's **Approve** in Yarvis submits their GitHub approval through
 //!   their saved token, and the engine merges through the app once that
 //!   approval, CI and the repo's rules allow it ([`approve`]).
 //!
+//! What this protects is the merge, not the session. Only the approval
+//! Yarvis submitted, pinned to the commit the engine published, lets the
+//! engine merge, and the merge names that commit. The builder still runs as
+//! the user, so it starts with what Yarvis can take away gone: no SSH agent,
+//! an empty `gh` config, no git credential helper, and its sandbox denied
+//! the credential files ([`BUILDER_DENIED_READS`]). That doesn't make it
+//! unable to act as the user. Claude Code's sandbox lets a builder read the
+//! login Keychain (`gh`'s stored login, git's osxkeychain helper), and a
+//! socket the user's own settings allow, such as the 1Password SSH agent,
+//! still reaches their keys. The user-side mitigation for the second is
+//! 1Password's "approve each use" setting for SSH keys. A real boundary needs
+//! the builder to run as another OS user, in a container or in a VM.
+//!
 //! The app's client ID is a core setting and its private key a secret; no
-//! session sees either, or any token but the read-only one. If a token can't
-//! be minted, the step escalates to the user: nothing falls back to the
-//! user's own login.
+//! session sees either, or any app token but the read-only one. If a token
+//! can't be minted, the step escalates to the user: nothing falls back to
+//! the user's own login.
 
 pub mod approve;
 pub mod credential;
 pub mod publish;
+#[cfg(test)]
+mod test_support;
 
 use std::sync::Arc;
 
@@ -37,6 +52,28 @@ use crate::secret_blob::secret_from_root;
 
 /// The secrets blob key holding the app's private key, as a PEM.
 pub const PRIVATE_KEY_SECRET: &str = "factory_github_app_private_key";
+
+/// Where the user sets the app's client ID and private key, for messages.
+const WHERE_TO_SET_UP: &str = "Settings → Credentials (\"Factory GitHub App client ID\", and the \
+     secret \"Factory GitHub App private key\", stored as factory_github_app_private_key)";
+
+/// The user's GitHub and git credential stores, denied to an app builder's
+/// Read tool and, through the workspace settings, to its sandbox. Only holds
+/// where the user runs Claude Code with its sandbox on.
+pub const BUILDER_DENIED_READS: [&str; 9] = [
+    "Read(~/.config/gh)",
+    "Read(~/.config/gh/**)",
+    "Read(~/.git-credentials)",
+    "Read(~/.config/git/credentials)",
+    "Read(~/.netrc)",
+    "Read(~/.ssh)",
+    "Read(~/.ssh/**)",
+    "Read(~/.gnupg)",
+    "Read(~/.gnupg/**)",
+];
+
+/// How long before an installation token expires it stops being reused.
+const TOKEN_REUSE_MARGIN_MINUTES: i64 = 5;
 
 /// How factory sessions reach GitHub on a repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +111,7 @@ fn client_id(state: &AppState) -> Result<String, String> {
         .map(|id| id.trim().to_string())
         .filter(|id| !id.is_empty())
         .ok_or_else(|| {
-            "the factory's GitHub App has no client ID: set it in Settings → Credentials".into()
+            format!("the factory's GitHub App has no client ID: set it in {WHERE_TO_SET_UP}")
         })
 }
 
@@ -84,30 +121,44 @@ async fn signer(state: &AppState) -> Result<Arc<dyn AppJwtSigner>, String> {
         return Ok(signer);
     }
     let root = state.secrets.read_root_async().await?;
-    let pem = secret_from_root(&root, PRIVATE_KEY_SECRET).ok_or(
-        "the factory's GitHub App private key isn't saved: add it in Settings → Credentials",
-    )?;
+    let pem = secret_from_root(&root, PRIVATE_KEY_SECRET).ok_or_else(|| {
+        format!("the factory's GitHub App private key isn't saved: add it in {WHERE_TO_SET_UP}")
+    })?;
     Ok(Arc::new(RsaPemSigner::from_pem(&pem)?))
 }
 
-/// Mints an installation token for `owner/repo`, limited to that repo and to
-/// `access`. Each call asks GitHub afresh; the tokens last an hour.
+/// An installation token for `owner/repo`, limited to that repo and to
+/// `access`. Tokens last an hour, so one is reused under `cache_key` until a
+/// few minutes before it expires.
 pub async fn installation_token(
     state: &AppState,
     owner: &str,
     repo: &str,
     access: InstallationAccess,
+    cache_key: &str,
 ) -> Result<InstallationToken, String> {
+    let margin = chrono::Duration::minutes(TOKEN_REUSE_MARGIN_MINUTES);
+    if let Some(token) = state.forge.cached_app_token(cache_key, margin) {
+        return Ok(token);
+    }
     let client_id = client_id(state)?;
     let signer = signer(state).await?;
     let jwt = app_jwt(&client_id, signer.as_ref(), Utc::now().timestamp())?;
-    let app = create_github_client(state.forge.github_config(), &jwt);
-    let installation = app.repo_installation_id(owner, repo).await.map_err(|e| {
-        format!("couldn't find the GitHub App's installation on {owner}/{repo}: {e}")
-    })?;
-    app.create_installation_token(installation, repo, access)
+    let app_client = create_github_client(state.forge.github_config(), &jwt);
+    let installation = app_client
+        .repo_installation_id(owner, repo)
         .await
-        .map_err(|e| format!("GitHub refused an installation token for {owner}/{repo}: {e}"))
+        .map_err(|e| {
+            format!("couldn't find the GitHub App's installation on {owner}/{repo}: {e}")
+        })?;
+    let token = app_client
+        .create_installation_token(installation, repo, access)
+        .await
+        .map_err(|e| format!("GitHub refused an installation token for {owner}/{repo}: {e}"))?;
+    state
+        .forge
+        .cache_app_token(cache_key.to_string(), token.clone());
+    Ok(token)
 }
 
 /// A client acting as the app on `owner/repo`, with the engine's write token.
@@ -116,16 +167,23 @@ pub async fn engine_client(
     owner: &str,
     repo: &str,
 ) -> Result<GithubClient, String> {
-    let token = installation_token(state, owner, repo, InstallationAccess::EngineWrite).await?;
+    let token = installation_token(
+        state,
+        owner,
+        repo,
+        InstallationAccess::EngineWrite,
+        &format!("engine:{owner}/{repo}"),
+    )
+    .await?;
     Ok(create_github_client(
         state.forge.github_config(),
         &token.token,
     ))
 }
 
-/// Records on the run the identity its repo has now and returns it. Called
-/// when the build starts, so the brief and every write after it agree even if
-/// the repo is switched mid-run.
+/// Records on the run the identity its repo has, and returns it. Called when
+/// the build starts, so the brief and every write after it agree even if the
+/// repo is switched mid-run.
 pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<GithubIdentity> {
     let identity: Option<String> = sqlx::query_scalar(
         "UPDATE factory_runs f SET github_identity = r.github_identity, updated_at = now()
@@ -138,81 +196,73 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
     Ok(GithubIdentity::parse(identity.as_deref()))
 }
 
-/// Whether `workspace_id` is the build workspace of a run in flight that
-/// builds with the app identity, so its agent session gets the read-only
-/// `gh` and unsigned commits. False when it can't be told.
-pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> bool {
-    let Ok(db) = state.db.pool() else {
-        return false;
+/// Whether `workspace_id` is the build workspace of a run that builds with
+/// the app identity, whatever the run's status, so its agent session gets the
+/// read-only `gh` and unsigned commits. An error when it can't be told, so the
+/// caller refuses to launch rather than hand a builder the user's `gh`.
+pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
+    let refused = |e: String| {
+        format!("couldn't tell whether this workspace builds as the factory's GitHub App: {e}")
     };
-    match workspace_build_repo(db, workspace_id).await {
-        Ok(found) => found.is_some(),
-        Err(e) => {
-            tracing::warn!("[factory] couldn't tell whether {workspace_id} builds as the app: {e}");
-            false
-        }
+    let db = state.db.pool().map_err(|e| refused(e.to_string()))?;
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM factory_runs
+                        WHERE workspace_id = $1 AND github_identity = 'app')",
+    )
+    .bind(workspace_id)
+    .fetch_one(db)
+    .await
+    .map_err(|e| refused(e.to_string()))
+}
+
+/// Claims `run_id` while it is in `status`, for at most `seconds`, so only
+/// one server publishes its build or moves its PR on at a time. False when
+/// another holds it. Released by [`release_run`]; a claim that isn't lapses.
+pub(super) async fn claim_run(
+    db: &PgPool,
+    run_id: Uuid,
+    status: &str,
+    seconds: i32,
+) -> sqlx::Result<bool> {
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE factory_runs SET app_claimed_until = now() + make_interval(secs => $3)
+         WHERE id = $1 AND status = $2
+           AND (app_claimed_until IS NULL OR app_claimed_until < now())
+         RETURNING id",
+    )
+    .bind(run_id)
+    .bind(status)
+    .bind(f64::from(seconds))
+    .fetch_optional(db)
+    .await?;
+    Ok(claimed.is_some())
+}
+
+/// Gives up a claim from [`claim_run`].
+pub(super) async fn release_run(db: &PgPool, run_id: Uuid) {
+    let released = sqlx::query("UPDATE factory_runs SET app_claimed_until = NULL WHERE id = $1")
+        .bind(run_id)
+        .execute(db)
+        .await;
+    if let Err(e) = released {
+        tracing::warn!("[factory] couldn't release the claim on run {run_id}: {e}");
     }
 }
 
-/// The repo an app-identity build in `workspace_id` is for, as owner and name.
-pub async fn workspace_build_repo(
+/// The app-identity run building in `workspace_id`: its id and its repo's
+/// owner and name.
+pub async fn workspace_build_run(
     db: &PgPool,
     workspace_id: Uuid,
-) -> sqlx::Result<Option<(String, String)>> {
+) -> sqlx::Result<Option<(Uuid, String, String)>> {
     sqlx::query_as(
-        "SELECT r.owner, r.repo FROM factory_runs f JOIN repos r ON r.id = f.repo_id
+        "SELECT f.id, r.owner, r.repo FROM factory_runs f JOIN repos r ON r.id = f.repo_id
          WHERE f.workspace_id = $1 AND f.status = 'building' AND f.github_identity = 'app'
          LIMIT 1",
     )
     .bind(workspace_id)
     .fetch_optional(db)
     .await
-}
-
-/// A run building ticket o/r#7, for unit tests.
-#[cfg(test)]
-pub(crate) fn run_fixture() -> crate::features::factory::store::FactoryRun {
-    use yarvis_db::Timestamp;
-    crate::features::factory::store::FactoryRun {
-        id: Uuid::nil(),
-        repo_id: Uuid::nil(),
-        repo_owner: "o".into(),
-        repo_name: "r".into(),
-        source_kind: "github_issue".into(),
-        source_number: 7,
-        source_title: "Fix the thing".into(),
-        source_body: "It is broken.".into(),
-        source_url: "https://github.com/o/r/issues/7".into(),
-        line_id: None,
-        line_config: None,
-        line_name: None,
-        status: "building".into(),
-        stage: Some("build".into()),
-        stage_changed_at: None,
-        planning_workspace_id: None,
-        criteria: None,
-        refine_verdict: None,
-        refine_notes: None,
-        too_big: false,
-        gate_a_passed_by: None,
-        priority: 0,
-        position: 1.0,
-        workspace_id: None,
-        pr_number: None,
-        pr_url: None,
-        error: None,
-        created_at: Timestamp(Utc::now()),
-        started_at: None,
-        finished_at: None,
-        updated_at: Timestamp(Utc::now()),
-        github_identity: None,
-        pr_branch: None,
-        published_head_sha: None,
-        approval_review_id: None,
-        approval_sha: None,
-        criteria_reviews: Vec::new(),
-        steps: Vec::new(),
-    }
 }
 
 #[cfg(test)]

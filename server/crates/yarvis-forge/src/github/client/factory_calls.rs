@@ -34,20 +34,50 @@ pub struct CommitOnBranch {
     pub deletions: Vec<String>,
 }
 
+/// A pull request to open, from `head` into `base`, both branch names in the
+/// same repo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewPullRequest<'a> {
     pub title: &'a str,
+    /// Markdown, shown as written.
     pub body: &'a str,
     pub head: &'a str,
     pub base: &'a str,
     pub draft: bool,
 }
 
+/// A pull request GitHub has: its number and its page on github.com.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedPr {
     pub number: i64,
     pub url: String,
+}
+
+/// A commit object as GitHub stores it: its tree and its parents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommit {
+    pub tree: String,
+    pub parents: Vec<String>,
+}
+
+/// `name` with each `/`-separated segment percent-encoded, so a branch name
+/// can't change which API path is asked for.
+fn encode_ref_path(name: &str) -> String {
+    name.split('/')
+        .map(|segment| {
+            segment
+                .bytes()
+                .map(|b| match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                        (b as char).to_string()
+                    }
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// An approval the user submitted, as GitHub recorded it.
@@ -125,7 +155,7 @@ impl GithubClient {
             "{}{}/git/ref/heads/{}",
             self.api_base(),
             repo_path(owner, repo)?,
-            branch
+            encode_ref_path(branch)
         );
         let response = self
             .rest_send(self.rest_request(Method::GET, url, super::JSON_MEDIA_TYPE))
@@ -244,7 +274,7 @@ impl GithubClient {
     }
 
     /// One review by its id, or `None` when GitHub has no such review.
-    pub async fn pr_review(
+    pub async fn pull_request_review(
         &self,
         owner: &str,
         repo: &str,
@@ -270,7 +300,7 @@ impl GithubClient {
     }
 
     /// Whether the PR is still a draft.
-    pub async fn pr_is_draft(
+    pub async fn pull_request_is_draft(
         &self,
         owner: &str,
         repo: &str,
@@ -282,7 +312,7 @@ impl GithubClient {
     }
 
     /// The PR's first 100 submitted reviews, oldest first.
-    pub async fn pr_reviews(
+    pub async fn pull_request_reviews(
         &self,
         owner: &str,
         repo: &str,
@@ -294,6 +324,61 @@ impl GithubClient {
         );
         let body = self.api(&path).await?;
         Ok(arr(&body).iter().filter_map(review_from).collect())
+    }
+
+    /// The open pull request a bot opened from `head` into `base`, if any.
+    /// One a person opened from the same branch is left out.
+    pub async fn bot_pull_request_for_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        head: &str,
+        base: &str,
+    ) -> Result<Option<CreatedPr>, ClientError> {
+        let path = format!(
+            "{}/pulls?state=open&per_page=100&head={}:{}&base={}",
+            repo_path(owner, repo)?,
+            encode_ref_path(owner),
+            encode_ref_path(head),
+            encode_ref_path(base)
+        );
+        let body = self.api(&path).await?;
+        Ok(arr(&body)
+            .iter()
+            .filter(|pr| {
+                pr["user"]["type"].as_str() == Some("Bot")
+                    && pr["head"]["ref"].as_str() == Some(head)
+                    && pr["base"]["ref"].as_str() == Some(base)
+            })
+            .find_map(|pr| {
+                Some(CreatedPr {
+                    number: pr["number"].as_i64()?,
+                    url: opt_str(&pr["html_url"])?,
+                })
+            }))
+    }
+
+    /// The commit object `sha`: its tree and parents.
+    pub async fn git_commit(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+    ) -> Result<GitCommit, ClientError> {
+        if !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ClientError::InvalidInput(format!(
+                "{sha} isn't a commit id"
+            )));
+        }
+        let path = format!("{}/git/commits/{sha}", repo_path(owner, repo)?);
+        let body = self.api(&path).await?;
+        let tree = opt_str(&body["tree"]["sha"])
+            .ok_or_else(|| ClientError::Other("GitHub's commit had no tree".into()))?;
+        let parents = arr(&body["parents"])
+            .iter()
+            .filter_map(|p| opt_str(&p["sha"]))
+            .collect();
+        Ok(GitCommit { tree, parents })
     }
 }
 

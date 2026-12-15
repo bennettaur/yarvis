@@ -90,7 +90,7 @@ export const SECRETS: SecretMeta[] = [
     key: "factory_github_app_private_key",
     label: "Factory GitHub App private key",
     placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
-    help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID is set under Settings.",
+    help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key.",
   },
 ];
 
