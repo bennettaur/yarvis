@@ -515,10 +515,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it. On a repo that builds as the yarvis GitHub App
   (`factory/app_identity/`) there is no ship stream: the engine publishes
-  the builder's commits as the bot, the same reviewer reads them, and a
+  the builder's commits as the bot, read from a bare repo it keeps per run
+  (`factory/quarantine/`, filled from the clone through `upload-pack` so
+  every object is hashed again), the same reviewer reads them, and a
   pass asks the user to approve the commit the review passed, which must be
   the one the engine published. Only that approval, submitted from Yarvis,
-  lets the engine merge through the app.
+  lets the engine merge through the app, and only once a check passed after
+  the PR left draft and GitHub reports the merge clean.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

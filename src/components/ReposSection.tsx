@@ -365,9 +365,11 @@ function DraftEditor({
             <span className="mt-1 block normal-case tracking-normal text-zinc-500">
               With the app, Yarvis commits and opens the PR as the bot, and merges only once you
               approve it in Yarvis (Factory page or the bell) and CI passes. That protects the
-              merge, not the build: the builder still runs as you, and can reach credentials your
-              own setup allows, such as an SSH agent. Needs the app&apos;s client ID and private key
-              in Settings → Credentials, and the app installed on this repo.
+              merge, not the build: the builder still runs as you, and can reach your credentials,
+              above all the GitHub login in your login Keychain, or an SSH agent your setup lets it
+              reach. Each publish also runs its code in CI, with the repo&apos;s secrets, before you
+              approve. Needs the app&apos;s client ID and private key in Settings → Credentials, and
+              the app installed on this repo.
             </span>
           </Labeled>
         )}
