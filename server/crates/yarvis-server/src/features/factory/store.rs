@@ -105,6 +105,11 @@ pub struct FactoryRun {
     /// A fed ticket waiting for the user to start it. The engine passes it
     /// over until they do.
     pub awaiting_confirm: bool,
+    /// Who opened the issue, and when it was opened and last edited, as the
+    /// feeder read them. Unset on a run the user queued.
+    pub source_author: Option<String>,
+    pub source_opened_at: Option<Timestamp>,
+    pub source_edited_at: Option<Timestamp>,
     /// How far the run's sessions have read the user's notes (`notes.rs`).
     #[serde(skip)]
     pub notes_read_through: Option<Timestamp>,
@@ -196,6 +201,9 @@ impl FactoryRun {
             paused_at: None,
             queued_by: "user".into(),
             awaiting_confirm: false,
+            source_author: None,
+            source_opened_at: None,
+            source_edited_at: None,
             notes_read_through: None,
             shipped_base_ref: None,
             pr_checked_at: None,
@@ -282,20 +290,41 @@ pub struct NewRun<'a> {
     pub line: &'a FactoryLine,
     /// What GitHub said about the repo's visibility; `None` when unknown.
     pub repo_private: Option<bool>,
-    /// Queued by the line's feeder rather than the user. A line that confirms
-    /// fed tickets holds it until the user starts it.
-    pub fed: bool,
+    /// Set when the line's feeder queued it rather than the user. A line that
+    /// confirms fed tickets holds it until the user starts it.
+    pub fed: Option<FedSource<'a>>,
+}
+
+/// What the feeder read about an issue beside its text, shown on the run's
+/// Start request.
+#[derive(Clone, Copy)]
+pub struct FedSource<'a> {
+    pub author: &'a str,
+    pub opened_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub edited_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
 /// has a run that is queued, building or shipping its PR.
 pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<FactoryRun>> {
+    let mut tx = db.begin().await?;
+    let id = enqueue_in(&mut tx, run).await?;
+    tx.commit().await?;
+    match id {
+        Some(id) => get_run(db, id).await,
+        None => Ok(None),
+    }
+}
+
+/// [`enqueue`] inside the caller's transaction, returning the new run's id.
+pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Result<Option<Uuid>> {
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
             (repo_id, source_kind, source_number, source_title, source_body,
              source_url, priority, line_id, line_config, repo_private,
-             queued_by, awaiting_confirm, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             queued_by, awaiting_confirm, source_author, source_opened_at,
+             source_edited_at, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
             WHERE status IN ('queued', 'building', 'pr_open')
@@ -312,15 +341,17 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     .bind(&run.line.id)
     .bind(Json(run.line))
     .bind(run.repo_private)
-    .bind(if run.fed { "feeder" } else { "user" })
-    .bind(run.fed && run.line.confirm_fed)
-    .fetch_optional(db)
+    .bind(if run.fed.is_some() { "feeder" } else { "user" })
+    .bind(run.fed.is_some() && run.line.confirm_fed)
+    .bind(run.fed.map(|f| f.author))
+    .bind(run.fed.and_then(|f| f.opened_at))
+    .bind(run.fed.and_then(|f| f.edited_at))
+    .fetch_optional(&mut *conn)
     .await?;
-    let Some(id) = id else {
-        return Ok(None);
-    };
-    record_event(db, id, "queued", None).await?;
-    get_run(db, id).await
+    if let Some(id) = id {
+        record_event(&mut *conn, id, "queued", None).await?;
+    }
+    Ok(id)
 }
 
 pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> {

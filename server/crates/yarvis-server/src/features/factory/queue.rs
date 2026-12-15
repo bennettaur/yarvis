@@ -6,11 +6,13 @@ use uuid::Uuid;
 use yarvis_forge::github::GithubClient;
 
 use super::engine::tick_soon;
+use super::feeder::file_start_request;
 use super::lines::current_lines;
 use super::refine::stop_run_sessions;
+use super::requests::ring_for;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
-use super::store::{FactoryRun, NewRun, cancel_run, enqueue, set_paused};
+use super::store::{FactoryRun, FedSource, NewRun, cancel_run, enqueue_in, get_run, set_paused};
 use crate::AppState;
 use crate::factory_lines::{FactoryLine, LinePriority};
 use crate::features::github::github_client;
@@ -119,7 +121,7 @@ async fn queue_issue(
         body: &issue.body,
         url: &issue.summary.url,
     };
-    enqueue_copy(state, &github, line, repo, &copy, priority, false).await
+    enqueue_copy(state, &github, line, repo, &copy, priority, None).await
 }
 
 /// The issue text a run is built from, copied when it is queued.
@@ -139,7 +141,7 @@ pub(super) async fn enqueue_copy(
     repo: &Repo,
     issue: &IssueCopy<'_>,
     priority: i32,
-    fed: bool,
+    fed: Option<FedSource<'_>>,
 ) -> Result<FactoryRun, QueueError> {
     let db = state
         .db
@@ -159,8 +161,11 @@ pub(super) async fn enqueue_copy(
             None
         }
     };
-    let queued = enqueue(
-        db,
+    // A fed run's Start request goes in with it, so the run is never left
+    // waiting with nothing to start it.
+    let mut tx = db.begin().await?;
+    let queued = enqueue_in(
+        &mut tx,
         &NewRun {
             repo_id: repo.id,
             source_kind: "github_issue",
@@ -175,12 +180,19 @@ pub(super) async fn enqueue_copy(
         },
     )
     .await?;
-    let Some(run) = queued else {
+    let Some(run_id) = queued else {
         return Err(QueueError::AlreadyQueued(format!(
             "issue #{number} is already queued, building or shipping its PR"
         )));
     };
-    Ok(run)
+    let request = file_start_request(&mut tx, run_id).await?;
+    tx.commit().await?;
+    if let Some(request) = request {
+        ring_for(db, request).await;
+    }
+    get_run(db, run_id)
+        .await?
+        .ok_or_else(|| QueueError::Internal("the queued run is gone".into()))
 }
 
 /// Cancels a run that hasn't finished: the one path for the Factory page's

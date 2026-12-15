@@ -96,24 +96,38 @@ pub struct IssueRepoMeta {
 }
 
 /// An open issue as a factory feeder sees it: who opened it and who has
-/// changed its text. A `None` id is an account GitHub no longer names, such
-/// as a deleted user.
+/// changed its text or labels. A `None` id is an account GitHub no longer
+/// names, such as a deleted user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedCandidate {
     pub number: i64,
     pub title: String,
     pub body: String,
     pub url: String,
+    /// RFC 3339, as GitHub sends it.
+    pub created_at: String,
+    /// When the body was last edited, if ever.
+    pub last_edited_at: Option<String>,
     pub labels: Vec<String>,
+    /// False when the issue has more labels than were read.
+    pub labels_complete: bool,
     pub author_id: Option<u64>,
+    pub author_login: String,
     /// Who edited the body, one entry per edit.
     pub editor_ids: Vec<Option<u64>>,
     /// False when the body has more edits than were read.
     pub edits_complete: bool,
     /// Who renamed the issue, one entry per rename.
     pub renamer_ids: Vec<Option<u64>>,
-    /// False when the issue has more renames than were read.
-    pub renames_complete: bool,
+    /// Each label added to the issue, and who added it.
+    pub label_events: Vec<(String, Option<u64>)>,
+    /// Moved from another repo.
+    pub transferred: bool,
+    /// Made from a project draft or note, whose text someone else may have
+    /// written.
+    pub converted: bool,
+    /// False when the timeline has more of those events than were read.
+    pub timeline_complete: bool,
 }
 
 /// One page of [`FeedCandidate`]s, oldest first, and the cursor for the next.
