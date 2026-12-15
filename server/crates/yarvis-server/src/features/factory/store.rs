@@ -139,7 +139,9 @@ pub struct FactoryRun {
     /// after it counts toward the merge.
     pub pr_ready_at: Option<Timestamp>,
     /// `host`, `locked` or `container`, as resolved when the build started
-    /// ([`super::isolation::snapshot_isolation`]). Null before then.
+    /// ([`super::isolation::snapshot_isolation`]). Null before then. Fix
+    /// rounds and resumes read this and never resolve it again, so editing
+    /// the line or the repo floor mid-run can't loosen a build.
     pub builder_isolation: Option<String>,
     /// The purpose of the run's open request, if it has one, so the list can
     /// say what the run waits on. Filled by [`list_runs`]; `None` elsewhere.

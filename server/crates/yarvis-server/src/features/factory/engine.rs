@@ -9,7 +9,7 @@ use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
-use super::isolation::snapshot_isolation;
+use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
 use super::metrics::record_ended_runs;
 use super::notes::{brief_with_notes, notes_started};
@@ -88,9 +88,6 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");
     }
-    if let Err(e) = record_ended_runs(state, db).await {
-        tracing::warn!("[factory] couldn't record the ended runs' metrics: {e}");
-    }
     // An approved build is already in flight, so it starts even while the
     // factory is paused: pausing only holds the queue.
     while let Some(run) = claim_build_start(db).await.map_err(|e| e.to_string())? {
@@ -103,6 +100,10 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
         if !start_or_fail(db, &run, start_build(state, &run).await, &mut summary).await? {
             break;
         }
+    }
+    // After the builds start, so reading transcripts never delays one.
+    if let Err(e) = record_ended_runs(state, db).await {
+        tracing::warn!("[factory] couldn't record the ended runs' metrics: {e}");
     }
     if config.paused {
         return Ok(summary);
@@ -118,9 +119,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
 
 /// What starting a stage's workspace did.
 pub(super) enum Started {
-    Started,
+    Running,
     /// The user cancelled the run while its workspace was being created.
     Cancelled,
+    /// The run's own settings rule it out, so it fails and the next one may
+    /// still start.
+    Refused(String),
 }
 
 /// Counts a started stage, or fails the run when it couldn't start. False
@@ -134,11 +138,20 @@ async fn start_or_fail(
     summary: &mut TickSummary,
 ) -> Result<bool, String> {
     match started {
-        Ok(Started::Started) => {
+        Ok(Started::Running) => {
             summary.started += 1;
             Ok(true)
         }
         Ok(Started::Cancelled) => Ok(true),
+        Ok(Started::Refused(reason)) => {
+            if fail_run(db, run.id, &reason)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                summary.failed += 1;
+            }
+            Ok(true)
+        }
         Err(e) => {
             tracing::warn!("[factory] couldn't start run {}: {e}", run.id);
             if fail_run(db, run.id, &e).await.map_err(|e| e.to_string())? {
@@ -326,13 +339,11 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         .await
         .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
     // Fails the run on a mode it can't build with, before any workspace.
-    snapshot_isolation(
-        db,
-        run.id,
-        run.line().map(|line| line.builder_isolation),
-        identity,
-    )
-    .await?;
+    match snapshot_isolation(db, run.id, run.line_config.as_ref(), identity).await {
+        Ok(_) => {}
+        Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
+        Err(IsolationError::Failed(e)) => return Err(e),
+    }
     let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
@@ -386,7 +397,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         Ok(true) => {
             start_kick_off(state, workspace.id);
             notes_started(state, run.id, workspace.id, notes_through).await;
-            Ok(Started::Started)
+            Ok(Started::Running)
         }
         Ok(false) => Ok(Started::Cancelled),
         Err(e) => Err(e.to_string()),

@@ -1144,9 +1144,9 @@ describe("FactoryRunPage pause and notes", () => {
       firstCommitSeconds: 42,
       mergeSeconds: null,
       inputTokens: 6,
-      outputTokens: 1795,
-      cacheReadTokens: 350106,
-      cacheWriteTokens: 36402,
+      outputTokens: 1720,
+      cacheReadTokens: 350100,
+      cacheWriteTokens: 32010,
       transcripts: 2,
       sandboxDenials: 2,
       missingToolCommands: null,
@@ -1159,7 +1159,7 @@ describe("FactoryRunPage pause and notes", () => {
     expect(text).toContain("Build time1h 2m");
     expect(text).toContain("To first commit42s");
     expect(text).toContain("CI fix roundsnot recorded");
-    expect(text).toContain("6 / 1,795 / 350,106 / 36,402");
+    expect(text).toContain("6 / 1,720 / 350,100 / 32,010");
     expect(text).toContain("Commands not foundnot recorded");
     expect(text).toContain("Read from 2 Claude Code transcripts.");
     unmount();

@@ -160,7 +160,7 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<S
         Ok(true) => {
             start_kick_off(state, workspace.id);
             notes_started(state, run.id, workspace.id, notes_through).await;
-            Ok(Started::Started)
+            Ok(Started::Running)
         }
         Ok(false) => Ok(Started::Cancelled),
         Err(e) => Err(e.to_string()),

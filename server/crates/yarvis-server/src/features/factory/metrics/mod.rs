@@ -9,6 +9,7 @@
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::PgPool;
@@ -18,9 +19,26 @@ use crate::AppState;
 use crate::features::cc::cc_project_dir_for;
 use transcript::{Tally, session_files, tally_files};
 
-/// Runs recorded per tick. Each reads its transcripts, which can run to tens
-/// of megabytes, so a backlog is worked through over several ticks.
+/// Runs recorded per tick. Each can read several transcripts of up to
+/// [`transcript::MAX_FILE_BYTES`], so a backlog is worked through over several ticks.
 const RUNS_PER_TICK: i64 = 5;
+
+/// Transcripts are read only for runs that ended this recently, so the first
+/// tick after an upgrade doesn't parse months of old sessions. An older run
+/// gets its row with the transcript counts null.
+const TRANSCRIPT_DAYS: i32 = 7;
+
+/// A run is recorded only once it has been over for this long, so its
+/// sessions have finished writing their transcripts.
+const SETTLE_SECONDS: i32 = 120;
+
+/// The most sessions read per run. A build has one session, plus one per
+/// restart; more than this is a session id table something else filled.
+const MAX_SESSIONS: i64 = 50;
+
+/// How long one run's transcript read may take before its counts are
+/// recorded as null, so a slow disk can't stall the tick.
+const READ_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A run's metrics row, as the run page shows it.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -62,12 +80,13 @@ pub async fn get_run_metrics(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<R
 pub async fn record_ended_runs(state: &AppState, db: &PgPool) -> Result<usize, String> {
     let ended: Vec<Uuid> = sqlx::query_scalar(
         "SELECT f.id FROM factory_runs f
-         WHERE f.finished_at IS NOT NULL
+         WHERE f.finished_at < now() - make_interval(secs => $2)
            AND NOT EXISTS (SELECT 1 FROM factory_run_metrics m WHERE m.run_id = f.id)
          ORDER BY f.finished_at
          LIMIT $1",
     )
     .bind(RUNS_PER_TICK)
+    .bind(f64::from(SETTLE_SECONDS))
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -97,6 +116,8 @@ struct Ended {
     reviewer_fix_rounds: i64,
     ci_fix_rounds: i64,
     bell_items: i64,
+    /// Ended within `TRANSCRIPT_DAYS`.
+    recent: bool,
 }
 
 /// Records one run's metrics. False when it isn't ended or already has a
@@ -105,20 +126,37 @@ pub async fn record_run(db: &PgPool, claude_home: &Path, run_id: Uuid) -> sqlx::
     let Some(ended) = read_ended(db, run_id).await? else {
         return Ok(false);
     };
+    if !ended.recent {
+        return insert(db, run_id, &ended, &Tally::default()).await;
+    }
     let session_ids: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT s.claude_session_id FROM workspace_agent_sessions s
-         JOIN factory_runs f ON f.workspace_id = s.workspace_id WHERE f.id = $1",
+         JOIN factory_runs f ON f.workspace_id = s.workspace_id WHERE f.id = $1
+         ORDER BY s.claude_session_id
+         LIMIT $2",
     )
     .bind(run_id)
+    .bind(MAX_SESSIONS)
     .fetch_all(db)
     .await?;
     let projects = claude_home.join("projects");
     let root = ended.workspace_root.clone();
-    let tally = tokio::task::spawn_blocking(move || {
+    let read = tokio::task::spawn_blocking(move || {
         tally_files(&transcript_files(&projects, root.as_deref(), &session_ids))
-    })
-    .await
-    .unwrap_or_default();
+    });
+    // A read that times out keeps running on the blocking pool until it ends,
+    // which the file and line caps bound.
+    let tally = match tokio::time::timeout(READ_TIMEOUT, read).await {
+        Ok(Ok(tally)) => tally,
+        Ok(Err(e)) => {
+            tracing::warn!("[factory] run {run_id}'s transcript read failed: {e}");
+            Tally::default()
+        }
+        Err(_) => {
+            tracing::warn!("[factory] run {run_id}'s transcript read timed out");
+            Tally::default()
+        }
+    };
     insert(db, run_id, &ended, &tally).await
 }
 
@@ -137,7 +175,8 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
                  WHERE r.run_id = f.id AND r.purpose = 'app_checks_failed'
                    AND r.choice = $2) AS ci_fix_rounds,
                 (SELECT count(*) FROM factory_requests r
-                 WHERE r.run_id = f.id AND r.body_source = 'builder') AS bell_items
+                 WHERE r.run_id = f.id AND r.body_source = 'builder') AS bell_items,
+                f.finished_at > now() - make_interval(days => $3) AS recent
          FROM factory_runs f
          LEFT JOIN workspaces w ON w.id = f.workspace_id
          LEFT JOIN LATERAL (
@@ -150,6 +189,7 @@ async fn read_ended(db: &PgPool, run_id: Uuid) -> sqlx::Result<Option<Ended>> {
     )
     .bind(run_id)
     .bind(super::requests::FIX_AGAIN_OPTION)
+    .bind(TRANSCRIPT_DAYS)
     .fetch_optional(db)
     .await
 }
@@ -190,7 +230,7 @@ fn seconds(value: Option<f64>) -> Option<i32> {
 }
 
 async fn insert(db: &PgPool, run_id: Uuid, ended: &Ended, tally: &Tally) -> sqlx::Result<bool> {
-    let read = tally.transcripts > 0;
+    let read = tally.complete();
     let first_commit_seconds = match (tally.first_commit_at, ended.build_started) {
         (Some(at), Some(started)) => seconds(Some(at.timestamp_millis() as f64 / 1000.0 - started)),
         _ => None,

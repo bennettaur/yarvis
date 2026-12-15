@@ -12,14 +12,16 @@ ALTER TABLE repos ADD COLUMN container_builds boolean DEFAULT false NOT NULL;
 
 -- The mode the run's build started with: the stricter of its line snapshot's
 -- and the repo floor. Null on runs that never built, and on runs from before
--- this existed, which built on the host.
+-- this existed, which built on the host. Fix rounds and resumes read it and
+-- never resolve the mode again.
 ALTER TABLE factory_runs ADD COLUMN builder_isolation text
     CHECK (builder_isolation IN ('host', 'locked', 'container'));
 
 -- What each ended run cost and how it went, so builder isolation modes can
 -- be compared. Written once per run by the engine after the run ends. A
--- transcript count is null when no Claude Code transcript was found (a
--- harness that writes none, or one since deleted), never zero.
+-- transcript count is null, never zero, when no Claude Code transcript was
+-- read: a harness that writes none, one since deleted, a run that ended over
+-- a week before it was recorded, or a read cut off by the size or time limit.
 CREATE TABLE factory_run_metrics (
     run_id uuid NOT NULL PRIMARY KEY REFERENCES factory_runs(id) ON DELETE CASCADE,
     -- Copied from the run, so the comparison groups without a join. Null
@@ -36,8 +38,8 @@ CREATE TABLE factory_run_metrics (
     ci_fix_rounds integer,
     -- Wall time of the build steps, summed.
     build_seconds integer,
-    -- From the build's start to the builder's first `git commit`, read from
-    -- the transcript.
+    -- From the build's start to the builder's first `git commit` that didn't
+    -- fail, read from the transcript.
     first_commit_seconds integer,
     -- From the build's start to the merge. Null unless it merged.
     merge_seconds integer,
