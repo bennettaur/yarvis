@@ -529,9 +529,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   A line's feeder (`factory/feeder.rs`) queues issues with no model
   involved, under static trust rules: authors by numeric id, no edit or
   rename by anyone else (GraphQL's edit history, failing closed when it
-  can't read all of it), and not opened by an unwatched turn through
-  `create_repo_issue`, which records each issue's origin in
-  `factory_created_issues` (`factory/created_issues.rs`). It copies the text
+  can't read all of it), and not opened or edited by an unwatched turn
+  through `create_repo_issue` or `update_repo_issue`, which record origins in
+  `factory_created_issues` and `factory_issue_edits`
+  (`factory/created_issues.rs`). An untrusted edit is recorded before it is
+  made, and not made when the record fails. It copies the text
   it checked, never re-reads it, and never feeds an issue that had a run on
   the line. A line that confirms fed tickets holds each one
   (`awaiting_confirm`) behind a `fed_confirm` request the engine's admission

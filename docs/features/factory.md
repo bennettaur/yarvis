@@ -77,10 +77,13 @@ are fixed checks, with no scoring. It skips an issue:
   list. An account GitHub no longer names counts as someone else;
 - with more edits or renames than it can read (50 of each), since it can't
   check the rest;
-- opened through Yarvis's `create_repo_issue` tool by a heads-down pass, a
-  specialist or a scheduled task. Yarvis records where each issue its issue
-  tools open came from. One opened from a chat you were in, or through
-  `file_yarvis_issue`, which always asks you, is fine.
+- opened through Yarvis's `create_repo_issue` tool, or edited through
+  `update_repo_issue`, by a heads-down pass, a specialist or a scheduled task.
+  GitHub shows those as yours, so Yarvis records where each issue its issue
+  tools open came from, and every edit they make without you watching. One
+  opened or edited from a chat you were in, or filed through
+  `file_yarvis_issue`, which always asks you, is fine. A run already queued
+  keeps the text it copied, so a later edit doesn't change it.
 
 The issues it passed over on its last look, and why, are under **Passed over
 by feeders** on the Factory page.

@@ -1,5 +1,6 @@
 -- A line's feeder: tickets it queued on its own, the issues Yarvis's own
--- tools opened, and why the feeder passed an issue over.
+-- tools opened or an unwatched turn edited, and why the feeder passed an
+-- issue over.
 
 -- Who queued a run. A fed run waits for the user to start it while
 -- awaiting_confirm is set, when its line confirms fed tickets.
@@ -31,4 +32,16 @@ CREATE TABLE factory_feed_skips (
     reason text NOT NULL,
     seen_at timestamp with time zone DEFAULT now() NOT NULL,
     PRIMARY KEY (line_id, repo_id, number)
+);
+
+-- Issues an unwatched turn edited through Yarvis's issue tools, latest edit
+-- kept. GitHub shows the edit as the user's, so the feeder reads this
+-- instead. Trusted origins aren't recorded.
+CREATE TABLE factory_issue_edits (
+    repo text NOT NULL,
+    number integer NOT NULL,
+    origin text NOT NULL
+        CHECK (origin IN ('pass', 'specialist', 'scheduled-task')),
+    edited_at timestamp with time zone DEFAULT now() NOT NULL,
+    PRIMARY KEY (repo, number)
 );
