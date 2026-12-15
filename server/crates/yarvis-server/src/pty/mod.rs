@@ -671,6 +671,15 @@ impl PtyManager {
         Ok(end)
     }
 
+    /// The live session `id`, never spawning one. For an id a plain shell
+    /// mustn't take, such as a factory builder's agent tab, where it would
+    /// run with the user's `gh`, SSH agent and signing.
+    pub fn attach_live(&self, id: &str) -> Result<Arc<Session>, String> {
+        self.get(id)
+            .filter(|s| s.is_running())
+            .ok_or_else(|| "the factory builder's session has ended".to_string())
+    }
+
     /// The live session `id`, spawning a plain shell there when there is none
     /// or its shell has exited. The new shell carries on the dead one's offsets
     /// (see `SpawnSpec::start_offset`).

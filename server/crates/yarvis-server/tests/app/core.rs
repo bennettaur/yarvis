@@ -127,7 +127,6 @@ fn spawn(harness: Option<&str>, workspace_id: &str) -> SpawnAgentSession {
         remote_control: false,
         instruction: None,
         harness: harness.map(str::to_string),
-        github_app: false,
     }
 }
 

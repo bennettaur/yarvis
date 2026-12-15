@@ -26,7 +26,6 @@ use super::{
 use crate::AppState;
 use crate::features::core::{Core, SpawnAgentSession};
 use crate::features::events::{EventType, NewEvent, emit_event};
-use crate::features::factory::app_identity::builder_uses_app;
 use crate::features::workspaces::brief::write_workspace_brief;
 use crate::features::workspaces::claude_assets::sync_claude_assets;
 use crate::features::workspaces::harnesses::harness_still_startable;
@@ -686,13 +685,6 @@ async fn launch_kick_off_session(state: &AppState, detail: &WorkspaceDetail, rem
         );
     }
     let harness = if fell_back { None } else { stored.clone() };
-    let github_app = match builder_uses_app(state, detail.id).await {
-        Ok(github_app) => github_app,
-        Err(e) => {
-            tracing::error!("[workspaces] not starting the kick-off session: {e}");
-            return;
-        }
-    };
     let request = SpawnAgentSession {
         workspace_id: detail.id.to_string(),
         cwd: detail.root_path.clone(),
@@ -700,7 +692,6 @@ async fn launch_kick_off_session(state: &AppState, detail: &WorkspaceDetail, rem
         remote_control,
         instruction: Some(AGENT_KICKOFF_INSTRUCTION.to_string()),
         harness: harness.clone(),
-        github_app,
     };
     if let Err(e) = start_session(state, request).await {
         tracing::error!("[workspaces] could not start the kick-off session: {e}");
