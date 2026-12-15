@@ -25,7 +25,7 @@ use yarvis_server::features::factory::app_identity::publish::{
 };
 use yarvis_server::features::factory::app_identity::{BUILDER_DENIED_READS, builder_uses_app};
 use yarvis_server::features::factory::engine::tick;
-use yarvis_server::features::factory::protocol::APP_BRIEF_REPORTING;
+use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
 use yarvis_server::features::factory::store::{FactoryRun, get_run};
@@ -1893,6 +1893,39 @@ async fn a_second_hand_off_builds_on_the_published_head_without_a_new_branch_or_
         Some(second.head.as_str())
     );
     assert_eq!(local_branch(&clone), second.head);
+}
+
+#[tokio::test]
+async fn a_branch_left_off_the_published_commit_is_told_how_to_get_back_on_it() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "First");
+    });
+    build.point_at(&clone).await;
+    let built = local_branch(&clone);
+    let first = build.publish_now().await.unwrap();
+    // As if Yarvis couldn't move the local branch onto the published commit.
+    git(&clone, &["update-ref", "refs/heads/factory-7", &built]);
+    builder_commits(&clone, "a.txt", "two\n", "Second");
+
+    let refused = build.publish_now().await.unwrap_err();
+    assert!(
+        matches!(&refused, PublishError::NotOnPublished(p) if *p == first.head),
+        "{refused:?}"
+    );
+    assert!(
+        not_on_published_message(&first.head).contains(&format!("git reset --soft {}", first.head))
+    );
+
+    // What the message tells the builder to do.
+    git(&clone, &["checkout", "-q", "factory-7"]);
+    git(&clone, &["reset", "--soft", &first.head]);
+    git(&clone, &["commit", "-q", "-m", "Second"]);
+    git(&clone, &["checkout", "-q", "main"]);
+    let second = build.publish_now().await.unwrap();
+    assert_ne!(second.head, first.head);
+    assert_eq!(build.gh().log, ["commit", "open_pr", "commit"]);
 }
 
 #[tokio::test]
