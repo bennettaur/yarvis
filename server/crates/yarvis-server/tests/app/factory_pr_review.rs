@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_git::FakeGitRunner;
 use yarvis_git::runner::{exit, stdout};
+use yarvis_server::auth::Scope;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::pr_review::{BUILD_WORKSPACE_GONE, advance};
 use yarvis_server::features::factory::report::{CompleteInput, ReportError, complete_step};
@@ -2114,4 +2115,56 @@ async fn yarvis_wont_merge_a_factory_pr_that_changed_after_review() {
         refused(status, &body),
         "an open request blocks: {status} {body}"
     );
+}
+
+#[tokio::test]
+async fn yarvis_wont_merge_a_factory_pr_mid_build_or_mid_review() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    sqlx::query("UPDATE factory_runs SET status = 'building', stage = 'pr_review' WHERE id = $1")
+        .bind(review.run_id)
+        .execute(review.db())
+        .await
+        .unwrap();
+    for route in ["merge", "auto-merge"] {
+        let path = format!("/api/github/pr/acme/widget/41/{route}");
+        let (status, body) = review
+            .api
+            .call("POST", &path, Some(json!({ "headSha": HEAD })))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("still building or reviewing")),
+            "{route}: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn merging_a_factory_pr_needs_the_approve_scope() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    let chat = review.api.token_with(&[Scope::Read, Scope::Chat]).await;
+    for route in ["merge", "auto-merge"] {
+        let path = format!("/api/github/pr/acme/widget/41/{route}");
+        let (status, body) = review
+            .api
+            .call_as(Some(&chat), "POST", &path, Some(json!({ "headSha": HEAD })))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+        // A PR no factory run opened is the chat device's to merge.
+        let other = format!("/api/github/pr/acme/widget/99/{route}");
+        let (status, body) = review
+            .api
+            .call_as(
+                Some(&chat),
+                "POST",
+                &other,
+                Some(json!({ "headSha": HEAD })),
+            )
+            .await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{route}: {body}");
+    }
 }

@@ -2359,3 +2359,33 @@ async fn the_approval_request_says_when_the_user_shipped_the_pr_as_it_was() {
     assert!(body.contains("you chose to ship it as it was"), "{body}");
     assert!(!body.contains("reviewer passed it"), "{body}");
 }
+
+#[tokio::test]
+async fn yarvis_merges_an_app_pr_only_on_the_approved_published_head() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    let merge = |head: &'static str| {
+        let api = &build.api;
+        async move {
+            api.call(
+                "POST",
+                "/api/github/pr/acme/widget/5/merge",
+                Some(json!({ "headSha": head, "method": "SQUASH" })),
+            )
+            .await
+        }
+    };
+    let (status, body) = merge(PUBLISHED).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Approve it in Yarvis")),
+        "{body}"
+    );
+    build.approved(0).await;
+    let (status, body) = merge(OTHER).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = merge(PUBLISHED).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

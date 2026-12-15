@@ -560,34 +560,64 @@ async fn pr_state_on_github(state: &AppState, run: &FactoryRun) -> PrOnGithub {
 pub const CHANGED_AFTER_REVIEW: &str =
     "This factory PR changed after its review. Answer the 'changed after review' request first.";
 
-/// Whether merging `owner/repo#number` at `head_sha` would ship commits its
-/// factory run's review didn't read: a "changed after review" request is
-/// open, or the head isn't the one the run ships. The user can still merge
-/// on GitHub.
-pub async fn changed_after_review(
+/// Why Yarvis won't merge a factory PR the factory is still working on.
+pub const STILL_BUILDING: &str = "The factory is still building or reviewing this PR. Wait for it to finish, or cancel the run first.";
+
+/// Why Yarvis won't merge an app-identity factory PR itself.
+pub const APPROVE_IN_YARVIS: &str = "Approve it in Yarvis; the factory merges it once CI passes.";
+
+/// What Yarvis's own merge and auto-merge make of a PR a factory run opened.
+pub struct FactoryMerge {
+    /// The PR belongs to a factory run, so merging it needs the approve scope.
+    pub belongs: bool,
+    /// Why the merge is refused, in the user's words.
+    pub refusal: Option<&'static str>,
+}
+
+/// Whether Yarvis may merge `owner/repo#number` at `head_sha`. It refuses
+/// while the factory is building or reviewing the PR, when the merge would
+/// ship commits the run's review didn't read (a "changed after review"
+/// request is open, or the head isn't the one the run ships), and, for a PR
+/// the app opened, unless that head is the published one and the user
+/// approved it from Yarvis. The user can still merge on GitHub.
+pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
     repo: &str,
     number: i64,
     head_sha: &str,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM factory_runs r JOIN repos p ON p.id = r.repo_id
-             WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-               AND r.pr_number = $3 AND r.status = 'pr_open'
-               AND ((r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
-                    OR EXISTS (SELECT 1 FROM factory_requests q
-                               WHERE q.run_id = r.id AND q.status = 'open'
-                                 AND q.purpose = $5)))",
+) -> sqlx::Result<FactoryMerge> {
+    let runs: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT r.status,
+                (r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
+                  OR EXISTS (SELECT 1 FROM factory_requests q
+                             WHERE q.run_id = r.id AND q.status = 'open' AND q.purpose = $5),
+                r.github_identity = 'app'
+                  AND (r.published_head_sha IS DISTINCT FROM $4
+                       OR r.approval_sha IS DISTINCT FROM $4)
+         FROM factory_runs r JOIN repos p ON p.id = r.repo_id
+         WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
+           AND r.pr_number = $3",
     )
     .bind(owner)
     .bind(repo)
     .bind(number)
     .bind(head_sha)
     .bind(RequestPurpose::PrHeadChanged.as_str())
-    .fetch_one(db)
-    .await
+    .fetch_all(db)
+    .await?;
+    let refusal = runs
+        .iter()
+        .find_map(|(status, changed, unapproved)| match status.as_str() {
+            "building" => Some(STILL_BUILDING),
+            "pr_open" if *changed => Some(CHANGED_AFTER_REVIEW),
+            "pr_open" if *unapproved => Some(APPROVE_IN_YARVIS),
+            _ => None,
+        });
+    Ok(FactoryMerge {
+        belongs: !runs.is_empty(),
+        refusal,
+    })
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever
