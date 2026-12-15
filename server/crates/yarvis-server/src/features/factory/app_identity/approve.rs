@@ -599,9 +599,29 @@ pub(in crate::features::factory) async fn retire_bot_pr(
     if run.github_identity() != GithubIdentity::App {
         return;
     }
-    let Some(number) = run.pr_number else {
+    let (Some(number), Ok(db)) = (run.pr_number, state.db.pool()) else {
         return;
     };
+    // Once per run: the tick retires what a failure elsewhere left open
+    // ([`retire_failed_app_prs`]), and must not close it a second time.
+    let claimed: sqlx::Result<Option<i32>> = sqlx::query_scalar(
+        "INSERT INTO factory_events (run_id, kind)
+         SELECT $1, 'pr_retired'
+         WHERE NOT EXISTS (
+             SELECT 1 FROM factory_events WHERE run_id = $1 AND kind = 'pr_retired')
+         RETURNING 1",
+    )
+    .bind(run.id)
+    .fetch_optional(db)
+    .await;
+    match claimed {
+        Ok(Some(_)) => {}
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("[factory] couldn't record retiring PR #{number}: {e}");
+            return;
+        }
+    }
     dismiss_approval(state, run).await;
     let (owner, repo) = (&run.repo_owner, &run.repo_name);
     let closed = match engine_client(state, owner, repo).await {
@@ -614,6 +634,32 @@ pub(in crate::features::factory) async fn retire_bot_pr(
     if let Err(e) = closed {
         tracing::warn!("[factory] couldn't close the bot's PR #{number}: {e}");
     }
+}
+
+/// What a PR the factory closed after its run failed says.
+const RUN_FAILED_NOTE: &str = "This factory run failed in Yarvis, so the factory closed its PR.";
+
+/// Every tick: closes the bot's PR of an app-identity run that failed on
+/// the engine's side (a time limit, a workspace archived, a review that
+/// couldn't run), the way Fail the run does. Only runs that failed in the
+/// last day, so an old PR isn't closed long after.
+pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT f.id FROM factory_runs f
+         WHERE f.status = 'failed' AND f.github_identity = 'app' AND f.pr_number IS NOT NULL
+           AND f.finished_at > now() - interval '1 day'
+           AND NOT EXISTS (
+               SELECT 1 FROM factory_events e WHERE e.run_id = f.id AND e.kind = 'pr_retired')",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for id in ids {
+        if let Some(run) = get_run(db, id).await.map_err(|e| e.to_string())? {
+            retire_bot_pr(state, &run, RUN_FAILED_NOTE).await;
+        }
+    }
+    Ok(())
 }
 
 /// What the tick found on an app-identity PR.

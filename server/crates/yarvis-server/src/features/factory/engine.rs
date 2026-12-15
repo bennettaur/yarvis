@@ -4,7 +4,8 @@
 use chrono::Utc;
 use sqlx::PgPool;
 
-use super::app_identity::approve::follow_app_prs;
+use super::app_identity::approve::{follow_app_prs, retire_failed_app_prs};
+use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
@@ -74,6 +75,13 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
+    }
+    if let Err(e) = retire_failed_app_prs(state, db).await {
+        tracing::warn!("[factory] couldn't close the PRs of failed app runs: {e}");
+    }
+    // The first tick after startup sweeps what a crash left too.
+    if let Err(e) = sweep_quarantine(state, db).await {
+        tracing::warn!("[factory] couldn't sweep the quarantine repos: {e}");
     }
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");

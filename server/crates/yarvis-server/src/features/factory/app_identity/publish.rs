@@ -20,8 +20,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::github::{CommitOnBranch, GithubClient, NewPullRequest};
 use yarvis_git::{
-    GitError, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
+    GitError, GitRunner, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
+    symlink_refusal,
 };
+
+use crate::features::workspaces::integrity::{check_before_write, describe_findings};
 
 use super::{app_bot_login, claim_run, engine_client, release_run};
 use crate::AppState;
@@ -139,6 +142,9 @@ pub struct Published {
 /// Where a run's build lives and where it goes.
 struct Target {
     clone: PathBuf,
+    /// The builder's worktree, which the integrity check looks at with the
+    /// clone.
+    worktree: PathBuf,
     owner: String,
     repo: String,
     /// The builder's local branch, and the PR branch on GitHub.
@@ -158,8 +164,8 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
     let workspace_id = run
         .workspace_id
         .ok_or_else(|| failed("the run has no build workspace"))?;
-    let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT r.primary_clone_path, r.owner, r.repo, wr.branch, wr.base_branch
+    let row: Option<(String, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT r.primary_clone_path, wr.worktree_path, r.owner, r.repo, wr.branch, wr.base_branch
          FROM workspace_repos wr JOIN repos r ON r.id = wr.repo_id
          WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
     )
@@ -168,10 +174,11 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
     .fetch_optional(db)
     .await
     .map_err(failed)?;
-    let (clone, owner, repo, branch, base_branch) =
+    let (clone, worktree, owner, repo, branch, base_branch) =
         row.ok_or_else(|| failed("the build workspace has no checkout of the run's repo"))?;
     Ok(Target {
         clone: PathBuf::from(clone),
+        worktree: PathBuf::from(worktree),
         owner,
         repo,
         branch,
@@ -502,6 +509,43 @@ pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
         .join(run_id.to_string())
 }
 
+/// Removes the quarantine repo of every run that isn't building, so a
+/// publish cut short by a crash, or a run that ended mid-publish, leaves
+/// nothing behind. A building run's repo may be in use by a publish.
+pub async fn sweep_quarantine(state: &AppState, db: &PgPool) -> Result<(), String> {
+    let root = quarantine_repo(state, Uuid::nil())
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let entries = match std::fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let building: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_runs WHERE status = 'building'")
+            .fetch_all(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let keep = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Uuid::parse_str(name).ok())
+            .is_some_and(|id| building.contains(&id));
+        if keep {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!(
+                "[factory] couldn't remove the quarantine repo {}: {e}",
+                entry.path().display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Makes `target.quarantine` afresh and fetches into it, from the shared
 /// clone, the builder's branch (`refs/factory/build`), the base branch as
 /// the clone last fetched it (`refs/factory/base`) and, when the run has
@@ -510,7 +554,23 @@ pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
 /// rewritten object fails the fetch rather than arriving; it is never a
 /// local clone, which would hardlink the clone's objects unchecked. Returns
 /// the builder's head.
-async fn fill_quarantine(target: &Target, published: bool) -> Result<String, PublishError> {
+async fn fill_quarantine(
+    runner: &dyn GitRunner,
+    target: &Target,
+    published: bool,
+) -> Result<String, PublishError> {
+    // The fetch reads the clone outside the sandbox, so it refuses a clone
+    // whose git data holds a link or the traces a tampering session leaves.
+    if let Some(why) = symlink_refusal(Some(&target.clone)) {
+        return Err(failed(why));
+    }
+    let findings = check_before_write(runner, &target.clone, &target.worktree).await;
+    if !findings.is_empty() {
+        return Err(failed(format!(
+            "the build's checkout shows signs of tampering: {}",
+            describe_findings(&findings)
+        )));
+    }
     let dir = &target.quarantine;
     match std::fs::remove_dir_all(dir) {
         Ok(()) => {}
@@ -984,7 +1044,12 @@ async fn publish_claimed(
     if run.published_head_sha.is_some() {
         fetch_pr_branch(&target).await.map_err(failed)?;
     }
-    let head = fill_quarantine(&target, run.published_head_sha.is_some()).await?;
+    let head = fill_quarantine(
+        default_git_runner(),
+        &target,
+        run.published_head_sha.is_some(),
+    )
+    .await?;
     let parent = parent_of(&github, &target, run, &head).await?;
     if parent == head {
         // Everything is on GitHub already. A retry after the commit landed

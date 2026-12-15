@@ -875,7 +875,10 @@ pub async fn finish_build_in(
 /// had already moved on.
 pub async fn pass_pr_review_in(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
     let rows = sqlx::query(
+        // Shipping runs can't be paused or resumed, so a pause can't carry into
+        // pr_open and hold its requests there.
         "UPDATE factory_runs SET status = 'pr_open', stage = NULL, updated_at = now(),
+             paused_at = NULL,
              (shipped_head_sha, shipped_base_ref) = (
                  SELECT head_sha, base_ref FROM factory_pr_reviews
                  WHERE run_id = $1 AND verdict IS NOT NULL
@@ -961,12 +964,18 @@ pub struct Cancelled {
     /// the caller drops. `None` for a stream it took over, which stays.
     /// The PR itself is left alone.
     pub owned_stream_id: Option<Uuid>,
+    /// The run as it was under the lock, just before it was cancelled: what
+    /// the caller reads an app run's approval from.
+    pub run: FactoryRun,
 }
 
 /// Cancels a queued, building or shipping run. `None` when the run had
 /// already finished.
 pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>> {
     let mut tx = db.begin().await?;
+    let Some(run) = lock_and_get_run(&mut tx, id).await? else {
+        return Ok(None);
+    };
     let cancelled: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "UPDATE factory_runs
          SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
@@ -989,6 +998,7 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
         workspace_id,
         planning_workspace_id,
         owned_stream_id,
+        run,
     }))
 }
 

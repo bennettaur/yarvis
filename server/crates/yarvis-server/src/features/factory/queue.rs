@@ -12,7 +12,7 @@ use super::protocol::send_to_session;
 use super::refine::stop_run_sessions;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
-use super::store::{FactoryRun, NewRun, cancel_run, enqueue, get_run, set_paused};
+use super::store::{FactoryRun, NewRun, cancel_run, enqueue, set_paused};
 use crate::AppState;
 use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
@@ -142,7 +142,6 @@ pub async fn queue_ticket(
 /// run is unknown or already finished.
 pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     let db = pool(state)?;
-    let before = get_run(db, id).await?;
     let Some(cancelled) = cancel_run(db, id).await? else {
         return Ok(false);
     };
@@ -161,9 +160,7 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     }
     // An approval Yarvis submitted for an app run no longer stands for
     // anything.
-    if let Some(run) = before {
-        super::app_identity::approve::dismiss_approval(state, &run).await;
-    }
+    super::app_identity::approve::dismiss_approval(state, &cancelled.run).await;
     tick_soon(state);
     Ok(true)
 }
