@@ -195,7 +195,8 @@ works differently:
 - The builder can only read GitHub. Its `gh` gets a read-only token for that
   one repo on every call, so it can read the repo, PRs and CI logs but can't
   push, comment, approve or merge. If no token can be had, `gh` fails; it
-  never falls back to your login.
+  never falls back to your login. A session you start yourself in the build
+  workspace's agent tab runs with your own `gh` login, as in any workspace.
 - The builder commits on its branch and reports done, without pushing or
   opening a PR. Yarvis then publishes its commits as one commit, which GitHub
   signs as the bot, and opens a draft PR as the bot. The PR's description
