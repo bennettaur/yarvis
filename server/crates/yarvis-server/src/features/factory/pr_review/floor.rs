@@ -7,6 +7,9 @@
 //! (a tab, a newline, a quote or non-ASCII in it) is matched as it is, and a
 //! submodule bump shows by its mode.
 
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap};
+
 use super::super::review_run::one_line;
 
 /// How many paths a reason names before it says how many more there are.
@@ -76,10 +79,11 @@ enum Sensitive {
     GitAndShell,
     Submodules,
     BinaryText,
+    Compiled,
 }
 
 impl Sensitive {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Ci,
         Self::Build,
         Self::Dependencies,
@@ -88,6 +92,7 @@ impl Sensitive {
         Self::GitAndShell,
         Self::Submodules,
         Self::BinaryText,
+        Self::Compiled,
     ];
 
     fn label(self) -> &'static str {
@@ -100,6 +105,7 @@ impl Sensitive {
             Self::GitAndShell => "git hooks, attributes or shell setup",
             Self::Submodules => "submodules",
             Self::BinaryText => "files git shows as binary that aren't a known binary type",
+            Self::Compiled => "compiled or packaged code",
         }
     }
 }
@@ -355,26 +361,63 @@ fn is_git_or_shell(lower: &str) -> bool {
         )
 }
 
-/// File types that are binary by nature. Any other file whose diff git shows
-/// as binary may be text git was told, or tricked by a NUL byte, into hiding
-/// from the reviewer.
+/// File types that are binary by nature and run nothing: images, fonts,
+/// archives and media. Any other file whose diff git shows as binary may be
+/// text git was told, or tricked by a NUL byte, into hiding from the
+/// reviewer.
 fn is_binary_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
     ];
     const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2", "eot"];
-    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "jar"];
+    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     const MEDIA: &[&str] = &[
         "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
     ];
-    const COMPILED: &[&str] = &["o", "a", "so", "dylib", "dll", "exe", "class", "wasm"];
     let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
         return false;
     };
-    [IMAGES, FONTS, ARCHIVES, MEDIA, COMPILED]
+    [IMAGES, FONTS, ARCHIVES, MEDIA]
         .iter()
         .any(|kind| kind.contains(&ext))
+}
+
+/// Compiled or packaged code: what runs can't be read from the diff, whether
+/// or not git shows it as binary.
+fn is_compiled(lower: &str) -> bool {
+    const COMPILED: [&str; 9] = [
+        "jar", "class", "wasm", "so", "dylib", "dll", "exe", "o", "a",
+    ];
+    file_name(lower)
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| COMPILED.contains(&ext))
+}
+
+/// Paths in a tree that differ only in case, each pair as `A and a`. On a
+/// case-insensitive disk they land on one file, so a link or file can stand
+/// in for another. Folders count, so a file `A` and a file `a/x` clash.
+pub fn case_clashes<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    let mut clashes = BTreeSet::new();
+    for path in paths {
+        let mut end = 0;
+        for segment in path.split('/') {
+            end += segment.len();
+            let prefix = &path[..end];
+            end += 1;
+            match seen.entry(prefix.to_lowercase()) {
+                Entry::Occupied(first) if *first.get() != prefix => {
+                    clashes.insert(format!("{} and {prefix}", first.get()));
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(slot) => {
+                    slot.insert(prefix);
+                }
+            }
+        }
+    }
+    clashes.into_iter().collect()
 }
 
 fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
@@ -402,42 +445,69 @@ fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
     if change.old_mode == GITLINK_MODE || change.new_mode == GITLINK_MODE {
         kinds.push(Sensitive::Submodules);
     }
-    if binary.contains(&change.new) && !is_binary_type(&touched[1]) {
+    if any(is_compiled) {
+        kinds.push(Sensitive::Compiled);
+    }
+    if binary.contains(&change.new) && !is_binary_type(&touched[1]) && !is_compiled(&touched[1]) {
         kinds.push(Sensitive::BinaryText);
     }
     kinds
 }
 
-/// The app's reason the PR needs a person, from the PR's changes, the paths
-/// whose diff git shows as binary, and whether the diff the reviewer got was
-/// cut short. `None` when nothing calls for one.
-pub fn app_flag(changes: &[Change], binary: &[String], diff_truncated: bool) -> Option<String> {
+/// What the app flags in a PR's head: the changes, the paths whose diff git
+/// shows as binary, paths in the tree that differ only in case, and whether
+/// the diff the reviewer got was cut short.
+pub struct FloorInput<'a> {
+    pub changes: &'a [Change],
+    pub binary: &'a [String],
+    pub case_clashes: &'a [String],
+    pub diff_truncated: bool,
+}
+
+/// Up to `PATHS_SHOWN` of `paths`, then a count of the rest.
+fn listed(paths: &[String]) -> String {
+    let mut shown = paths
+        .iter()
+        .take(PATHS_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if paths.len() > PATHS_SHOWN {
+        shown.push_str(&format!(" and {} more", paths.len() - PATHS_SHOWN));
+    }
+    shown
+}
+
+/// The app's reason the PR needs a person. `None` when nothing calls for one.
+pub fn app_flag(input: &FloorInput<'_>) -> Option<String> {
     let mut parts = Vec::new();
     for kind in Sensitive::ALL {
-        let paths: Vec<String> = changes
+        let paths: Vec<String> = input
+            .changes
             .iter()
-            .filter(|c| kinds(c, binary).contains(&kind))
+            .filter(|c| kinds(c, input.binary).contains(&kind))
             .map(|c| one_line(&c.new.escape_debug().to_string(), MAX_PATH_CHARS))
             .collect();
-        if paths.is_empty() {
-            continue;
+        if !paths.is_empty() {
+            parts.push(format!("{} ({})", kind.label(), listed(&paths)));
         }
-        let mut shown = paths
+    }
+    if !input.case_clashes.is_empty() {
+        let clashes: Vec<String> = input
+            .case_clashes
             .iter()
-            .take(PATHS_SHOWN)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if paths.len() > PATHS_SHOWN {
-            shown.push_str(&format!(" and {} more", paths.len() - PATHS_SHOWN));
-        }
-        parts.push(format!("{} ({shown})", kind.label()));
+            .map(|c| one_line(&c.escape_debug().to_string(), MAX_PATH_CHARS))
+            .collect();
+        parts.push(format!(
+            "paths that differ only in case ({})",
+            listed(&clashes)
+        ));
     }
     let mut reason = Vec::new();
     if !parts.is_empty() {
         reason.push(format!("The change touches {}.", parts.join("; ")));
     }
-    if diff_truncated {
+    if input.diff_truncated {
         reason.push("The diff was too big for the reviewer to see whole.".to_string());
     }
     (!reason.is_empty()).then(|| reason.join(" "))
@@ -446,6 +516,15 @@ pub fn app_flag(changes: &[Change], binary: &[String], diff_truncated: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flag_of(changes: &[Change], binary: &[String], diff_truncated: bool) -> Option<String> {
+        app_flag(&FloorInput {
+            changes,
+            binary,
+            case_clashes: &[],
+            diff_truncated,
+        })
+    }
 
     /// `git diff --raw -z` output for name-status style lines, for tests.
     fn raw(lines: &[&str]) -> Vec<Change> {
@@ -469,7 +548,7 @@ mod tests {
     }
 
     fn flag(lines: &[&str]) -> Option<String> {
-        app_flag(&raw(lines), &[], false)
+        flag_of(&raw(lines), &[], false)
     }
 
     #[test]
@@ -570,7 +649,7 @@ mod tests {
         let binary = binary_paths(
             "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tlib/x.WASM\0",
         );
-        let flag = app_flag(&changes, &binary, false).unwrap();
+        let flag = flag_of(&changes, &binary, false).unwrap();
         assert!(
             flag.contains(
                 "files git shows as binary that aren't a known binary type (src/a.rs, data/blob.custom)"
@@ -578,7 +657,53 @@ mod tests {
             "{flag}"
         );
         assert!(!flag.contains("logo.png"), "{flag}");
-        assert!(!flag.contains("x.WASM"), "{flag}");
+        assert!(
+            flag.contains("compiled or packaged code (lib/x.WASM)"),
+            "{flag}"
+        );
+        assert!(
+            !flag.contains("known binary type (src/a.rs, data/blob.custom, lib"),
+            "{flag}"
+        );
+    }
+
+    #[test]
+    fn compiled_code_is_flagged_even_when_git_shows_it_as_text() {
+        for path in [
+            "app.jar", "A.class", "m.wasm", "lib.so", "x.dylib", "y.dll", "z.exe", "o.o", "l.a",
+        ] {
+            let line = format!("A\t{path}");
+            let flag = flag(&[&line]).unwrap();
+            assert!(flag.contains("compiled or packaged code"), "{path}: {flag}");
+        }
+    }
+
+    #[test]
+    fn paths_differing_only_in_case_are_found_folders_included() {
+        assert_eq!(
+            case_clashes([
+                "src/a.rs",
+                "README.md",
+                "readme.md",
+                "A",
+                "a/x",
+                "b/c",
+                "B/d"
+            ]),
+            ["A and a", "README.md and readme.md", "b and B"]
+        );
+        assert!(case_clashes(["src/a.rs", "src/b.rs", "docs/a.md"]).is_empty());
+        let flag = app_flag(&FloorInput {
+            changes: &[],
+            binary: &[],
+            case_clashes: &["A and a".into()],
+            diff_truncated: false,
+        })
+        .unwrap();
+        assert!(
+            flag.contains("paths that differ only in case (A and a)"),
+            "{flag}"
+        );
     }
 
     #[test]
@@ -630,11 +755,11 @@ mod tests {
             "M\t.github/c.yml",
             "M\t.github/d.yml",
         ]);
-        let flag = app_flag(&changes, &[], true).unwrap();
+        let flag = flag_of(&changes, &[], true).unwrap();
         assert!(flag.contains("(.github/a.yml, .github/b.yml, .github/c.yml and 1 more)"));
         assert!(flag.ends_with("The diff was too big for the reviewer to see whole."));
         assert_eq!(
-            app_flag(&[], &[], true).as_deref(),
+            flag_of(&[], &[], true).as_deref(),
             Some("The diff was too big for the reviewer to see whole.")
         );
     }

@@ -33,7 +33,7 @@ use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
 use super::engine::tick_soon;
-use super::pr_review::snapshot::forge_head;
+use super::pr_review::snapshot::{checked_branch, forge_head};
 use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
 use super::report::ticket;
@@ -371,14 +371,11 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         Seen::PrClosed => Ask::PrClosed,
         Seen::StreamDropped => Ask::StreamDropped,
         Seen::Stalled => Ask::Stalled,
-        Seen::HeadChanged if facts.waiting => return Ok(()),
+        Seen::HeadChanged if facts.waiting => return while_waiting(state, run, facts).await,
         Seen::HeadChanged => return confirm_head_changed(state, run).await,
     };
     if facts.waiting {
-        if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
-            return recheck(state, run, true).await;
-        }
-        return Ok(());
+        return while_waiting(state, run, facts).await;
     }
     let ask_about = match ask_about {
         Ask::StreamDropped => match pr_state_on_github(state, run).await {
@@ -390,6 +387,15 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         other => other,
     };
     ask(state, run, ask_about).await
+}
+
+/// While a request waits on the user, only a dropped-stream one keeps the
+/// GitHub read going: the poller may be gone, and a merge or close settles it.
+async fn while_waiting(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<(), String> {
+    if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
+        return recheck(state, run, true).await;
+    }
+    Ok(())
 }
 
 /// Asks about a head the poller saw move, once GitHub agrees: the poller can
@@ -532,6 +538,41 @@ async fn pr_state_on_github(state: &AppState, run: &FactoryRun) -> PrOnGithub {
     }
 }
 
+/// Why Yarvis won't merge a factory PR whose change since review the user
+/// hasn't settled.
+pub const CHANGED_AFTER_REVIEW: &str =
+    "This factory PR changed after its review. Answer the 'changed after review' request first.";
+
+/// Whether merging `owner/repo#number` at `head_sha` would ship commits its
+/// factory run's review didn't read: a "changed after review" request is
+/// open, or the head isn't the one the run ships. The user can still merge
+/// on GitHub.
+pub async fn changed_after_review(
+    db: &PgPool,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    head_sha: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM factory_runs r JOIN repos p ON p.id = r.repo_id
+             WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
+               AND r.pr_number = $3 AND r.status = 'pr_open'
+               AND ((r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
+                    OR EXISTS (SELECT 1 FROM factory_requests q
+                               WHERE q.run_id = r.id AND q.status = 'open'
+                                 AND q.purpose = $5)))",
+    )
+    .bind(owner)
+    .bind(repo)
+    .bind(number)
+    .bind(head_sha)
+    .bind(RequestPurpose::PrHeadChanged.as_str())
+    .fetch_one(db)
+    .await
+}
+
 /// Ends a shipping run as merged, under its lock. A merge settles whatever
 /// the run was waiting on, so its open requests close with their bells.
 async fn end_as_merged(state: &AppState, run_id: Uuid) -> Result<(), String> {
@@ -592,6 +633,24 @@ fn short_sha(sha: Option<&str>) -> String {
 async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let number = run.pr_number.unwrap_or_default();
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let Some(locked) = lock_and_get_run(&mut tx, run.id)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    if locked.status != "pr_open" {
+        return Ok(());
+    }
+    // An answer that landed while GitHub was read may already ship this head.
+    if let Ask::HeadChanged { head_sha, base_ref } = &what
+        && locked.shipped_head_sha.as_deref() == Some(head_sha.as_str())
+        && locked.shipped_base_ref.as_deref() == Some(base_ref.as_str())
+    {
+        return Ok(());
+    }
+    let run = &locked;
     let (purpose, title, body, labels): (_, String, String, [&str; 2]) = match &what {
         Ask::PrClosed => (
             RequestPurpose::PrClosed,
@@ -618,37 +677,38 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             ),
             [KEEP_WAITING_OPTION, STOP_RUN_OPTION],
         ),
-        Ask::HeadChanged { head_sha, base_ref } => (
-            RequestPurpose::PrHeadChanged,
-            format!("Factory PR changed after review: {}", ticket(run)),
-            format!(
-                "PR #{number} changed after its review. The review read {} on {}; the PR is now at {} on {}. Review again sends it back to the PR reviewer. Ship it as is ships {} on {}, and asks again if the PR moves past it.",
+        Ask::HeadChanged { head_sha, base_ref } => {
+            let read_on = run
+                .shipped_base_ref
+                .as_deref()
+                .unwrap_or("an unknown branch");
+            let now_on = checked_branch(base_ref).unwrap_or("a branch git can't be given");
+            let mut body = format!(
+                "PR #{number} changed after its review. The review read {} on {read_on}; the PR is now at {} on {now_on}.",
                 short_sha(run.shipped_head_sha.as_deref()),
-                run.shipped_base_ref
-                    .as_deref()
-                    .unwrap_or("an unknown branch"),
                 short_sha(Some(head_sha)),
-                base_ref,
+            );
+            if run.shipped_base_ref.as_deref() != Some(base_ref.as_str()) {
+                body.push_str(&format!(
+                    " The PR now targets {now_on}, not {read_on}, the branch the run was built against."
+                ));
+            }
+            body.push_str(&format!(
+                " Review again sends it back to the PR reviewer. Ship it as is ships {} on {now_on}, and asks again if the PR moves past it.",
                 short_sha(Some(head_sha)),
-                base_ref,
-            ),
-            [REVIEW_AGAIN_OPTION, SHIP_AS_IS_OPTION],
-        ),
+            ));
+            (
+                RequestPurpose::PrHeadChanged,
+                format!("Factory PR changed after review: {}", ticket(run)),
+                body,
+                [REVIEW_AGAIN_OPTION, SHIP_AS_IS_OPTION],
+            )
+        }
     };
     let options = labels.map(|label| RequestOption {
         label: label.into(),
         recommended: label == labels[0],
     });
-    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-    let Some(locked) = lock_and_get_run(&mut tx, run.id)
-        .await
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(());
-    };
-    if locked.status != "pr_open" {
-        return Ok(());
-    }
     let request = insert_run_request(
         &mut tx,
         &NewRunRequest {

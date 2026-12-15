@@ -491,6 +491,9 @@ pub struct StackEntry {
     /// Branch this layer targets: the head of the layer below, or the trunk.
     pub base_ref: String,
     pub head_ref: String,
+    /// The layer's head commit, as GitHub reported it. Empty when unknown.
+    #[serde(default)]
+    pub head_sha: String,
     /// "open" | "closed" | "merged", or "none" for a branch with no pull request.
     pub state: String,
     pub merged: bool,
