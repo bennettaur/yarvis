@@ -6,10 +6,12 @@
 //! derives the confirmation sets from the families, and a test pins those
 //! sets to fixed lists of tool names.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use uuid::Uuid;
 use yarvis_llm::generate::Tool;
 
 use crate::AppState;
@@ -40,6 +42,10 @@ pub struct ToolDeps {
     pub specialist_run: bool,
     /// What a task scheduled from this turn inherits. `None` off a chat turn.
     pub scheduled_task: Option<ScheduledTaskTurnContext>,
+    /// Every registered repo that is, or shares an owner and name with, a repo
+    /// some line's feeder reads. The issue tools ask before a chat call on
+    /// one. Read once per turn, since a confirm check can't reach the database.
+    pub feeder_repos: Arc<HashSet<Uuid>>,
 }
 
 impl ToolDeps {
@@ -56,6 +62,7 @@ impl ToolDeps {
             unattended: false,
             specialist_run: false,
             scheduled_task: None,
+            feeder_repos: Arc::default(),
         }
     }
 

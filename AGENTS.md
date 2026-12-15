@@ -536,8 +536,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/created_issues.rs`), keeping the least trusted. A chat call is
   trusted only when the user confirmed it or the turn read nothing
   untrusted, and both tools ask before a chat call on a feeder repo. An
-  untrusted create writes a pending row first, which holds back newer
-  issues on that repo for an hour if its number never comes back; an
+  untrusted create writes a pending row first; an
   untrusted edit is recorded before it is made, and not made when the
   record fails. The feeder copies the text it checked, never re-reads it
   (Queue again on a fed run re-queues that copy), never feeds an issue that
@@ -545,7 +544,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   real control is the `fed_confirm` request: a line that confirms fed
   tickets holds each one (`awaiting_confirm`) behind it, filed in the
   enqueue's transaction and re-filed for any waiting run that lacks one,
-  and a line may turn it off only with a label filter. Fed briefs leave out
+  and a line may turn it off only with a label filter. Its Start is
+  accepted only from the Factory page (`AnswerVia::FactoryPage`). Records
+  match every registered row with the repo's owner and name
+  (`SameRepo`) and GitHub's repo id; a chat turn reads its feeder repos once
+  (`ToolDeps::feeder_repos`), since a confirm check can't reach the database,
+  and a call on a repo fed since counts as unconfirmed. A lost create is
+  looked for by title, and otherwise holds issues with that title for a week. Fed briefs leave out
   the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in

@@ -12,11 +12,13 @@ use yarvis_server::features::chat::tool_family::{
     Confirm, ConfirmInput, ScheduledTaskOrigin, ScheduledTaskTurnContext, ToolDeps, UntrustedReads,
 };
 use yarvis_server::features::factory::created_issues::{
-    IssueOrigin, record_created_issue, untrusted_edit, untrusted_origin,
+    IssueOrigin, SameRepo, feeder_repo_aliases, record_created_issue, untrusted_edit,
+    untrusted_origin,
 };
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::feeder::{MAX_PAGES, feed};
 use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_run};
+use yarvis_server::features::factory::tools::tools as factory_tools;
 use yarvis_server::features::issues::tools;
 
 use crate::common::features::Api;
@@ -201,6 +203,14 @@ async fn queue(api: &Api, line_id: &str, repo_id: Uuid, number: i32) -> FactoryR
     .expect("queued")
 }
 
+/// One registered row, with no GitHub id.
+fn only(repo: Uuid) -> SameRepo {
+    SameRepo {
+        ids: vec![repo],
+        github_id: None,
+    }
+}
+
 fn numbers(runs: &[FactoryRun]) -> Vec<i32> {
     runs.iter().map(|r| r.source_number).collect()
 }
@@ -310,13 +320,13 @@ async fn passes_over_issues_it_cannot_trust_and_says_why() {
         vec![fed_line_on("self-improve", repo, 5, true, &["Factory"])],
     )
     .await;
-    record_created_issue(api.db(), repo, 5, IssueOrigin::Pass, None)
+    record_created_issue(api.db(), repo, None, 5, IssueOrigin::Pass, None)
         .await
         .unwrap();
-    record_created_issue(api.db(), repo, 6, IssueOrigin::Chat, None)
+    record_created_issue(api.db(), repo, None, 6, IssueOrigin::Chat, None)
         .await
         .unwrap();
-    record_created_issue(api.db(), repo, 11, IssueOrigin::ChatUnconfirmed, None)
+    record_created_issue(api.db(), repo, None, 11, IssueOrigin::ChatUnconfirmed, None)
         .await
         .unwrap();
     let mut long_history = node(3, ME, &[ME]);
@@ -806,7 +816,8 @@ async fn the_issue_tools_record_where_an_issue_came_from() {
         assert!(result["error"].is_null(), "{result}");
     }
 
-    let origin = |n| untrusted_origin(api.db(), repo, n);
+    let same = only(repo);
+    let origin = |n| untrusted_origin(api.db(), &same, n);
     assert_eq!(origin(40).await.unwrap(), None);
     assert_eq!(origin(41).await.unwrap(), Some(IssueOrigin::Pass));
     assert_eq!(origin(42).await.unwrap(), Some(IssueOrigin::Specialist));
@@ -840,7 +851,10 @@ async fn a_chat_call_on_a_feeder_repo_asks_and_counts_as_the_user_s() {
     .await
     .unwrap();
 
-    let deps = chat_after_a_page(&api);
+    let deps = ToolDeps {
+        feeder_repos: Arc::new(feeder_repo_aliases(&api.state).await),
+        ..chat_after_a_page(&api)
+    };
     let family = tools::tools(&deps);
     let reads = UntrustedReads::default();
     let typed = |_: &str| false;
@@ -878,7 +892,10 @@ async fn a_chat_call_on_a_feeder_repo_asks_and_counts_as_the_user_s() {
     .await
     .unwrap();
     assert!(result["error"].is_null(), "{result}");
-    assert_eq!(untrusted_origin(api.db(), fed, 60).await.unwrap(), None);
+    assert_eq!(
+        untrusted_origin(api.db(), &only(fed), 60).await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -1078,13 +1095,13 @@ async fn an_issue_an_unwatched_turn_edited_through_yarvis_is_not_fed() {
     assert!(edit(ToolDeps::for_metadata(&api.state), 2).await["error"].is_null());
     assert!(edit(chat_after_a_page(&api), 3).await["error"].is_null());
     assert_eq!(
-        untrusted_edit(api.db(), repo, 3).await.unwrap(),
+        untrusted_edit(api.db(), &only(repo), 3).await.unwrap(),
         Some(IssueOrigin::ChatUnconfirmed)
     );
     // A later, more trusted edit doesn't clear the record.
     assert!(edit(ToolDeps::for_metadata(&api.state), 3).await["error"].is_null());
     assert_eq!(
-        untrusted_edit(api.db(), repo, 3).await.unwrap(),
+        untrusted_edit(api.db(), &only(repo), 3).await.unwrap(),
         Some(IssueOrigin::ChatUnconfirmed)
     );
 
@@ -1102,5 +1119,273 @@ async fn an_issue_an_unwatched_turn_edited_through_yarvis_is_not_fed() {
                 "edited by a chat turn you didn't confirm through Yarvis".to_string()
             ),
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_repo_registered_twice_shares_one_record_and_one_confirm() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let register = |name: &'static str, owner: &'static str, gh: &'static str| {
+        let db = api.db().clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+                 VALUES ($1, $2, $3, 'git@github.com:x/y.git', '/tmp/' || $1)
+                 RETURNING id",
+            )
+            .bind(name)
+            .bind(owner)
+            .bind(gh)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+        }
+    };
+    let alias = register("widget-again", "Acme", "Widget").await;
+    // GitHub's name for it before a rename: matched by GitHub's id only.
+    let renamed = register("old-widget", "acme", "old-widget").await;
+    set_lines(&api, vec![fed_line(repo, 5, true)]).await;
+    let next = Arc::new(AtomicI64::new(70));
+    let counter = next.clone();
+    fake.answer(
+        move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("POST", "/repos/Acme/Widget/issues" | "/repos/acme/old-widget/issues") => {
+                created(counter.fetch_add(1, Ordering::SeqCst))
+            }
+            ("GET", "/repos/Acme/Widget" | "/repos/acme/old-widget" | "/repos/acme/widget") => {
+                json_reply(200, &json!({ "id": 555, "private": true }))
+            }
+            ("POST", "/graphql") => json_reply(
+                200,
+                &json!({ "data": { "repository": { "databaseId": 555, "issues": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [node(70, ME, &[]), node(71, ME, &[]), node(72, ME, &[])],
+            } } } }),
+            ),
+            _ => json_reply(404, &json!({ "message": "Not Found" })),
+        },
+    );
+
+    // The turn's snapshot holds the alias, so the confirm check asks on it.
+    let aliases = feeder_repo_aliases(&api.state).await;
+    assert!(aliases.contains(&alias));
+    assert!(!aliases.contains(&renamed));
+    let asked = ToolDeps {
+        feeder_repos: Arc::new(aliases),
+        ..chat_after_a_page(&api)
+    };
+    let family = tools::tools(&asked);
+    let tool = family
+        .tools
+        .iter()
+        .find(|t| t.tool.spec().name == "create_repo_issue")
+        .unwrap();
+    let Confirm::DestructiveOr(when) = &tool.confirm else {
+        panic!("create_repo_issue should ask on a feeder repo");
+    };
+    let reads = UntrustedReads::default();
+    let typed = |_: &str| false;
+    assert!(when(&ConfirmInput {
+        args: &json!({ "repoId": alias, "title": "x" }),
+        spoken: false,
+        reads: &reads,
+        is_user_given_url: &typed,
+    }));
+    let create = |family, repo: Uuid| async move {
+        let result = run_tool(
+            &family,
+            "create_repo_issue",
+            json!({ "repoId": repo, "title": "Bug" }),
+        )
+        .await
+        .unwrap();
+        assert!(result["error"].is_null(), "{result}");
+    };
+    // #70: asked, so the user's.
+    create(family, alias).await;
+    // #71: a turn whose snapshot missed the feeder wasn't asked, so it counts
+    // as unconfirmed even with nothing untrusted read.
+    create(tools::tools(&ToolDeps::for_metadata(&api.state)), alias).await;
+    // #72: a pass, through the repo's pre-rename registration.
+    let pass = ToolDeps {
+        unattended: true,
+        ..ToolDeps::for_metadata(&api.state)
+    };
+    create(tools::tools(&pass), renamed).await;
+
+    feed(&api.state).await.unwrap();
+    assert_eq!(numbers(&line_runs(&api).await), [70]);
+    assert_eq!(
+        skips(&api).await,
+        [
+            (
+                71,
+                "opened by a chat turn you didn't confirm through Yarvis".to_string()
+            ),
+            (72, "opened by a heads-down pass through Yarvis".to_string()),
+        ]
+    );
+}
+
+/// Answers a create with a 502, the viewer's login, and `recent` as the
+/// viewer's newest issues on acme/widget.
+fn answer_lost_create(fake: &Fake, recent: Value, feed: Vec<Value>) {
+    fake.answer(
+        move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("POST", "/repos/acme/widget/issues") => {
+                json_reply(502, &json!({ "message": "Bad Gateway" }))
+            }
+            ("GET", "/repos/acme/widget/issues") => json_reply(200, &recent),
+            ("POST", "/graphql") if seen.body.to_string().contains("viewer") => {
+                json_reply(200, &json!({ "data": { "viewer": { "login": "me" } } }))
+            }
+            ("POST", "/graphql") => page(&feed, None),
+            ("GET", "/repos/acme/widget") => json_reply(200, &json!({ "private": true })),
+            _ => json_reply(404, &json!({ "message": "Not Found" })),
+        },
+    );
+}
+
+async fn create_as_pass(api: &Api, repo: Uuid, title: &str) -> Value {
+    let pass = ToolDeps {
+        unattended: true,
+        ..ToolDeps::for_metadata(&api.state)
+    };
+    run_tool(
+        &tools::tools(&pass),
+        "create_repo_issue",
+        json!({ "repoId": repo, "title": title }),
+    )
+    .await
+    .unwrap()
+}
+
+async fn pending_rows(api: &Api) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM factory_created_issues WHERE number IS NULL")
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_create_github_made_despite_an_error_is_found_and_recorded() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let now = chrono::Utc::now().to_rfc3339();
+    answer_lost_create(
+        &fake,
+        json!([
+            { "number": 81, "title": "Something else", "created_at": now },
+            { "number": 80, "title": "Lost one", "created_at": now },
+        ]),
+        vec![],
+    );
+
+    let result = create_as_pass(&api, repo, "Lost one").await;
+    assert!(
+        result["error"].as_str().unwrap().contains("as #80"),
+        "{result}"
+    );
+    assert_eq!(pending_rows(&api).await, 0);
+    assert_eq!(
+        untrusted_origin(api.db(), &only(repo), 80).await.unwrap(),
+        Some(IssueOrigin::Pass)
+    );
+}
+
+#[tokio::test]
+async fn a_lost_create_holds_issues_with_its_title_until_it_is_cleared() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let now = chrono::Utc::now().to_rfc3339();
+    let titled = |number: i64, title: &str| {
+        let mut issue = node(number, ME, &[]);
+        issue["title"] = json!(title);
+        issue["createdAt"] = json!(now);
+        issue
+    };
+    let feed_nodes = vec![titled(1, "Lost one"), titled(2, "Something else")];
+    answer_lost_create(&fake, json!([]), feed_nodes);
+    let result = create_as_pass(&api, repo, "Lost one").await;
+    assert!(result["error"].is_string(), "{result}");
+    assert_eq!(pending_rows(&api).await, 1);
+
+    // Past the hour, only the issue with its title is still held.
+    sqlx::query("UPDATE factory_created_issues SET created_at = now() - interval '2 hours'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    // Opened after the pending row, by GitHub's clock.
+    set_lines(&api, vec![fed_line(repo, 2, true)]).await;
+    feed(&api.state).await.unwrap();
+    assert_eq!(numbers(&line_runs(&api).await), [2]);
+    assert_eq!(
+        skips(&api).await,
+        [(
+            1,
+            "opened while an issue an unwatched turn was creating hadn't reported back".to_string()
+        )]
+    );
+
+    // A week on, the row is cleared and the issue can be fed.
+    sqlx::query("UPDATE factory_created_issues SET created_at = now() - interval '8 days'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    feed(&api.state).await.unwrap();
+    assert_eq!(pending_rows(&api).await, 0);
+    assert_eq!(numbers(&line_runs(&api).await), [1, 2]);
+}
+
+#[tokio::test]
+async fn the_assistant_can_cancel_a_fed_ticket_but_not_start_it() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    set_lines(&api, vec![fed_line(repo, 1, true)]).await;
+    answer_feed(&fake, vec![node(1, ME, &[])]);
+    feed(&api.state).await.unwrap();
+    let run = line_runs(&api).await.remove(0);
+    let (request, _) = open_request(&api, run.id).await.unwrap();
+    let family = factory_tools(&ToolDeps::for_metadata(&api.state));
+
+    let refused = run_tool(
+        &family,
+        "factory_answer",
+        json!({ "requestId": request, "choice": "Start" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Factory page"),
+        "{refused}"
+    );
+    assert!(
+        get_run(api.db(), run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .awaiting_confirm
+    );
+    assert!(open_request(&api, run.id).await.is_some());
+
+    let cancelled = run_tool(
+        &family,
+        "factory_answer",
+        json!({ "requestId": request, "choice": "Cancel the run" }),
+    )
+    .await
+    .unwrap();
+    assert!(cancelled["error"].is_null(), "{cancelled}");
+    assert_eq!(
+        get_run(api.db(), run.id).await.unwrap().unwrap().status,
+        "cancelled"
     );
 }

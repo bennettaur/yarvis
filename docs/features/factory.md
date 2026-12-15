@@ -94,13 +94,24 @@ are fixed checks, with no scoring. It skips an issue:
   as an unconfirmed chat turn and the feeder skips it. Issues filed through
   `file_yarvis_issue`, which always asks you, are fine;
 - opened while an issue a pass, specialist, scheduled task or unconfirmed
-  chat turn was creating on that repo hadn't reported back yet, for up to an
-  hour. GitHub may have made that issue even though Yarvis never heard its
-  number.
+  chat turn was creating on that repo hadn't reported back. GitHub may have
+  made that issue even though Yarvis never heard its number. When a create
+  fails, Yarvis looks for an issue you opened since with that title and
+  records it if it finds one. Otherwise an issue with that title is held
+  until the record is cleared a week later, and any other issue for an hour.
+
+These records cover every Yarvis registration of the repo with the same owner
+and name, and GitHub's own id for the repo, so a repo registered twice or
+renamed on GitHub keeps one record. A chat call on a repo that became fed after
+the turn started wasn't asked about, so it counts as unconfirmed.
 
 GitHub doesn't record when an issue was converted from a discussion, so the
 feeder can't skip those; one whose author is on your list passes like any
 other.
+
+Issues opened from a chat before a line fed from the repo were never asked
+about, and the feeder trusts them like the rest of your chat's issues. The
+**Start** request is the check on those.
 
 A run already queued keeps the text it copied, so a later edit doesn't change
 it. **Queue it again** on a fed run whose PR was closed queues that same copy,
@@ -128,8 +139,11 @@ it off, and is the real control. Each fed ticket then waits on the Factory page
 with a **Start fed ticket** request that shows the ticket exactly as it will be
 built: the copied title and body, the issue's URL, who opened it, and when it
 was opened and last edited. **Start** lets it build when the line has room,
-**Cancel the run** drops it, and the feeder won't queue that issue again. The
-engine passes a waiting ticket over, so it holds up neither its line nor the
+**Cancel the run** drops it, and the feeder won't queue that issue again. Only the
+Factory page can start a fed ticket, where its text is shown; the assistant
+can cancel one but not start it. While the factory is paused, a fed ticket
+queued again gets its request without a bell. The engine passes a waiting
+ticket over, so it holds up neither its line nor the
 queue. Turning the option off needs at least one label on the feeder, since the
 labels are then all that picks what gets built, and Settings warns you. It
 doesn't release tickets already waiting: each still needs its **Start**.

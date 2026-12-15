@@ -19,16 +19,23 @@ ALTER TABLE factory_runs
 -- carries the user's login on GitHub, so this is how the feeder tells it
 -- apart. An untrusted create is written before the GitHub call with no
 -- number, and the number is filled in after, so a create whose answer was
--- lost still holds the feeder back for a while.
+-- lost still holds the feeder back: issues with its title until it is
+-- resolved or a week old, and any issue for an hour. github_repo_id is
+-- GitHub's id for the repo when known, which a rename doesn't change.
 CREATE TABLE factory_created_issues (
     id bigserial PRIMARY KEY,
     repo_id uuid NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
     number integer,
+    github_repo_id bigint,
     origin text NOT NULL
         CHECK (origin IN ('chat', 'confirmed', 'chat-unconfirmed', 'pass', 'specialist',
                           'scheduled-task')),
+    -- The title asked for, kept while the number is unknown.
+    title text,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
+CREATE INDEX factory_created_issues_github
+    ON factory_created_issues (github_repo_id, number) WHERE github_repo_id IS NOT NULL;
 CREATE UNIQUE INDEX factory_created_issues_number
     ON factory_created_issues (repo_id, number) WHERE number IS NOT NULL;
 CREATE INDEX factory_created_issues_pending
@@ -40,11 +47,14 @@ CREATE INDEX factory_created_issues_pending
 CREATE TABLE factory_issue_edits (
     repo_id uuid NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
     number integer NOT NULL,
+    github_repo_id bigint,
     origin text NOT NULL
         CHECK (origin IN ('chat-unconfirmed', 'pass', 'specialist', 'scheduled-task')),
     edited_at timestamp with time zone DEFAULT now() NOT NULL,
     PRIMARY KEY (repo_id, number)
 );
+CREATE INDEX factory_issue_edits_github
+    ON factory_issue_edits (github_repo_id, number) WHERE github_repo_id IS NOT NULL;
 
 -- The issues a line's feeder last passed over, and why, for the Factory
 -- page. Each feed replaces the line's rows.

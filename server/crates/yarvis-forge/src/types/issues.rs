@@ -135,4 +135,14 @@ pub struct FeedCandidate {
 pub struct FeedPage {
     pub candidates: Vec<FeedCandidate>,
     pub next: Option<String>,
+    /// GitHub's id for the repo, which a rename doesn't change.
+    pub repo_database_id: Option<i64>,
+}
+
+/// An issue as [`crate::github::GithubClient::recent_issues_by`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentIssue {
+    pub number: i64,
+    pub title: String,
+    pub created_at: String,
 }
