@@ -27,6 +27,9 @@ mod destructive_tools {
             "post_merge_review",
             "file_yarvis_issue",
             "start_pr_verification_queue",
+            "factory_enqueue",
+            "factory_answer",
+            "factory_abandon_run",
         ];
 
         pub const DESTRUCTIVE: &[&str] = &[
@@ -96,6 +99,8 @@ mod destructive_tools {
             "get_work_stream",
             "find_work_streams_for",
             "heads_down_status",
+            "factory_queue",
+            "factory_run_status",
             "search_events",
             "activity_summary",
             "find_dangling_work",

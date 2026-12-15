@@ -1,0 +1,169 @@
+import type {
+  FactoryRequest,
+  FactoryRequestPurpose,
+  FactoryRun,
+  FactoryRunStatus,
+  FactoryStage,
+} from "../../lib/factory";
+import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
+import type { FactoryLine } from "../../lib/settings";
+
+/** The Factory board's columns, in the order a run moves through them. */
+export const BOARD_COLUMNS = [
+  { id: "queued", label: "Queued" },
+  { id: "refine", label: "Refine" },
+  { id: "criteria_review", label: "Criteria review" },
+  { id: "gate_a", label: "Gate A" },
+  { id: "building", label: "Building" },
+  { id: "pr_review", label: "PR review" },
+  { id: "fixing", label: "Fix rounds" },
+  { id: "shipping", label: "Shipping" },
+  { id: "finished", label: "Done or failed" },
+] as const;
+
+export type BoardColumn = (typeof BOARD_COLUMNS)[number]["id"];
+
+export const STATUS_LABEL: Record<FactoryRunStatus, string> = {
+  queued: "Queued",
+  building: "Building",
+  pr_open: "Shipping",
+  merged: "Merged",
+  closed: "PR closed",
+  handed_off: "Handed to you",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+export const STATUS_CLASS: Record<FactoryRunStatus, string> = {
+  queued: "text-zinc-400",
+  building: "text-amber-400",
+  pr_open: "text-emerald-400",
+  merged: "text-emerald-400",
+  closed: "text-zinc-500",
+  handed_off: "text-zinc-400",
+  failed: "text-red-400",
+  cancelled: "text-zinc-500",
+};
+
+/** A building run's label says where it is. */
+export const STAGE_LABEL: Record<FactoryStage, string> = {
+  refine: "Refining",
+  criteria_review: "Checking criteria",
+  gate_a: "Criteria to approve",
+  build_queued: "Starting build",
+  build: "Building",
+  pr_review: "Reviewing the PR",
+};
+
+export function statusLabel(run: FactoryRun): string {
+  if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
+  if (run.status === "pr_open" && run.shipStage) {
+    return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;
+  }
+  return STATUS_LABEL[run.status];
+}
+
+/** The PR reviewer's latest round, once it has sent the PR back. */
+function fixRound(run: FactoryRun): number | null {
+  if (run.prReviews.length === 0) return null;
+  return Math.max(...run.prReviews.map((r) => r.round));
+}
+
+export function columnOf(run: FactoryRun): BoardColumn {
+  switch (run.status) {
+    case "queued":
+      return "queued";
+    case "pr_open":
+      return "shipping";
+    case "building":
+      switch (run.stage) {
+        case "refine":
+        case "criteria_review":
+        case "gate_a":
+        case "pr_review":
+          return run.stage;
+        // A build after a PR review is the builder fixing what it found.
+        case "build":
+          return fixRound(run) === null ? "building" : "fixing";
+        default:
+          return "building";
+      }
+    default:
+      return "finished";
+  }
+}
+
+/** How a request reads on a card, before ": you". */
+const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
+  question: "Question",
+  blocked: "Blocked",
+  unreported: "No report",
+  gate: "Gate A",
+  vague_refine: "Vague ticket",
+  review_failed: "Criteria check failed",
+  pr_review_unresolved: "PR review",
+  pr_review_failed: "PR review failed",
+  ship_stalled: "Ship stream stalled",
+  pr_closed: "PR closed",
+  stream_dropped: "Ship stream gone",
+  pr_head_changed: "PR changed",
+};
+
+/** What a run waits on, in one line: the user when it has an open request,
+ *  else whoever has it now. */
+export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
+  if (open.length > 0) {
+    const first = `${REQUEST_SHORT[open[0].purpose]}: you`;
+    return open.length > 1 ? `${first} (+${open.length - 1} more)` : first;
+  }
+  const round = fixRound(run);
+  switch (columnOf(run)) {
+    case "queued":
+      return "Waiting for a slot";
+    case "refine":
+      return "Planner writing criteria";
+    case "criteria_review":
+      return "Checker reviewing criteria";
+    case "gate_a":
+      return "Gate A";
+    case "building":
+      return run.stage === "build_queued" ? "Starting the build" : "Builder working";
+    case "pr_review":
+      return "Reviewer reading the PR";
+    case "fixing":
+      return `Builder fixing, round ${round}`;
+    case "shipping":
+      return run.shipStage ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}` : "Shipping";
+    case "finished":
+      return STATUS_LABEL[run.status];
+  }
+}
+
+/** One swimlane of the board: a line and its runs. */
+export interface BoardLane {
+  key: string;
+  name: string;
+  runs: FactoryRun[];
+}
+
+/** Runs grouped by line, in Settings' order. A run whose line was since
+ *  deleted keeps a lane under the name it was queued with. */
+export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[] {
+  const lanes: BoardLane[] = lines.map((l) => ({ key: l.id, name: l.name, runs: [] }));
+  const byKey = new Map(lanes.map((lane) => [lane.key, lane]));
+  for (const run of runs) {
+    const key = run.lineId ?? "";
+    let lane = byKey.get(key);
+    if (!lane) {
+      lane = { key, name: run.lineName ?? "No line", runs: [] };
+      byKey.set(key, lane);
+      lanes.push(lane);
+    }
+    lane.runs.push(run);
+  }
+  return lanes.filter((lane) => lane.runs.length > 0);
+}
+
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

@@ -9,13 +9,16 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use tower::ServiceExt;
 use uuid::Uuid;
+use yarvis_llm::generate::ToolContext;
 use yarvis_server::auth::Scope;
 use yarvis_server::features::attention::service::{
     AttentionItem, AttentionStatus, ListAttention, list_attention,
 };
+use yarvis_server::features::chat::tool_family::ToolDeps;
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::requests::FAILED_BY_USER;
 use yarvis_server::features::factory::steps::{FactoryStep, StepStatus};
+use yarvis_server::features::factory::tools::tools as factory_tools;
 use yarvis_server::features::factory::turn_end::{TurnEnd, on_tool_use, on_turn_end};
 use yarvis_server::features::session_router;
 
@@ -1095,4 +1098,170 @@ async fn the_migration_gives_each_run_with_a_workspace_its_build_step() {
             other => panic!("unexpected case {other:?}"),
         }
     }
+}
+
+// ---- the run page and the chat assistant's tools ----
+
+impl Build {
+    async fn chat(&self, name: &str, input: Value) -> Value {
+        let family = factory_tools(&ToolDeps::for_metadata(&self.api().state));
+        let tool = family
+            .tools
+            .iter()
+            .find(|t| t.tool.spec().name == name)
+            .unwrap_or_else(|| panic!("no tool {name}"))
+            .tool
+            .clone();
+        tool.execute(
+            input,
+            ToolContext {
+                tool_call_id: "test".into(),
+                messages: std::sync::Arc::new(Vec::new()),
+                cancel: tokio_util::sync::CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+}
+
+/// Whether `text` is fenced under the nonce `warning` names.
+fn fenced(text: &Value, warning: &Value) -> bool {
+    let warning = warning.as_str().unwrap();
+    let tag = warning
+        .split('<')
+        .nth(1)
+        .and_then(|t| t.split('>').next())
+        .unwrap();
+    text.as_str().unwrap().starts_with(&format!("<{tag}>"))
+}
+
+#[tokio::test]
+async fn the_run_page_reads_one_run_with_its_events_and_every_request() {
+    let build = Build::start().await;
+    let id = build.ask(json!({ "question": "Which?" })).await;
+    let (status, _) = build.answer(&id, json!({ "answer": "The first." })).await;
+    assert_eq!(status, StatusCode::OK);
+    build.ask(json!({ "question": "And then?" })).await;
+
+    let (status, body) = build
+        .api()
+        .get(&format!("/api/factory/runs/{}", build.run_id))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["run"]["id"], build.run_id.to_string());
+    let steps = body["run"]["steps"].as_array().unwrap();
+    assert_eq!(steps.last().unwrap()["kind"], "build");
+    assert!(!body["events"].as_array().unwrap().is_empty());
+    let requests = body["requests"].as_array().unwrap();
+    let statuses: Vec<&str> = requests
+        .iter()
+        .map(|r| r["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, ["answered", "open"]);
+    assert_eq!(requests[0]["answer"], "The first.");
+
+    let (status, _) = build
+        .api()
+        .get(&format!("/api/factory/runs/{}", Uuid::new_v4()))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_assistant_sees_what_waits_on_the_user_with_other_peoples_text_fenced() {
+    let build = Build::start().await;
+    let request = build
+        .ask(json!({ "question": "Keep the old table?", "options": [{ "label": "Keep it" }] }))
+        .await;
+    build
+        .report("waiting_for_human", "Asked about the table.")
+        .await;
+
+    let queue = build.chat("factory_queue", json!({})).await;
+    let warning = &queue["warning"];
+    assert_eq!(queue["lines"][0]["id"], "main");
+    assert_eq!(queue["lines"][0]["building"], 1);
+    assert_eq!(queue["lines"][0]["repos"][0]["name"], "acme/widget");
+    let run = &queue["runs"][0];
+    assert_eq!(run["id"], build.run_id.to_string());
+    assert_eq!(run["ticket"], "acme/widget#7");
+    assert_eq!(run["waitingOnUser"], json!([request]));
+    assert!(fenced(&run["title"], warning), "{run}");
+    let open = &queue["openRequests"][0];
+    assert_eq!(open["id"], request);
+    assert_eq!(open["options"][0]["label"], "Keep it");
+    assert!(fenced(&open["body"], warning), "{open}");
+
+    let status = build
+        .chat(
+            "factory_run_status",
+            json!({ "runId": build.run_id.to_string() }),
+        )
+        .await;
+    let warning = &status["warning"];
+    let build_step = status["steps"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(build_step["kind"], "build");
+    assert!(fenced(&build_step["summary"], warning), "{status}");
+    assert_eq!(status["requests"][0]["status"], "open");
+    assert!(!status["events"].as_array().unwrap().is_empty());
+    let missing = build
+        .chat(
+            "factory_run_status",
+            json!({ "runId": Uuid::new_v4().to_string() }),
+        )
+        .await;
+    assert!(missing["error"].is_string());
+}
+
+#[tokio::test]
+async fn an_answer_through_the_assistant_resumes_the_step_and_is_marked_as_the_chats() {
+    let build = Build::start().await;
+    let request = build
+        .ask(json!({ "question": "Keep the old table?", "options": [{ "label": "Keep it" }] }))
+        .await;
+    build.report("waiting_for_human", "Asked.").await;
+
+    let refused = build
+        .chat(
+            "factory_answer",
+            json!({ "requestId": request, "choice": "Nope" }),
+        )
+        .await;
+    assert!(refused["error"].is_string(), "{refused}");
+    let answered = build
+        .chat(
+            "factory_answer",
+            json!({ "requestId": request, "choice": "Keep it" }),
+        )
+        .await;
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert_eq!(build.step().await.status, StepStatus::Running);
+    let via: Option<String> =
+        sqlx::query_scalar("SELECT answered_via FROM factory_requests WHERE id = $1::uuid")
+            .bind(&request)
+            .fetch_one(build.db())
+            .await
+            .unwrap();
+    assert_eq!(via.as_deref(), Some("chat"));
+
+    let again = build
+        .chat(
+            "factory_answer",
+            json!({ "requestId": request, "answer": "again" }),
+        )
+        .await;
+    assert_eq!(again["error"], "that request was already answered");
+}
+
+#[tokio::test]
+async fn abandoning_through_the_assistant_cancels_the_run_once() {
+    let build = Build::start().await;
+    let input = json!({ "runId": build.run_id.to_string() });
+    assert_eq!(
+        build.chat("factory_abandon_run", input.clone()).await,
+        json!({ "ok": true })
+    );
+    assert_eq!(build.run_status().await, "cancelled");
+    assert!(build.chat("factory_abandon_run", input).await["error"].is_string());
 }

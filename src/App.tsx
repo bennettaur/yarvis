@@ -110,6 +110,8 @@ export default function App() {
   const [requestedReview, setRequestedReview] = useState<OpenReviewRequest | null>(null);
   // An issue the attention/WIP panel asked us to open. IssuesPanel consumes it.
   const [requestedIssue, setRequestedIssue] = useState<IssueSummary | null>(null);
+  const [requestedFactoryRun, setRequestedFactoryRun] = useState<string | null>(null);
+  const clearRequestedFactoryRun = useCallback(() => setRequestedFactoryRun(null), []);
   // A PTY session on the standalone Terminal tab that an attention item asked us
   // to bring into view. The terminal surface consumes and clears it.
   const [requestedTerminalSession, setRequestedTerminalSession] = useState<string | null>(null);
@@ -339,6 +341,7 @@ export default function App() {
           setTab("heads-down");
           break;
         case "factory":
+          setRequestedFactoryRun(target.runId);
           setTab("factory");
           break;
         case "artifact":
@@ -503,6 +506,9 @@ export default function App() {
             {tab === "factory" && (
               <FactoryPanel
                 onOpenWorkspace={(workspaceId) => navigateTo({ type: "workspace", workspaceId })}
+                onOpenHeadsDown={() => setTab("heads-down")}
+                requestedRunId={requestedFactoryRun}
+                onRequestConsumed={clearRequestedFactoryRun}
               />
             )}
             {tab === "voice" && <VoicePanel />}

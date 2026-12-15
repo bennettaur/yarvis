@@ -514,6 +514,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   those as work the user handed over, and `heads_down/policy.rs` makes it
   ask before acting on a PR only the factory linked. The PR stays a draft
   and the user merges it.
+  The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
+  built-in family, not MCP tools. Queueing, answering and abandoning are
+  `Confirm::Always`, since a gate is the user's decision, and answering and
+  abandoning are in `PASS_REFUSED_TOOLS` and `NEVER_DELEGATABLE`. What they
+  read back from a run is fenced.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

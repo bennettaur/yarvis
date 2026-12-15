@@ -1,6 +1,12 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { FactoryRequest, FactoryRun, FactoryStep } from "../../lib/factory";
+import type {
+  FactoryEvent,
+  FactoryRequest,
+  FactoryRun,
+  FactoryStep,
+  PrReview,
+} from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
@@ -9,6 +15,7 @@ import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReposApi, stubReposApi } from "../../test/reposApi";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import FactoryPanel from "./FactoryPanel";
+import FactoryRunPage from "./FactoryRunPage";
 
 const REPO = { id: "r1", owner: "acme", repo: "widget" } as Repo;
 const OTHER_REPO = { id: "r2", owner: "acme", repo: "gadget" } as Repo;
@@ -58,6 +65,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     criteriaReviews: [],
     prReviews: [],
     shipStage: null,
+    workStreamId: null,
     shippedHeadSha: null,
     priority: 0,
     position: 1,
@@ -104,6 +112,7 @@ function request(over: Partial<FactoryRequest>): FactoryRequest {
 
 let runs: FactoryRun[] = [];
 let requests: FactoryRequest[] = [];
+let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
 /** When set, answering fails with this status. */
@@ -137,6 +146,12 @@ stubSidecarApi({
     }
     if (path === "/api/factory/requests") return json({ requests });
     if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
+    const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
+    if (detail) {
+      const found = runs.find((r) => r.id === detail[1]);
+      if (!found) return new Response("{}", { status: 404 });
+      return json({ run: found, events, requests: requests.filter((q) => q.runId === found.id) });
+    }
     runsReads += 1;
     return json({ runs });
   },
@@ -154,6 +169,7 @@ beforeEach(() => {
   lines = [line({})];
   warningAt = null;
   requests = [];
+  events = [];
   answerStatus = null;
 });
 
@@ -181,32 +197,96 @@ async function typeInto(input: HTMLInputElement, value: string) {
   await waitFor(() => input.value === value, "the typed text");
 }
 
+/** A run's page, as opening its card shows it. */
+function runPage(
+  runId = "f1",
+  over: { onOpenWorkspace?: (id: string) => void; onOpenHeadsDown?: () => void } = {},
+) {
+  return createElement(FactoryRunPage, {
+    runId,
+    onBack: () => {},
+    onOpenWorkspace: over.onOpenWorkspace ?? (() => {}),
+    onOpenHeadsDown: over.onOpenHeadsDown ?? (() => {}),
+    onChanged: async () => {},
+  });
+}
+
 describe("FactoryPanel", () => {
-  it("shows each run's state, its workspace and its PR", async () => {
+  it("puts each run on its line's lane, in its stage's column, saying what it waits on", async () => {
+    lines = [line({}), line({ id: "other", name: "Other", repos: ["r2"] })];
     runs = [
-      run({ id: "b", status: "building", workspaceId: "w1", sourceTitle: "Being built" }),
+      run({ id: "b", status: "building", stage: "build", sourceTitle: "Being built" }),
+      run({
+        id: "x",
+        status: "building",
+        stage: "build",
+        sourceTitle: "Being fixed",
+        prReviews: [{ round: 1, verdict: "fix" } as PrReview],
+      }),
+      run({
+        id: "g",
+        lineId: "other",
+        lineName: "Other",
+        status: "building",
+        stage: "gate_a",
+        sourceTitle: "At the gate",
+      }),
       run({
         id: "p",
         status: "pr_open",
-        workspaceId: "w2",
+        shipStage: "ci",
         prNumber: 41,
         prUrl: "https://github.com/acme/widget/pull/41",
-        sourceTitle: "Done",
+        sourceTitle: "Shipping it",
       }),
     ];
-    const opened: string[] = [];
+    requests = [request({ id: "q9", runId: "g", kind: "gate", purpose: "gate" })];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: (id: string) => opened.push(id) }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    await waitFor(() => host.textContent?.includes("Being built") ?? false, "the runs");
-    expect(host.textContent).toContain("Building");
-    expect(host.textContent).toContain("Shipping");
-    expect(host.textContent).toContain("PR #41");
-    const workspaceButton = [...host.querySelectorAll("button")].find(
-      (b) => b.textContent === "Workspace",
+    await waitFor(() => host.textContent?.includes("Gate A: you") ?? false, "the board");
+    const cell = (laneName: string, column: string) =>
+      host
+        .querySelector(`section[aria-label="${laneName} line"]`)
+        ?.querySelector(`ul[aria-label="${column}"]`)?.textContent ?? "";
+    expect(cell("Main", "Building")).toContain("Being built");
+    expect(cell("Main", "Building")).toContain("Builder working");
+    expect(cell("Main", "Fix rounds")).toContain("Builder fixing, round 1");
+    expect(cell("Other", "Gate A")).toContain("At the gate");
+    expect(cell("Other", "Gate A")).toContain("Gate A: you");
+    expect(cell("Main", "Shipping")).toContain("PR #41");
+    unmount();
+  });
+
+  it("opens a run's page from its card and comes back", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "Being built" })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    workspaceButton?.click();
-    expect(opened).toEqual(["w1"]);
+    await waitFor(() => host.textContent?.includes("Being built") ?? false, "the board");
+    [...host.querySelectorAll("button")].find((b) => b.title === "Being built")?.click();
+    await waitFor(() => host.textContent?.includes("← Factory") ?? false, "the run page");
+    expect(host.querySelector("h1")?.textContent).toBe("Being built");
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "← Factory")?.click();
+    await waitFor(() => host.textContent?.includes("Issue number") ?? false, "the board again");
+    unmount();
+  });
+
+  it("opens the run a bell item asked for", async () => {
+    runs = [run({ status: "building", stage: "build", sourceTitle: "From the bell" })];
+    let consumed = 0;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, {
+        onOpenWorkspace: () => {},
+        onOpenHeadsDown: () => {},
+        requestedRunId: "f1",
+        onRequestConsumed: () => {
+          consumed += 1;
+        },
+      }),
+    );
+    await waitFor(() => host.querySelector("h1")?.textContent === "From the bell", "the run page");
+    expect(consumed).toBe(1);
     unmount();
   });
 
@@ -214,7 +294,7 @@ describe("FactoryPanel", () => {
     runs = [];
     lines = [line({}), line({ id: "gadgets", name: "Gadgets", repos: ["r2"] })];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     const selects = () => [...host.querySelectorAll("select")];
     await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
@@ -255,7 +335,7 @@ describe("FactoryPanel", () => {
       run({ id: "c", status: "building", lineId: "busy", lineName: "Busy" }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("3 building") ?? false, "the counts");
     expect(host.textContent).toContain("Main: 1/1");
@@ -275,12 +355,12 @@ describe("FactoryPanel", () => {
       run({ id: "b", status: "pr_open", shipStage: "ci", prNumber: 5 }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("1 building") ?? false, "the counts");
     expect(host.textContent).toContain("Main: 1/1");
     expect(host.textContent).not.toContain("2 building");
-    expect(host.textContent).toContain("Shipping (CI)");
+    expect(host.textContent).toContain("Ship stream: CI");
     unmount();
   });
 
@@ -288,7 +368,7 @@ describe("FactoryPanel", () => {
     lines = [];
     runs = [];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(
       () => host.textContent?.includes("Add a factory line in Settings") ?? false,
@@ -299,36 +379,75 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("shows each run's steps with their outcome and summary", async () => {
+  it("shows a run's steps with their workspaces, its ship stream and its timeline", async () => {
     runs = [
       run({
         status: "pr_open",
+        shipStage: "ci",
+        workStreamId: "ws1",
         steps: [
-          {
-            id: "s1",
-            runId: "f1",
-            kind: "build",
+          step({
             status: "done",
             outcome: "done",
             summary: "Added the index and a test.",
-            data: { prNumber: 41 },
             workspaceId: "w1",
-            createdAt: "2026-12-13T10:00:00Z",
-            finishedAt: "2026-12-13T11:00:00Z",
-            updatedAt: "2026-12-13T11:00:00Z",
-          },
+          }),
         ],
       }),
     ];
+    events = [
+      { id: "e1", runId: "f1", kind: "queued", detail: null, createdAt: "2026-12-13T09:00:00Z" },
+      {
+        id: "e2",
+        runId: "f1",
+        kind: "pr_open",
+        detail: "PR #41",
+        createdAt: "2026-12-13T11:00:00Z",
+      },
+    ];
+    requests = [
+      request({
+        status: "answered",
+        choice: "Keep it",
+        answer: "and add an index",
+        answeredVia: "chat",
+        createdAt: "2026-12-13T10:00:00Z",
+        answeredAt: "2026-12-13T10:30:00Z",
+      }),
+    ];
+    const opened: string[] = [];
+    let headsDown = 0;
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      runPage("f1", {
+        onOpenWorkspace: (id) => opened.push(id),
+        onOpenHeadsDown: () => {
+          headsDown += 1;
+        },
+      }),
     );
     await waitFor(
       () => host.textContent?.includes("Added the index and a test.") ?? false,
       "the step's summary",
     );
-    expect(host.textContent).toContain("build");
-    expect(host.textContent).toContain("done");
+    [...host.querySelectorAll("button")].find((b) => b.textContent === "Open workspace")?.click();
+    expect(opened).toEqual(["w1"]);
+    const stream = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Ship stream"),
+    );
+    stream?.click();
+    expect(headsDown).toBe(1);
+    // Each entry after its relative time, which depends on today.
+    const timeline = [...host.querySelectorAll("ol li")].map((li) =>
+      (li.textContent ?? "").slice((li.querySelector("span")?.textContent ?? "").length + 1),
+    );
+    expect(timeline).toEqual([
+      "Queued",
+      "Asked you: Factory question: acme/widget#7",
+      "You answered (through the assistant): Factory question: acme/widget#7: Keep it — and add an index",
+      "PR passed review: PR #41",
+    ]);
+    // Answered requests aren't offered to answer again.
+    expect(host.textContent).not.toContain("Waiting on you");
     unmount();
   });
 
@@ -336,7 +455,7 @@ describe("FactoryPanel", () => {
     runs = [run({ status: "building" })];
     requests = [request({})];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
     expect(host.textContent).toContain("The builder asks:");
@@ -361,7 +480,7 @@ describe("FactoryPanel", () => {
     runs = [run({ status: "building" })];
     requests = [request({ options: [] })];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     const answerBox = () => host.querySelector<HTMLInputElement>("input[aria-label='Your answer']");
     await waitFor(() => answerBox() !== null, "the answer box");
@@ -396,16 +515,17 @@ describe("FactoryPanel", () => {
         steps: [step({ id: "s2", runId: "f2", status: "done", summary: "A PR was linked." })],
       }),
     ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("CI secrets") ?? false, "the steps");
-    expect(host.textContent).toContain("(reported blocked)");
-    expect(host.textContent).toContain(": the builder says CI secrets are missing.");
+    const first = await mountForInteraction(runPage("f1"));
+    await waitFor(() => first.host.textContent?.includes("CI secrets") ?? false, "the steps");
+    expect(first.host.textContent).toContain("(reported blocked)");
+    expect(first.host.textContent).toContain(": the builder says CI secrets are missing.");
+    first.unmount();
     // A summary the app wrote isn't put in the builder's mouth.
-    expect(host.textContent).toContain(": A PR was linked.");
-    expect(host.textContent).not.toContain("the builder says A PR was linked.");
-    unmount();
+    const second = await mountForInteraction(runPage("f2"));
+    await waitFor(() => second.host.textContent?.includes("A PR was linked") ?? false, "the steps");
+    expect(second.host.textContent).toContain(": A PR was linked.");
+    expect(second.host.textContent).not.toContain("the builder says A PR was linked.");
+    second.unmount();
   });
 
   it("answers an escalation only by picking an option", async () => {
@@ -424,7 +544,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     const note = () =>
       host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
@@ -460,7 +580,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("The builder says:") ?? false, "the label");
     unmount();
@@ -497,22 +617,28 @@ describe("FactoryPanel", () => {
       }),
     ];
     const opened: string[] = [];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: (id: string) => opened.push(id) }),
+    const first = await mountForInteraction(
+      runPage("f1", { onOpenWorkspace: (id: string) => opened.push(id) }),
     );
-    await waitFor(() => host.textContent?.includes("Being planned") ?? false, "the runs");
-    expect(host.textContent).toContain("Refining");
-    expect(host.textContent).toContain("Criteria to approve");
-    expect(host.textContent).toContain("Too big for one PR");
-    expect(host.textContent).toContain("Acceptance criteria, as the planner wrote them");
-    expect(host.textContent).toContain("too big for one PR)");
-    expect(host.textContent).toContain("The page lists devices");
-    expect(host.textContent).toContain("The planner's notes: Split the API from the UI.");
-    expect(host.textContent).toContain(": the planner says Wrote two criteria.");
-    const planner = [...host.querySelectorAll("button")].find((b) => b.textContent === "Planner");
+    await waitFor(() => first.host.textContent?.includes("Being planned") ?? false, "the run");
+    expect(first.host.textContent).toContain("Refining");
+    const planner = [...first.host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Open workspace",
+    );
     planner?.click();
     expect(opened).toEqual(["p1"]);
-    unmount();
+    first.unmount();
+
+    const second = await mountForInteraction(runPage("f2"));
+    const text = () => second.host.textContent ?? "";
+    await waitFor(() => text().includes("Criteria to approve"), "the run");
+    expect(text()).toContain("Too big for one PR");
+    expect(text()).toContain("Acceptance criteria, as the planner wrote them");
+    expect(text()).toContain("too big for one PR)");
+    expect(text()).toContain("The page lists devices");
+    expect(text()).toContain("The planner's notes: Split the API from the UI.");
+    expect(text()).toContain(": the planner says Wrote two criteria.");
+    second.unmount();
   });
 
   it("shows the criteria checker's rounds as its words, and its step as the app's", async () => {
@@ -569,10 +695,8 @@ describe("FactoryPanel", () => {
         ],
       }),
     ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the runs");
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the run");
     expect(host.textContent).toContain("Checking criteria");
     expect(host.textContent).toContain("Criteria check, round 1: the checker asked for changes");
     expect(host.textContent).toContain(
@@ -607,7 +731,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("The planner wrote:") ?? false, "the gate");
     const buttonNamed = (label: string) =>
@@ -640,7 +764,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
     const buttonNamed = (label: string) =>
@@ -669,7 +793,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     const note = () =>
       host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
@@ -706,7 +830,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(
       () => host.textContent?.includes("The criteria checker says:") ?? false,
@@ -747,10 +871,8 @@ describe("FactoryPanel", () => {
         ],
       }),
     ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the runs");
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Being checked") ?? false, "the run");
     expect(host.textContent).toContain("the checker passed them");
     expect(host.textContent).toContain(
       "The checker wants a person to look — the checker's words: Criterion 2 depends on a product choice.",
@@ -801,10 +923,8 @@ describe("FactoryPanel", () => {
         ],
       }),
     ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the runs");
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
     expect(host.textContent).toContain("Shipping (Staging test)");
     expect(host.textContent).toContain("Reviewed at abc1234");
     expect(host.textContent).toContain("PR review of #41, round 1: the reviewer asked for fixes");
@@ -837,7 +957,7 @@ describe("FactoryPanel", () => {
       }),
     ];
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     const note = () =>
       host.querySelector<HTMLInputElement>("input[aria-label='A note for the session']");
@@ -864,13 +984,14 @@ describe("FactoryPanel", () => {
       run({ id: "b", sourceTitle: "B", criteria: ["x"], gateAPassedBy: "auto" }),
       run({ id: "c", sourceTitle: "C", criteria: ["x"], gateAPassedBy: "auto_after_checker" }),
     ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("Approved by you") ?? false, "the runs");
-    expect(host.textContent).toContain("Let through by the line");
-    expect(host.textContent).toContain("Let through by the line after the checker passed them");
-    unmount();
+    const shown = async (runId: string, text: string) => {
+      const { host, unmount } = await mountForInteraction(runPage(runId));
+      await waitFor(() => host.textContent?.includes(text) ?? false, text);
+      unmount();
+    };
+    await shown("a", "Approved by you");
+    await shown("b", "Let through by the line");
+    await shown("c", "Let through by the line after the checker passed them");
   });
 
   it("shows why an answer was refused and keeps the request", async () => {
@@ -878,7 +999,7 @@ describe("FactoryPanel", () => {
     requests = [request({})];
     answerStatus = 409;
     const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
     await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
     const keep = [...host.querySelectorAll("button")].find((b) =>

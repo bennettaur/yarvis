@@ -190,6 +190,8 @@ export interface FactoryRequest {
   choice: string | null;
   createdAt: string;
   answeredAt: string | null;
+  /** `factory-page` or `chat` (the assistant recorded the user's answer). */
+  answeredVia?: string | null;
   repoOwner: string;
   repoName: string;
   sourceNumber: number;
@@ -229,6 +231,8 @@ export interface FactoryRun {
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
+  /** The ship stream carrying the PR, once review passed it. */
+  workStreamId: string | null;
   /** The ship stream's stage as the factory last saw it. */
   shipStage: ShipStage | null;
   /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
@@ -269,6 +273,8 @@ export const FACTORY_CACHE_KEYS = {
   /** The core settings, for the lines and the warning threshold. Settings'
    *  Factory lines section invalidates it on save. */
   settings: "factory:settings",
+  /** One run's page. */
+  run: (id: string) => `factory:run:${id}`,
 };
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -349,4 +355,16 @@ export async function answerFactoryRequest(
   answer: { choice?: string; answer?: string },
 ): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
+}
+
+/** One run as its page shows it: the run, its events oldest first, and
+ *  every request it made, answered ones included. */
+export interface FactoryRunDetail {
+  run: FactoryRun;
+  events: FactoryEvent[];
+  requests: FactoryRequest[];
+}
+
+export async function getFactoryRunDetail(id: string): Promise<FactoryRunDetail> {
+  return request<FactoryRunDetail>(`/api/factory/runs/${encodeURIComponent(id)}`);
 }

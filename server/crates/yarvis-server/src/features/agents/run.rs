@@ -99,6 +99,9 @@ const NEVER_DELEGATABLE: &[&str] = &[
     // words, so a delegated run never writes one alone.
     "save_heads_down_routine",
     "set_heads_down_routine_enabled",
+    // Only the user answers a factory gate or ends a run.
+    "factory_answer",
+    "factory_abandon_run",
 ];
 
 /// Whether a tool writes where other people can see it, so a specialist holds

@@ -334,7 +334,23 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     .fetch_all(db)
     .await?;
     live.extend(finished);
-    let ids: Vec<Uuid> = live.iter().map(|r| r.id).collect();
+    fill_children(db, &mut live).await?;
+    Ok(live)
+}
+
+/// One run with its steps and reviews, as the run page shows it.
+pub async fn get_run_detail(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> {
+    let Some(run) = get_run(db, id).await? else {
+        return Ok(None);
+    };
+    let mut runs = [run];
+    fill_children(db, &mut runs).await?;
+    let [run] = runs;
+    Ok(Some(run))
+}
+
+async fn fill_children(db: &PgPool, runs: &mut [FactoryRun]) -> sqlx::Result<()> {
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
     let mut steps: HashMap<Uuid, Vec<FactoryStep>> = HashMap::new();
     let mut reviews: HashMap<Uuid, Vec<CriteriaReview>> = HashMap::new();
     let mut pr_reviews: HashMap<Uuid, Vec<PrReview>> = HashMap::new();
@@ -347,12 +363,12 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
     }
-    for run in &mut live {
+    for run in runs.iter_mut() {
         run.steps = steps.remove(&run.id).unwrap_or_default();
         run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
         run.pr_reviews = pr_reviews.remove(&run.id).unwrap_or_default();
     }
-    Ok(live)
+    Ok(())
 }
 
 pub async fn list_events(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<FactoryEvent>> {
