@@ -96,17 +96,21 @@ pub const FACTORY_GH_CONFIG_DIR: &str = "factory-gh-config";
 ///   the engine publishes it as commits GitHub signs.
 ///
 /// Typed after the login shell's profile has run, since the profile can set
-/// `PATH` or `SSH_AUTH_SOCK` again. Commands the session runs can still set
-/// any of these back; the shell only starts without them.
-fn factory_app_launch_prefix(shim_dir: &Path, gh_config_dir: &Path) -> String {
-    format!(
-        "unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN; export GH_CONFIG_DIR={config} \
+/// `PATH` or `SSH_AUTH_SOCK` again. The whole line runs under `/bin/sh -c`
+/// with each step chained by `&&`, so a login shell that isn't POSIX (fish,
+/// say) can't skip a step and still start the agent. Commands the session
+/// runs can still set any of these back; the shell only starts without them.
+fn factory_app_launch_line(shim_dir: &Path, gh_config_dir: &Path, command: &str) -> String {
+    let script = format!(
+        "unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN && export GH_CONFIG_DIR={config} \
          GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o IdentityAgent=none' \
          GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
-         GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1=; PATH={shim}:\"$PATH\" ",
+         GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1= && \
+         export PATH={shim}:\"$PATH\" && exec env {command}",
         config = shell_single_quote(&gh_config_dir.to_string_lossy()),
         shim = shell_single_quote(&shim_dir.to_string_lossy()),
-    )
+    );
+    format!("/bin/sh -c {}", shell_single_quote(&script))
 }
 
 /// Variable carrying an agent session's harness id into its shell.
@@ -816,7 +820,7 @@ impl PtyManager {
     /// default.
     ///
     /// `github_app` marks a factory builder on a repo that uses the GitHub App
-    /// identity: see [`factory_app_launch_prefix`].
+    /// identity: see [`factory_app_launch_line`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_claude_session(
         &self,
@@ -843,10 +847,7 @@ impl PtyManager {
         );
         if github_app {
             let (shim_dir, gh_config_dir) = self.write_factory_gh_shim()?;
-            command = format!(
-                "{}{command}",
-                factory_app_launch_prefix(&shim_dir, &gh_config_dir)
-            );
+            command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
             // macOS drops what passes 1024 bytes of a line typed before the
             // shell's editor starts, which would lose the agent command.
             if command.len() > review::MAX_LAUNCH_LINE_BYTES {
@@ -1148,5 +1149,34 @@ mod list_tests {
             assert_eq!(session_kind(id), kind, "{id}");
             assert_eq!(session_workspace_id(id), workspace, "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_line_tests {
+    use std::path::Path;
+
+    use super::factory_app_launch_line;
+
+    #[test]
+    fn the_builders_launch_line_hardens_the_shell_then_execs_the_agent() {
+        let line = factory_app_launch_line(
+            Path::new("/opt/shim dir"),
+            Path::new("/opt/it's config"),
+            "FOO=bar sh -c 'printf \"%s|%s|%s|%s\" \"${SSH_AUTH_SOCK-unset}\" \"$GH_CONFIG_DIR\" \"$FOO\" \"${PATH%%:*}\"'",
+        );
+        assert!(line.starts_with("/bin/sh -c '"), "{line}");
+        // The login shell only has to run one quoted command, which every
+        // shell parses the same way.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &line])
+            .env("SSH_AUTH_SOCK", "/tmp/agent.sock")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "unset|/opt/it's config|bar|/opt/shim dir"
+        );
     }
 }

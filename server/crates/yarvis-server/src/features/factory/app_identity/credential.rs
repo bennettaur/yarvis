@@ -2,7 +2,7 @@
 //! still need to read checks and CI logs, but hold no write credential.
 //!
 //! The core puts a `gh` script first on the builder's `PATH` (see
-//! `pty::factory_app_launch_prefix`). It runs this server binary as
+//! `pty::factory_app_launch_line`). It runs this server binary as
 //! `yarvis-server github-credential <gh args>`, which shows the terminal's
 //! `YARVIS_SESSION_TOKEN` to the session listener and gets a read-only
 //! installation token for the run's repo ([`router`]), then runs the real
