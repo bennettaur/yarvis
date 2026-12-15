@@ -1036,7 +1036,7 @@ measuring them:
 Both new modes need the repo set to `githubIdentity: app`. A locked or
 container builder has no way to push or open a PR, and on an `app` repo it
 doesn't need one: the engine publishes. See
-[Decisions for you](#decisions-for-you) for extending them to `user` repos.
+[Decisions](#decisions) for extending them to `user` repos.
 
 #### What both modes share
 
@@ -1495,7 +1495,7 @@ step rows):
 
 Two ways to run the comparison:
 
-- **A replay set.** Pick 10 to 20 closed issues on the yarvis repo whose fixes
+- **A replay set.** Pick 3 closed issues on the yarvis repo whose fixes
   merged. Queue each on a host, a locked and a container line, from the
   commit before its fix, with publishing turned off (the engine stops after
   the PR reviewer passes). The reviewer's verdict, fix rounds, time and cost
@@ -1556,25 +1556,26 @@ PRs 3–4 and 5–7 don't depend on each other, so they can be built side by sid
 - How many yarvis tickets touch `src-tauri/` or `apps/macos/`, which decides
   how much of the self-improve line a container can take.
 
-#### Decisions for you
+#### Decisions
 
-- **Claude credential in the container**: a factory API key with a spend limit
-  (my pick), or your subscription through a setup-token. Either way, injected
-  by the host side if that works.
-- **Your `CLAUDE.md` in factory builds**: in by default, or out. Some of it
-  (open PRs yourself, log to Notion) conflicts with the factory and the brief
-  has to override it.
-- **`user` repos.** Both modes need the engine to publish. On a repo where the
-  app can't be installed, such as the work org, the engine could push the
-  builder's commits with your login from the server instead. The builder still
-  never holds it. That's a change to who pushes on `user` repos, so it's yours
-  to decide.
-- **Build tooling in containers**: inside the image (my pick), an MCP tool, or
-  CI only.
-- **macOS 15.** `container` runs there with weaker networking. Require macOS
-  26 for container lines, or allow 15 with a warning.
-- **The replay set**: which issues, and whether three builds per issue is a
-  cost you're happy to pay once per mode.
+Settled with you on 2026-12-15:
+
+- **Claude credential in the container.** Support all three: an Anthropic
+  API key, a subscription OAuth token, and a local provider that speaks the
+  Anthropic API (such as a qwen model behind a local server, or Ollama). The
+  line picks one. The host side of the bridge adds the credential or points
+  `ANTHROPIC_BASE_URL` at the local provider, so the container holds no key.
+- **Instructions.** Factory builds get a factory-specific `CLAUDE.md`, edited
+  in Settings, instead of your own. Your own is left out.
+- **`user` repos.** The engine may push the builder's commits with your login
+  from the server on repos where the app can't be installed. The builder
+  never holds the login.
+- **Build tooling.** Toolchains go in the image, and builders run builds and
+  tests inside the container. Swift builds and tests are skipped there, and CI
+  gives that feedback.
+- **macOS 26** is required for container lines.
+- **Comparison.** A replay set of 3 closed issues, built once per mode, as a
+  starting check. After that, feedback on live runs.
 
 ### Protected paths on the yarvis repo
 
