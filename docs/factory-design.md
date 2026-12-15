@@ -840,10 +840,12 @@ The web is weaker in two ways:
   (Google Password Manager, iCloud Keychain, 1Password), so the key isn't tied
   to one device, and the user check can be a PIN or a password. A hardware
   security key (a YubiKey, say) is device-bound, and its attestation proves
-  it. The server asks for attestation at registration and can accept only
-  authenticators known to be device-bound. I haven't checked whether Chrome
-  can be made to create a non-synced platform passkey on a Mac or Windows
-  machine; if it can't, the web path means a security key.
+  it. The server asks for attestation at registration and accepts only
+  authenticators known to be device-bound, so every client works the same
+  way as the phone: one key, held by one device. Synced passkeys are
+  refused. I haven't checked whether Chrome can be made to create a
+  non-synced platform passkey on a Mac or Windows machine; if it can't, the
+  web path means a security key.
 
 Why this shape:
 
