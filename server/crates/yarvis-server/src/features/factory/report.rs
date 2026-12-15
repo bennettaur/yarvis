@@ -250,7 +250,9 @@ pub async fn complete_step(
             let refined = RefineData::parse(&data).map_err(caller)?;
             report_refine_done(state, step, &run, &report, &refined).await?
         }
-        StepOutcome::Done if run.github_identity() == GithubIdentity::App => {
+        StepOutcome::Done
+            if step.kind == StepKind::Build && run.github_identity() == GithubIdentity::App =>
+        {
             report_app_done(state, step, &run, &report).await?
         }
         StepOutcome::Done => report_done(state, step, &run, &report).await?,
