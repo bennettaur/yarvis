@@ -1109,7 +1109,7 @@ async fn failed_ci_asks_once_to_fix_again_or_fail_however_many_ticks_see_it() {
     build.tick().await;
     build.tick().await;
     let (request, purpose) = build.open_request().await.expect("a request");
-    assert_eq!(purpose, "app_merge_blocked");
+    assert_eq!(purpose, "app_checks_failed");
     let body = build.request_body(request).await;
     assert!(body.contains("CI failed"), "{body}");
     assert_eq!(
@@ -1164,7 +1164,7 @@ async fn fail_on_a_blocked_merge_ends_the_run_and_closes_the_bot_pr() {
     build.gh().merge_refusal = Some("Squash merges are not allowed on this repository.");
     build.tick().await;
     let (request, purpose) = build.open_request().await.expect("a request");
-    assert_eq!(purpose, "app_merge_blocked");
+    assert_eq!(purpose, "app_merge_refused");
     let body = build.request_body(request).await;
     assert!(body.contains("allow squash merging"), "{body}");
     assert_eq!(build.events("merge_failed").await.len(), 1);
@@ -1430,7 +1430,7 @@ async fn a_pr_that_moved_after_the_approval_asks_to_fix_again_or_fail() {
     assert_eq!(moved.approval_review_id, None);
     assert_eq!(moved.status, "pr_open");
     let (request, purpose) = build.open_request().await.expect("a request");
-    assert_eq!(purpose, "app_merge_blocked");
+    assert_eq!(purpose, "app_head_moved");
     let body = build.request_body(request).await;
     assert!(
         body.contains("moved past the commit you approved"),

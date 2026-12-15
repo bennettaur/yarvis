@@ -79,11 +79,29 @@ const VERDICT_LABEL: Record<RefineVerdict, string> = {
   too_big: "too big for one PR",
 };
 
+/** What an `app` run with an open PR is waiting on, from its open request. */
+const APP_REQUEST_LABEL: Record<string, string> = {
+  approve_pr: "Waiting for your approval",
+  pr_closed: "PR closed on GitHub",
+  pr_head_changed: "PR changed after review",
+  app_pr_unpublished: "PR has commits the factory didn't publish",
+  app_checks_failed: "CI failed",
+  app_head_moved: "PR moved after your approval",
+  app_merge_refused: "GitHub refused the merge",
+};
+
+function appPrLabel(run: FactoryRun): string {
+  const asked = run.openRequestPurpose ? APP_REQUEST_LABEL[run.openRequestPurpose] : undefined;
+  if (asked) return asked;
+  if (run.approvalReviewId === null) return "Waiting for your approval";
+  return run.prReadyAt === null ? "Approved, marking ready" : "Approved, merging once CI passes";
+}
+
 function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
-  // An app run has no ship stream: Yarvis merges it once you approve.
+  // An app run has no ship stream: Yarvis merges it once you approve and CI passes.
   if (run.status === "pr_open" && run.githubIdentity === "app") {
-    return run.approvalReviewId === null ? "Waiting for your approval" : "Approved, merging";
+    return appPrLabel(run);
   }
   if (run.status === "pr_open" && run.shipStage) {
     return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;

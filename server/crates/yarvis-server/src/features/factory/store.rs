@@ -122,6 +122,10 @@ pub struct FactoryRun {
     /// When the engine took the PR out of draft. Only a check that finished
     /// after it counts toward the merge.
     pub pr_ready_at: Option<Timestamp>,
+    /// The purpose of the run's open request, if it has one, so the list can
+    /// say what the run waits on. Filled by [`list_runs`]; `None` elsewhere.
+    #[sqlx(skip)]
+    pub open_request_purpose: Option<String>,
     /// The criteria checker's attempts, oldest first. Filled by
     /// [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
@@ -210,6 +214,7 @@ impl FactoryRun {
             approval_review_id: None,
             approval_sha: None,
             pr_ready_at: None,
+            open_request_purpose: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),
             steps: Vec::new(),
@@ -376,11 +381,21 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     for review in pr_reviews_for_runs(db, &ids).await? {
         pr_reviews.entry(review.run_id).or_default().push(review);
     }
+    let mut open: HashMap<Uuid, String> = sqlx::query_as(
+        "SELECT run_id, purpose FROM factory_requests
+         WHERE run_id = ANY($1) AND status = 'open' AND purpose IS NOT NULL",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect();
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
     }
     for run in &mut live {
         run.steps = steps.remove(&run.id).unwrap_or_default();
+        run.open_request_purpose = open.remove(&run.id);
         run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
         run.pr_reviews = pr_reviews.remove(&run.id).unwrap_or_default();
     }
