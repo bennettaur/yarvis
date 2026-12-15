@@ -400,7 +400,9 @@ The PR stays a draft. The stream waits at its reviewer stage until you mark
 the PR ready, and you merge it: no line merges on its own. While the PR has
 commits its review didn't read, or a "changed after review" question is
 open, Yarvis won't merge it or turn on auto-merge; answer the question first,
-or merge on GitHub yourself. The stream's links
+or merge on GitHub yourself. It also won't while the run is still building or
+in review, and merging a factory PR from Yarvis needs a device with the
+approve permission. The stream's links
 are the factory's, not yours, so heads-down mode doesn't treat the PR as
 work you handed it. It asks you before it marks the PR ready, requests a
 review, merges it, or names it in a message (see
@@ -431,6 +433,138 @@ and a close or a change asks as above.
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
+
+## Building as the GitHub App
+
+A repo can be set to have the factory build as the yarvis GitHub App instead
+of your login: edit the repo in **Settings → Repositories** and set
+**Factory builds as** to **The yarvis GitHub App**. A build on such a repo
+works differently:
+
+- The builder's `gh` gets a read-only token for that one repo, so it can read
+  the repo, PRs and CI logs. If no token can be had, that `gh` fails; it
+  never falls back to your login. Every agent session in the build
+  workspace's agent tab runs this way, with no SSH agent and unsigned
+  commits, including one you start or restart yourself there. If Yarvis
+  can't tell whether the workspace builds as the app, the session doesn't
+  start. A plain terminal you open in the Terminal tab is still your own
+  shell.
+- The builder commits on its branch and reports done, without pushing or
+  opening a PR. Yarvis then publishes its commits as one commit, which GitHub
+  signs as the bot, and opens a draft PR as the bot. The PR's description
+  says `Closes #<n>`, quotes the builder's summary as its own words, and lists
+  the criteria. The commit message is the builder's commit subjects, without
+  trailers, CI skip markers (`[skip ci]` and the like, `skip-checks:`), and
+  with closing keywords such as `Fixes #12` turned into `refs #12`.
+- Before publishing, Yarvis copies the builder's branch out of the shared
+  clone into a repo of its own for the run, beside `settings.json`, and
+  reads only that copy. Sessions in other workspaces on the repo share the
+  clone's object store, and the copy makes git hash every object again, so
+  a rewritten one stops the publish. Yarvis also hashes every commit, tree
+  and file it publishes again and checks it matches its id.
+- Some changes can't be published that way: a file with the executable bit,
+  a symlink, a submodule, anything under `.github/workflows/` (in any case),
+  a file name with a `.git`, `.` or `..` segment, a backslash or a control
+  character, more than 300 files, a file over 1 MiB or more than 8 MiB in
+  all. The build then waits on you with **Factory couldn't publish**, with
+  what went wrong quoted as coming from the build. Choose **Continue** to
+  send the builder back to fix its commits (it publishes again when it
+  reports done), or **Fail the run**. Pushing the change yourself doesn't
+  help: the factory merges only commits it published. If Yarvis couldn't
+  move the builder's branch onto the commit it published, the builder is
+  told how to get back onto it and report done again.
+- The PR reviewer then reviews the bot's PR as it would any factory PR (see
+  [The PR reviewer](#the-pr-reviewer)). On a fix, the builder commits its
+  fixes without pushing and reports done; Yarvis publishes them as another
+  bot commit on the same PR, and the reviewer reviews that.
+- When the review passes, or you choose **Ship it as is**, no ship stream
+  is opened. The run waits for your approval instead: **Approve factory
+  PR** on the Factory page and the bell. It's offered only when the commit
+  the review passed is the one Yarvis published last; otherwise Yarvis asks
+  you to **Review again** or **Fail the run**, since the PR has commits the
+  factory didn't publish. **Approve** submits your own GitHub approval,
+  through your saved GitHub token, on that commit. It's refused if the PR's
+  head has moved or it targets another branch than the one its review
+  read. An approval made on GitHub instead doesn't count; the request then
+  asks you to approve in Yarvis. **Fail the run** ends the run and closes
+  the bot's PR with a comment.
+- After you approve, Yarvis takes the PR out of draft, and merges it through
+  the app by squash at least 2 minutes later, never in the same minute, so
+  CI that starts when a PR leaves draft shows up first. The merge is pinned
+  to the commit you approved, and goes ahead only once your approval stands,
+  the PR still targets the branch its review read, and the checks on the
+  commit you approved allow it: at least one passed, none failed and none
+  is still running, expected or cancelled. Those checks count whenever they ran, so CI
+  that ran on the draft counts. Skipped, neutral and stale checks
+  don't count as passing. GitHub must also report the PR as mergeable with
+  every rule met (merge state `CLEAN`), and the base branch must have
+  required status checks, through branch protection or a ruleset. Without
+  them any passing check would do, including one the PR adds itself, so
+  Yarvis asks you to add required checks or merge it yourself instead. The
+  squash commit's title is the
+  ticket's title with the PR number, and its message says `Closes #<n>` and
+  lists the builder's commit subjects, cleaned as above. The PR's title is
+  the ticket's title, cleaned the same way.
+- If CI fails, the PR moves past the commit you approved, or GitHub refuses
+  the merge (the repo must allow squash merging), Yarvis asks you: **Fix
+  again** sends the builder back to fix it, after which the PR is reviewed
+  and needs your approval again, and **Fail the run** closes the PR. It
+  asks the same when a check stays pending, expected, queued or cancelled
+  for an hour,
+  when no check has passed 30 minutes after you approved, or when GitHub
+  still doesn't call the merge clean by then. A branch behind its base can
+  also be updated on GitHub. If your approval is dismissed, it asks you to
+  approve again. A PR merged on GitHub ends the run as **Merged**. A PR
+  closed without merging cancels the approval request and asks you, as for
+  a shipping run. If the PR is retargeted after your approval, **Review
+  again** dismisses the approval, and **Ship it as is** dismisses it and
+  asks you to approve the PR again on its new branch. When your approval
+  stops counting (it lapsed, the PR
+  closed, or you cancel the run), Yarvis dismisses it on GitHub. A run that
+  fails on its own (a time limit, its workspace archived, a review that
+  couldn't run) has its bot PR closed with a comment, as **Fail the run**
+  does, unless someone else pushed commits to it, when it's left open.
+- Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
+  while its run is building or in review, and refuse a PR the app opened
+  unless you approved its published commit in Yarvis. Merging any factory
+  PR from Yarvis needs a device with the approve permission. A stack merge
+  from a workspace's Stack tab holds every layer it would merge to the
+  same rules.
+
+Set up the repo's branch protection or ruleset for this: require status
+checks (the factory merges on the checks for the commit you approved, and
+required checks make sure the ones you care about ran there),
+dismiss stale approvals when new commits are pushed, and require approval
+of the most recent push. Those rules also hold for anything else that
+merges.
+
+What this protects is the merge, not the builder. Only the approval Yarvis
+submitted for you, on the commit Yarvis published, lets the factory merge.
+Every publish still runs the builder's code in the repo's CI, with the
+secrets CI gets, before you approve anything. The builder still runs as you
+on your Mac. Yarvis starts its shell with no SSH agent, an empty `gh` config
+folder, no git credential helper and unsigned commits, and its Claude Code
+sandbox can't read `~/.config/gh`, `~/.git-credentials`, `~/.ssh` and the
+like. Those read denials hold only with Claude Code's sandbox on; a builder
+on another harness, or with the sandbox off, can read them. A builder that
+sets out to act as you can still get there:
+
+- Claude Code's sandbox doesn't block the login Keychain, where `gh` and
+  git's osxkeychain helper keep your GitHub login.
+- A socket your own settings let the sandbox reach, such as the 1Password
+  SSH agent, still reaches your keys. Turning on 1Password's **approve each
+  use** setting for SSH keys makes each use of a key ask you.
+
+A builder that can't be trusted needs to run as another OS user, in a
+container or in a VM, which Yarvis doesn't do.
+
+This needs, in **Settings → Credentials**, the app's client ID (**Factory
+GitHub App client ID**) and its private key (the secret **Factory GitHub App
+private key**, stored as `factory_github_app_private_key`; see
+[Configuration](../configuration.md#secrets)), and the app installed on the
+repo with read and write access to contents and pull requests, and read
+access to checks, commit statuses, actions and metadata (which reads the
+branch protection and rulesets).
 
 ## Steps and reports
 
@@ -571,6 +705,10 @@ While it is paused, the run:
   resume;
 - takes no answers to its requests: answering one says "This run is paused.
   Resume it to answer, or cancel the run.";
+- publishes nothing on a repo that builds as the GitHub App: a builder that
+  reports done is told to wait, and is told to report done again once you
+  resume. Its turns that end meanwhile bring no reminder and no "didn't
+  report" request;
 - doesn't take a build slot or hold up its line if it is queued, so the next
   run goes ahead of it.
 
@@ -578,7 +716,8 @@ A session already running is left alone. The step's time limit doesn't run
 while the run is paused, the same as while it waits on you. Its card says
 "Run paused". **Resume this run** picks it up again on the next check, with a
 fresh time limit for a running step. A shipping run can't be paused, since
-the ship stream has it.
+the ship stream has it. Nor can a GitHub App run waiting on your approval or
+the merge.
 
 **Tell the run something** leaves the run a note in your words, such as
 "use the v2 API", up to 2000 characters. If the planner or the builder is
@@ -643,6 +782,13 @@ quoted text.
 - **Merged**: the PR merged.
 - **PR closed**: the PR closed without merging and you accepted it.
 - **Handed to you**: you took the PR over from a dropped or stalled stream.
+- On a repo that builds as the GitHub App, a run with an open PR has no ship
+  stream, and its card and page say what it waits on instead: **Waiting for
+  your approval**, **Approved, marking ready**, **Approved, merging once CI
+  passes**, or the question it has for you (**CI failed**, **PR moved after
+  your approval**, **GitHub refused the merge**, **PR has commits the
+  factory didn't publish**, **PR changed after review**, **PR closed on
+  GitHub**).
 - **Failed**: the run's page says why. A run fails when its planning or build
   workspace couldn't be created or didn't provision, or was archived or
   deleted before refine finished or a PR was linked. It also fails when
@@ -715,5 +861,6 @@ design. Not yet built:
 - checking the change in a test environment. There is no test environment
   playbook setting yet, so the PR reviewer reads the code and the diff and
   runs nothing;
-- merging, and the line settings that go with it. You mark factory PRs
-  ready and merge them as you would any other.
+- merging on repos that build with your login, and the line settings that
+  go with it. You mark those factory PRs ready and merge them as you would
+  any other.

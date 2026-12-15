@@ -38,6 +38,12 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   stream_dropped: null,
   pr_head_changed: null,
   fed_confirm: null,
+  approve_pr: null,
+  app_pr_unpublished: null,
+  app_checks_failed: null,
+  app_head_moved: null,
+  app_merge_refused: null,
+  app_merge_blocked: null,
 };
 
 /** Who wrote a request's body, as its label says. The title is the app's. */

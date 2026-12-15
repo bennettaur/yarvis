@@ -40,6 +40,9 @@ export interface Settings {
   jiraEmail: string | null;
   /** Google Cloud OAuth client id for the calendar integration. */
   googleClientId: string | null;
+  /** Client ID of the GitHub App factory builds use on repos set to it. Only
+   *  the admin core command writes it. */
+  factoryGithubAppClientId: string | null;
   /** Re-auth window, in minutes, for the Telegram bot's OTP gate; null means
    *  the default applies. The chat-id allowlist itself stays in the Keychain
    *  (`lib/keychain`'s `telegram_allowed_chat_ids`) — it's the bot's only
@@ -287,6 +290,9 @@ export const setJiraEmail = (value: string | null) => core<Settings>("set_jira_e
 
 export const setGoogleClientId = (value: string | null) =>
   core<Settings>("set_google_client_id", { value });
+
+export const setFactoryGithubAppClientId = (value: string | null) =>
+  core<Settings>("set_factory_github_app_client_id", { value });
 
 /** Rejects zero; `null` clears back to `defaultTelegramOtpWindowMinutes`. */
 export const setTelegramOtpWindowMinutes = (value: number | null) =>

@@ -72,6 +72,7 @@ pub const COMMANDS: &[(&str, Scope)] = &[
     ("set_channel_messaging", Scope::Admin),
     ("set_factory_lines", Scope::Admin),
     ("set_factory_in_flight_warning", Scope::Admin),
+    ("set_factory_github_app_client_id", Scope::Admin),
     ("set_attention_animation", Scope::Admin),
     ("set_secret_backend", Scope::Admin),
     // A read, but admin-only: it names the database host and role.
@@ -168,7 +169,31 @@ async fn pty_command(
         }
     }
     let args = read_args(body).await?;
-    pty::core::run(&state.pty, &command, args).await
+    let app_builder = if command == "pty_start_claude" {
+        Some(starts_app_builder(&state, &args).await?)
+    } else {
+        None
+    };
+    pty::core::run(&state.pty, &command, args, app_builder).await
+}
+
+/// Whether the workspace a `pty_start_claude` names builds as the factory's
+/// GitHub App. A session started there takes the builder's terminal, so it
+/// gets the builder's narrowed credentials. Refused when that can't be read,
+/// rather than starting it with the user's.
+async fn starts_app_builder(state: &AppState, args: &Value) -> Result<bool, ApiError> {
+    let raw = args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    crate::features::core::validate_workspace_id(raw).map_err(ApiError::bad_request)?;
+    // Factory workspaces are rows, so an id that isn't a row id isn't one.
+    let Ok(workspace_id) = uuid::Uuid::parse_str(raw) else {
+        return Ok(false);
+    };
+    crate::features::factory::app_identity::builder_uses_app(state, workspace_id)
+        .await
+        .map_err(ApiError::internal)
 }
 
 async fn read_args(body: Body) -> Result<Value, ApiError> {
@@ -440,6 +465,7 @@ fn run(state: &AppState, command: &str, args: Value) -> Result<Option<Value>, Ap
         "set_jira_email" => text(TextField::JiraEmail, args),
         "set_google_client_id" => text(TextField::GoogleClientId, args),
         "set_color_theme" => text(TextField::ColorTheme, args),
+        "set_factory_github_app_client_id" => text(TextField::FactoryGithubAppClientId, args),
         "set_telegram_otp_window_minutes" => {
             let Optional::<u32> { value: v } = parse(args)?;
             settings

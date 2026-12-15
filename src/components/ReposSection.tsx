@@ -4,6 +4,7 @@ import {
   type CreateRepoInput,
   createRepo,
   deleteRepo,
+  type GithubIdentity,
   listRepos,
   PLAYBOOK_FIELDS,
   PLAYBOOK_MAX_CHARS,
@@ -37,6 +38,7 @@ interface Draft {
   playbooks: Record<PlaybookKey, string>;
   /** Null keeps Yarvis's default checks, which change with the app. */
   verificationChecks: ReportSection[] | null;
+  githubIdentity: GithubIdentity;
 }
 
 function playbookDraft(saved: RepoPlaybooks | undefined): Record<PlaybookKey, string> {
@@ -59,6 +61,7 @@ function blankDraft(): Draft {
     jiraProjectKey: "",
     playbooks: playbookDraft({}),
     verificationChecks: null,
+    githubIdentity: "user",
   };
 }
 
@@ -77,6 +80,7 @@ function draftFromRepo(r: Repo): Draft {
     jiraProjectKey: t?.provider === "jira" ? t.projectKey : "",
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
+    githubIdentity: r.githubIdentity ?? "user",
   };
 }
 
@@ -179,7 +183,7 @@ export default function ReposSection() {
         verificationChecks: draft.verificationChecks,
       };
       if (draft.id) {
-        await updateRepo(draft.id, payload);
+        await updateRepo(draft.id, { ...payload, githubIdentity: draft.githubIdentity });
       } else {
         await createRepo(payload);
       }
@@ -346,6 +350,29 @@ function DraftEditor({
             Where the assistant files and updates this repo's tickets.
           </span>
         </Labeled>
+        {draft.id && (
+          <Labeled label="Factory builds as" full>
+            <select
+              value={draft.githubIdentity}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, githubIdentity: e.target.value as GithubIdentity }))
+              }
+              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+            >
+              <option value="user">Your GitHub login</option>
+              <option value="app">The yarvis GitHub App</option>
+            </select>
+            <span className="mt-1 block normal-case tracking-normal text-zinc-500">
+              With the app, Yarvis commits and opens the PR as the bot, and merges only once you
+              approve it in Yarvis (Factory page or the bell) and CI passes. That protects the
+              merge, not the build: the builder still runs as you, and can reach your credentials,
+              above all the GitHub login in your login Keychain, or an SSH agent your setup lets it
+              reach. Each publish also runs its code in CI, with the repo&apos;s secrets, before you
+              approve. Needs the app&apos;s client ID and private key in Settings → Credentials, and
+              the app installed on this repo.
+            </span>
+          </Labeled>
+        )}
         {draft.trackerProvider === "azure-boards" && (
           <>
             <Labeled label="Azure project">

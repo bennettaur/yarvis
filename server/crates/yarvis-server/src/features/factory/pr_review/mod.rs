@@ -49,6 +49,7 @@ use yarvis_db::Timestamp;
 pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, ReviewerAnswer};
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
 use self::snapshot::forge_head;
+use super::app_identity::GithubIdentity;
 use super::engine::tick_soon;
 use super::notes::send_step_message;
 use super::protocol::{pr_fix_message, user_fix_message};
@@ -696,7 +697,11 @@ async fn settle_answer(
         start_step(&mut tx, run.id, StepKind::Build, ctx.workspace).await?;
         tx.commit().await?;
         let pr_number = run.pr_number.unwrap_or_default();
-        let message = pr_fix_message(pr_number, &fenced_findings(&answer.findings));
+        let message = pr_fix_message(
+            pr_number,
+            &fenced_findings(&answer.findings),
+            run.github_identity(),
+        );
         let delivered = send_step_message(state, run.id, ctx.workspace, &message).await;
         let detail = if delivered {
             "delivered"
@@ -753,8 +758,13 @@ fn unresolved_request(
     app_flag: Option<&str>,
     answer: &ReviewerAnswer,
 ) -> Unresolved {
-    let choices = "Ship it as is hands the PR to a ship stream; you still merge it. Fix again \
-                   sends what you write to the builder.";
+    let ship = if run.github_identity() == GithubIdentity::App {
+        "Ship it as is asks for your approval of the PR; the factory merges it once you approve \
+         and CI passes."
+    } else {
+        "Ship it as is hands the PR to a ship stream; you still merge it."
+    };
+    let choices = format!("{ship} Fix again sends what you write to the builder.");
     if let Some(flag) = app_flag {
         return Unresolved {
             title: format!("Factory PR needs a person: {}", ticket(run)),
@@ -778,8 +788,7 @@ fn unresolved_request(
         title: format!("Factory PR still has review findings: {}", ticket(run)),
         body: format!(
             "The PR reviewer still wants fixes after the line's {} fix round(s). Fix again sends \
-             what you write to the builder, and the reviewer gets its rounds again. Ship it as \
-             is hands the PR to a ship stream; you still merge it.",
+             what you write to the builder, and the reviewer gets its rounds again. {ship}",
             fix_rounds(run)
         ),
         recommended: FIX_AGAIN_OPTION,
@@ -972,7 +981,7 @@ async fn fix_again(
         state,
         run.id,
         workspace,
-        &user_fix_message(pr_number, answer),
+        &user_fix_message(pr_number, answer, run.github_identity()),
     )
     .await;
     tick_soon(state);
@@ -996,4 +1005,32 @@ async fn ship_as_is(
     clear_request_bells(db, &[request.id]).await;
     hand_off_and_notify(state, run.id).await;
     Ok(Answered::Shipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn needs_human() -> ReviewerAnswer {
+        ReviewerAnswer {
+            verdict: PrVerdict::Pass,
+            needs_human: true,
+            needs_human_reason: None,
+            findings: Vec::new(),
+            criteria_results: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_app_runs_escalation_says_the_factory_merges_after_approval() {
+        let mut run = FactoryRun::for_tests();
+        run.github_identity = Some("app".into());
+        let body = unresolved_request(&run, None, &needs_human()).body;
+        assert!(body.contains("asks for your approval"), "{body}");
+        assert!(!body.contains("ship stream"), "{body}");
+
+        run.github_identity = None;
+        let body = unresolved_request(&run, None, &needs_human()).body;
+        assert!(body.contains("you still merge it"), "{body}");
+    }
 }
