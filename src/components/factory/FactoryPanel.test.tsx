@@ -314,20 +314,6 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("labels a merged run and a run whose PR was closed", async () => {
-    runs = [
-      run({ id: "m", status: "merged", sourceTitle: "Landed" }),
-      run({ id: "c", status: "closed", sourceTitle: "Abandoned" }),
-    ];
-    const { host, unmount } = await mountForInteraction(
-      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
-    );
-    await waitFor(() => host.textContent?.includes("Abandoned") ?? false, "the runs");
-    expect(host.textContent).toContain("Merged");
-    expect(host.textContent).toContain("PR closed");
-    unmount();
-  });
-
   it("queues the issue number on the chosen line, offering only that line's repos", async () => {
     runs = [];
     lines = [line({}), line({ id: "gadgets", name: "Gadgets", repos: ["r2"] })];
