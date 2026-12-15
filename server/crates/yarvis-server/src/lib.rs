@@ -130,6 +130,8 @@ pub struct AppState {
     pub memory: features::memory::State,
     pub agents: features::agents::State,
     pub help: features::help::State,
+    /// The runner the factory's container runtime support starts programs with.
+    pub factory_containers: features::factory::containers::State,
 }
 
 impl AppState {
@@ -219,6 +221,7 @@ impl AppState {
             memory: Default::default(),
             agents: Default::default(),
             help: Default::default(),
+            factory_containers: Default::default(),
         }
     }
 }

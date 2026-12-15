@@ -10,6 +10,7 @@ import DecisionModelSection from "./DecisionModelSection";
 import DevicesSection from "./DevicesSection";
 import DiagnosticsSection from "./DiagnosticsSection";
 import EmbeddingsSection from "./EmbeddingsSection";
+import FactoryContainersSection from "./FactoryContainersSection";
 import FactoryLinesSection from "./FactoryLinesSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
@@ -89,6 +90,7 @@ export default function SettingsPanel({
           <ReposSection />
           <AgentSection />
           <FactoryLinesSection />
+          <FactoryContainersSection />
           <TerminalSection />
         </div>
       )}

@@ -12,6 +12,7 @@ import {
   type Repo,
   type RepoPlaybooks,
   type RepoTracker,
+  repoContainerBuilds,
   updateRepo,
 } from "../lib/repos";
 import { invalidatePrefix } from "../lib/resourceCache";
@@ -242,6 +243,7 @@ export default function ReposSection() {
       {isEditing && (
         <DraftEditor
           draft={draft}
+          containerBuilds={repos.some((r) => r.id === editingId && repoContainerBuilds(r))}
           setDraft={setDraft}
           onSave={() => void saveDraft()}
           onCancel={cancelEdit}
@@ -269,11 +271,14 @@ export default function ReposSection() {
 
 function DraftEditor({
   draft,
+  containerBuilds,
   setDraft,
   onSave,
   onCancel,
 }: {
   draft: Draft;
+  /** Shows the container setup script, which only a repo that builds in a container runs. */
+  containerBuilds: boolean;
   setDraft: (updater: (prev: Draft) => Draft) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -413,7 +418,7 @@ function DraftEditor({
           Your own instructions for working in this repo and shipping a PR from it. Agents read them
           as written here and never from the repo itself.
         </p>
-        {PLAYBOOK_FIELDS.map((f) => (
+        {PLAYBOOK_FIELDS.filter((f) => containerBuilds || !("containerOnly" in f)).map((f) => (
           <label key={f.key} className="mb-3 block text-xs text-zinc-400">
             <span className="block uppercase tracking-wide">{f.label}</span>
             <span className="mb-1 block text-zinc-500">{f.hint}</span>

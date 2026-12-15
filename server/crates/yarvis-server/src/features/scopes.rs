@@ -98,6 +98,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/chat/config", Methods::Writes, Scope::Admin),
     ("/api/wip/config", Methods::Writes, Scope::Admin),
     ("/api/factory/config", Methods::Writes, Scope::Admin),
+    // A rebuild runs the repo's container setup script and spends minutes of CPU.
+    ("/api/factory/containers", Methods::Writes, Scope::Admin),
     // Spends the user's GitHub token on a lookup only the line editor needs.
     ("/api/factory/github-user-id", Methods::All, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),

@@ -566,6 +566,54 @@ repo with read and write access to contents and pull requests, and read
 access to checks, commit statuses, actions and metadata (which reads the
 branch protection and rulesets).
 
+## Container builders
+
+A builder can run in a Linux VM through Apple's open-source `container` CLI,
+with none of your credentials inside it. Builders don't run there yet: this
+part sets up the runtime and the images they will run from.
+
+**Settings → Repositories → Container builders** shows whether this Mac can
+run them:
+
+- a Mac with Apple silicon and macOS 26 or later;
+- the `container` CLI, installed from
+  [github.com/apple/container](https://github.com/apple/container), and its
+  service running (`container system start`, from a terminal). Yarvis never
+  installs it or starts the service;
+- Claude Code on the Mac, whose version the image installs, so a builder in
+  the container behaves like one on the Mac.
+
+Builders run from two images, each with a **Rebuild** and a **Check** button.
+Rebuilds are only ever started from there.
+
+- **The base image**: Debian with git, ripgrep, Rust, Bun, Node, Python with
+  `uv`, and Claude Code at your Mac's version. Its recipe ships with Yarvis.
+  A new Claude Code version or a new Yarvis recipe gives it a new tag, so
+  **Check** shows it out of date.
+- **A layer per repo**, for each repo that builds in a container. It is
+  built from the repo's default branch as fetched at the time: your
+  **Container setup** [playbook](workspaces.md#repo-playbooks) runs as root
+  (system packages, toolchain versions, a database for the tests), then
+  `cargo fetch --locked` runs for each `Cargo.lock` and `bun install
+  --frozen-lockfile --ignore-scripts` for each `bun.lock`, so builders start
+  with their dependencies downloaded. Package install scripts don't run
+  unless your setup script runs them. Links in the repo are left out. The
+  repo's files are removed again, so the image keeps what the script
+  installed and the downloaded dependencies. Settings shows the commit it was
+  built from. **Check** fetches the default branch and says the layer is out
+  of date when its lockfiles, manifests or script changed, or the base image
+  did; a change to the rest of the source doesn't count.
+
+A layer build runs your own default branch and your own script with the
+network on, inside the build VM. That is your trunk, trusted as your own
+work is; a PR's code never reaches an image build.
+
+Only one build of an image runs at a time, across every app instance on the
+Mac. A build stops after 50 minutes, and one whose server stopped mid-build
+is given up after an hour. A failed rebuild keeps the last image it had,
+and Settings shows the end of the build's output, with anything shaped like
+a credential removed.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine

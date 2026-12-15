@@ -18,6 +18,12 @@ export const PLAYBOOK_FIELDS = [
     hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
   },
   {
+    key: "containerSetup",
+    label: "Container setup",
+    hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them.",
+    containerOnly: true,
+  },
+  {
     key: "ci",
     label: "CI",
     hint: "How to handle failing or flaky checks.",
@@ -284,4 +290,11 @@ export async function listRepoBranches(id: string): Promise<string[]> {
   const res = await sidecarFetch(`/api/repos/${id}/branches`);
   if (!res.ok) return readError(res, "list branches");
   return res.json();
+}
+
+/** Whether the repo builds in a container, which is when its container setup script runs.
+ *  Reads `containerBuilds`, which the builder isolation setting adds to the repo; until
+ *  the server sends it, every repo reads as no. */
+export function repoContainerBuilds(repo: Repo): boolean {
+  return (repo as Repo & { containerBuilds?: boolean }).containerBuilds === true;
 }

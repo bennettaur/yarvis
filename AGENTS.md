@@ -561,6 +561,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   and a call on a repo fed since counts as unconfirmed. A lost create is
   looked for by title, and otherwise holds issues with that title for a week. Fed briefs leave out
   the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
+  The container runtime (`factory/containers/`) starts every program,
+  `container` included, through `ContainerRunner`, as argv and never a
+  shell line. It builds the base image (`base.Containerfile`, embedded,
+  with the host's Claude Code version, which must be a plain `x.y.z`) and
+  a layer per repo from a link-free export of its default branch in the
+  snapshot repo, each tagged by a hash of what went into it. A build claims
+  its `factory_container_images` row first, so one runs per image across
+  instances, and its stored output is redacted.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt
