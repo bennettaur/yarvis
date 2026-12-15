@@ -20,9 +20,9 @@ mod tests;
 
 pub use client::{
     AllPrFiles, ApprovalReview, BatchResult, BranchCommit, BranchRef, CodeHit, CommentPlacement,
-    CommentReview, CommitOnBranch, CreatedPr, DirEntry, GithubClient, IssueCommentRef, IssueUpdate,
-    NewPullRequest, POLL_BATCH_SIZE, PolledPr, PostedComment, PrFilesAtHead, PrNumberRef,
-    PrReviewState, RepoIssuesFilter, RevertPr, ReviewCandidate, ReviewContribution,
+    CommentReview, CommitOnBranch, CreatedPr, DirEntry, GitCommit, GithubClient, IssueCommentRef,
+    IssueUpdate, NewPullRequest, POLL_BATCH_SIZE, PolledPr, PostedComment, PrFilesAtHead,
+    PrNumberRef, PrReviewState, RepoIssuesFilter, RevertPr, ReviewCandidate, ReviewContribution,
     ReviewContributions, ReviewEvent, ReviewLineComment, SubmittedReview, create_github_client,
 };
 pub use endpoints::{GithubConfig, GithubEndpoints};

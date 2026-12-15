@@ -99,7 +99,7 @@ pub async fn start_claude_session(
             remote_control: input.remote_control,
             instruction: input.instruction,
             harness: input.harness,
-            github_app: builder_uses_app(state, input.workspace_id).await,
+            github_app: builder_uses_app(state, input.workspace_id).await?,
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -145,7 +145,7 @@ pub async fn resume_agent_sessions(state: &AppState) {
             let state = state.clone();
             async move {
                 let github_app = match Uuid::parse_str(grant.workspace_id()) {
-                    Ok(id) => builder_uses_app(&state, id).await,
+                    Ok(id) => builder_uses_app(&state, id).await?,
                     Err(_) => false,
                 };
                 core.resume_agent_session(grant, github_app)

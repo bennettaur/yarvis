@@ -7,12 +7,15 @@
 //! its git data lives, so git never discovers the repo from there: every
 //! command runs against the main clone's git directory
 //! ([`yarvis_git::git_pinned_bytes`]), reads the builder's branch ref from
-//! it, and uses plumbing only. What the API can't carry (an executable bit, a
-//! symlink, a submodule, a file over the caps, anything under
-//! `.github/workflows/`) is refused, and the user pushes that change by hand.
+//! it, and uses plumbing only. Sessions in every workspace on the repo can
+//! write the clone's shared object store, so every commit, tree and blob the
+//! publish reads is hashed again and compared with its id. What the API
+//! can't carry (an executable bit, a symlink, a submodule, a file over the
+//! caps, anything under `.github/workflows/`) is refused.
 
 use std::path::{Path, PathBuf};
 
+use sha1::Digest;
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::github::{CommitOnBranch, GithubClient, NewPullRequest};
@@ -20,9 +23,9 @@ use yarvis_git::{
     GitError, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
 };
 
-use super::engine_client;
+use super::{claim_run, engine_client, release_run};
 use crate::AppState;
-use crate::features::factory::store::{FactoryRun, record_event};
+use crate::features::factory::store::{FactoryRun, get_run, record_event};
 
 /// The most files one hand-off may change.
 pub const MAX_FILES: usize = 300;
@@ -34,6 +37,12 @@ pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 /// The most builder commits whose subjects make up the published message.
 const MAX_SUBJECTS: usize = 50;
 const MAX_HEADLINE_CHARS: usize = 200;
+/// The longest file name a message to the user shows before cutting it.
+const MAX_SHOWN_PATH_CHARS: usize = 200;
+/// How long a publish may hold its run. A publish that takes longer loses
+/// its claim, and GitHub's `expectedHeadOid` still keeps a second one from
+/// landing on top.
+const PUBLISH_CLAIM_SECONDS: i32 = 600;
 
 /// The only file mode `createCommitOnBranch` writes.
 const REGULAR_FILE: &str = "100644";
@@ -41,14 +50,37 @@ const EXECUTABLE_FILE: &str = "100755";
 const SYMLINK: &str = "120000";
 const GITLINK: &str = "160000";
 
+/// Markers in a commit message that tell GitHub Actions or other CI to skip
+/// the commit. Dropped, so a builder can't land a commit no check ran on.
+const SKIP_CI_MARKERS: [&str; 5] = [
+    "[skip ci]",
+    "[ci skip]",
+    "[no ci]",
+    "[skip actions]",
+    "[actions skip]",
+];
+
+/// A closing keyword followed by an issue reference, which would close that
+/// issue when the squash commit lands on the default branch. The PR body
+/// already closes the run's own ticket.
+static CLOSING_REFERENCE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b(\s*:?\s*)(#|gh-|[\w.-]+/[\w.-]+#|https?://)",
+    )
+    .expect("the closing-keyword pattern compiles")
+});
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PublishError {
     /// The change has something the API can't carry or the engine won't
-    /// publish. The words are for the user, who pushes it by hand.
+    /// publish. The words can quote file names from the build.
     Refused(String),
-    /// The builder's branch has no commits past what is already published.
+    /// The builder's branch has no commits past the fork point.
     NothingNew,
-    /// git, GitHub or the app's token failed.
+    /// Another report for the run is publishing.
+    Busy,
+    /// git, GitHub or the app's token failed. The words can quote git's
+    /// output.
     Failed(String),
 }
 
@@ -57,12 +89,33 @@ impl PublishError {
         match self {
             Self::Refused(why) | Self::Failed(why) => why.clone(),
             Self::NothingNew => "the builder's branch has no new commits to publish".into(),
+            Self::Busy => "another report for this run is publishing".into(),
         }
     }
 }
 
 fn failed(e: impl std::fmt::Display) -> PublishError {
     PublishError::Failed(e.to_string())
+}
+
+/// A file name from the build as a message shows it: control characters
+/// escaped and long names cut, so a name can't forge lines of the message.
+pub fn shown(path: &str) -> String {
+    let mut out: String = path
+        .chars()
+        .take(MAX_SHOWN_PATH_CHARS)
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if path.chars().count() > MAX_SHOWN_PATH_CHARS {
+        out.push('…');
+    }
+    out
 }
 
 /// What a publish left on GitHub.
@@ -82,6 +135,8 @@ struct Target {
     /// The builder's local branch, and the PR branch on GitHub.
     branch: String,
     base_branch: String,
+    /// The private ref the PR branch is fetched into.
+    fetched_ref: String,
 }
 
 async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishError> {
@@ -106,6 +161,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
         repo,
         branch,
         base_branch,
+        fetched_ref: format!("refs/yarvis/factory-published/{}", run.id),
     })
 }
 
@@ -130,7 +186,10 @@ pub fn parse_raw_diff(out: &[u8]) -> Result<Vec<RawChange>, PublishError> {
         let meta = std::str::from_utf8(meta).map_err(|_| failed("git's diff wasn't text"))?;
         let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
         let [src_mode, dst_mode, _src_sha, dst_sha, status] = parts[..] else {
-            return Err(failed(format!("git's diff had an odd line: {meta}")));
+            return Err(failed(format!(
+                "git's diff had an odd line: {}",
+                shown(meta)
+            )));
         };
         let path = fields
             .next()
@@ -149,13 +208,38 @@ pub fn parse_raw_diff(out: &[u8]) -> Result<Vec<RawChange>, PublishError> {
 }
 
 fn mode_problem(mode: &str, path: &str) -> Option<String> {
+    let path = shown(path);
     match mode {
         REGULAR_FILE => None,
         EXECUTABLE_FILE => Some(format!("{path} has the executable bit set")),
         SYMLINK => Some(format!("{path} is a symlink")),
         GITLINK => Some(format!("{path} is a submodule")),
-        other => Some(format!("{path} has file mode {other}")),
+        other => Some(format!("{path} has file mode {}", shown(other))),
     }
+}
+
+/// Why a file name can't go into a published commit, if it can't: an empty,
+/// `.` or `..` segment, a `.git` segment in any case, a backslash, or a
+/// control character. git can hold such names; a checkout of them can
+/// write outside the worktree or into its git data.
+pub fn path_problem(path: &str) -> Option<String> {
+    let bad_segment = path.split('/').any(|segment| {
+        segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.eq_ignore_ascii_case(".git")
+    });
+    if bad_segment || path.contains('\\') || path.chars().any(char::is_control) {
+        return Some(format!(
+            "the file name {} isn't one the factory publishes",
+            shown(path)
+        ));
+    }
+    None
+}
+
+fn is_workflow(path: &str) -> bool {
+    path.to_ascii_lowercase().starts_with(".github/workflows/")
 }
 
 /// Refuses a change `createCommitOnBranch` can't carry, before reading any
@@ -171,9 +255,13 @@ pub fn check_changes(changes: &[RawChange]) -> Result<(), PublishError> {
     }
     for change in changes {
         let path = &change.path;
-        if path.starts_with(".github/workflows/") {
+        if let Some(problem) = path_problem(path) {
+            return Err(PublishError::Refused(problem));
+        }
+        if is_workflow(path) {
             return Err(PublishError::Refused(format!(
-                "it changes {path}, and the factory's GitHub App token can't write workflows"
+                "it changes {}, and the factory's GitHub App token can't write workflows",
+                shown(path)
             )));
         }
         let problem = match change.status {
@@ -182,7 +270,11 @@ pub fn check_changes(changes: &[RawChange]) -> Result<(), PublishError> {
             'A' => mode_problem(&change.dst_mode, path),
             'M' | 'T' => mode_problem(&change.src_mode, path)
                 .or_else(|| mode_problem(&change.dst_mode, path)),
-            other => Some(format!("{path} has a change git calls \"{other}\"")),
+            other => Some(format!(
+                "{} has a change git calls \"{}\"",
+                shown(path),
+                shown(&other.to_string())
+            )),
         };
         if let Some(problem) = problem {
             return Err(PublishError::Refused(format!(
@@ -193,28 +285,40 @@ pub fn check_changes(changes: &[RawChange]) -> Result<(), PublishError> {
     Ok(())
 }
 
-/// Matches a commit trailer such as `Co-authored-by:` or `Signed-off-by:`.
+/// Matches a line a commit message ends with that says something on the
+/// builder's behalf: a trailer such as `Co-authored-by:` or
+/// `Signed-off-by:`, or `skip-checks:`, which tells GitHub not to run checks.
 fn is_trailer(line: &str) -> bool {
     let Some((key, _)) = line.split_once(':') else {
         return false;
     };
     let key = key.trim().to_ascii_lowercase();
-    key.ends_with("-by")
-        && !key.is_empty()
+    !key.is_empty()
+        && (key.ends_with("-by") || key == "skip-checks")
         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// `subject` without CI skip markers, and with each closing keyword before
+/// an issue reference turned into `refs`, so the reference stays and closes
+/// nothing.
+fn defuse(subject: &str) -> String {
+    let mut out = subject.to_string();
+    for marker in SKIP_CI_MARKERS {
+        while let Some(at) = out.to_ascii_lowercase().find(marker) {
+            out.replace_range(at..at + marker.len(), "");
+        }
+    }
+    CLOSING_REFERENCE.replace_all(&out, "refs$1$2").into_owned()
 }
 
 /// The published commit's headline and body from the builder's commit
 /// subjects, oldest first. Trailers are dropped, so the bot doesn't vouch
-/// for names the builder wrote. `fallback` is the headline when no subject
-/// is left.
+/// for names the builder wrote, and so are CI skip markers and closing
+/// keywords ([`defuse`]). `fallback` is the headline when no subject is left.
 pub fn commit_message(subjects: &[String], fallback: &str) -> (String, String) {
     let clean = |s: &str| -> String {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .collect::<String>()
-            .trim()
-            .to_string()
+        let printable: String = s.chars().filter(|c| !c.is_control()).collect();
+        defuse(&printable).trim().to_string()
     };
     let kept: Vec<String> = subjects
         .iter()
@@ -235,10 +339,9 @@ pub fn commit_message(subjects: &[String], fallback: &str) -> (String, String) {
     }
 }
 
-/// A Markdown code fence longer than any run of backticks in `text`, so the
-/// builder's words show as text on the bot's PR: no mentions, links or
-/// formatting.
-fn fenced(text: &str) -> String {
+/// A Markdown code fence longer than any run of backticks in `text`, so
+/// words from the build show as text: no mentions, links or formatting.
+pub fn fenced(text: &str) -> String {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     format!("{fence}text\n{text}\n{fence}")
@@ -278,6 +381,13 @@ async fn rev_parse(clone: &Path, rev: &str) -> Result<String, PublishError> {
     Ok(out.trim().to_string())
 }
 
+/// Whether the clone has commit `sha`.
+async fn has_commit(clone: &Path, sha: &str) -> bool {
+    git_pinned(clone, &["cat-file", "-e", &format!("{sha}^{{commit}}")])
+        .await
+        .is_ok()
+}
+
 /// Whether `ancestor` is `descendant` or one of its ancestors.
 async fn is_ancestor(clone: &Path, ancestor: &str, descendant: &str) -> Result<bool, PublishError> {
     match git_pinned(
@@ -292,6 +402,27 @@ async fn is_ancestor(clone: &Path, ancestor: &str, descendant: &str) -> Result<b
     }
 }
 
+/// Fetches the PR branch from GitHub into the run's private ref and returns
+/// the commit it points at. A private ref rather than `FETCH_HEAD`, which
+/// any other fetch in the clone overwrites.
+async fn fetch_pr_branch(target: &Target) -> Result<String, GitError> {
+    let refspec = format!("+refs/heads/{}:{}", target.branch, target.fetched_ref);
+    git(
+        default_git_runner(),
+        &["fetch", "--no-tags", "origin", &refspec],
+        Some(&target.clone),
+        Some(NETWORK_TIMEOUT),
+        None,
+    )
+    .await?;
+    let fetched = git_pinned(
+        &target.clone,
+        &["rev-parse", "--verify", &target.fetched_ref],
+    )
+    .await?;
+    Ok(fetched.trim().to_string())
+}
+
 /// The commit the change goes on: the head the engine last published, or,
 /// on the first hand-off, where the builder's branch left the base branch,
 /// once GitHub confirms that commit is on the base branch.
@@ -302,6 +433,11 @@ async fn parent_of(
     head: &str,
 ) -> Result<String, PublishError> {
     if let Some(published) = &run.published_head_sha {
+        // GitHub made that commit, so the clone has it only once it fetched
+        // the PR branch.
+        if !has_commit(&target.clone, published).await {
+            fetch_pr_branch(target).await.map_err(failed)?;
+        }
         if !is_ancestor(&target.clone, published, head).await? {
             return Err(PublishError::Refused(
                 "the builder's branch doesn't build on the commit the factory last published"
@@ -329,8 +465,120 @@ async fn parent_of(
     Ok(fork)
 }
 
-/// The full contents of every added or changed file, after checking the caps
-/// against the sizes git reports.
+/// The id git gives an object of `kind` holding `content`: SHA-1, or SHA-256
+/// for an id of that length.
+fn object_id(kind: &str, content: &[u8], like: &str) -> String {
+    let header = format!("{kind} {}\0", content.len());
+    if like.len() == 64 {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(header.as_bytes());
+        hasher.update(content);
+        format!("{:x}", hasher.finalize())
+    } else {
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(header.as_bytes());
+        hasher.update(content);
+        format!("{:x}", hasher.finalize())
+    }
+}
+
+/// One object from `cat-file --batch`.
+struct BatchObject<'a> {
+    sha: &'a str,
+    kind: &'a str,
+    content: &'a [u8],
+}
+
+/// Splits `cat-file --batch` output: per object a `<sha> <type> <size>` line,
+/// then exactly that many bytes, then a newline. Each object is hashed again
+/// and must match its id, so an object rewritten in the shared store fails
+/// here rather than being published.
+fn split_batch(out: &[u8]) -> Result<Vec<BatchObject<'_>>, PublishError> {
+    let mut rest = out;
+    let mut objects = Vec::new();
+    while !rest.is_empty() {
+        let newline = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(|| failed("git's object output ended early"))?;
+        let header = std::str::from_utf8(&rest[..newline])
+            .map_err(|_| failed("git's object output wasn't text"))?;
+        let [sha, kind, size] = header.split(' ').collect::<Vec<_>>()[..] else {
+            return Err(failed(format!("git couldn't read {}", shown(header))));
+        };
+        let size: usize = size
+            .parse()
+            .map_err(|_| failed(format!("git couldn't read {}", shown(sha))))?;
+        let start = newline + 1;
+        let end = start + size;
+        if rest.len() < end + 1 {
+            return Err(failed("git's object output ended early"));
+        }
+        let content = &rest[start..end];
+        if object_id(kind, content, sha) != sha {
+            return Err(PublishError::Refused(format!(
+                "the object {} in the clone doesn't match its id, so something rewrote it",
+                shown(sha)
+            )));
+        }
+        objects.push(BatchObject { sha, kind, content });
+        rest = &rest[end + 1..];
+    }
+    Ok(objects)
+}
+
+/// Hashes again every commit and tree the diff read: the commits and trees
+/// new in `parent..head`, and `parent` with its root tree. An object in the
+/// shared store that another workspace's session rewrote fails the publish.
+async fn verify_history(clone: &Path, parent: &str, head: &str) -> Result<(), PublishError> {
+    let listed = git_pinned(
+        clone,
+        &[
+            "rev-list",
+            "--objects",
+            "--no-object-names",
+            head,
+            "--not",
+            parent,
+            "--",
+        ],
+    )
+    .await
+    .map_err(failed)?;
+    let parent_tree = rev_parse(clone, &format!("{parent}^{{tree}}")).await?;
+    let mut ids: Vec<String> = listed.lines().map(str::to_string).collect();
+    ids.push(parent.to_string());
+    ids.push(parent_tree);
+    let list: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    let checked = git_pinned_bytes(
+        clone,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        Some(list.into_bytes()),
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    let structure: String = String::from_utf8_lossy(&checked)
+        .lines()
+        .filter_map(|line| match line.split_once(' ') {
+            Some((id, "commit" | "tree")) => Some(format!("{id}\n")),
+            _ => None,
+        })
+        .collect();
+    let out = git_pinned_bytes(
+        clone,
+        &["cat-file", "--batch"],
+        Some(structure.into_bytes()),
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    split_batch(&out).map(|_| ())
+}
+
+/// The full contents of every added or changed file. The caps are checked
+/// against the sizes git reports before anything is read, and again on what
+/// was read.
 async fn read_contents(
     clone: &Path,
     changes: &[RawChange],
@@ -348,26 +596,22 @@ async fn read_contents(
     )
     .await
     .map_err(failed)?;
-    let mut total = 0u64;
-    for (line, change) in String::from_utf8_lossy(&checked).lines().zip(&wanted) {
-        let size: u64 = line
-            .split(' ')
-            .nth(2)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| failed(format!("git couldn't read {}", change.path)))?;
-        if size > MAX_FILE_BYTES {
-            return Err(PublishError::Refused(format!(
-                "{} is {size} bytes; the factory publishes files of at most {MAX_FILE_BYTES}",
-                change.path
-            )));
-        }
-        total += size;
-    }
-    if total > MAX_TOTAL_BYTES {
-        return Err(PublishError::Refused(format!(
-            "it carries {total} bytes; the factory publishes at most {MAX_TOTAL_BYTES} at a time"
-        )));
-    }
+    let sizes: Vec<u64> = String::from_utf8_lossy(&checked)
+        .lines()
+        .zip(&wanted)
+        .map(|(line, change)| {
+            line.split(' ')
+                .nth(2)
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| failed(format!("git couldn't read {}", shown(&change.path))))
+        })
+        .collect::<Result<_, _>>()?;
+    check_sizes(
+        wanted
+            .iter()
+            .zip(&sizes)
+            .map(|(c, s)| (c.path.as_str(), *s)),
+    )?;
     let out = git_pinned_bytes(
         clone,
         &["cat-file", "--batch"],
@@ -379,37 +623,52 @@ async fn read_contents(
     parse_batch(&out, &wanted)
 }
 
-/// Splits `cat-file --batch` output: per object a `<sha> <type> <size>` line,
-/// then exactly that many bytes, then a newline.
-fn parse_batch(out: &[u8], wanted: &[&RawChange]) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
-    let mut rest = out;
-    let mut files = Vec::with_capacity(wanted.len());
-    for change in wanted {
-        let newline = rest
-            .iter()
-            .position(|b| *b == b'\n')
-            .ok_or_else(|| failed("git's object output ended early"))?;
-        let header = String::from_utf8_lossy(&rest[..newline]).into_owned();
-        let parts: Vec<&str> = header.split(' ').collect();
-        let (sha, kind, size) = match parts[..] {
-            [sha, kind, size] => (sha, kind, size.parse::<usize>().ok()),
-            _ => return Err(failed(format!("git couldn't read {}", change.path))),
-        };
-        let size = size.ok_or_else(|| failed(format!("git couldn't read {}", change.path)))?;
-        if sha != change.dst_sha || kind != "blob" {
-            return Err(failed(format!(
-                "git gave the wrong object for {}",
-                change.path
+/// Refuses a file over [`MAX_FILE_BYTES`] or a total over
+/// [`MAX_TOTAL_BYTES`].
+fn check_sizes<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> Result<(), PublishError> {
+    let mut total = 0u64;
+    for (path, size) in files {
+        if size > MAX_FILE_BYTES {
+            return Err(PublishError::Refused(format!(
+                "{} is {size} bytes; the factory publishes files of at most {MAX_FILE_BYTES}",
+                shown(path)
             )));
         }
-        let start = newline + 1;
-        let end = start + size;
-        if rest.len() < end + 1 {
-            return Err(failed("git's object output ended early"));
-        }
-        files.push((change.path.clone(), rest[start..end].to_vec()));
-        rest = &rest[end + 1..];
+        total += size;
     }
+    if total > MAX_TOTAL_BYTES {
+        return Err(PublishError::Refused(format!(
+            "it carries {total} bytes; the factory publishes at most {MAX_TOTAL_BYTES} at a time"
+        )));
+    }
+    Ok(())
+}
+
+/// The blobs `cat-file --batch` gave for `wanted`, in order, each hashed
+/// again against the id the diff named, with the caps checked again on what
+/// was read: the store can change between the size check and the read.
+fn parse_batch(out: &[u8], wanted: &[&RawChange]) -> Result<Vec<(String, Vec<u8>)>, PublishError> {
+    let objects = split_batch(out)?;
+    if objects.len() != wanted.len() {
+        return Err(failed(
+            "git gave a different number of files than asked for",
+        ));
+    }
+    let mut files = Vec::with_capacity(wanted.len());
+    for (object, change) in objects.iter().zip(wanted) {
+        if object.sha != change.dst_sha || object.kind != "blob" {
+            return Err(failed(format!(
+                "git gave the wrong object for {}",
+                shown(&change.path)
+            )));
+        }
+        files.push((change.path.clone(), object.content.to_vec()));
+    }
+    check_sizes(
+        files
+            .iter()
+            .map(|(path, content)| (path.as_str(), content.len() as u64)),
+    )?;
     Ok(files)
 }
 
@@ -425,17 +684,8 @@ async fn follow_published(
     published: &str,
 ) {
     let synced = async {
-        let refspec = format!("refs/heads/{}", target.branch);
-        git(
-            default_git_runner(),
-            &["fetch", "--no-tags", "origin", &refspec],
-            Some(&target.clone),
-            Some(NETWORK_TIMEOUT),
-            None,
-        )
-        .await?;
-        let fetched = git_pinned(&target.clone, &["rev-parse", "--verify", "FETCH_HEAD"]).await?;
-        if fetched.trim() != published {
+        let fetched = fetch_pr_branch(target).await?;
+        if fetched != published {
             return Err(GitError::Refused(
                 "the fetched branch isn't the published commit".into(),
             ));
@@ -451,17 +701,115 @@ async fn follow_published(
     }
 }
 
+/// Whether `remote`, the PR branch's head on GitHub, is a commit an earlier
+/// publish made for this change but never recorded: its only parent is
+/// `parent` and its tree is the builder's head tree. Comparing the tree
+/// rather than looking for the bot's signature is enough, since it means the
+/// branch already holds exactly what this publish would put there.
+async fn is_unrecorded_publish(
+    github: &GithubClient,
+    target: &Target,
+    remote: &str,
+    parent: &str,
+    head: &str,
+) -> Result<bool, PublishError> {
+    let commit = github
+        .git_commit(&target.owner, &target.repo, remote)
+        .await
+        .map_err(failed)?;
+    let head_tree = rev_parse(&target.clone, &format!("{head}^{{tree}}")).await?;
+    Ok(commit.parents == [parent.to_string()] && commit.tree == head_tree)
+}
+
+/// Records `published` as the run's published head, if it still has the
+/// head `run` was read with. False when another publish recorded first.
+async fn record_published(
+    db: &PgPool,
+    run: &FactoryRun,
+    target: &Target,
+    published: &str,
+) -> Result<bool, PublishError> {
+    let recorded = sqlx::query(
+        "UPDATE factory_runs SET published_head_sha = $2, pr_branch = $3, updated_at = now()
+         WHERE id = $1 AND published_head_sha IS NOT DISTINCT FROM $4",
+    )
+    .bind(run.id)
+    .bind(published)
+    .bind(&target.branch)
+    .bind(&run.published_head_sha)
+    .execute(db)
+    .await
+    .map_err(failed)?
+    .rows_affected();
+    if recorded == 1
+        && let Err(e) = record_event(db, run.id, "published", Some(published)).await
+    {
+        tracing::warn!("[factory] couldn't record the publish: {e}");
+    }
+    Ok(recorded == 1)
+}
+
+/// What another publish of the run left, when it recorded a head after
+/// `run` was read: that publish's head, and its PR, opened here if it isn't
+/// yet.
+async fn published_meanwhile(
+    db: &PgPool,
+    github: &GithubClient,
+    target: &Target,
+    run: &FactoryRun,
+    summary: &str,
+) -> Result<Option<Published>, PublishError> {
+    let fresh = get_run(db, run.id)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| failed("the run no longer exists"))?;
+    match &fresh.published_head_sha {
+        Some(head) if fresh.published_head_sha != run.published_head_sha => {
+            let (pr_number, pr_url) = ensure_pr(db, github, target, &fresh, summary).await?;
+            Ok(Some(Published {
+                head: head.clone(),
+                pr_number,
+                pr_url,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Publishes the builder's committed work on its branch as one signed
 /// commit on the PR branch, and opens the PR as the bot on the first
-/// hand-off. The caller holds no lock: this talks to GitHub. GitHub's
-/// `expectedHeadOid` and the guarded write below keep two publishes from
-/// both landing.
+/// hand-off. Holds the run's claim throughout, so a second done report for
+/// the run gets [`PublishError::Busy`]. GitHub's `expectedHeadOid` and the
+/// guarded write after the commit back that up across a lapsed claim.
 pub async fn publish_build(
     state: &AppState,
     run: &FactoryRun,
     summary: &str,
 ) -> Result<Published, PublishError> {
     let db = state.db.pool().map_err(failed)?;
+    if !claim_run(db, run.id, "building", PUBLISH_CLAIM_SECONDS)
+        .await
+        .map_err(failed)?
+    {
+        return Err(PublishError::Busy);
+    }
+    let published = match get_run(db, run.id).await {
+        Ok(Some(fresh)) => publish_claimed(state, db, &fresh, summary).await,
+        Ok(None) => Err(failed("the run no longer exists")),
+        Err(e) => Err(failed(e)),
+    };
+    release_run(db, run.id).await;
+    published
+}
+
+/// [`publish_build`] once the run is claimed, on the run as read after the
+/// claim.
+async fn publish_claimed(
+    state: &AppState,
+    db: &PgPool,
+    run: &FactoryRun,
+    summary: &str,
+) -> Result<Published, PublishError> {
     let target = load_target(db, run).await?;
     let github = engine_client(state, &target.owner, &target.repo)
         .await
@@ -473,18 +821,19 @@ pub async fn publish_build(
     .await?;
     let parent = parent_of(&github, &target, run, &head).await?;
     if parent == head {
-        // A publish whose commit landed but whose PR didn't open is finished
-        // here, without a new commit.
-        return match (&run.published_head_sha, run.pr_number) {
-            (Some(published), None) => {
-                let (pr_number, pr_url) = open_pr(&github, &target, run, summary).await?;
+        // Everything is on GitHub already. A retry after the commit landed
+        // but the PR didn't open, or after the PR opened but the step didn't
+        // finish, ends here.
+        return match &run.published_head_sha {
+            Some(published) => {
+                let (pr_number, pr_url) = ensure_pr(db, &github, &target, run, summary).await?;
                 Ok(Published {
                     head: published.clone(),
                     pr_number,
                     pr_url,
                 })
             }
-            _ => Err(PublishError::NothingNew),
+            None => Err(PublishError::NothingNew),
         };
     }
     let raw = git_pinned_bytes(
@@ -510,6 +859,39 @@ pub async fn publish_build(
         return Err(PublishError::NothingNew);
     }
     check_changes(&changes)?;
+    verify_history(&target.clone, &parent, &head).await?;
+
+    // The first hand-off creates the PR branch at the fork point. A branch
+    // somewhere else is either an earlier publish that wasn't recorded, or
+    // someone else's commits.
+    let expected = run.published_head_sha.as_deref().unwrap_or(&parent);
+    let remote = github
+        .branch_head(&target.owner, &target.repo, &target.branch)
+        .await
+        .map_err(failed)?;
+    match remote.as_deref() {
+        None if run.published_head_sha.is_none() => github
+            .create_branch(&target.owner, &target.repo, &target.branch, &parent)
+            .await
+            .map_err(failed)?,
+        None => {
+            return Err(PublishError::Refused(format!(
+                "the PR branch {} is gone from GitHub",
+                shown(&target.branch)
+            )));
+        }
+        Some(remote) if remote != expected => {
+            if !is_unrecorded_publish(&github, &target, remote, &parent, &head).await? {
+                return Err(PublishError::Refused(format!(
+                    "the branch {} on GitHub has commits the factory didn't publish",
+                    shown(&target.branch)
+                )));
+            }
+            return finish_publish(db, &github, &target, run, summary, &head, remote).await;
+        }
+        Some(_) => {}
+    }
+
     let additions = read_contents(&target.clone, &changes).await?;
     let deletions: Vec<String> = changes
         .iter()
@@ -532,87 +914,100 @@ pub async fn publish_build(
         .collect();
     let (headline, body) = commit_message(&subjects, &run.source_title);
 
-    // The first hand-off creates the PR branch at the fork point.
-    let remote = github
-        .branch_head(&target.owner, &target.repo, &target.branch)
-        .await
-        .map_err(failed)?;
-    match (&run.published_head_sha, remote.as_deref()) {
-        (None, None) => github
-            .create_branch(&target.owner, &target.repo, &target.branch, &parent)
-            .await
-            .map_err(failed)?,
-        (None, Some(existing)) if existing != parent => {
-            return Err(PublishError::Refused(format!(
-                "the branch {} already exists on GitHub with other commits",
-                target.branch
-            )));
-        }
-        (Some(_), None) => {
-            return Err(PublishError::Refused(format!(
-                "the PR branch {} is gone from GitHub",
-                target.branch
-            )));
-        }
-        _ => {}
-    }
-    let published = github
+    let committed = github
         .create_commit_on_branch(&CommitOnBranch {
             owner: target.owner.clone(),
             repo: target.repo.clone(),
             branch: target.branch.clone(),
-            expected_head: parent.clone(),
+            expected_head: expected.to_string(),
             headline,
             body,
             additions,
             deletions,
         })
-        .await
-        .map_err(|e| {
-            PublishError::Failed(format!(
+        .await;
+    let published = match committed {
+        Ok(published) => published,
+        Err(e) => {
+            if let Some(done) = published_meanwhile(db, &github, &target, run, summary).await? {
+                return Ok(done);
+            }
+            return Err(PublishError::Failed(format!(
                 "GitHub refused the commit (if someone pushed to {} meanwhile, that is why): {e}",
-                target.branch
-            ))
-        })?;
-    let recorded = sqlx::query(
-        "UPDATE factory_runs SET published_head_sha = $2, pr_branch = $3, updated_at = now()
-         WHERE id = $1 AND published_head_sha IS NOT DISTINCT FROM $4",
-    )
-    .bind(run.id)
-    .bind(&published)
-    .bind(&target.branch)
-    .bind(&run.published_head_sha)
-    .execute(db)
-    .await
-    .map_err(failed)?
-    .rows_affected();
-    if recorded != 1 {
-        return Err(failed("another publish for this run landed first"));
-    }
-    if let Err(e) = record_event(db, run.id, "published", Some(&published)).await {
-        tracing::warn!("[factory] couldn't record the publish: {e}");
-    }
-    follow_published(&target, run.id, db, &head, &published).await;
-
-    let (pr_number, pr_url) = match (run.pr_number, &run.pr_url) {
-        (Some(number), Some(url)) => (number, url.clone()),
-        _ => open_pr(&github, &target, run, summary).await?,
+                shown(&target.branch)
+            )));
+        }
     };
+    finish_publish(db, &github, &target, run, summary, &head, &published).await
+}
+
+/// Records `published`, moves the builder's branch onto it, and opens the PR
+/// if the run has none.
+async fn finish_publish(
+    db: &PgPool,
+    github: &GithubClient,
+    target: &Target,
+    run: &FactoryRun,
+    summary: &str,
+    head: &str,
+    published: &str,
+) -> Result<Published, PublishError> {
+    if !record_published(db, run, target, published).await? {
+        return published_meanwhile(db, github, target, run, summary)
+            .await?
+            .ok_or_else(|| failed("another publish for this run landed first"));
+    }
+    follow_published(target, run.id, db, head, published).await;
+    let (pr_number, pr_url) = ensure_pr(db, github, target, run, summary).await?;
     Ok(Published {
-        head: published,
+        head: published.to_string(),
         pr_number,
         pr_url,
     })
 }
 
-/// Opens the run's draft PR as the bot.
+/// The run's PR: the one recorded on it, or one opened as the bot now and
+/// recorded straight away, so a retry finds it.
+async fn ensure_pr(
+    db: &PgPool,
+    github: &GithubClient,
+    target: &Target,
+    run: &FactoryRun,
+    summary: &str,
+) -> Result<(i32, String), PublishError> {
+    if let (Some(number), Some(url)) = (run.pr_number, &run.pr_url) {
+        return Ok((number, url.clone()));
+    }
+    let (number, url) = open_pr(github, target, run, summary).await?;
+    let recorded = sqlx::query(
+        "UPDATE factory_runs SET pr_number = $2, pr_url = $3, updated_at = now()
+         WHERE id = $1 AND (pr_number IS NULL OR pr_number = $2)",
+    )
+    .bind(run.id)
+    .bind(number)
+    .bind(&url)
+    .execute(db)
+    .await
+    .map_err(failed)?
+    .rows_affected();
+    if recorded != 1 {
+        return Err(failed(format!(
+            "opened PR #{number}, but the run already records a different PR"
+        )));
+    }
+    Ok((number, url))
+}
+
+/// Opens the run's draft PR as the bot. When GitHub says one is open from
+/// the branch already (422), that one is the run's PR, as long as a bot
+/// opened it.
 async fn open_pr(
     github: &GithubClient,
     target: &Target,
     run: &FactoryRun,
     summary: &str,
 ) -> Result<(i32, String), PublishError> {
-    let created = github
+    let opened = github
         .create_pull_request(
             &target.owner,
             &target.repo,
@@ -624,12 +1019,29 @@ async fn open_pr(
                 draft: true,
             },
         )
-        .await
-        .map_err(|e| {
-            failed(format!(
+        .await;
+    let created = match opened {
+        Ok(created) => created,
+        Err(e) if e.github().is_some_and(|g| g.status == 422) => github
+            .bot_pull_request_for_head(
+                &target.owner,
+                &target.repo,
+                &target.branch,
+                &target.base_branch,
+            )
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| {
+                failed(format!(
+                    "the commit is on GitHub, but opening the PR failed: {e}"
+                ))
+            })?,
+        Err(e) => {
+            return Err(failed(format!(
                 "the commit is on GitHub, but opening the PR failed: {e}"
-            ))
-        })?;
+            )));
+        }
+    };
     let number = i32::try_from(created.number)
         .map_err(|_| failed("GitHub gave a PR number out of range"))?;
     Ok((number, created.url))
@@ -715,18 +1127,117 @@ mod tests {
     }
 
     #[test]
-    fn the_batch_output_splits_on_the_sizes_git_gives() {
-        let a = change('A', "000000", REGULAR_FILE, "a");
+    fn the_batch_output_splits_on_the_sizes_git_gives_and_each_blob_hashes_to_its_id() {
+        let x = object_id("blob", b"x\ny", "");
+        let empty = object_id("blob", b"", "");
+        assert_eq!(empty, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        let a = RawChange {
+            dst_sha: x.clone(),
+            ..change('A', "000000", REGULAR_FILE, "a")
+        };
         let b = RawChange {
-            dst_sha: "c".into(),
+            dst_sha: empty.clone(),
             ..change('M', REGULAR_FILE, REGULAR_FILE, "b")
         };
-        let out = b"b blob 3\nx\ny\nc blob 0\n\n";
-        let files = parse_batch(out, &[&a, &b]).unwrap();
+        let out = format!("{x} blob 3\nx\ny\n{empty} blob 0\n\n");
+        let files = parse_batch(out.as_bytes(), &[&a, &b]).unwrap();
         assert_eq!(files[0], ("a".to_string(), b"x\ny".to_vec()));
         assert_eq!(files[1], ("b".to_string(), Vec::new()));
-        assert!(parse_batch(b"b blob 9\nshort\n", &[&a]).is_err());
-        assert!(parse_batch(b"z blob 1\nx\n", &[&a]).is_err());
+        assert!(parse_batch(format!("{x} blob 9\nshort\n").as_bytes(), &[&a]).is_err());
+        assert!(parse_batch(format!("{empty} blob 0\n\n").as_bytes(), &[&a]).is_err());
+    }
+
+    #[test]
+    fn a_blob_rewritten_in_the_store_fails_its_hash() {
+        let x = object_id("blob", b"original", "");
+        let a = RawChange {
+            dst_sha: x.clone(),
+            ..change('A', "000000", REGULAR_FILE, "a")
+        };
+        let out = format!("{x} blob 8\ntampered\n");
+        assert!(matches!(
+            parse_batch(out.as_bytes(), &[&a]),
+            Err(PublishError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn a_sha256_id_is_checked_with_sha256() {
+        let like = "0".repeat(64);
+        let id = object_id("blob", b"", &like);
+        assert_eq!(
+            id,
+            "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+        );
+    }
+
+    #[test]
+    fn the_caps_are_checked_again_on_what_was_read() {
+        let big = vec![b'a'; MAX_FILE_BYTES as usize + 1];
+        let id = object_id("blob", &big, "");
+        let a = RawChange {
+            dst_sha: id.clone(),
+            ..change('A', "000000", REGULAR_FILE, "big")
+        };
+        let mut out = format!("{id} blob {}\n", big.len()).into_bytes();
+        out.extend_from_slice(&big);
+        out.push(b'\n');
+        assert!(matches!(
+            parse_batch(&out, &[&a]),
+            Err(PublishError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn file_names_that_could_leave_the_worktree_are_refused() {
+        for bad in [
+            "",
+            "a//b",
+            "./a",
+            "a/../b",
+            ".git/config",
+            "src/.GIT/hooks/x",
+            "a\\b",
+            "a\nb",
+            ".GitHub/Workflows/ci.yml",
+        ] {
+            assert!(
+                matches!(
+                    check_changes(&[change('A', "000000", REGULAR_FILE, bad)]),
+                    Err(PublishError::Refused(_))
+                ),
+                "{bad:?} was accepted"
+            );
+        }
+        assert!(check_changes(&[change('A', "000000", REGULAR_FILE, ".gitignore")]).is_ok());
+        assert!(check_changes(&[change('A', "000000", REGULAR_FILE, "a/.github/x")]).is_ok());
+    }
+
+    #[test]
+    fn a_shown_name_cant_forge_lines_and_is_cut() {
+        assert_eq!(shown("a\nb\u{1b}"), "a\\nb\\u{1b}");
+        let long = "x".repeat(MAX_SHOWN_PATH_CHARS + 5);
+        assert!(shown(&long).ends_with('…'));
+        assert_eq!(shown(&long).chars().count(), MAX_SHOWN_PATH_CHARS + 1);
+    }
+
+    #[test]
+    fn the_message_drops_ci_skips_and_defuses_closing_keywords() {
+        let subjects = vec![
+            "Add the page [skip ci]".to_string(),
+            "[CI SKIP] tidy".to_string(),
+            "skip-checks: true".to_string(),
+            "Fixes #12 and closes acme/other#3".to_string(),
+            "Resolved: https://github.com/acme/widget/issues/4".to_string(),
+            "Fix the fixture loader".to_string(),
+        ];
+        let (headline, body) = commit_message(&subjects, "Ticket");
+        assert_eq!(headline, "Add the page");
+        assert_eq!(
+            body,
+            "- tidy\n- refs #12 and refs acme/other#3\n\
+             - refs: https://github.com/acme/widget/issues/4\n- Fix the fixture loader"
+        );
     }
 
     #[test]

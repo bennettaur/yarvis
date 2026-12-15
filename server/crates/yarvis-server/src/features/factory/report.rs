@@ -12,13 +12,13 @@ use uuid::Uuid;
 
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::request_approval;
-use super::app_identity::publish::{PublishError, Published, publish_build};
+use super::app_identity::publish::{PublishError, Published, fenced, publish_build};
 use super::engine::{tell_user_pr_is_ready, tick_soon};
 use super::protocol::{
     APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_PUBLISH_FAILED,
     NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, NOTHING_TO_PUBLISH,
-    OPEN_QUESTION_BLOCKS_DONE, QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, pr_not_linked,
-    question_rounds_used,
+    OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING,
+    pr_not_linked, question_rounds_used,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
@@ -335,6 +335,7 @@ async fn report_app_done(
     let published = match publish_build(state, run, report.summary).await {
         Ok(published) => published,
         Err(PublishError::NothingNew) => return Err(caller(NOTHING_TO_PUBLISH)),
+        Err(PublishError::Busy) => return Err(caller(PUBLISH_BUSY)),
         Err(e) => return hold_for_publish_failure(db, step, run, report, &e.message()).await,
     };
     let mut tx = db.begin().await?;
@@ -393,6 +394,29 @@ async fn link_published_pr(
     .await
 }
 
+/// The longest publish failure a request shows.
+const MAX_PUBLISH_DETAIL_CHARS: usize = 2000;
+
+/// A publish failure as a request shows it: control characters other than
+/// newlines escaped, and cut to [`MAX_PUBLISH_DETAIL_CHARS`].
+fn publish_failure_detail(why: &str) -> String {
+    let mut detail: String = why
+        .chars()
+        .take(MAX_PUBLISH_DETAIL_CHARS)
+        .flat_map(|c| {
+            if c.is_control() && c != '\n' {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if why.chars().count() > MAX_PUBLISH_DETAIL_CHARS {
+        detail.push('…');
+    }
+    detail
+}
+
 /// Holds the step and asks the user what to do when the engine couldn't
 /// publish. Recorded as the builder's blocked report, so Continue and Fail
 /// work as for any escalation.
@@ -414,9 +438,12 @@ async fn hold_for_publish_failure(
     }
     let title = format!("Factory couldn't publish: {}", ticket(run));
     let body = format!(
-        "The builder reported done, but Yarvis couldn't publish its commits as the GitHub App: \
-         {why}\n\nFix it or push the change yourself, then choose Continue to let the builder \
-         go on, or Fail to end the run."
+        "The builder reported done, but Yarvis couldn't publish its commits as the GitHub App.\n\n\
+         **What went wrong** (file names and git's output in it come from the build):\n\n{}\n\n\
+         Choose Continue to send the builder back to fix its commits; Yarvis publishes again \
+         when it reports done. Choose Fail to end the run. Pushing the change yourself doesn't \
+         help: the factory merges only commits it published.",
+        fenced(&publish_failure_detail(why))
     );
     let request = insert_request(
         &mut tx,

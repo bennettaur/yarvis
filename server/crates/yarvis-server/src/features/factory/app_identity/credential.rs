@@ -6,8 +6,8 @@
 //! `yarvis-server github-credential <gh args>`, which shows the terminal's
 //! `YARVIS_SESSION_TOKEN` to the session listener and gets a read-only
 //! installation token for the run's repo ([`router`]), then runs the real
-//! `gh` with it. The tokens last an hour, so it asks on every call rather
-//! than holding one. When no token comes back it fails; it never falls back
+//! `gh` with it. The server reuses one token per run until shortly before it
+//! expires. When no token comes back it fails; it never falls back
 //! to the user's own `gh` login.
 
 use std::ffi::OsString;
@@ -22,7 +22,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use yarvis_forge::github::app::InstallationAccess;
 
-use super::{installation_token, workspace_build_repo};
+use super::{installation_token, workspace_build_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::attention::ingest::{
@@ -71,15 +71,21 @@ async fn credential_route(
         )
     };
     let workspace_id = session_key_workspace(session_key).ok_or_else(not_a_build)?;
-    let (owner, repo) = workspace_build_repo(state.db.pool()?, workspace_id)
+    let (run_id, owner, repo) = workspace_build_run(state.db.pool()?, workspace_id)
         .await?
         .ok_or_else(not_a_build)?;
-    let token = installation_token(&state, &owner, &repo, InstallationAccess::ReadOnly)
-        .await
-        .map_err(|e| {
-            tracing::warn!("[factory] couldn't mint a read-only token for {owner}/{repo}: {e}");
-            ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e)
-        })?;
+    let token = installation_token(
+        &state,
+        &owner,
+        &repo,
+        InstallationAccess::ReadOnly,
+        &format!("read:{run_id}"),
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!("[factory] couldn't mint a read-only token for {owner}/{repo}: {e}");
+        ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e)
+    })?;
     Ok(Json(json!({
         "token": token.token,
         "expiresAt": token.expires_at,
@@ -128,9 +134,15 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-async fn fetch_token(env: &SessionEnv) -> Result<String, String> {
+async fn fetch_read_only_token(env: &SessionEnv) -> Result<String, String> {
     let url = format!("http://127.0.0.1:{}/ingest/github-credential", env.port);
-    let response = reqwest::Client::new()
+    // Loopback only: a proxy set in the session's environment never sees
+    // the session's tokens.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| format!("couldn't reach Yarvis: {e}"))?;
+    let response = client
         .post(url)
         .header("authorization", format!("Bearer {}", env.attention_token))
         .header(SESSION_KEY_HEADER, &env.session_key)
@@ -163,7 +175,7 @@ pub async fn run_wrapper() -> i32 {
         eprintln!("gh (Yarvis): this gh works only inside a Yarvis factory build session");
         return 1;
     };
-    let token = match fetch_token(&env).await {
+    let token = match fetch_read_only_token(&env).await {
         Ok(token) => token,
         Err(e) => {
             eprintln!("gh (Yarvis): {e}");

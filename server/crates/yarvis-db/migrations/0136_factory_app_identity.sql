@@ -22,3 +22,15 @@ ALTER TABLE factory_runs ADD COLUMN published_head_sha text;
 -- toward a merge; an approval from anywhere else doesn't.
 ALTER TABLE factory_runs ADD COLUMN approval_review_id bigint;
 ALTER TABLE factory_runs ADD COLUMN approval_sha text;
+-- When that approval was recorded, so a PR whose CI never starts is
+-- reported once it has waited long enough.
+ALTER TABLE factory_runs ADD COLUMN approved_at timestamp with time zone;
+-- Held by whichever server is publishing the run's build or moving its PR
+-- on, so two never do it at once. It holds no transaction open across
+-- GitHub calls, and lapses so a crashed holder doesn't block the run.
+ALTER TABLE factory_runs ADD COLUMN app_claimed_until timestamp with time zone;
+
+-- One open request per run among those filed with no step, such as the
+-- approval request.
+CREATE UNIQUE INDEX factory_requests_open_run_idx
+    ON factory_requests (run_id) WHERE status = 'open' AND step_id IS NULL;

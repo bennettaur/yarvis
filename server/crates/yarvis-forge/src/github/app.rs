@@ -73,12 +73,16 @@ impl AppJwtSigner for RsaPemSigner {
     }
 }
 
-/// The label and decoded body of the first PEM block in `pem`. Line breaks
+/// The label and decoded body of the first PEM block in `pem`. Text before
+/// the block, such as the "Bag Attributes" lines a PKCS#12 export puts
+/// there, is skipped. Line breaks
 /// in the body are optional, since a key pasted into a one-line field loses
 /// them.
 fn pem_body(pem: &str) -> Result<(String, Vec<u8>), String> {
     let rest = pem
-        .trim_start()
+        .find("-----BEGIN ")
+        .map(|at| &pem[at..])
+        .ok_or("the GitHub App private key isn't in PEM format")?
         .strip_prefix("-----BEGIN ")
         .ok_or("the GitHub App private key isn't in PEM format")?;
     let (label, rest) = rest
@@ -227,5 +231,58 @@ mod tests {
         assert!(write.get("workflows").is_none());
         let read = InstallationAccess::ReadOnly.permissions();
         assert!(read.as_object().unwrap().values().all(|v| v == "read"));
+    }
+
+    /// Test-only keys made for these tests with `ssh-keygen`. They sign
+    /// nothing anywhere else.
+    const PKCS1: &str = include_str!("testdata/test_app_key_pkcs1.pem");
+    const PKCS8: &str = include_str!("testdata/test_app_key_pkcs8.pem");
+    const EC_SEC1: &str = include_str!("testdata/test_ec_key_sec1.pem");
+    const EC_PKCS8: &str = include_str!("testdata/test_ec_key_pkcs8.pem");
+
+    /// Checks the JWT's signature with the key's public half.
+    fn verifies(signer: &RsaPemSigner, jwt: &str) -> bool {
+        let (signed, signature) = jwt.rsplit_once('.').unwrap();
+        let public = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            ring::signature::KeyPair::public_key(&signer.key)
+                .as_ref()
+                .to_vec(),
+        );
+        public
+            .verify(
+                signed.as_bytes(),
+                &URL_SAFE_NO_PAD.decode(signature).unwrap(),
+            )
+            .is_ok()
+    }
+
+    #[test]
+    fn a_real_rsa_key_signs_a_jwt_that_verifies_in_either_pem_format() {
+        for pem in [PKCS1, PKCS8] {
+            let signer = RsaPemSigner::from_pem(pem).unwrap();
+            let jwt = app_jwt("Iv1.placeholder", &signer, 1_000_000).unwrap();
+            assert!(verifies(&signer, &jwt));
+            let mut tampered = jwt.clone();
+            tampered.insert(5, 'x');
+            assert!(!verifies(&signer, &tampered));
+        }
+    }
+
+    #[test]
+    fn crlf_line_ends_and_text_before_the_block_are_accepted() {
+        let crlf = PKCS1.replace('\n', "\r\n");
+        assert!(RsaPemSigner::from_pem(&crlf).is_ok());
+        let bagged = format!(
+            "Bag Attributes\n    localKeyID: 01 02 03\nKey Attributes: <No Attributes>\n{PKCS8}"
+        );
+        assert!(RsaPemSigner::from_pem(&bagged).is_ok());
+    }
+
+    #[test]
+    fn an_ec_key_is_refused_in_either_format() {
+        let error = RsaPemSigner::from_pem(EC_SEC1).unwrap_err();
+        assert!(error.contains("EC PRIVATE KEY"), "{error}");
+        assert!(RsaPemSigner::from_pem(EC_PKCS8).is_err());
     }
 }

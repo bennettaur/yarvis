@@ -40,7 +40,9 @@ use crate::types::pr::{
 
 mod factory_calls;
 
-pub use factory_calls::{ApprovalReview, CommitOnBranch, CreatedPr, NewPullRequest, PrReviewState};
+pub use factory_calls::{
+    ApprovalReview, CommitOnBranch, CreatedPr, GitCommit, NewPullRequest, PrReviewState,
+};
 
 const API_VERSION: &str = "2022-11-28";
 const JSON_MEDIA_TYPE: &str = "application/vnd.github+json";
