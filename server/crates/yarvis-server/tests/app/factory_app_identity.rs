@@ -1108,6 +1108,23 @@ async fn a_pr_the_builder_linked_doesnt_finish_an_app_build() {
     seed_workspace_pr(build.db(), workspace_repo, 12, "factory-7")
         .await
         .unwrap();
+    // Held active once offline provisioning has given up, so only the
+    // linked PR could end the build.
+    crate::common::until("provisioning to finish", || async {
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                .bind(build.workspace_id)
+                .fetch_one(build.db())
+                .await
+                .unwrap();
+        (status != "creating").then_some(())
+    })
+    .await;
+    sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
+        .bind(build.workspace_id)
+        .execute(build.db())
+        .await
+        .unwrap();
     build.tick().await;
     let still = run(&build.api, build.run_id).await;
     assert_eq!(still.status, "building");
