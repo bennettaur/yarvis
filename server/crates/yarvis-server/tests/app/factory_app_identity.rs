@@ -981,6 +981,26 @@ async fn a_pr_whose_head_moved_past_the_published_commit_cant_be_approved() {
 }
 
 #[tokio::test]
+async fn a_head_that_moves_before_approval_swaps_the_approval_for_review_again() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    let (approval, purpose) = build.open_request().await.expect("an approval request");
+    assert_eq!(purpose, "approve_pr");
+
+    build.gh().head = OTHER.into();
+    build.tick().await;
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_ne!(request, approval);
+    assert_eq!(purpose, "app_pr_unpublished");
+    assert_eq!(
+        build.request_options(request).await,
+        ["Review again", "Fail the run"]
+    );
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+}
+
+#[tokio::test]
 async fn a_paused_build_isnt_published_until_the_run_resumes() {
     let build = AppBuild::start().await;
     let dir = tempfile::tempdir().unwrap();
