@@ -362,7 +362,14 @@ async fn report_app_done(
         Ok(published) => published,
         Err(PublishError::NothingNew) => return Err(caller(NOTHING_TO_PUBLISH)),
         Err(PublishError::Busy) => return Err(caller(PUBLISH_BUSY)),
-        Err(PublishError::Paused) => return Err(caller(PUBLISH_PAUSED)),
+        Err(PublishError::Paused) => {
+            // Resuming the run tells the builder to report again (`queue.rs`).
+            sqlx::query("UPDATE factory_steps SET publish_paused = true WHERE id = $1")
+                .bind(step.id)
+                .execute(db)
+                .await?;
+            return Err(caller(PUBLISH_PAUSED));
+        }
         Err(PublishError::NotOnPublished(published)) => {
             return Err(caller(not_on_published_message(&published)));
         }

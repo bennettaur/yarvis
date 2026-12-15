@@ -8,3 +8,7 @@ ALTER TABLE workspaces ADD COLUMN factory_app_builder boolean DEFAULT false NOT 
 -- after this counts toward the merge, so CI that ran on the draft, or that
 -- was skipped, never lets the PR merge.
 ALTER TABLE factory_runs ADD COLUMN pr_ready_at timestamp with time zone;
+
+-- A build step whose done report was refused because the run was paused.
+-- Resuming the run tells its builder to report done again, then clears it.
+ALTER TABLE factory_steps ADD COLUMN publish_paused boolean DEFAULT false NOT NULL;
