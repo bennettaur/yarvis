@@ -110,6 +110,7 @@ export default function App() {
   const [requestedReview, setRequestedReview] = useState<OpenReviewRequest | null>(null);
   // An issue the attention/WIP panel asked us to open. IssuesPanel consumes it.
   const [requestedIssue, setRequestedIssue] = useState<IssueSummary | null>(null);
+  // A factory run a bell item asked us to open. FactoryPanel consumes it.
   const [requestedFactoryRun, setRequestedFactoryRun] = useState<string | null>(null);
   const clearRequestedFactoryRun = useCallback(() => setRequestedFactoryRun(null), []);
   // A PTY session on the standalone Terminal tab that an attention item asked us

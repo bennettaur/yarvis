@@ -1,11 +1,12 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type {
-  FactoryEvent,
-  FactoryRequest,
-  FactoryRun,
-  FactoryStep,
-  PrReview,
+import {
+  type FactoryEvent,
+  type FactoryRequest,
+  type FactoryRun,
+  type FactoryStep,
+  NOTE_SAVED,
+  type PrReview,
 } from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
@@ -118,6 +119,9 @@ const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
+let unreadNoteIds: string[] = [];
+/** How the server answers a note: delivered or not, or a refusal. */
+let noteReply: { delivered: boolean } | { error: string } = { delivered: false };
 
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
@@ -143,6 +147,14 @@ stubSidecarApi({
         }
         requests = [];
       }
+      if (path.endsWith("/notes")) {
+        return "error" in noteReply
+          ? new Response(JSON.stringify(noteReply), {
+              status: 400,
+              headers: { "content-type": "application/json" },
+            })
+          : json(noteReply);
+      }
       return json({ ok: true, run: run({}) });
     }
     if (path === "/api/factory/requests") return json({ requests });
@@ -151,7 +163,12 @@ stubSidecarApi({
     if (detail) {
       const found = runs.find((r) => r.id === detail[1]);
       if (!found) return new Response("{}", { status: 404 });
-      return json({ run: found, events, requests: requests.filter((q) => q.runId === found.id) });
+      return json({
+        run: found,
+        events,
+        requests: requests.filter((q) => q.runId === found.id),
+        unreadNoteIds,
+      });
     }
     runsReads += 1;
     return json({ runs });
@@ -172,6 +189,8 @@ beforeEach(() => {
   requests = [];
   events = [];
   answerStatus = null;
+  unreadNoteIds = [];
+  noteReply = { delivered: false };
 });
 
 function step(over: Partial<FactoryStep>): FactoryStep {
@@ -1014,28 +1033,43 @@ describe("FactoryPanel", () => {
 });
 
 describe("FactoryRunPage pause and notes", () => {
-  it("pauses a building run and shows a paused one as paused with Resume", async () => {
+  const buttonNamed = (host: HTMLElement, name: string) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent === name);
+
+  /** Types a note into the run page's box and presses Send. */
+  async function sendNote(host: HTMLElement, text: string) {
+    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note for the run"]');
+    if (!box) throw new Error("no note box");
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(box, text);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    const send = buttonNamed(host, "Send");
+    await waitFor(() => send?.disabled === false, "Send to enable");
+    send?.click();
+    return box;
+  }
+
+  it("pauses a building run, and resumes a paused one", async () => {
     runs = [run({ status: "building", stage: "build", sourceTitle: "Being built" })];
     const first = await mountForInteraction(runPage());
     await waitFor(() => first.host.textContent?.includes("Being built") ?? false, "the run");
-    const pause = [...first.host.querySelectorAll("button")].find((b) => b.textContent === "Pause");
-    pause?.click();
+    expect(first.host.textContent).not.toContain("Paused");
+    buttonNamed(first.host, "Pause this run")?.click();
     await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/pause"), "the pause");
     first.unmount();
 
     clearResourceCache();
     runs = [run({ status: "building", stage: "build", pausedAt: "2026-12-13T10:00:00Z" })];
     const second = await mountForInteraction(runPage());
-    await waitFor(
-      () => [...second.host.querySelectorAll("button")].some((b) => b.textContent === "Resume"),
-      "the Resume button",
-    );
+    await waitFor(() => buttonNamed(second.host, "Resume this run") !== undefined, "Resume");
     expect(second.host.textContent).toContain("Paused");
+    buttonNamed(second.host, "Resume this run")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/resume"), "the resume");
     second.unmount();
   });
 
-  it("sends a note without asking and says where it went", async () => {
-    runs = [run({ status: "building", stage: "build", sourceTitle: "Being built" })];
+  it("saves a note without asking, and marks a note no session has had", async () => {
+    runs = [run({ status: "building", stage: "build" })];
     events = [
       {
         id: "e1",
@@ -1045,34 +1079,78 @@ describe("FactoryRunPage pause and notes", () => {
         createdAt: "2026-12-13T10:00:00Z",
       },
     ];
+    unreadNoteIds = ["e1"];
     const { host, unmount } = await mountForInteraction(runPage());
     await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
-    expect(host.textContent).toContain("You left a note: Use the v2 API.");
-    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Note for the run"]');
-    if (!box) throw new Error("no note box");
-    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
-    setter?.call(box, "Skip the docs.");
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-    const send = [...host.querySelectorAll("button")].find((b) => b.textContent === "Send");
-    await waitFor(() => send?.disabled === false, "Send to enable");
-    send?.click();
-    await waitFor(
-      () => host.textContent?.includes("Saved; the next step will read it.") ?? false,
-      "the result",
-    );
+    expect(host.textContent).toContain("You left a note: Use the v2 API.(not delivered yet)");
+
+    const box = await sendNote(host, "Skip the docs.");
+    await waitFor(() => host.textContent?.includes(NOTE_SAVED) ?? false, "the result");
     expect(posts).toContainEqual({
       path: "/api/factory/runs/f1/notes",
       body: { text: "Skip the docs." },
     });
+    expect(box.value).toBe("");
     unmount();
   });
 
-  it("offers no pause on a shipping run", async () => {
-    runs = [run({ status: "pr_open", sourceTitle: "Shipping it" })];
+  it("says when a note went straight to the running session", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    noteReply = { delivered: true };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
+    await sendNote(host, "Skip the docs.");
+    await waitFor(
+      () =>
+        host.textContent?.includes("Sent to the running session, and saved on the run.") ?? false,
+      "the result",
+    );
+    unmount();
+  });
+
+  it("shows why a note was refused and keeps its text", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    noteReply = { error: "a note is at most 2000 characters" };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the box");
+    const box = await sendNote(host, "Too long, say.");
+    await waitFor(
+      () => host.textContent?.includes("a note is at most 2000 characters") ?? false,
+      "the refusal",
+    );
+    expect(box.value).toBe("Too long, say.");
+    unmount();
+  });
+
+  it("cancels a live run", async () => {
+    runs = [run({ status: "queued", sourceTitle: "Waiting" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Waiting") ?? false, "the run");
+    buttonNamed(host, "Cancel")?.click();
+    await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/cancel"), "the cancel");
+    unmount();
+  });
+
+  it("offers no pause on a shipping run, but still takes a note", async () => {
+    runs = [
+      run({ status: "pr_open", sourceTitle: "Shipping it", pausedAt: "2026-12-13T10:00:00Z" }),
+    ];
     const { host, unmount } = await mountForInteraction(runPage());
     await waitFor(() => host.textContent?.includes("Shipping it") ?? false, "the run");
-    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Pause")).toBe(false);
+    expect(buttonNamed(host, "Pause this run")).toBeUndefined();
+    expect(buttonNamed(host, "Resume this run")).toBeUndefined();
+    expect(host.textContent).not.toContain("Paused");
     expect(host.textContent).toContain("Tell the run something");
+    unmount();
+  });
+
+  it("offers no note, pause or cancel on an ended run", async () => {
+    runs = [run({ status: "merged", sourceTitle: "All done" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("All done") ?? false, "the run");
+    expect(host.querySelector("textarea")).toBeNull();
+    expect(buttonNamed(host, "Pause this run")).toBeUndefined();
+    expect(buttonNamed(host, "Cancel")).toBeUndefined();
     unmount();
   });
 });

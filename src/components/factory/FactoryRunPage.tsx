@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type CriteriaProblem,
   type CriteriaReview,
@@ -11,7 +11,10 @@ import {
   type FactoryStep,
   type FactoryStepKind,
   getFactoryRunDetail,
+  isPaused,
+  MAX_NOTE_CHARS,
   moveFactoryRun,
+  NOTE_SAVED,
   type PrFinding,
   type PrReview,
   type RefineVerdict,
@@ -24,12 +27,6 @@ import { formatRelativeTime } from "../../lib/time";
 import RefreshingIndicator from "../RefreshingIndicator";
 import { errorText, STATUS_CLASS, statusLabel } from "./board";
 import { RequestCard } from "./FactoryRequests";
-
-/**
- * One run's page: where it is, what waits on the user, the criteria, each
- * step and review, and a timeline of everything that happened to it. Text a
- * session or reviewer wrote is always labelled as theirs.
- */
 
 /** Steps finish on the server's minute tick, so the page re-reads on its own. */
 const POLL_MS = 10_000;
@@ -321,15 +318,23 @@ interface TimelineEntry {
   at: string;
   text: string;
   detail: string | null;
+  /** A note no session has been given yet. */
+  undelivered?: boolean;
 }
 
 /** The run's events and requests, oldest first. */
-function timeline(events: FactoryEvent[], requests: FactoryRequest[]): TimelineEntry[] {
+function timeline(
+  events: FactoryEvent[],
+  requests: FactoryRequest[],
+  unreadNoteIds: string[],
+): TimelineEntry[] {
+  const unread = new Set(unreadNoteIds);
   const entries: TimelineEntry[] = events.map((e) => ({
     key: `e:${e.id}`,
     at: e.createdAt,
     text: eventLabel(e.kind),
     detail: e.detail,
+    undelivered: unread.has(e.id),
   }));
   for (const request of requests) {
     entries.push({
@@ -349,7 +354,7 @@ function timeline(events: FactoryEvent[], requests: FactoryRequest[]): TimelineE
       });
     }
   }
-  return entries.sort((a, b) => a.at.localeCompare(b.at));
+  return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 function Timeline({ entries }: { entries: TimelineEntry[] }) {
@@ -363,6 +368,9 @@ function Timeline({ entries }: { entries: TimelineEntry[] }) {
             <span className="text-zinc-500">{formatRelativeTime(entry.at)}</span>{" "}
             <span className="text-zinc-300">{entry.text}</span>
             {entry.detail ? <span className="text-zinc-500">: {entry.detail}</span> : null}
+            {entry.undelivered ? (
+              <span className="ml-1 text-amber-400">(not delivered yet)</span>
+            ) : null}
           </li>
         ))}
       </ol>
@@ -370,8 +378,9 @@ function Timeline({ entries }: { entries: TimelineEntry[] }) {
   );
 }
 
-/** The user's note for a live run. A running step's session gets it now;
- *  either way it is kept for the next step. No confirm: the user typed it. */
+/** The user's note for a live run. A refine or build step with no question
+ *  open gets it now; otherwise it waits for the next step that talks to a
+ *  session. No confirm: the user typed it. */
 function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unknown> }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -385,11 +394,7 @@ function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unkno
     try {
       const { delivered } = await tellFactoryRun(runId, text);
       setText("");
-      setResult(
-        delivered
-          ? "Sent to the running session, and saved on the run."
-          : "Saved; the next step will read it.",
-      );
+      setResult(delivered ? "Sent to the running session, and saved on the run." : NOTE_SAVED);
       await onSent();
     } catch (e) {
       setError(errorText(e));
@@ -405,19 +410,14 @@ function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unkno
         aria-label="Note for the run"
         className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-sm text-zinc-200"
         rows={2}
-        maxLength={2000}
+        maxLength={MAX_NOTE_CHARS}
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
       <div className="flex items-center gap-2 text-xs">
-        <button
-          type="button"
-          className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600 disabled:opacity-50"
-          disabled={busy || text.trim() === ""}
-          onClick={() => void send()}
-        >
+        <ActionButton disabled={busy || text.trim() === ""} onClick={() => void send()}>
           Send
-        </button>
+        </ActionButton>
         {result ? <span className="text-zinc-400">{result}</span> : null}
         {error ? <span className="text-red-400">{error}</span> : null}
       </div>
@@ -425,10 +425,37 @@ function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unkno
   );
 }
 
+/** The page's outlined action button. */
+function ActionButton({
+  disabled,
+  onClick,
+  children,
+}: {
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600 disabled:opacity-50"
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
 const LIVE: FactoryRun["status"][] = ["queued", "building", "pr_open"];
 /** A shipping run has nothing left for the engine to start, so only these pause. */
 const PAUSABLE: FactoryRun["status"][] = ["queued", "building"];
 
+/**
+ * One run's page: where it is, what waits on the user, the criteria, each
+ * step and review, and a timeline of everything that happened to it. Text a
+ * session or reviewer wrote is always labelled as theirs.
+ */
 export default function FactoryRunPage({
   runId,
   onBack,
@@ -484,6 +511,7 @@ export default function FactoryRunPage({
   }
   const { run, events, requests } = detail;
   const open = requests.filter((r) => r.status === "open");
+  const paused = isPaused(run);
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -494,7 +522,7 @@ export default function FactoryRunPage({
       <header className="space-y-1">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className={`font-medium ${STATUS_CLASS[run.status]}`}>{statusLabel(run)}</span>
-          {run.pausedAt && PAUSABLE.includes(run.status) ? (
+          {paused ? (
             <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-amber-300">Paused</span>
           ) : null}
           <a
@@ -527,13 +555,9 @@ export default function FactoryRunPage({
             </a>
           ) : null}
           {run.workStreamId ? (
-            <button
-              type="button"
-              className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600"
-              onClick={onOpenHeadsDown}
-            >
+            <ActionButton onClick={onOpenHeadsDown}>
               Ship stream{run.shipStage ? `: ${SHIP_STAGE_LABEL[run.shipStage]}` : ""}
-            </button>
+            </ActionButton>
           ) : null}
           {run.status === "pr_open" && run.shippedHeadSha ? (
             <span className="text-zinc-500">Reviewed at {run.shippedHeadSha.slice(0, 7)}</span>
@@ -541,33 +565,27 @@ export default function FactoryRunPage({
           <span className="ml-auto flex gap-2">
             {run.status === "queued" ? (
               <>
-                <button
-                  type="button"
-                  className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+                <ActionButton
                   disabled={busy}
                   onClick={() => void act(() => moveFactoryRun(run.id, "up"))}
                 >
                   Move up
-                </button>
-                <button
-                  type="button"
-                  className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+                </ActionButton>
+                <ActionButton
                   disabled={busy}
                   onClick={() => void act(() => moveFactoryRun(run.id, "down"))}
                 >
                   Move down
-                </button>
+                </ActionButton>
               </>
             ) : null}
             {PAUSABLE.includes(run.status) ? (
-              <button
-                type="button"
-                className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+              <ActionButton
                 disabled={busy}
-                onClick={() => void act(() => setFactoryRunPaused(run.id, !run.pausedAt))}
+                onClick={() => void act(() => setFactoryRunPaused(run.id, !paused))}
               >
-                {run.pausedAt ? "Resume" : "Pause"}
-              </button>
+                {paused ? "Resume this run" : "Pause this run"}
+              </ActionButton>
             ) : null}
             {LIVE.includes(run.status) ? (
               <button
@@ -619,7 +637,7 @@ export default function FactoryRunPage({
 
       <CriteriaReviews reviews={run.criteriaReviews} />
       <PrReviews reviews={run.prReviews} />
-      <Timeline entries={timeline(events, requests)} />
+      <Timeline entries={timeline(events, requests, detail.unreadNoteIds)} />
     </div>
   );
 }

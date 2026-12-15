@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import type { FactoryRequest, FactoryRun, PrReview } from "../../lib/factory";
+import type {
+  FactoryRequest,
+  FactoryRequestPurpose,
+  FactoryRun,
+  PrReview,
+} from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
-import { boardLanes, columnOf, waitingOn } from "./board";
+import { type BoardColumn, boardLanes, columnOf, waitingOn } from "./board";
 
 function run(over: Partial<FactoryRun>): FactoryRun {
   return {
@@ -12,53 +17,101 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     stage: null,
     prReviews: [],
     shipStage: null,
+    pausedAt: null,
     ...over,
   } as FactoryRun;
 }
 
 const reviewed = (round: number) => [{ round, verdict: "fix" } as PrReview];
+const PAUSED_AT = "2026-12-13T10:00:00Z";
 
-describe("columnOf", () => {
-  it("puts a build after a PR review under fix rounds", () => {
-    expect(columnOf(run({ stage: "build" }))).toBe("building");
-    expect(columnOf(run({ stage: "build", prReviews: reviewed(1) }))).toBe("fixing");
-    expect(columnOf(run({ stage: "build_queued" }))).toBe("building");
-    expect(columnOf(run({ stage: "gate_a" }))).toBe("gate_a");
-  });
-
-  it("puts every ended run in one column", () => {
-    for (const status of ["merged", "closed", "handed_off", "failed", "cancelled"] as const) {
-      expect(columnOf(run({ status }))).toBe("finished");
-    }
-    expect(columnOf(run({ status: "pr_open" }))).toBe("shipping");
-    expect(columnOf(run({ status: "queued" }))).toBe("queued");
-  });
+describe("columnOf and waitingOn", () => {
+  const cases: [string, Partial<FactoryRun>, BoardColumn, string][] = [
+    ["queued", { status: "queued" }, "queued", "Waiting for a slot"],
+    ["refining", { stage: "refine" }, "refine", "Planner writing criteria"],
+    [
+      "checking criteria",
+      { stage: "criteria_review" },
+      "criteria_review",
+      "Checker reviewing criteria",
+    ],
+    ["at gate A", { stage: "gate_a" }, "gate_a", "Gate A"],
+    ["starting a build", { stage: "build_queued" }, "building", "Starting the build"],
+    ["building", { stage: "build" }, "building", "Builder working"],
+    ["building with no stage", {}, "building", "Builder working"],
+    [
+      "fixing after a review",
+      { stage: "build", prReviews: reviewed(2) },
+      "fixing",
+      "Builder fixing, round 2",
+    ],
+    ["in PR review", { stage: "pr_review" }, "pr_review", "Reviewer reading the PR"],
+    [
+      "in PR review again",
+      { stage: "pr_review", prReviews: reviewed(1) },
+      "pr_review",
+      "Reviewer reading the PR",
+    ],
+    ["shipping", { status: "pr_open" }, "shipping", "Shipping"],
+    ["shipping at CI", { status: "pr_open", shipStage: "ci" }, "shipping", "Ship stream: CI"],
+    ["merged", { status: "merged" }, "finished", "Merged"],
+    ["closed", { status: "closed" }, "finished", "PR closed"],
+    ["handed off", { status: "handed_off" }, "finished", "Handed to you"],
+    ["failed", { status: "failed" }, "finished", "Failed"],
+    ["cancelled", { status: "cancelled" }, "finished", "Cancelled"],
+    // pausedAt outlives a run that went on to ship or end.
+    [
+      "shipping with a stale pause",
+      { status: "pr_open", pausedAt: PAUSED_AT },
+      "shipping",
+      "Shipping",
+    ],
+    ["merged with a stale pause", { status: "merged", pausedAt: PAUSED_AT }, "finished", "Merged"],
+  ];
+  for (const [name, over, column, waiting] of cases) {
+    it(`puts a run ${name} under ${column}, reading "${waiting}"`, () => {
+      expect(columnOf(run(over))).toBe(column);
+      expect(waitingOn(run(over), [])).toBe(waiting);
+    });
+  }
 });
 
 describe("waitingOn", () => {
-  it("names the user first when a request is open", () => {
+  const purposes: [FactoryRequestPurpose, string][] = [
+    ["question", "Question"],
+    ["blocked", "Blocked"],
+    ["unreported", "No report"],
+    ["gate", "Gate A"],
+    ["vague_refine", "Vague ticket"],
+    ["review_failed", "Criteria check failed"],
+    ["pr_review_unresolved", "PR review"],
+    ["pr_review_failed", "PR review failed"],
+    ["ship_stalled", "Ship stream stalled"],
+    ["pr_closed", "PR closed"],
+    ["stream_dropped", "Ship stream gone"],
+    ["pr_head_changed", "PR changed"],
+  ];
+  for (const [purpose, label] of purposes) {
+    it(`names the user first for a ${purpose} request`, () => {
+      expect(waitingOn(run({ stage: "build" }), [{ purpose } as FactoryRequest])).toBe(
+        `${label}: you`,
+      );
+    });
+  }
+
+  it("counts the other open requests", () => {
     const gate = { purpose: "gate" } as FactoryRequest;
     const question = { purpose: "question" } as FactoryRequest;
-    expect(waitingOn(run({ stage: "gate_a" }), [gate])).toBe("Gate A: you");
     expect(waitingOn(run({ stage: "build" }), [question, gate])).toBe("Question: you (+1 more)");
   });
 
-  it("names who has the run otherwise", () => {
-    expect(waitingOn(run({ stage: "build", prReviews: reviewed(2) }), [])).toBe(
-      "Builder fixing, round 2",
-    );
-    expect(waitingOn(run({ status: "pr_open", shipStage: "ci" }), [])).toBe("Ship stream: CI");
-    expect(waitingOn(run({ status: "failed" }), [])).toBe("Failed");
-  });
-
-  it("says a paused run is paused, keeping what waits on the user", () => {
+  it("says a queued or building run is paused, keeping what waits on the user", () => {
     const gate = { purpose: "gate" } as FactoryRequest;
-    const paused = "2026-12-13T10:00:00Z";
-    expect(waitingOn(run({ stage: "build", pausedAt: paused }), [])).toBe("Paused");
-    expect(waitingOn(run({ stage: "gate_a", pausedAt: paused }), [gate])).toBe(
-      "Paused · Gate A: you",
+    expect(waitingOn(run({ stage: "build", pausedAt: PAUSED_AT }), [])).toBe("Run paused");
+    expect(waitingOn(run({ status: "queued", pausedAt: PAUSED_AT }), [])).toBe("Run paused");
+    expect(waitingOn(run({ stage: "gate_a", pausedAt: PAUSED_AT }), [gate])).toBe(
+      "Run paused · Gate A: you",
     );
-    expect(waitingOn(run({ status: "queued", pausedAt: paused }), [])).toBe("Paused");
   });
 });
 

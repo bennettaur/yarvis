@@ -1,9 +1,10 @@
-import type {
-  FactoryRequest,
-  FactoryRequestPurpose,
-  FactoryRun,
-  FactoryRunStatus,
-  FactoryStage,
+import {
+  type FactoryRequest,
+  type FactoryRequestPurpose,
+  type FactoryRun,
+  type FactoryRunStatus,
+  type FactoryStage,
+  isPaused,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import type { FactoryLine } from "../../lib/settings";
@@ -112,8 +113,10 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
 /** What a run waits on, in one line: the user when it has an open request,
  *  else whoever has it now. */
 export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
-  if (run.pausedAt && (run.status === "queued" || run.status === "building")) {
-    return open.length > 0 ? `Paused · ${waitingOn({ ...run, pausedAt: null }, open)}` : "Paused";
+  if (isPaused(run)) {
+    return open.length > 0
+      ? `Run paused · ${waitingOn({ ...run, pausedAt: null }, open)}`
+      : "Run paused";
   }
   if (open.length > 0) {
     const first = `${REQUEST_SHORT[open[0].purpose]}: you`;
@@ -170,3 +173,6 @@ export function boardLanes(runs: FactoryRun[], lines: FactoryLine[]): BoardLane[
 export function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+/** A stable empty list, so a run with no open requests doesn't re-render. */
+export const NO_REQUESTS: FactoryRequest[] = [];

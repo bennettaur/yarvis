@@ -10,8 +10,7 @@ import {
   SEND_BACK_OPTION,
 } from "../../lib/factory";
 import { useCachedResource } from "../../lib/resourceCache";
-
-const NO_REQUESTS: FactoryRequest[] = [];
+import { errorText, NO_REQUESTS } from "./board";
 
 /** The option the server refuses without the user's own words, by the app's
  *  purpose for the request. A label alone never counts: a session's question
@@ -71,10 +70,6 @@ function notePlaceholder(request: FactoryRequest): string {
 
 /** Builders ask in the background, so the list re-reads on its own. */
 const POLL_MS = 10_000;
-
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 export function RequestCard({
   request,
