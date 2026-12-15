@@ -88,6 +88,12 @@ struct Gh {
     /// An approval on the head that Yarvis didn't submit.
     outside_approval: bool,
     token_fails: bool,
+    /// A commit on the PR that someone other than the bot pushed.
+    outside_commit: bool,
+    /// The base branch's protection requires a status check.
+    protection_checks: bool,
+    /// A ruleset on the base branch requires a status check.
+    ruleset_checks: bool,
     open_pr_conflicts: bool,
     base_rewritten: bool,
     /// The commit GitHub recorded the user's approval on, once one was made.
@@ -119,6 +125,9 @@ impl Default for Gh {
             base: "main",
             outside_approval: false,
             token_fails: false,
+            outside_commit: false,
+            protection_checks: true,
+            ruleset_checks: false,
             open_pr_conflicts: false,
             base_rewritten: false,
             approved_on: None,
@@ -201,10 +210,27 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             json_reply(
                 200,
                 &json!([
-                    { "commit": { "message": "Add the widget\n\nWith a body" } },
-                    { "commit": { "message": "Fix the widget" } },
+                    { "commit": { "message": "Add the widget\n\nWith a body" }, "author": { "login": "yarvis[bot]" } },
+                    { "commit": { "message": "Fix the widget" }, "author": { "login": if gh.outside_commit { "someone" } else { "yarvis[bot]" } } },
                 ]),
             )
+        }
+        ("GET", "/repos/acme/widget/branches/main") => {
+            let contexts: &[&str] = if gh.protection_checks { &["ci"] } else { &[] };
+            json_reply(
+                200,
+                &json!({ "name": "main", "protected": true, "protection": {
+                    "required_status_checks": { "contexts": contexts, "checks": [] } } }),
+            )
+        }
+        ("GET", "/repos/acme/widget/rules/branches/main") => {
+            let rules = if gh.ruleset_checks {
+                json!([{ "type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{ "context": "ci" }] } }])
+            } else {
+                json!([{ "type": "pull_request", "parameters": {} }])
+            };
+            json_reply(200, &rules)
         }
         ("PUT", "/repos/acme/widget/pulls/5/reviews/9/dismissals") => {
             gh.log.push("dismiss");
@@ -337,6 +363,16 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion })
         })
         .collect();
+    if query.contains("object(oid:") {
+        // The checks on whichever commit was asked for.
+        return json_reply(
+            200,
+            &json!({ "data": { "repository": { "object": {
+                "oid": seen.body["variables"]["oid"],
+                "statusCheckRollup": { "contexts": { "nodes": contexts } }
+            } } } }),
+        );
+    }
     json_reply(
         200,
         &json!({ "data": { "repository": { "pullRequest": {
@@ -1386,6 +1422,64 @@ async fn ci_that_ran_only_on_the_draft_merges_once_the_settle_time_passes() {
     assert_eq!(build.gh().log, ["ready", "merge"]);
 }
 
+// A cancelled run may be re-run, so it holds the merge like a pending one
+// and asks once the pending grace has passed.
+#[tokio::test]
+async fn a_cancelled_check_holds_the_merge_until_the_pending_grace() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = vec![
+        ("COMPLETED", Some("SUCCESS")),
+        ("COMPLETED", Some("CANCELLED")),
+    ];
+
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert!(build.open_request().await.is_none(), "within the grace");
+
+    build.approved(61).await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
+}
+
+// With no required checks any passing check would do, including one the
+// PR adds itself, so the factory leaves the merge to the user.
+#[tokio::test]
+async fn a_base_branch_with_no_required_checks_is_never_merged() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().protection_checks = false;
+
+    build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
+    let (request, _) = build.open_request().await.unwrap();
+    let body = build.request_body(request).await;
+    assert!(
+        body.contains(
+            "This repo's main has no required status checks, so the factory can't tell real CI \
+             from any passing check. Add required checks, or merge it yourself."
+        ),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn required_checks_from_a_ruleset_count() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().protection_checks = false;
+    build.gh().ruleset_checks = true;
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+}
+
 #[tokio::test]
 async fn skipped_and_neutral_checks_dont_count_as_ci() {
     let build = AppBuild::start().await;
@@ -1454,7 +1548,7 @@ async fn a_check_pending_past_its_grace_asks_instead_of_waiting_forever() {
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 1, "{bells:?}");
     assert!(
-        bells[0].contains("pending, expected or queued"),
+        bells[0].contains("pending, expected, queued or cancelled"),
         "{bells:?}"
     );
 }
@@ -1521,7 +1615,10 @@ async fn review_again_on_a_retargeted_app_pr_dismisses_the_approval() {
 async fn ship_as_is_on_a_retargeted_app_pr_asks_for_a_new_approval() {
     let (build, request) = retargeted_after_approval().await;
     let body = build.request_body(request).await;
-    assert!(body.contains("asks you to approve again"), "{body}");
+    assert!(
+        body.contains("asks you to approve again, or to review again if the head isn't"),
+        "{body}"
+    );
 
     let (status, body) = build.answer(request, "Ship it as is").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2899,4 +2996,32 @@ async fn fix_again_runs_through_a_new_approval_to_the_merge() {
     let merged = run(&build.api, build.run_id).await;
     assert_eq!(merged.status, "merged");
     assert_eq!(merged.approval_sha.as_deref(), Some(second.as_str()));
+}
+
+// Someone else pushed to the PR, so closing it would hide their work. The
+// tick leaves it open, once.
+#[tokio::test]
+async fn a_failed_app_runs_pr_with_someone_elses_commits_is_left_open() {
+    let build = AppBuild::start().await;
+    sqlx::query("UPDATE factory_runs SET pr_number = 5 WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.gh().outside_commit = true;
+    assert!(
+        fail_run(build.db(), build.run_id, "the build ran out of time")
+            .await
+            .unwrap()
+    );
+
+    build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
+    assert_eq!(
+        build.events("pr_retired").await,
+        [Some(
+            "left open: the PR has commits the app didn't make".to_string()
+        )]
+    );
 }

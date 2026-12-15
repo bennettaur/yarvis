@@ -20,7 +20,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::github::{CommitOnBranch, GithubClient, NewPullRequest};
 use yarvis_git::{
-    GitError, GitRunner, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
+    GitError, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
     symlink_refusal,
 };
 
@@ -496,8 +496,8 @@ const QUARANTINE_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// reads there, so publishing reads nothing from it directly: the builder's
 /// branch is fetched in, which makes `index-pack` hash every object again.
 /// The repo is in no sandbox grant and no workspace folder, and borrows no
-/// objects. Built per run so a later step for the same build (a container
-/// bundle, say) can read the same verified objects.
+/// objects. Each publish fills it afresh and removes it when done, and the
+/// tick sweeps any a crash left ([`sweep_quarantine`]).
 pub fn quarantine_repo(state: &AppState, run_id: Uuid) -> PathBuf {
     state
         .settings
@@ -554,23 +554,7 @@ pub async fn sweep_quarantine(state: &AppState, db: &PgPool) -> Result<(), Strin
 /// rewritten object fails the fetch rather than arriving; it is never a
 /// local clone, which would hardlink the clone's objects unchecked. Returns
 /// the builder's head.
-async fn fill_quarantine(
-    runner: &dyn GitRunner,
-    target: &Target,
-    published: bool,
-) -> Result<String, PublishError> {
-    // The fetch reads the clone outside the sandbox, so it refuses a clone
-    // whose git data holds a link or the traces a tampering session leaves.
-    if let Some(why) = symlink_refusal(Some(&target.clone)) {
-        return Err(failed(why));
-    }
-    let findings = check_before_write(runner, &target.clone, &target.worktree).await;
-    if !findings.is_empty() {
-        return Err(failed(format!(
-            "the build's checkout shows signs of tampering: {}",
-            describe_findings(&findings)
-        )));
-    }
+async fn fill_quarantine(target: &Target, published: bool) -> Result<String, PublishError> {
     let dir = &target.quarantine;
     match std::fs::remove_dir_all(dir) {
         Ok(()) => {}
@@ -1039,17 +1023,25 @@ async fn publish_claimed(
         .await
         .map_err(PublishError::Failed)?;
     target.quarantine = quarantine_repo(state, run.id);
+    // Every git below reads the clone outside the sandbox, so a clone whose
+    // git data holds a link, or the traces a tampering session leaves, stops
+    // the publish before the first one.
+    if let Some(why) = symlink_refusal(Some(&target.clone)) {
+        return Err(failed(why));
+    }
+    let findings = check_before_write(default_git_runner(), &target.clone, &target.worktree).await;
+    if !findings.is_empty() {
+        return Err(failed(format!(
+            "the build's checkout shows signs of tampering: {}",
+            describe_findings(&findings)
+        )));
+    }
     // GitHub made the published commit, so the clone has it only once it
     // fetched the PR branch, and the quarantine repo only from there.
     if run.published_head_sha.is_some() {
         fetch_pr_branch(&target).await.map_err(failed)?;
     }
-    let head = fill_quarantine(
-        default_git_runner(),
-        &target,
-        run.published_head_sha.is_some(),
-    )
-    .await?;
+    let head = fill_quarantine(&target, run.published_head_sha.is_some()).await?;
     let parent = parent_of(&github, &target, run, &head).await?;
     if parent == head {
         // Everything is on GitHub already. A retry after the commit landed

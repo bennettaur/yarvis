@@ -771,7 +771,7 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             }
             if run.github_identity() == GithubIdentity::App {
                 body.push_str(&format!(
-                    " Review again sends it back to the PR reviewer. Ship it as is keeps {} on {now_on}, drops your approval and asks you to approve again; the factory merges only a commit it published.",
+                    " Review again sends it back to the PR reviewer. Ship it as is keeps {} on {now_on}, drops your approval and asks you to approve again, or to review again if the head isn't the factory's commit; the factory merges only a commit it published.",
                     short_sha(Some(head_sha)),
                 ));
             } else {
@@ -936,8 +936,8 @@ async fn ship_new_head(
     };
     // Exactly what the user was shown. The next tick reads GitHub, and a head
     // that moved past it since asks again. An app run's approval was given
-    // on what the PR was before, so it goes, and the PR leaves draft again
-    // before a merge.
+    // on what the PR was before, so it goes, and the merge waits a fresh
+    // settle time from the next ready mark.
     let app = run.github_identity() == GithubIdentity::App;
     sqlx::query(
         "UPDATE factory_runs SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,

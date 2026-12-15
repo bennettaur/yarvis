@@ -114,12 +114,17 @@ fn review_from(node: &Value) -> Option<PrReviewState> {
 const FACTORY_PR_STATE_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){ pullRequest(number:$number){
     state merged isDraft headRefOid baseRefName mergeStateStatus
-    commits(last:1){ nodes{ commit{ oid statusCheckRollup{ contexts(first:100){ nodes{
+  }}
+}";
+
+const FACTORY_CHECKS_QUERY: &str = "query($owner:String!,$repo:String!,$oid:GitObjectID!){
+  repository(owner:$owner,name:$repo){ object(oid:$oid){ ... on Commit {
+    oid statusCheckRollup{ contexts(first:100){ nodes{
       __typename
       ... on CheckRun { status conclusion }
       ... on StatusContext { state }
-    }}}}}}
-  }}
+    }}}
+  }}}
 }";
 
 const MERGE_WITH_MESSAGE_MUTATION: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!,$headline:String!,$body:String!){
@@ -132,7 +137,7 @@ pub enum CheckOutcome {
     Success,
     Failure,
     Pending,
-    /// Skipped, neutral, cancelled or stale: it didn't run to a verdict, so
+    /// Skipped, neutral or stale: it didn't run to a verdict, so
     /// it proves nothing either way.
     Skipped,
 }
@@ -149,7 +154,8 @@ pub struct FactoryPrState {
     /// GitHub's `mergeStateStatus`; `CLEAN` when the branch rules, required
     /// checks included, allow a merge.
     pub merge_state_status: Option<String>,
-    /// The commit [`checks`](Self::checks) ran on: the PR's last commit.
+    /// The commit [`checks`](Self::checks) ran on: the PR's head, read by
+    /// its oid.
     pub checks_sha: Option<String>,
     /// Every check run and commit status on that commit.
     pub checks: Vec<CheckOutcome>,
@@ -160,7 +166,10 @@ fn check_from(node: &Value) -> Option<CheckOutcome> {
         "CheckRun" if node["status"].as_str() != Some("COMPLETED") => CheckOutcome::Pending,
         "CheckRun" => match node["conclusion"].as_str() {
             Some("SUCCESS") => CheckOutcome::Success,
-            Some("SKIPPED" | "NEUTRAL" | "CANCELLED" | "STALE") => CheckOutcome::Skipped,
+            // A cancelled run may be re-run, so it holds the merge like one
+            // still running, until the pending grace runs out.
+            Some("CANCELLED") => CheckOutcome::Pending,
+            Some("SKIPPED" | "NEUTRAL" | "STALE") => CheckOutcome::Skipped,
             // FAILURE, TIMED_OUT, STARTUP_FAILURE and ACTION_REQUIRED.
             _ => CheckOutcome::Failure,
         },
@@ -173,8 +182,9 @@ fn check_from(node: &Value) -> Option<CheckOutcome> {
     })
 }
 
-fn factory_pr_state_from(pr: &Value) -> FactoryPrState {
-    let commit = &pr["commits"]["nodes"][0]["commit"];
+/// `commit` is the head commit's object as [`FACTORY_CHECKS_QUERY`] reads it,
+/// `Null` for a PR with no head.
+fn factory_pr_state_from(pr: &Value, commit: &Value) -> FactoryPrState {
     let contexts = &commit["statusCheckRollup"]["contexts"]["nodes"];
     FactoryPrState {
         state: str_or(&pr["state"], ""),
@@ -455,8 +465,8 @@ impl GithubClient {
             }))
     }
 
-    /// The PR's state, head, base, merge state and every check on its head,
-    /// in one GraphQL read.
+    /// The PR's state, head, base and merge state, then every check on the
+    /// head commit, read by its oid so the checks are that commit's.
     pub async fn factory_pr_state(
         &self,
         owner: &str,
@@ -476,7 +486,19 @@ impl GithubClient {
                 "GitHub has no PR {owner}/{repo}#{number}"
             )));
         }
-        Ok(factory_pr_state_from(pr))
+        let commit = match opt_str(&pr["headRefOid"]) {
+            Some(oid) => {
+                let data = self
+                    .graphql_strict(
+                        FACTORY_CHECKS_QUERY,
+                        json!({ "owner": owner, "repo": repo, "oid": oid }),
+                    )
+                    .await?;
+                data["repository"]["object"].clone()
+            }
+            None => Value::Null,
+        };
+        Ok(factory_pr_state_from(pr, &commit))
     }
 
     /// Merges like `merge_pull_request`, with the commit's headline and body
@@ -551,6 +573,50 @@ impl GithubClient {
         )
         .await
         .map(|_| ())
+    }
+
+    /// Whether GitHub requires a status check before a merge into `branch`,
+    /// through branch protection or a ruleset. Both reads need only read
+    /// access to the repo's metadata.
+    pub async fn branch_requires_status_checks(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<bool, ClientError> {
+        let base = repo_path(owner, repo)?;
+        let branch = encode_ref_path(branch);
+        let protected = self.api(&format!("{base}/branches/{branch}")).await?;
+        let required = &protected["protection"]["required_status_checks"];
+        if !arr(&required["contexts"]).is_empty() || !arr(&required["checks"]).is_empty() {
+            return Ok(true);
+        }
+        let rules = self
+            .api(&format!("{base}/rules/branches/{branch}?per_page=100"))
+            .await?;
+        Ok(arr(&rules).iter().any(|rule| {
+            rule["type"] == "required_status_checks"
+                && !arr(&rule["parameters"]["required_status_checks"]).is_empty()
+        }))
+    }
+
+    /// The GitHub login that authored each of the PR's first 100 commits,
+    /// `None` for one GitHub couldn't tie to an account.
+    pub async fn pull_request_commit_authors(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<Vec<Option<String>>, ClientError> {
+        let path = format!(
+            "{}/pulls/{number}/commits?per_page=100",
+            repo_path(owner, repo)?
+        );
+        let body = self.api(&path).await?;
+        Ok(arr(&body)
+            .iter()
+            .map(|c| opt_str(&c["author"]["login"]))
+            .collect())
     }
 
     /// The first line of each of the PR's first 100 commits, oldest first.

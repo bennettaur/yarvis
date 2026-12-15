@@ -383,10 +383,14 @@ works differently:
   to the commit you approved, and goes ahead only once your approval stands,
   the PR still targets the branch its review read, and the checks on the
   commit you approved allow it: at least one passed, none failed and none
-  is still running or expected. Those checks count whenever they ran, so CI
-  that ran on the draft counts. Skipped, neutral, cancelled and stale checks
+  is still running, expected or cancelled. Those checks count whenever they ran, so CI
+  that ran on the draft counts. Skipped, neutral and stale checks
   don't count as passing. GitHub must also report the PR as mergeable with
-  every rule met (merge state `CLEAN`). The squash commit's title is the
+  every rule met (merge state `CLEAN`), and the base branch must have
+  required status checks, through branch protection or a ruleset. Without
+  them any passing check would do, including one the PR adds itself, so
+  Yarvis asks you to add required checks or merge it yourself instead. The
+  squash commit's title is the
   ticket's title with the PR number, and its message says `Closes #<n>` and
   lists the builder's commit subjects, cleaned as above. The PR's title is
   the ticket's title, cleaned the same way.
@@ -394,7 +398,8 @@ works differently:
   the merge (the repo must allow squash merging), Yarvis asks you: **Fix
   again** sends the builder back to fix it, after which the PR is reviewed
   and needs your approval again, and **Fail the run** closes the PR. It
-  asks the same when a check stays pending, expected or queued for an hour,
+  asks the same when a check stays pending, expected, queued or cancelled
+  for an hour,
   when no check has passed 30 minutes after you approved, or when GitHub
   still doesn't call the merge clean by then. A branch behind its base can
   also be updated on GitHub. If your approval is dismissed, it asks you to
@@ -407,7 +412,7 @@ works differently:
   closed, or you cancel the run), Yarvis dismisses it on GitHub. A run that
   fails on its own (a time limit, its workspace archived, a review that
   couldn't run) has its bot PR closed with a comment, as **Fail the run**
-  does.
+  does, unless someone else pushed commits to it, when it's left open.
 - Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
   unless you approved its published commit in Yarvis. Merging any factory
@@ -419,8 +424,8 @@ Set up the repo's branch protection or ruleset for this: require status
 checks (the factory merges on the checks for the commit you approved, and
 required checks make sure the ones you care about ran there),
 dismiss stale approvals when new commits are pushed, and require approval
-of the most recent push. Yarvis checks the same things itself, but the
-repo's rules also hold for anything else that merges.
+of the most recent push. Those rules also hold for anything else that
+merges.
 
 What this protects is the merge, not the builder. Only the approval Yarvis
 submitted for you, on the commit Yarvis published, lets the factory merge.
@@ -447,7 +452,8 @@ GitHub App client ID**) and its private key (the secret **Factory GitHub App
 private key**, stored as `factory_github_app_private_key`; see
 [Configuration](../configuration.md#secrets)), and the app installed on the
 repo with read and write access to contents and pull requests, and read
-access to checks, commit statuses and actions.
+access to checks, commit statuses, actions and metadata (which reads the
+branch protection and rulesets).
 
 ## Steps and reports
 

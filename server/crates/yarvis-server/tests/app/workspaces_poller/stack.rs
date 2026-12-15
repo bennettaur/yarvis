@@ -500,7 +500,7 @@ async fn merge_as(
     expected_heads: &HashMap<i64, String>,
     may_approve: bool,
     gh: &FakeGitRunner,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, WorkspaceError> {
     merge_workspace_repo_stack_with(
         &p.api.state,
         p.workspace_id,
@@ -518,7 +518,6 @@ async fn merge_as(
     )
     .await
     .map(|r| serde_json::to_value(r).unwrap())
-    .map_err(message)
 }
 
 // A stack merge lands every layer below the one clicked, so a factory PR in
@@ -531,7 +530,8 @@ async fn a_stack_with_a_factory_layer_needs_the_approve_scope() {
     let gh = recording_gh().runner;
 
     let err = merge_as(&p, &heads, false, &gh).await.unwrap_err();
-    assert!(err.contains("#1 is a factory PR"), "{err}");
+    assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    assert!(err.to_string().contains("#1 is a factory PR"), "{err}");
     assert!(!subcommands(&gh).contains(&"merge".to_string()));
 
     let result = merge_as(&p, &heads, true, &gh).await.unwrap();
@@ -550,6 +550,7 @@ async fn a_stack_with_a_factory_layer_the_user_didnt_approve_is_refused() {
     let gh = recording_gh().runner;
 
     let err = merge_as(&p, &heads, true, &gh).await.unwrap_err();
-    assert!(err.starts_with("#1: "), "{err}");
+    assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert!(err.to_string().starts_with("#1: "), "{err}");
     assert!(!subcommands(&gh).contains(&"merge".to_string()));
 }

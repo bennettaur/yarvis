@@ -12,3 +12,8 @@ ALTER TABLE factory_runs ADD COLUMN pr_ready_at timestamp with time zone;
 -- A build step whose done report was refused because the run was paused.
 -- Resuming the run tells its builder to report done again, then clears it.
 ALTER TABLE factory_steps ADD COLUMN publish_paused boolean DEFAULT false NOT NULL;
+
+-- The factory closes an app run's bot PR once, whether the user failed the
+-- run or the engine did. Claiming this event is how each path knows.
+CREATE UNIQUE INDEX factory_events_pr_retired_once ON factory_events (run_id)
+    WHERE kind = 'pr_retired';
