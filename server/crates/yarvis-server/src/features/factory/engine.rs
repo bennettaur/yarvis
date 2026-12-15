@@ -11,6 +11,7 @@ use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::isolation::snapshot_isolation;
 use super::lines::current_lines;
+use super::metrics::record_ended_runs;
 use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING, ticket_heading};
@@ -86,6 +87,9 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");
+    }
+    if let Err(e) = record_ended_runs(state, db).await {
+        tracing::warn!("[factory] couldn't record the ended runs' metrics: {e}");
     }
     // An approved build is already in flight, so it starts even while the
     // factory is paused: pausing only holds the queue.

@@ -8,6 +8,7 @@ import {
   type FactoryRequest,
   type FactoryRun,
   type FactoryRunDetail,
+  type FactoryRunMetrics,
   type FactoryStep,
   type FactoryStepKind,
   getFactoryRunDetail,
@@ -172,6 +173,64 @@ function prReviewOutcome(review: PrReview): string {
 
 /** What the PR reviewer said each time, labelled as its words. Failed
  *  attempts show only that they failed. */
+/** A duration as the metrics block shows it: "42s", "7m", "2h 5m". */
+function formatDuration(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** The ended run's numbers. "Not recorded" stands for a null: no transcript
+ *  was found, or the number doesn't apply to this run. */
+function RunMetricsBlock({ metrics }: { metrics: FactoryRunMetrics }) {
+  const none = "not recorded";
+  const count = (n: number | null) => (n === null ? none : n.toLocaleString());
+  const time = (s: number | null) => (s === null ? none : formatDuration(s));
+  const rows: [string, string][] = [
+    ["Isolation", metrics.builderIsolation ?? none],
+    ["PR reviewer fix rounds", count(metrics.reviewerFixRounds)],
+    ["CI fix rounds", count(metrics.ciFixRounds)],
+    ["Build time", time(metrics.buildSeconds)],
+    ["To first commit", time(metrics.firstCommitSeconds)],
+    ["To merge", time(metrics.mergeSeconds)],
+    [
+      "Tokens (in / out / cache read / cache write)",
+      metrics.inputTokens === null
+        ? none
+        : [
+            metrics.inputTokens,
+            metrics.outputTokens,
+            metrics.cacheReadTokens,
+            metrics.cacheWriteTokens,
+          ]
+            .map((n) => (n ?? 0).toLocaleString())
+            .join(" / "),
+    ],
+    ["Sandbox denials", count(metrics.sandboxDenials)],
+    ["Commands not found", count(metrics.missingToolCommands)],
+    ["Questions from the builder", count(metrics.bellItems)],
+  ];
+  return (
+    <section className="space-y-1" aria-label="Run metrics">
+      <h2 className="text-sm font-semibold text-zinc-200">Metrics</h2>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-zinc-500">{label}</dt>
+            <dd className="text-zinc-300">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="text-xs text-zinc-500">
+        Read from {metrics.transcripts} Claude Code transcript
+        {metrics.transcripts === 1 ? "" : "s"}. Sandbox denials and missing commands are counted
+        from the builder's command output, so they are rough.
+      </p>
+    </section>
+  );
+}
+
 function PrReviews({ reviews }: { reviews: PrReview[] }) {
   if (reviews.length === 0) return null;
   return (
@@ -645,6 +704,7 @@ export default function FactoryRunPage({
 
       <CriteriaReviews reviews={run.criteriaReviews} />
       <PrReviews reviews={run.prReviews} />
+      {detail.metrics ? <RunMetricsBlock metrics={detail.metrics} /> : null}
       <Timeline entries={timeline(events, requests, detail.unreadNoteIds)} />
     </div>
   );

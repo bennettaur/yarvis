@@ -15,3 +15,45 @@ ALTER TABLE repos ADD COLUMN container_builds boolean DEFAULT false NOT NULL;
 -- this existed, which built on the host.
 ALTER TABLE factory_runs ADD COLUMN builder_isolation text
     CHECK (builder_isolation IN ('host', 'locked', 'container'));
+
+-- What each ended run cost and how it went, so builder isolation modes can
+-- be compared. Written once per run by the engine after the run ends. A
+-- transcript count is null when no Claude Code transcript was found (a
+-- harness that writes none, or one since deleted), never zero.
+CREATE TABLE factory_run_metrics (
+    run_id uuid NOT NULL PRIMARY KEY REFERENCES factory_runs(id) ON DELETE CASCADE,
+    -- Copied from the run, so the comparison groups without a join. Null
+    -- for a run that never started a build.
+    builder_isolation text,
+    -- The run's final status (`merged`, `failed`, `cancelled`,
+    -- `handed_off`), and its error when it has one.
+    outcome text NOT NULL,
+    outcome_reason text,
+    -- Times the PR reviewer sent the PR back to the builder.
+    reviewer_fix_rounds integer NOT NULL,
+    -- Times the user sent an app run's PR back after its CI failed. Null on
+    -- a `user` run, whose CI the ship stream follows outside the factory.
+    ci_fix_rounds integer,
+    -- Wall time of the build steps, summed.
+    build_seconds integer,
+    -- From the build's start to the builder's first `git commit`, read from
+    -- the transcript.
+    first_commit_seconds integer,
+    -- From the build's start to the merge. Null unless it merged.
+    merge_seconds integer,
+    -- Summed over the build workspace's Claude Code sessions and their
+    -- subagents.
+    input_tokens bigint,
+    output_tokens bigint,
+    cache_read_tokens bigint,
+    cache_write_tokens bigint,
+    -- How many transcript files were read for the counts above.
+    transcripts integer NOT NULL,
+    -- Tool results the macOS sandbox refused ("Operation not permitted").
+    sandbox_denials integer,
+    -- Tool results where a shell said "command not found".
+    missing_tool_commands integer,
+    -- Requests the builder itself raised (questions and blocks).
+    bell_items integer NOT NULL,
+    recorded_at timestamp with time zone DEFAULT now() NOT NULL
+);

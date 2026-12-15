@@ -10,6 +10,7 @@ pub mod engine;
 pub mod feeder;
 pub mod isolation;
 pub mod lines;
+pub mod metrics;
 pub mod notes;
 pub mod pr_review;
 pub mod protocol;

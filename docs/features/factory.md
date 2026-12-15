@@ -588,6 +588,26 @@ since a locked or container builder can't push.
 The mode is fixed when the build starts, and the run's page shows it. A run
 whose mode can't build fails before its workspace is made, saying why.
 
+Shortly after a run ends, the factory records its numbers once, so the modes
+can be compared later, and the run's page shows them under **Metrics**:
+
+- how it ended, and why;
+- how many times the PR reviewer sent it back, and on a run that builds as the
+  app, how many times you sent it back after CI failed;
+- the build steps' total time, the time from the build's start to the
+  builder's first `git commit`, and to the merge;
+- the tokens its builder's Claude Code sessions and their subagents used
+  (input, output, cache reads and cache writes), read from the session
+  transcripts in `~/.claude/projects`;
+- how many of the builder's commands the macOS sandbox refused
+  ("Operation not permitted") or couldn't find ("command not found"),
+  counted from their output, so a rough figure;
+- how many questions the builder raised.
+
+A builder on another harness leaves no Claude Code transcript, and neither does
+one whose transcript was deleted before the run ended. Its token and command
+counts show as **not recorded** rather than zero.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine
