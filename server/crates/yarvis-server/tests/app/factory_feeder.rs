@@ -340,3 +340,72 @@ async fn looks_up_a_login_s_numeric_id_for_the_author_list() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{login}: {reply}");
     }
 }
+
+#[tokio::test]
+async fn an_issue_an_unwatched_turn_edited_through_yarvis_is_not_fed() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    set_lines(&api, vec![fed_line(repo, 3, true)]).await;
+    let nodes = vec![node(1, ME, &[]), node(2, ME, &[]), node(3, ME, &[])];
+    fake.answer(
+        move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+            // The edit tool's re-read goes to REST; the feed is GraphQL-only.
+            ("POST", "/graphql") if seen.body.to_string().contains("userContentEdits") => {
+                json_reply(
+                    200,
+                    &json!({ "data": { "repository": { "issues": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": nodes,
+            } } } }),
+                )
+            }
+            ("POST", "/graphql") => json_reply(500, &json!({ "message": "use REST" })),
+            ("PATCH", path) if path.starts_with("/repos/acme/widget/issues/") => {
+                json_reply(200, &json!({}))
+            }
+            ("GET", "/repos/acme/widget/issues/1" | "/repos/acme/widget/issues/2") => {
+                json_reply(200, &crate::factory::issue_json(1, "open"))
+            }
+            ("GET", path) if path.ends_with("/comments") => json_reply(200, &json!([])),
+            ("GET", "/repos/acme/widget") => json_reply(200, &json!({ "private": true })),
+            _ => json_reply(404, &json!({ "message": "Not Found" })),
+        },
+    );
+    let edit = |deps: ToolDeps, number: i64| {
+        let family = tools::tools(&deps);
+        async move {
+            run_tool(
+                &family,
+                "update_repo_issue",
+                json!({ "repoId": repo, "number": number, "labels": ["factory"] }),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let pass = ToolDeps {
+        unattended: true,
+        ..ToolDeps::for_metadata(&api.state)
+    };
+    let result = edit(pass, 1).await;
+    assert!(result["error"].is_null(), "{result}");
+    let result = edit(ToolDeps::for_metadata(&api.state), 2).await;
+    assert!(result["error"].is_null(), "{result}");
+
+    let summary = feed(&api.state).await.unwrap();
+    assert_eq!((summary.fed, summary.skipped), (2, 1));
+    let numbers: Vec<i32> = line_runs(&api)
+        .await
+        .iter()
+        .map(|r| r.source_number)
+        .collect();
+    // The chat edit was the user's, so #2 is fed.
+    assert_eq!(numbers, [2, 3]);
+    let (_, reply) = api.call("GET", "/api/factory/feed-skips", None).await;
+    assert_eq!(reply["skips"][0]["number"], 1);
+    assert_eq!(
+        reply["skips"][0]["reason"],
+        "edited by a heads-down pass through Yarvis"
+    );
+}

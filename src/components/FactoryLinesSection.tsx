@@ -446,10 +446,10 @@ function FeederEditor({
           </label>
           <p className="col-span-full text-zinc-500">
             The feeder skips an issue anyone else opened, edited or renamed, and one a heads-down
-            pass, specialist or scheduled task opened through Yarvis. It can't tell an issue you
-            filed from one a builder session filed with your GitHub login, which is why it asks
-            first unless you turn that off. It never feeds an issue that already had a run on this
-            line.
+            pass, specialist or scheduled task opened or edited through Yarvis. It can't tell an
+            issue you filed from one a builder session filed with your GitHub login, which is why it
+            asks first unless you turn that off. It never feeds an issue that already had a run on
+            this line.
           </p>
         </div>
       ) : null}

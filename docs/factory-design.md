@@ -513,7 +513,8 @@ task. So it is strict:
 - It refuses issues created by factory sessions or by unattended agents, such as
   the `project-manager` specialist. For that, Yarvis records where each issue
   its `create_repo_issue` tool opens came from (`factory_created_issues`), and
-  trusts only one opened from a chat the user was in. Issues filed through
+  trusts only one opened from a chat the user was in. It also refuses an issue
+  an unwatched turn edited through `update_repo_issue` (`factory_issue_edits`). Issues filed through
   `file_yarvis_issue`, which always asks you, are fine.
 
 Your account is the author for anything that runs with your GitHub login, so

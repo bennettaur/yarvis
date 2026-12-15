@@ -1,11 +1,13 @@
-//! The issues Yarvis's own issue tools open, and where each call came from.
+//! The issues Yarvis's own issue tools open or edit, and where each call
+//! came from.
 //!
-//! An issue opened through `create_repo_issue` carries the user's login on
-//! GitHub whoever asked for it, so a feeder trusting "authored by the user"
-//! would also take one a heads-down pass or a specialist wrote. This record is
-//! how the feeder tells them apart ([`untrusted_origin`]). Issues opened outside
-//! Yarvis's tools, such as by a session's own `gh issue create`, aren't here
-//! and pass as the user's.
+//! An issue opened or edited through `create_repo_issue` or
+//! `update_repo_issue` carries the user's login on GitHub whoever asked, so a
+//! feeder trusting "written by the user" would also take one a heads-down
+//! pass or a specialist wrote. These records are how the feeder tells them
+//! apart ([`untrusted_origin`], [`untrusted_edit`]). Issues opened or edited
+//! outside Yarvis's tools, such as by a session's own `gh`, aren't here and
+//! pass as the user's.
 
 use sqlx::PgPool;
 
@@ -65,8 +67,8 @@ impl IssueOrigin {
         }
     }
 
-    /// Whether the user saw the call that opened the issue.
-    fn trusted(self) -> bool {
+    /// Whether the user saw the call that opened or edited the issue.
+    pub fn trusted(self) -> bool {
         matches!(self, Self::Chat | Self::Confirmed)
     }
 
@@ -133,6 +135,53 @@ pub async fn untrusted_origin(
     // An origin this build doesn't know counts against the issue.
     Ok(origin.map(|o| IssueOrigin::parse(&o).unwrap_or(IssueOrigin::Pass)))
         .map(|o| o.filter(|o| !o.trusted()))
+}
+
+/// Records an edit an unwatched turn is about to make. The caller makes the
+/// edit only once this succeeded, so no untrusted edit goes unrecorded. A
+/// trusted origin records nothing.
+pub async fn record_untrusted_edit(
+    db: &PgPool,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    origin: IssueOrigin,
+) -> sqlx::Result<()> {
+    if origin.trusted() {
+        return Ok(());
+    }
+    let number = i32::try_from(number).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    sqlx::query(
+        "INSERT INTO factory_issue_edits (repo, number, origin) VALUES ($1, $2, $3)
+         ON CONFLICT (repo, number) DO UPDATE SET origin = $3, edited_at = now()",
+    )
+    .bind(repo_key(owner, repo))
+    .bind(number)
+    .bind(origin.as_str())
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// Who last edited the issue through Yarvis's tools without the user
+/// watching, or `None` when no such edit is recorded.
+pub async fn untrusted_edit(
+    db: &PgPool,
+    owner: &str,
+    repo: &str,
+    number: i64,
+) -> sqlx::Result<Option<IssueOrigin>> {
+    let Ok(number) = i32::try_from(number) else {
+        return Ok(None);
+    };
+    let origin: Option<String> = sqlx::query_scalar(
+        "SELECT origin FROM factory_issue_edits WHERE repo = $1 AND number = $2",
+    )
+    .bind(repo_key(owner, repo))
+    .bind(number)
+    .fetch_optional(db)
+    .await?;
+    Ok(origin.map(|o| IssueOrigin::parse(&o).unwrap_or(IssueOrigin::Pass)))
 }
 
 /// GitHub's owner and repo names are case-insensitive.

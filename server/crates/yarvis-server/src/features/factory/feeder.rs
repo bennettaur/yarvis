@@ -3,8 +3,8 @@
 //!
 //! A fed issue becomes a builder's task, so it has to pass static trust
 //! rules first ([`distrust`]): opened by one of the feeder's authors, its
-//! text changed by no one else, and not opened through Yarvis's issue tools
-//! by something the user wasn't watching (`created_issues.rs`). Anything the
+//! text changed by no one else, and not opened or edited through Yarvis's
+//! issue tools by something the user wasn't watching (`created_issues.rs`). Anything the
 //! feeder can't check counts against the issue. What it passes over, and why,
 //! is kept for the Factory page.
 //!
@@ -21,7 +21,7 @@ use yarvis_db::Timestamp;
 use yarvis_forge::github::GithubClient;
 use yarvis_forge::types::issues::FeedCandidate;
 
-use super::created_issues::untrusted_origin;
+use super::created_issues::{untrusted_edit, untrusted_origin};
 use super::engine::tick_soon;
 use super::lines::current_lines;
 use super::queue::{IssueCopy, QueueError, abandon_run, enqueue_copy};
@@ -227,8 +227,11 @@ async fn distrust(
     if let Some(reason) = distrust_history(feeder, issue) {
         return Ok(Some(reason.into()));
     }
-    let origin = untrusted_origin(db, &repo.owner, &repo.repo, issue.number).await?;
-    Ok(origin.map(|o| format!("opened by {} through Yarvis", o.described())))
+    if let Some(o) = untrusted_origin(db, &repo.owner, &repo.repo, issue.number).await? {
+        return Ok(Some(format!("opened by {} through Yarvis", o.described())));
+    }
+    let edit = untrusted_edit(db, &repo.owner, &repo.repo, issue.number).await?;
+    Ok(edit.map(|o| format!("edited by {} through Yarvis", o.described())))
 }
 
 /// The rules GitHub's record of the issue decides. An account GitHub no

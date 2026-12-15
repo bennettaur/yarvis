@@ -22,7 +22,9 @@ use super::types::IssueSummary;
 use crate::AppState;
 use crate::features::chat::tool_family::{Confirm, FamilyTool, ToolDeps, ToolFamily, ToolPolicy};
 use crate::features::events::{EventType, NewEvent, emit_event};
-use crate::features::factory::created_issues::{IssueOrigin, record_created_issue};
+use crate::features::factory::created_issues::{
+    IssueOrigin, record_created_issue, record_untrusted_edit,
+};
 use crate::features::parse_uuid;
 use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 
@@ -54,7 +56,7 @@ pub fn tools(deps: &ToolDeps) -> ToolFamily {
                 ..FamilyTool::plain(get_repo_issue(state.clone()))
             },
             destructive(create_repo_issue(state.clone(), IssueOrigin::of(deps))),
-            destructive(update_repo_issue(state.clone())),
+            destructive(update_repo_issue(state.clone(), IssueOrigin::of(deps))),
             destructive(comment_on_repo_issue(state.clone())),
             FamilyTool {
                 confirm: Confirm::Always,
@@ -313,7 +315,7 @@ struct UpdateInput {
     assignees: Option<Vec<String>>,
 }
 
-fn update_repo_issue(state: AppState) -> Arc<dyn Tool> {
+fn update_repo_issue(state: AppState, origin: IssueOrigin) -> Arc<dyn Tool> {
     typed_tool::<UpdateInput, _>(
         "update_repo_issue",
         "Edit a GitHub issue in a registered repo: change its title or body, close or reopen it (state), or set its labels or assignees. Only the fields you pass change. labels and assignees REPLACE the whole set, so read the issue first with get_repo_issue and pass the full list you want; an empty list clears it. Assignees are GitHub logins. Requires a configured GitHub token.",
@@ -360,6 +362,13 @@ fn update_repo_issue(state: AppState) -> Arc<dyn Tool> {
                     Ok(t) => t,
                     Err(error) => return Ok(error),
                 };
+                // Recorded first, so a factory feeder never trusts an issue an unwatched
+                // turn changed, even if the record would have failed after the edit.
+                if let Err(e) = record_edit(&app, &t.owner, &t.repo, input.number, origin).await {
+                    return Ok(failed(format!(
+                        "couldn't record the edit, so the issue was left as it is: {e}"
+                    )));
+                }
                 if let Err(e) = t
                     .github
                     .update_issue(&t.owner, &t.repo, input.number, &update)
@@ -508,4 +517,21 @@ async fn record_created(
         return;
     };
     record_created_issue(db, owner, repo, number, origin).await;
+}
+
+/// Records an edit an unwatched turn is about to make, for a factory feeder.
+async fn record_edit(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    origin: IssueOrigin,
+) -> Result<(), String> {
+    if origin.trusted() {
+        return Ok(());
+    }
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    record_untrusted_edit(db, owner, repo, number, origin)
+        .await
+        .map_err(|e| e.to_string())
 }
