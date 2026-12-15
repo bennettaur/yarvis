@@ -170,3 +170,14 @@ pub async fn pause_run(state: &AppState, id: Uuid, paused: bool) -> sqlx::Result
     }
     Ok(changed)
 }
+
+/// Why pausing or resuming a run changed nothing, for the route and the
+/// assistant's tool.
+pub fn pause_refusal(paused: bool) -> String {
+    let state = if paused {
+        "already paused"
+    } else {
+        "not paused"
+    };
+    format!("no such run, it is finished or shipping, or it is {state}")
+}

@@ -69,6 +69,7 @@ mod destructive_tools {
             "start_pr_guided_review",
             "start_pr_verification_report",
             "prep_pr_review",
+            "factory_reorder",
         ];
 
         /// `conditionalConfirmations`: the tools whose asking depends on their

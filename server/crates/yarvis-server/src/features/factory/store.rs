@@ -475,13 +475,13 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         if in_flight >= i64::from(cap) {
             continue;
         }
-        // Guarded on status: a cancel doesn't take the claim lock, so the run
-        // may have been cancelled since it was read.
+        // Guarded on status and pause: neither cancel nor pause takes the claim
+        // lock, so the run may have been cancelled or paused since it was read.
         let claimed = sqlx::query(
             "UPDATE factory_runs
              SET status = 'building', stage = 'refine', stage_changed_at = now(),
                  started_at = now(), updated_at = now()
-             WHERE id = $1 AND status = 'queued'",
+             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL",
         )
         .bind(id)
         .execute(&mut *tx)
@@ -1031,13 +1031,10 @@ impl BuildProgress {
         self.stage.as_deref().and_then(Stage::parse)
     }
 
-    /// Held for the user: they paused it, its step waits on them, or it has
-    /// no live step and waits on a request. The time limit doesn't run while
-    /// the user is the one being waited on.
+    /// Held for the user: its step waits on them, or it has no live step and
+    /// waits on a request. The time limit doesn't run while the user is the
+    /// one being waited on.
     pub fn held_for_user(&self) -> bool {
-        if self.paused {
-            return true;
-        }
         match self.step_status {
             Some(StepStatus::Waiting) => true,
             None => self.open_request,

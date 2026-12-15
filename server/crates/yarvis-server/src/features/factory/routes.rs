@@ -11,10 +11,13 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
-use super::notes::{NoteError, NoteOutcome, add_note};
-use super::queue::{QueueError, QueueTicket, abandon_run, pause_run, queue_ticket};
-use super::requests::{Answer, AnswerError, answer_request, open_requests, run_requests};
-use super::store::{Direction, get_run, get_run_detail, list_events, list_runs, move_run};
+use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
+use super::queue::{QueueError, QueueTicket, abandon_run, pause_refusal, pause_run, queue_ticket};
+use super::requests::{
+    Answer, AnswerError, AnswerVia, PAUSED_REFUSAL, answer_request, choose_one_of_text,
+    open_requests, run_requests,
+};
+use super::store::{Direction, get_run_detail, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::{json_body, parse_uuid};
@@ -26,7 +29,6 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/runs", get(list_route).post(enqueue_route))
         .route("/runs/{id}", get(detail_route))
-        .route("/runs/{id}/events", get(events_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
         .route("/runs/{id}/pause", post(pause_route))
@@ -94,20 +96,14 @@ async fn detail_route(
     };
     let events = list_events(db, id).await?;
     let requests = run_requests(db, id).await?;
-    Ok(Json(json!({ "run": run, "events": events, "requests": requests })).into_response())
-}
-
-async fn events_route(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> ApiResult<Response> {
-    let db = state.db.pool()?;
-    let id = run_id(&id)?;
-    if get_run(db, id).await?.is_none() {
-        return Err(ApiError::not_found());
-    }
-    let events = list_events(db, id).await?;
-    Ok(Json(json!({ "events": events })).into_response())
+    let unread_notes = unread_note_ids(db, id).await?;
+    Ok(Json(json!({
+        "run": run,
+        "events": events,
+        "requests": requests,
+        "unreadNoteIds": unread_notes,
+    }))
+    .into_response())
 }
 
 async fn cancel_route(
@@ -150,23 +146,20 @@ async fn move_route(
 }
 
 async fn pause_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
-    set_paused_route(&state, &id, true).await
+    pause_or_resume(&state, &id, true).await
 }
 
 async fn resume_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
-    set_paused_route(&state, &id, false).await
+    pause_or_resume(&state, &id, false).await
 }
 
-async fn set_paused_route(state: &AppState, id: &str, paused: bool) -> ApiResult<Response> {
+async fn pause_or_resume(state: &AppState, id: &str, paused: bool) -> ApiResult<Response> {
     let id = run_id(id)?;
     if !pause_run(state, id, paused).await? {
-        let already = if paused { "paused" } else { "running" };
-        return Err(ApiError::conflict(format!(
-            "not found, finished or shipping, or already {already}"
-        )));
+        return Err(ApiError::conflict(pause_refusal(paused)));
     }
     Ok(Json(json!({ "ok": true })).into_response())
 }
@@ -238,12 +231,15 @@ async fn answer_route(
         Answer {
             choice: input.choice,
             text: input.answer,
+            via: AnswerVia::FactoryPage,
         },
     )
     .await
     .map_err(|e| match e {
         AnswerError::NotFound => ApiError::not_found(),
         AnswerError::Closed => ApiError::conflict("that request was already answered"),
+        AnswerError::Paused => ApiError::conflict(PAUSED_REFUSAL),
+        AnswerError::NeedsChoice(labels) => ApiError::bad_request(choose_one_of_text(&labels)),
         AnswerError::Invalid(message) => ApiError::bad_request(message),
         AnswerError::Db(e) => e.into(),
     })?;

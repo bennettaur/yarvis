@@ -55,7 +55,7 @@ use super::protocol::{pr_fix_message, user_fix_message};
 use super::refine::fail_from_request;
 use super::report::ticket;
 use super::requests::{
-    AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FIX_AGAIN_OPTION,
+    AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FIX_AGAIN_OPTION,
     FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
     SHIP_AS_IS_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
 };
@@ -887,14 +887,15 @@ pub(super) async fn answer_pr_review(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let unresolved = request.purpose == RequestPurpose::PrReviewUnresolved.as_str();
     match choice {
-        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
-        Some(REVIEW_AGAIN_OPTION) if !unresolved => review_again(state, request, text).await,
-        Some(FIX_AGAIN_OPTION) if unresolved => fix_again(state, request, text).await,
-        Some(SHIP_AS_IS_OPTION) if unresolved => ship_as_is(state, request, text).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, via, FAILED_BY_USER).await,
+        Some(REVIEW_AGAIN_OPTION) if !unresolved => review_again(state, request, text, via).await,
+        Some(FIX_AGAIN_OPTION) if unresolved => fix_again(state, request, text, via).await,
+        Some(SHIP_AS_IS_OPTION) if unresolved => ship_as_is(state, request, text, via).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -904,12 +905,13 @@ async fn take_answer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
     choice: &str,
 ) -> Result<FactoryRun, AnswerError> {
     let run = lock_and_get_run(tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(tx, request.id, text, Some(choice)).await? {
+    if !record_answer(tx, request.id, text, Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
     if run.status != "building" || run.stage() != Some(Stage::PrReview) {
@@ -923,10 +925,11 @@ async fn review_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, REVIEW_AGAIN_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, REVIEW_AGAIN_OPTION).await?;
     let Some(workspace) = run.workspace_id else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so the PR can't be reviewed; fail the run instead".into(),
@@ -944,6 +947,7 @@ async fn fix_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let Some(answer) = text else {
         return Err(AnswerError::Invalid(
@@ -952,7 +956,7 @@ async fn fix_again(
     };
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, FIX_AGAIN_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, FIX_AGAIN_OPTION).await?;
     let (Some(workspace), Some(pr_number)) = (run.workspace_id, run.pr_number) else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
@@ -980,10 +984,11 @@ async fn ship_as_is(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, SHIP_AS_IS_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, SHIP_AS_IS_OPTION).await?;
     if !pass_pr_review_in(&mut tx, run.id).await? {
         return Err(AnswerError::Closed);
     }

@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
-use super::notes::brief_with_notes;
+use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::BRIEF_REPORTING;
 use super::refine::{archive_finished_planning, start_refine};
@@ -179,6 +179,11 @@ fn judge(
     } else {
         ("the workspace", "before a PR was linked")
     };
+    // A paused run settles nothing and has no time limit. Resuming it gives
+    // a running step a fresh clock.
+    if progress.paused {
+        return Judgement::StillBuilding;
+    }
     if let Some(number) = progress.pr_number {
         // The session reports done itself after linking its PR, so the PR
         // settles the run only once the session has ended a turn without
@@ -297,7 +302,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     let notes = repo_notes(db, run.repo_id)
         .await
         .map_err(|e| format!("couldn't read the repo's playbooks: {e}"))?;
-    let brief = brief_with_notes(db, run.id, builder_brief(run, &notes))
+    let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
@@ -344,6 +349,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     match recorded {
         Ok(true) => {
             start_kick_off(state, workspace.id);
+            notes_started(state, run.id, workspace.id, notes_through).await;
             Ok(Started::Started)
         }
         Ok(false) => Ok(Started::Cancelled),
