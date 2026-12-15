@@ -939,14 +939,33 @@ mod factory_prs {
     }
 
     #[tokio::test]
-    async fn a_finished_run_alone_protects_nothing() {
+    async fn asks_for_a_pr_whatever_its_runs_status() {
+        for status in ["building", "failed", "merged"] {
+            let api = Api::new().await;
+            let run = run(api.db(), None).await;
+            let tool = "mcp:github:merge_pull_request";
+            allow_unattended(api.db(), tool).await;
+            let repo = billing_repo(api.db()).await;
+            factory_run(api.db(), repo, status, Some("PR_kwDOAbc123")).await;
+            assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Ask, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_pr_number_counts_on_a_tool_scoped_to_the_repo() {
         let api = Api::new().await;
         let run = run(api.db(), None).await;
-        let tool = "mcp:github:merge_pull_request";
-        allow_unattended(api.db(), tool).await;
         let repo = billing_repo(api.db()).await;
-        factory_run(api.db(), repo, "failed", Some("PR_kwDOAbc123")).await;
-        assert_eq!(decide(&api, &run, tool, pr_args(12)).await, Run);
+        factory_run(api.db(), repo, "pr_open", None).await;
+        let bare = json!({ "pull_number": 12 });
+        for tool in ["mcp:billing:merge_pull_request", "mcp:github:billing_merge"] {
+            allow_unattended(api.db(), tool).await;
+            assert_eq!(decide(&api, &run, tool, bare.clone()).await, Ask, "{tool}");
+        }
+        for tool in ["mcp:github:merge_pull_request", "mcp:billingx:merge"] {
+            allow_unattended(api.db(), tool).await;
+            assert_eq!(decide(&api, &run, tool, bare.clone()).await, Run, "{tool}");
+        }
     }
 
     #[tokio::test]

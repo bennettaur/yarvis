@@ -1,18 +1,20 @@
 //! What the PR reviewer reads. The PR's head and base commits come from
-//! GitHub, not the clone, since a builder can push in ways that leave the
-//! clone's remote-tracking ref behind. Both are fetched into the repo's
-//! primary clone and read from its git data alone, never through the
-//! builder's worktree, whose `.git` file its session can point at a git
-//! folder of its own (with config that runs commands). The head commit is
-//! exported, read-only, into the review's context folder. Its diff is taken
-//! against where it left the base.
+//! GitHub. They are fetched from the remote into a bare repo the server
+//! keeps for the factory, one per repo, beside `settings.json`: never the
+//! repo's primary clone, whose object store every workspace session may
+//! write. Git doesn't re-hash an object it reads, so a session that
+//! overwrote one could show the reviewer a different tree under the same
+//! commit. The snapshot repo is in no sandbox's write grants, isn't in a
+//! workspace folder and borrows no objects from the clone. The head commit
+//! is exported, read-only, into the review's context folder, and its diff
+//! is taken against where it left the base.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::process::Command;
 use yarvis_forge::types::pr::{PrHead, is_commit_sha};
-use yarvis_git::runner::{GitRunner, git, remote_ref};
+use yarvis_git::runner::{GitRunner, git};
 
 use super::floor::{LOCKFILES, app_flag, binary_paths, changed_files_text, parse_raw};
 use super::reviewer::{CHANGES_FILE, DIFF_FILE, EXPORT_DIR};
@@ -24,22 +26,41 @@ use crate::features::workspaces::integrity::{check_before_write, describe_findin
 /// About a sixth of the reviewer's context. Past it, the reviewer reads the
 /// rest from the export and a person is asked to look.
 pub const MAX_DIFF_BYTES: usize = 120_000;
-pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// One fetch brings the head and the base. The first for a repo downloads
+/// its whole history, so it gets longer than a routine fetch.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(8 * 60);
 /// For the archive and for unpacking it, each.
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
-/// A head commit bigger than this isn't exported: the review fails rather
-/// than read part of it.
+/// A head commit whose files total more than this isn't exported: the
+/// review fails rather than read part of it.
 const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Where the build's repo lives: the primary clone the snapshot reads, the
-/// builder's worktree the integrity check looks at, and the key of the lock
-/// fetches into that clone take.
-pub struct Checkout<'a> {
-    pub clone: &'a Path,
-    pub worktree: &'a Path,
-    pub repo_lock: String,
+/// The server-owned bare repo the factory reviews `repo_id`'s PRs from,
+/// beside `settings.json` like the server's other state. Its git data is the
+/// folder's `.git`, so the runner's symlink scan covers it.
+pub fn snapshot_repo(state: &AppState, repo_id: uuid::Uuid) -> PathBuf {
+    state
+        .settings
+        .path()
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("factory")
+        .join("snapshots")
+        .join(repo_id.to_string())
 }
 
+/// What the snapshot needs about the build's repo: the server-owned repo it
+/// reads, the remote it fetches from, the branch the run targets, and the
+/// primary clone and builder's worktree the integrity check looks at.
+pub struct Checkout<'a> {
+    pub repo: &'a Path,
+    pub remote_url: &'a str,
+    pub target_branch: &'a str,
+    pub clone: &'a Path,
+    pub worktree: &'a Path,
+    /// The lock fetches into `repo` take.
+    pub repo_lock: String,
+}
 /// What the review read: which commit, and the app's reason a person must
 /// look, if any.
 pub struct Snapshot {
@@ -67,9 +88,9 @@ pub async fn forge_head(
 /// outside the commits it is given. The attribute source is git's empty
 /// tree, standing in for every `.gitattributes`, so nothing the PR commits
 /// can hide a diff, drop or rewrite a file in the export, or name a filter
-/// for git to run. The clone's own config isn't the builder's to write, so
-/// these are a second line. The ssh command and credential helpers are left
-/// alone: they come from the user's global config, and the fetch needs them.
+/// for git to run. No sandbox can write the repo's config, so these are a
+/// second line. The ssh command and credential helpers are left alone:
+/// they come from the user's global config, and the fetch needs them.
 const HARDENING: [&str; 8] = [
     "-c",
     "core.hooksPath=/dev/null",
@@ -81,20 +102,20 @@ const HARDENING: [&str; 8] = [
     "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
 ];
 
-/// Runs git on the clone's git data with no work tree. `--git-dir` names it
-/// outright, and the clone is the working directory so the runner's symlink
-/// scan covers it.
+/// Runs git on the snapshot repo with no work tree. `--git-dir` names it
+/// outright, and the repo folder is the working directory so the runner's
+/// symlink scan covers it.
 async fn run_git(
     runner: &dyn GitRunner,
-    clone: &Path,
+    repo: &Path,
     args: &[&str],
     timeout: Option<Duration>,
 ) -> Result<String, String> {
-    let git_dir = format!("--git-dir={}", clone.join(".git").display());
+    let git_dir = format!("--git-dir={}", repo.join(".git").display());
     let mut all: Vec<&str> = vec![&git_dir];
     all.extend_from_slice(&HARDENING);
     all.extend_from_slice(args);
-    git(runner, &all, Some(clone), timeout, None)
+    git(runner, &all, Some(repo), timeout, None)
         .await
         .map_err(|e| e.to_string())
 }
@@ -112,17 +133,18 @@ fn checked_branch(branch: &str) -> Result<&str, String> {
     Ok(branch)
 }
 
-/// Checks the clone has `sha` as a commit.
-async fn has_commit(runner: &dyn GitRunner, clone: &Path, sha: &str) -> Result<bool, String> {
+/// Checks the repo has `sha` as a commit.
+async fn has_commit(runner: &dyn GitRunner, repo: &Path, sha: &str) -> Result<bool, String> {
     let commit = format!("{sha}^{{commit}}");
-    let found = run_git(runner, clone, &["rev-parse", "--verify", &commit], None).await?;
+    let found = run_git(runner, repo, &["rev-parse", "--verify", &commit], None).await?;
     Ok(found.trim() == sha)
 }
 
-/// Fetches the PR's head and base into the clone, writes the changed-file
-/// list, the diff and an export of the head commit into `context`, and works
-/// out the app's own reason a person must look. Refused while the clone or
-/// the worktree shows signs of tampering.
+/// Fetches the PR's head and base into the snapshot repo, writes the
+/// changed-file list, the diff and an export of the head commit into
+/// `context`, and works out the app's own reason a person must look. Refused
+/// while the build's clone or worktree shows signs of tampering, and when
+/// the PR targets a branch other than the run's.
 pub async fn take(
     state: &AppState,
     checkout: &Checkout<'_>,
@@ -133,13 +155,22 @@ pub async fn take(
     if !is_commit_sha(&head.head_sha) || !is_commit_sha(&head.base_sha) {
         return Err("GitHub gave no usable head or base commit for the PR".into());
     }
+    if head.base_ref != checkout.target_branch {
+        return Err(format!(
+            "the PR targets {} rather than the run's branch, {}",
+            head.base_ref, checkout.target_branch
+        ));
+    }
     let sha = head.head_sha.as_str();
     let base_sha = head.base_sha.as_str();
     let base_branch = checked_branch(&head.base_ref)?;
+    if checkout.remote_url.is_empty() || checkout.remote_url.starts_with('-') {
+        return Err("the repo has no remote URL git can be given".into());
+    }
     let runner = state.workspaces.git();
-    let clone = checkout.clone;
+    let repo = checkout.repo;
 
-    let findings = check_before_write(runner, clone, checkout.worktree).await;
+    let findings = check_before_write(runner, checkout.clone, checkout.worktree).await;
     if !findings.is_empty() {
         return Err(format!(
             "the build's checkout shows signs of tampering: {}",
@@ -153,38 +184,39 @@ pub async fn take(
             .repo_locks()
             .lock(&checkout.repo_lock)
             .await;
-        let pull = format!("refs/pull/{pr_number}/head");
+        ensure_repo(runner, repo).await?;
+        let pull = format!("+refs/pull/{pr_number}/head:refs/factory/pull/{pr_number}");
+        let base_spec = format!("+refs/heads/{base_branch}:refs/factory/base/{base_branch}");
         run_git(
             runner,
-            clone,
-            &["fetch", "--no-tags", "origin", &pull],
+            repo,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                checkout.remote_url,
+                &pull,
+                &base_spec,
+            ],
             Some(FETCH_TIMEOUT),
         )
         .await
-        .map_err(|e| format!("couldn't fetch the PR's head: {e}"))?;
-        let base_spec = format!("+refs/heads/{base_branch}:{}", remote_ref(base_branch));
-        run_git(
-            runner,
-            clone,
-            &["fetch", "--no-tags", "origin", &base_spec],
-            Some(FETCH_TIMEOUT),
-        )
-        .await
-        .map_err(|e| format!("couldn't fetch {base_branch}: {e}"))?;
+        .map_err(|e| format!("couldn't fetch the PR from the remote: {e}"))?;
     }
-    if !has_commit(runner, clone, sha)
+    if !has_commit(runner, repo, sha)
         .await
-        .map_err(|e| format!("the PR's head commit isn't in the clone: {e}"))?
+        .map_err(|e| format!("the PR's head commit wasn't fetched: {e}"))?
     {
-        return Err("the clone's copy of the PR's head isn't the commit GitHub named".into());
+        return Err("the fetched PR head isn't the commit GitHub named".into());
     }
-    if !has_commit(runner, clone, base_sha)
+    if !has_commit(runner, repo, base_sha)
         .await
-        .map_err(|e| format!("the base commit GitHub named isn't in the clone: {e}"))?
+        .map_err(|e| format!("the base commit GitHub named wasn't fetched: {e}"))?
     {
-        return Err("the clone's copy of the base isn't the commit GitHub named".into());
+        return Err("the fetched base isn't the commit GitHub named".into());
     }
-    let base = run_git(runner, clone, &["merge-base", base_sha, sha], None)
+    let base = run_git(runner, repo, &["merge-base", base_sha, sha], None)
         .await
         .map_err(|e| format!("couldn't find where the PR left {base_branch}: {e}"))?
         .trim()
@@ -194,7 +226,7 @@ pub async fn take(
     // listing them is how a bump is seen.
     let raw = run_git(
         runner,
-        clone,
+        repo,
         &[
             "diff",
             "--no-color",
@@ -214,7 +246,7 @@ pub async fn take(
         .map_err(|e| format!("couldn't write the changed-file list: {e}"))?;
     let numstat = run_git(
         runner,
-        clone,
+        repo,
         &[
             "diff",
             "--no-color",
@@ -249,7 +281,9 @@ pub async fn take(
         ".",
     ];
     body.extend(excludes.iter().map(String::as_str));
-    let mut text = run_git(runner, clone, &body, None)
+    // The runner hands back all of stdout at once, so the cap applies after
+    // the read.
+    let mut text = run_git(runner, repo, &body, None)
         .await
         .map_err(|e| format!("couldn't read the PR's diff: {e}"))?;
     let diff_truncated = text.len() > MAX_DIFF_BYTES;
@@ -263,7 +297,7 @@ pub async fn take(
     std::fs::write(context.join(DIFF_FILE), &text)
         .map_err(|e| format!("couldn't write the PR's diff: {e}"))?;
 
-    export(runner, clone, sha, context).await?;
+    export(runner, repo, sha, context).await?;
     Ok(Snapshot {
         head_sha: sha.to_string(),
         diff_truncated,
@@ -271,43 +305,108 @@ pub async fn take(
     })
 }
 
+/// Makes the snapshot repo on first use: an empty bare repo that borrows no
+/// objects from anywhere.
+async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> {
+    if repo.join(".git").join("HEAD").is_file() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(repo).map_err(|e| format!("couldn't make the snapshot repo: {e}"))?;
+    let git_dir = repo.join(".git").to_string_lossy().into_owned();
+    git(
+        runner,
+        &["init", "--bare", "--quiet", &git_dir],
+        Some(repo),
+        None,
+        None,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("couldn't make the snapshot repo: {e}"))
+}
+
+/// What the head's tree holds, from `ls-tree -r -l -z`: the total size of
+/// its files, and its symlinks, which the export leaves out.
+struct TreeListing {
+    bytes: u64,
+    links: Vec<String>,
+}
+
+fn parse_tree_listing(listing: &str) -> TreeListing {
+    let mut out = TreeListing {
+        bytes: 0,
+        links: Vec::new(),
+    };
+    for entry in listing.split('\0').filter(|e| !e.is_empty()) {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut fields = meta.split_whitespace();
+        let mode = fields.next().unwrap_or("");
+        let size = fields
+            .nth(2)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0);
+        if mode == "120000" {
+            out.links.push(path.to_string());
+        } else {
+            out.bytes += size;
+        }
+    }
+    out
+}
+
 /// Writes the files of commit `sha` into `context/EXPORT_DIR`, with no git
 /// data and no symlinks, so the reviewer reads exactly that commit and
-/// nothing a link could point it at. `--worktree-attributes` makes the
-/// archive take attributes from the empty-tree source too; without it,
-/// archive reads the commit's own `.gitattributes`, filters included.
+/// nothing a link could point it at. Links are left out of the archive
+/// rather than removed after unpacking, so tar never writes through one (on
+/// a case-insensitive disk, a link `A` and a file `a/x`). The tree is sized
+/// first, so one past the cap is never written. `--worktree-attributes`
+/// makes the archive take attributes from the empty-tree source too; without
+/// it, archive reads the commit's own `.gitattributes`, filters included.
 async fn export(
     runner: &dyn GitRunner,
-    clone: &Path,
+    repo: &Path,
     sha: &str,
     context: &Path,
 ) -> Result<(), String> {
+    let listing = run_git(runner, repo, &["ls-tree", "-r", "-l", "-z", sha], None)
+        .await
+        .map_err(|e| format!("couldn't list the PR's head: {e}"))?;
+    let tree = parse_tree_listing(&listing);
+    if tree.bytes > MAX_EXPORT_BYTES {
+        return Err(format!(
+            "the PR's head is too big to export ({} MB, past {} MB)",
+            tree.bytes / 1024 / 1024,
+            MAX_EXPORT_BYTES / 1024 / 1024
+        ));
+    }
     let archive = context.join("export.tar");
     let archive_path = archive.to_string_lossy().into_owned();
-    run_git(
-        runner,
-        clone,
-        &[
-            "archive",
-            "--worktree-attributes",
-            "--format=tar",
-            "-o",
-            &archive_path,
-            sha,
-        ],
-        Some(EXPORT_TIMEOUT),
-    )
-    .await
-    .map_err(|e| format!("couldn't export the PR's head: {e}"))?;
+    let skip: Vec<String> = tree
+        .links
+        .iter()
+        .map(|path| format!(":(exclude,literal){path}"))
+        .collect();
+    let mut args = vec![
+        "archive",
+        "--worktree-attributes",
+        "--format=tar",
+        "-o",
+        &archive_path,
+        sha,
+        "--",
+        ".",
+    ];
+    args.extend(skip.iter().map(String::as_str));
+    run_git(runner, repo, &args, Some(EXPORT_TIMEOUT))
+        .await
+        .map_err(|e| format!("couldn't export the PR's head: {e}"))?;
     let size = std::fs::metadata(&archive)
         .map_err(|e| format!("couldn't read the export: {e}"))?
         .len();
-    if size > MAX_EXPORT_BYTES {
-        return Err(format!(
-            "the PR's head is too big to export ({} MB, past {} MB)",
-            size / 1024 / 1024,
-            MAX_EXPORT_BYTES / 1024 / 1024
-        ));
+    if size > MAX_EXPORT_BYTES + MAX_EXPORT_BYTES / 8 {
+        return Err("the PR's head export came out bigger than its files".into());
     }
     let dir = context.join(EXPORT_DIR);
     std::fs::create_dir(&dir).map_err(|e| format!("couldn't make the export folder: {e}"))?;
@@ -356,6 +455,17 @@ mod tests {
         for bad in ["", "-x", "a:b", "a b", "a^", "a*"] {
             assert!(checked_branch(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_tree_listing_totals_file_sizes_and_lists_links() {
+        let listing = "100644 blob aa       10\ta/f\0\
+                       120000 blob bb        9\tlink\0\
+                       160000 commit cc       -\tvendor/lib\0\
+                       100755 blob dd       32\twe ird\tname\0";
+        let tree = parse_tree_listing(listing);
+        assert_eq!(tree.bytes, 42);
+        assert_eq!(tree.links, ["link"]);
     }
 
     #[test]

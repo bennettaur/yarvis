@@ -194,16 +194,22 @@ and its terminal.
 Once the builder reports its PR, a read-only Claude Code run reviews it
 against the acceptance criteria. It reviews the PR's head commit as GitHub
 reports it, not the build workspace's checkout. The factory fetches that
-commit and the base into the repo's own clone, reads them from the clone's
-git data alone (never through the builder's worktree), and copies the head's
-files, without git data or links, into a folder of the reviewer's own. The
-PR's `.gitattributes` are ignored throughout, so they can't hide a diff,
-drop or rewrite a file in that copy, or run a filter. A clone or checkout
-that shows signs of tampering stops the review. Beside the files are the
-list of every file the PR changes and its diff against its base, lockfiles
-left out. A diff over about 120 KB is cut short, and the reviewer reads the
-rest from the files. A head commit over 512 MB isn't copied, and the review
-fails. It reads with
+commit and the base from the remote into a repo of its own, one per repo,
+kept beside `settings.json` in `factory/snapshots/`. No workspace session
+can write that repo, and it shares no objects with the repo's clone, whose
+object store every session on the repo writes to commit (git doesn't
+re-check an object it reads, so an object rewritten there could show the
+reviewer different files under the same commit). The first review of a repo
+downloads its history, so it takes longer. The factory then copies the
+head's files, without git data or links, into a folder of the reviewer's
+own. The PR's `.gitattributes` are ignored throughout, so they can't hide a
+diff, drop or rewrite a file in that copy, or run a filter. A clone or
+checkout that shows signs of tampering stops the review. So does a PR that
+targets a branch other than the one the run was built against. Beside the
+files are the list of every file the PR changes and its diff against its
+base, lockfiles left out. A diff over about 120 KB is cut short, and the
+reviewer reads the rest from the files. A head commit whose files total
+over 512 MB isn't copied, and the review fails. It reads with
 Read, Grep and Glob only: no commands, no edits, no network, no MCP servers
 and no settings files. The ticket and the criteria reach it fenced, and it
 is told that the builder it judges wrote everything it reads, so text that
@@ -218,8 +224,9 @@ safety finding, counts as an answer in the wrong shape. The Factory page
 shows every review on the run's row, labelled as the reviewer's words, and
 notes when the diff was cut short.
 
-- **Pass**: the factory checks GitHub once more. If the PR's head moved
-  while the review ran, it reviews the new head instead; that doesn't use a
+- **Pass**: the factory checks GitHub once more. If the PR's head moved, or
+  it was retargeted at another branch, while the review ran, it reviews the
+  PR as it is now instead; that doesn't use a
   fix round. If GitHub doesn't answer, it tries again on the next check,
   and after an hour of that the attention bell says so once ("Factory PR
   review waiting on GitHub"); the bell clears once the review settles.
@@ -241,18 +248,23 @@ notes when the diff was cut short.
     `Jenkinsfile`);
   - build scripts and tool config (`build.rs`, `.cargo/config`, makefiles,
     Dockerfiles, `.npmrc`, `.yarnrc`, `.pnpmfile.cjs`, `rust-toolchain`,
-    `.devcontainer/`, `.vscode/tasks.json`);
+    `.devcontainer/`, `.vscode/tasks.json`, `vite.config.*`,
+    `vitest.config.*`, `tsconfig*.json`, `bunfig.toml`, `conftest.py`,
+    `justfile`, `Taskfile.yml`, `docker-compose*.yml`, `CMakeLists.txt`,
+    `*.bzl`, and `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`);
   - dependency manifests, lockfiles and toolchain pins (mise and
     `.tool-versions`, `.nvmrc`, `.python-version` among them);
   - deleted or renamed tests;
   - instructions agents read (`.claude/`, `.cursor/`, `.codex/`, `.yarvis/`,
     `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`,
-    `.cursorrules`, `CODEOWNERS`, `.mcp.json`);
+    `.cursorrules`, `.windsurfrules`, `.clinerules`, `CODEOWNERS`,
+    `.mcp.json`);
   - git hooks and shell setup (`.githooks/` and `.husky/` at any depth,
     lefthook and pre-commit config, `.gitattributes`, `.gitmodules`,
     `.envrc`);
   - a submodule bump;
-  - a text file whose diff git shows as binary;
+  - a file whose diff git shows as binary, unless it is a known binary type
+    (images, fonts, archives, audio and video, compiled objects);
   - a diff too big for the reviewer to see whole.
 
   The request says which, in the app's words.
@@ -283,13 +295,20 @@ and its stream once a minute:
 - the stream dropped, deleted or marked done while the PR isn't merged: it
   checks the PR on GitHub, since the poller stops reading a PR whose build
   workspace was archived. Merged ends the run as **Merged**, closed asks as
-  a closed PR does, and open asks you. While that question waits, it reads
-  the PR from GitHub every 10 minutes: a merge ends the run as **Merged**,
-  and a close replaces the question with the closed-PR one;
+  a closed PR does, and open asks you. While that question waits, the
+  10-minute GitHub read below goes on: a merge ends the run as **Merged**,
+  and a close or a change replaces the question with that one;
 - the stream's stage unchanged for 48 hours: it asks you;
-- the PR's head moved past the commit its review read, as the poller sees it
-  and GitHub confirms: it asks you ("Factory PR changed after review"). The
-  row shows the commit the run ships ("Reviewed at …").
+- the PR's head moved past the commit its review read, or the PR was
+  retargeted at another branch, as the poller sees it or GitHub reports it:
+  it asks you ("Factory PR changed after review"), naming the commit and
+  branch the review read and the ones the PR has now. The row shows the
+  commit the run ships ("Reviewed at …").
+
+Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
+since the poller stops once the build workspace is archived and doesn't
+report a retargeted base. A merge it finds there ends the run as **Merged**,
+and a close or a change asks as above.
 
 While a run ships, its ticket counts as live, so it can't be queued again
 until the run ends.
@@ -381,7 +400,8 @@ builder's or the planner's words.
 - A PR that changed after its review offers **Review again**, which sends
   it back to the PR reviewer (the run shows **Reviewing the PR** until the
   review settles, and keeps its ship stream), and **Ship it as is**, which
-  keeps shipping the PR as it is now.
+  ships the commit the question named. If the PR has moved past that
+  commit by then, it asks again.
 
 Ending a shipping run from one of these stops its sessions. A stream the
 factory opened is dropped when you accept a close, queue the ticket again,

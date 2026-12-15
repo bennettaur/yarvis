@@ -551,7 +551,8 @@ instructions, and any MCP tool you haven't listed for heads-down mode. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
-You merge every factory PR. A factory PR is one a factory run still has open,
+You merge every factory PR. A factory PR is any PR a factory run has, whether
+the run is still building (in review or a fix round), shipping or finished,
 or one the factory ever linked to a stream, even after that stream is done or
 dropped. Heads-down mode only watches and reports on it until you link it to
 an open, unpaused work stream in a chat yourself. Until then, these calls ask
@@ -566,7 +567,8 @@ steer, and auto mode never approves one:
   or `…/issues/N`), its API path (`repos/owner/repo/pulls/N` or
   `…/issues/N`, with or without `https://api.github.com`), `owner/repo#N`, or
   its GitHub node ID when the factory recorded one. A bare `#12` names no repo,
-  so it isn't caught.
+  so it isn't caught, except by a tool whose MCP server or name holds the
+  repo's name (`mcp:billing:merge_pull_request` with `{"pull_number": 12}`).
 - Telling a workspace's session anything, running a slash command in it, or
   starting a session in it, when the PR is the workspace's own, whatever the
   instruction says.

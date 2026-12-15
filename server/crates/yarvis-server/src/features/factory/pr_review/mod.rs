@@ -189,12 +189,12 @@ pub async fn advance(state: &AppState, run_id: Uuid) -> Result<(), String> {
     Ok(())
 }
 
-/// The PR's head as GitHub reports it, read for the attempt that is about to
+/// The PR's head and base branch as GitHub reports them, read for the attempt that is about to
 /// settle as a pass. Read before the run is locked, so a slow GitHub never
 /// holds the lock that cancel, answers and the tick wait on.
 struct CheckedHead {
     attempt_id: Uuid,
-    head: Result<String, String>,
+    head: Result<(String, String), String>,
 }
 
 /// Reads the forge head when the live review's latest attempt has a pass
@@ -224,7 +224,9 @@ async fn head_for_pending_pass(
         return Ok(None);
     };
     let head = match run.pr_number {
-        Some(number) => forge_head(state, &run, number).await.map(|h| h.head_sha),
+        Some(number) => forge_head(state, &run, number)
+            .await
+            .map(|h| (h.head_sha, h.base_ref)),
         None => Err("the run has no PR".to_string()),
     };
     match &head {
@@ -292,6 +294,7 @@ async fn clear_head_bell(db: &PgPool, attempt_id: Uuid) {
 struct Read {
     head_sha: Option<String>,
     app_flag: Option<String>,
+    base_ref: Option<String>,
 }
 
 /// Under the run lock: settles the review step's latest attempt if it ended,
@@ -348,7 +351,7 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
         }
     };
     let read: Read =
-        sqlx::query_as("SELECT head_sha, app_flag FROM factory_pr_reviews WHERE id = $1")
+        sqlx::query_as("SELECT head_sha, app_flag, base_ref FROM factory_pr_reviews WHERE id = $1")
             .bind(attempt.id)
             .fetch_one(&mut *tx)
             .await?;
@@ -366,7 +369,10 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
                 tracing::warn!("[factory] couldn't confirm the PR's head, trying again: {e}");
                 return Ok(Due::Nothing);
             }
-            Ok(head) if read.head_sha.as_deref() != Some(head.as_str()) => {
+            Ok((head, base))
+                if read.head_sha.as_deref() != Some(head.as_str())
+                    || read.base_ref.as_deref() != Some(base.as_str()) =>
+            {
                 return review_new_head(tx, &run, step_id, workspace, &attempt).await;
             }
             Ok(_) => {}
@@ -383,7 +389,8 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     Ok(Due::Nothing)
 }
 
-/// A pass for a head the PR no longer has: the attempt is closed, and a new
+/// A pass for a head the PR no longer has, or a PR retargeted at another
+/// branch since: the attempt is closed, and a new
 /// review step starts on the PR as it is now. It isn't a fix round, so the
 /// builder hears nothing and no round is used.
 async fn review_new_head(
@@ -485,17 +492,19 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.pr_number.ok_or("the run has no PR")?;
-    let (worktree, clone): (String, String) = sqlx::query_as(
-        "SELECT wr.worktree_path, r.primary_clone_path FROM workspace_repos wr
-         JOIN repos r ON r.id = wr.repo_id
-         WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
-    )
-    .bind(workspace)
-    .bind(run.repo_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| e.to_string())?
-    .ok_or("the build workspace has no checkout")?;
+    let (worktree, clone, target_branch, remote_url): (String, String, String, String) =
+        sqlx::query_as(
+            "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url
+             FROM workspace_repos wr
+             JOIN repos r ON r.id = wr.repo_id
+             WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
+        )
+        .bind(workspace)
+        .bind(run.repo_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the build workspace has no checkout")?;
 
     // Kept until the run ends; a crash leaves it for the startup sweep.
     let context = tempfile::Builder::new()
@@ -503,20 +512,26 @@ async fn launch(
         .tempdir()
         .map_err(|e| format!("couldn't make the review's context folder: {e}"))?;
     let head = forge_head(state, &run, pr_number).await?;
+    let repo = snapshot::snapshot_repo(state, run.repo_id);
     let checkout = snapshot::Checkout {
+        repo: &repo,
+        remote_url: &remote_url,
+        target_branch: &target_branch,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
-        repo_lock: run.repo_id.to_string(),
+        repo_lock: format!("factory-snapshot:{}", run.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
     sqlx::query(
-        "UPDATE factory_pr_reviews SET head_sha = $2, diff_truncated = $3, app_flag = $4
+        "UPDATE factory_pr_reviews SET head_sha = $2, diff_truncated = $3, app_flag = $4,
+             base_ref = $5
          WHERE id = $1",
     )
     .bind(review_id)
     .bind(&read.head_sha)
     .bind(read.diff_truncated)
     .bind(read.app_flag.as_deref())
+    .bind(&head.base_ref)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;

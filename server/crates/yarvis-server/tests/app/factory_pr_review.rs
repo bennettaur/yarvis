@@ -105,6 +105,10 @@ struct Forge {
     names: Arc<Mutex<String>>,
     /// Whether GitHub reports the PR merged.
     merged: Arc<Mutex<bool>>,
+    /// What `ls-tree -r -l -z` lists for the head.
+    tree: Arc<Mutex<String>>,
+    /// The PR's base branch on GitHub.
+    base_ref: Arc<Mutex<String>>,
     /// Whether GitHub reports the PR closed without merging.
     closed: Arc<Mutex<bool>>,
     /// Whether GitHub fails every read of the PR.
@@ -121,6 +125,8 @@ impl Forge {
             merged: Arc::new(Mutex::new(false)),
             down: Arc::new(Mutex::new(false)),
             closed: Arc::new(Mutex::new(false)),
+            tree: Arc::new(Mutex::new("100644 blob aa       16\tsrc/a.rs\0".into())),
+            base_ref: Arc::new(Mutex::new("main".into())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -164,7 +170,9 @@ impl Forge {
             }
             if matches!(
                 rest.first().map(String::as_str),
-                Some("fetch" | "rev-parse" | "merge-base" | "diff" | "archive")
+                Some(
+                    "init" | "fetch" | "rev-parse" | "merge-base" | "diff" | "ls-tree" | "archive"
+                )
             ) {
                 forge
                     .calls
@@ -173,7 +181,8 @@ impl Forge {
                     .push((args.to_vec(), opts.cwd.clone()));
             }
             match rest.first().map(String::as_str) {
-                Some("fetch") | Some("status") => stdout(""),
+                Some("init" | "fetch" | "status") => stdout(""),
+                Some("ls-tree") => stdout(&forge.tree.lock().unwrap()),
                 // The commit asked about, as a clone that has it answers.
                 Some("rev-parse") => {
                     let asked = rest.last().unwrap().trim_end_matches("^{commit}");
@@ -226,7 +235,7 @@ impl Forge {
                         "state": if merged || *forge.closed.lock().unwrap() { "closed" } else { "open" },
                         "merged": merged,
                         "head": { "sha": forge.head(), "ref": "factory/7" },
-                        "base": { "ref": "main", "sha": BASE },
+                        "base": { "ref": *forge.base_ref.lock().unwrap(), "sha": BASE },
                         "node_id": "PR_kwDOfactory41",
                     }),
                 )
@@ -1093,7 +1102,10 @@ async fn a_pass_for_a_head_that_moved_reviews_the_new_head_without_using_a_round
     let reviews = review.reviews().await;
     assert_eq!(reviews.len(), 2, "{reviews:?}");
     assert_eq!(reviews[0]["headSha"], HEAD);
-    assert_eq!(reviews[0]["error"], "the PR's head moved during the review");
+    assert_eq!(
+        reviews[0]["error"],
+        "the PR's head or base branch moved during the review"
+    );
     assert_eq!(reviews[0]["verdict"], Value::Null);
     assert_eq!(reviews[1]["headSha"], NEW_HEAD);
     assert_eq!(reviews[1]["verdict"], "pass");
@@ -1644,30 +1656,40 @@ async fn a_stream_the_factory_left_from_a_failed_hand_off_is_taken_over_as_its_o
 }
 
 impl Review {
-    /// The repo's primary clone, where the reviewer's git runs.
-    async fn clone_path(&self) -> PathBuf {
-        let path: String = sqlx::query_scalar(
-            "SELECT r.primary_clone_path FROM repos r
+    /// The repo's id and primary clone.
+    async fn repo(&self) -> (Uuid, PathBuf) {
+        let (id, path): (Uuid, String) = sqlx::query_as(
+            "SELECT r.id, r.primary_clone_path FROM repos r
              JOIN factory_runs f ON f.repo_id = r.id WHERE f.id = $1",
         )
         .bind(self.run_id)
         .fetch_one(self.db())
         .await
         .unwrap();
-        PathBuf::from(path)
+        (id, PathBuf::from(path))
     }
 }
 
 #[tokio::test]
-async fn the_reviewers_git_reads_the_clone_with_no_work_tree_and_no_attributes() {
+async fn the_reviewers_git_reads_a_server_owned_repo_never_the_clone() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
-    let clone = review.clone_path().await;
-    let git_dir = format!("--git-dir={}", clone.join(".git").display());
+    let (repo_id, clone) = review.repo().await;
     let calls = review.forge.calls.lock().unwrap().clone();
-    assert!(!calls.is_empty());
+    let repo = calls[0].1.clone().unwrap();
+    assert!(
+        repo.ends_with(format!("factory/snapshots/{repo_id}")),
+        "{repo:?}"
+    );
+    let git_dir = format!("--git-dir={}", repo.join(".git").display());
+    let clone_text = clone.to_string_lossy().into_owned();
     for (args, cwd) in &calls {
-        assert_eq!(cwd.as_deref(), Some(clone.as_path()), "{args:?}");
+        assert_eq!(cwd.as_deref(), Some(repo.as_path()), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains(&clone_text)), "{args:?}");
+        if args[0] == "init" {
+            assert_eq!(args[1..3], ["--bare", "--quiet"]);
+            continue;
+        }
         assert_eq!(args[0], git_dir, "{args:?}");
         assert!(args.iter().any(|a| a == "--bare"), "{args:?}");
         assert!(
@@ -1676,6 +1698,20 @@ async fn the_reviewers_git_reads_the_clone_with_no_work_tree_and_no_attributes()
             "{args:?}"
         );
     }
+    let fetch = calls
+        .iter()
+        .find(|(args, _)| args.iter().any(|a| a == "fetch"))
+        .unwrap();
+    let tail: Vec<&str> = fetch.0.iter().map(String::as_str).rev().take(4).collect();
+    assert_eq!(
+        tail,
+        [
+            "+refs/heads/main:refs/factory/base/main",
+            "+refs/pull/41/head:refs/factory/pull/41",
+            "git@github.com:acme/widget.git",
+            "--",
+        ]
+    );
     let archive = calls
         .iter()
         .find(|(args, _)| args.iter().any(|a| a == "archive"))
@@ -1693,6 +1729,98 @@ async fn the_reviewers_git_reads_the_clone_with_no_work_tree_and_no_attributes()
             .await
             .unwrap();
     assert_eq!(node_id.as_deref(), Some("PR_kwDOfactory41"));
+}
+
+#[tokio::test]
+async fn the_export_leaves_out_links_and_refuses_a_tree_past_the_cap() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.tree.lock().unwrap() =
+        "100644 blob aa       16\tsrc/a.rs\x00120000 blob bb        5\tA\0".into();
+    review.review_until_shipping().await;
+    let calls = review.forge.calls.lock().unwrap().clone();
+    let archive = calls
+        .iter()
+        .find(|(args, _)| args.iter().any(|a| a == "archive"))
+        .unwrap();
+    assert!(
+        archive.0.iter().any(|a| a == ":(exclude,literal)A"),
+        "{archive:?}"
+    );
+
+    let big = Review::start(2, vec![]).await;
+    *big.forge.tree.lock().unwrap() = "100644 blob aa 600000000\tbig.bin\0".into();
+    big.request_until("pr_review_failed").await;
+    let reviews = big.reviews().await;
+    assert!(
+        reviews[0]["error"].as_str().unwrap().contains("too big"),
+        "{reviews:?}"
+    );
+    let archived = big
+        .forge
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(args, _)| args.iter().any(|a| a == "archive"));
+    assert!(!archived, "nothing past the cap is written");
+}
+
+#[tokio::test]
+async fn a_pr_targeting_another_branch_isnt_reviewed() {
+    let review = Review::start(2, vec![]).await;
+    *review.forge.base_ref.lock().unwrap() = "release".into();
+    review.request_until("pr_review_failed").await;
+    let reviews = review.reviews().await;
+    assert!(
+        reviews[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("targets release rather than the run's branch, main"),
+        "{reviews:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pr_retargeted_during_its_review_isnt_passed() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass())), pass()]).await;
+    review.tick().await;
+    review.agent_run_until(0).await;
+    *review.forge.base_ref.lock().unwrap() = "release".into();
+    review.release(1);
+    let request = review.request_until("pr_review_failed").await;
+    assert!(request["body"].as_str().is_some());
+    let reviews = review.reviews().await;
+    assert_eq!(
+        reviews[0]["error"],
+        "the PR's head or base branch moved during the review"
+    );
+    // The review it goes back for refuses the new base.
+    assert!(
+        reviews[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("targets release"),
+        "{reviews:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_pr_retargeted_while_it_ships_asks_without_the_poller() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.review_until_shipping().await;
+    review.set_polled_head(HEAD).await;
+    review.tick().await;
+    assert!(review.open_request().await.is_none());
+    *review.forge.base_ref.lock().unwrap() = "release".into();
+    sqlx::query("UPDATE factory_runs SET pr_checked_at = NULL WHERE id = $1")
+        .bind(review.run_id)
+        .execute(review.db())
+        .await
+        .unwrap();
+    let request = review.request_until("pr_head_changed").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(body.contains("on main"), "{body}");
+    assert!(body.contains("on release"), "{body}");
 }
 
 #[tokio::test]
@@ -1763,7 +1891,7 @@ impl Review {
 }
 
 #[tokio::test]
-async fn a_pr_that_changes_after_review_asks_and_can_ship_as_is() {
+async fn a_pr_that_changes_after_review_asks_and_ships_only_the_head_shown() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;
     let run = review.run_json().await;
@@ -1780,9 +1908,15 @@ async fn a_pr_that_changes_after_review_asks_and_can_ship_as_is() {
         "Factory PR changed after review: acme/widget#7"
     );
     assert!(
-        request["body"].as_str().unwrap().contains("0123456"),
+        request["body"]
+            .as_str()
+            .unwrap()
+            .contains("read 0123456 on main; the PR is now at 89abcde on main"),
         "{request}"
     );
+    // GitHub moves again before the answer: what ships is what was shown.
+    const THIRD_HEAD: &str = "fedcba9876543210fedcba9876543210fedcba98";
+    review.forge.set_head(THIRD_HEAD);
     let (status, body) = review
         .answer(&request, json!({ "choice": "Ship it as is" }))
         .await;
@@ -1791,8 +1925,12 @@ async fn a_pr_that_changes_after_review_asks_and_can_ship_as_is() {
     let run = review.run().await;
     assert_eq!(run.status, "pr_open");
     assert_eq!(run.shipped_head_sha.as_deref(), Some(NEW_HEAD));
-    review.tick().await;
-    assert!(review.open_request().await.is_none());
+    let again = review.request_until("pr_head_changed").await;
+    assert_ne!(again["id"], request["id"]);
+    assert!(
+        again["body"].as_str().unwrap().contains("now at fedcba9"),
+        "{again}"
+    );
 }
 
 #[tokio::test]

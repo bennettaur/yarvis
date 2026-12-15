@@ -757,23 +757,17 @@ struct FactoryPr {
     node_id: Option<String>,
 }
 
-/// The factory's PRs the user hasn't handed to heads-down mode: one a factory
-/// run has open, and one the factory ever linked to a stream, open or closed,
+/// The factory's PRs the user hasn't handed to heads-down mode: every PR a
+/// factory run has, whatever its status (one still building is in review or a
+/// fix round), and one the factory ever linked to a stream, open or closed,
 /// so closing the ship stream doesn't lift it. The user merges every factory
 /// PR, and nothing the factory did is them handing it over; a chat link to an
 /// open, unpaused stream is.
 async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
-    type RunRow = (
-        String,
-        String,
-        Option<i32>,
-        Option<String>,
-        Option<String>,
-        String,
-    );
+    type RunRow = (String, String, Option<i32>, Option<String>, Option<String>);
     let runs: Vec<RunRow> = sqlx::query_as(
         "SELECT repos.owner, repos.repo, factory_runs.pr_number, factory_runs.pr_url,
-                factory_runs.pr_node_id, factory_runs.status
+                factory_runs.pr_node_id
          FROM factory_runs JOIN repos ON repos.id = factory_runs.repo_id
          WHERE factory_runs.pr_number IS NOT NULL OR factory_runs.pr_url IS NOT NULL",
     )
@@ -787,7 +781,7 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
 
     let mut node_ids: HashMap<PrId, String> = HashMap::new();
     let mut protected: BTreeSet<PrId> = BTreeSet::new();
-    for (owner, repo, number, url, node_id, status) in runs {
+    for (owner, repo, number, url, node_id) in runs {
         let id = match number {
             Some(n) => PrId::new(&owner, &repo, i64::from(n)),
             None => match url.as_deref().and_then(github_pr_of) {
@@ -801,9 +795,7 @@ async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
         {
             node_ids.insert(id.clone(), node_id);
         }
-        if status == "pr_open" {
-            protected.insert(id);
-        }
+        protected.insert(id);
     }
     for key in linked {
         // A PR's ref key is `["pr", "<its canonical URL>"]`.
@@ -924,7 +916,10 @@ impl ArgFacts {
     /// Whether the arguments name `pr`: by REST path, link or `owner/repo#N`;
     /// by its node ID; or by its repo (owner and repo as values of their own,
     /// or `owner/repo` in any string) with its number as some key's value.
-    fn names(&self, pr: &FactoryPr) -> bool {
+    /// Whether the call names `pr`. A bare PR number counts when the args
+    /// name its repo, or when the tool's server or name does, as a
+    /// repo-scoped server's `merge` taking only `{pull_number}` would.
+    fn names(&self, pr: &FactoryPr, tool: &str) -> bool {
         if self.refs.contains(&pr.id) {
             return true;
         }
@@ -933,7 +928,8 @@ impl ArgFacts {
         {
             return true;
         }
-        self.numbers.contains(&pr.id.number) && self.names_repo(&pr.id)
+        self.numbers.contains(&pr.id.number)
+            && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
     }
 
     fn names_repo(&self, id: &PrId) -> bool {
@@ -942,6 +938,24 @@ impl ArgFacts {
         (has_value(&id.owner) && has_value(&id.repo))
             || self.lowered.iter().any(|s| names_repo_path(s, &path))
     }
+}
+
+/// Whether an MCP tool's server or name holds the repo's name whole:
+/// `mcp:billing:merge_pr` and `mcp:github:billing_merge` name `billing`,
+/// `mcp:github:merge_pr` doesn't. A hit only makes heads-down ask, so a
+/// broader match than the repo alone (`billing-v2`) errs the safe way.
+fn tool_names_repo(tool: &str, repo: &str) -> bool {
+    let Some(rest) = tool.strip_prefix("mcp:") else {
+        return false;
+    };
+    let rest = rest.to_lowercase();
+    let repo = repo.to_lowercase();
+    let word_char = |c: char| c.is_ascii_alphanumeric();
+    rest.match_indices(repo.as_str()).any(|(at, _)| {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + repo.len()..].chars().next();
+        !before.is_some_and(word_char) && !after.is_some_and(word_char)
+    })
 }
 
 /// Words that make a tool named as a read act on a PR as well, as in
@@ -983,7 +997,7 @@ async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Resu
         return Ok(false);
     }
     let facts = ArgFacts::of(args);
-    if prs.iter().any(|pr| facts.names(pr)) {
+    if prs.iter().any(|pr| facts.names(pr, tool)) {
         return Ok(true);
     }
     if !steers_a_session(tool) {
