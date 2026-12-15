@@ -53,6 +53,8 @@ CREATE TABLE factory_pr_reviews (
     app_flag text,
     -- Whether the diff the reviewer got was cut short.
     diff_truncated boolean,
+    -- The branch the PR targeted when it was reviewed, as GitHub reported it.
+    base_ref text,
     -- Why the attempt failed: the run crashed, timed out or answered badly.
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
@@ -83,9 +85,16 @@ ALTER TABLE factory_runs ADD COLUMN pr_node_id text;
 -- The PR head a shipping run ships: what its last review read, or what the
 -- user chose to ship after the PR changed. A head that moves past it asks.
 ALTER TABLE factory_runs ADD COLUMN shipped_head_sha text;
--- When the tick last read a shipping run's PR from GitHub while it waited on
--- the user about a dropped stream, so it reads at most every few minutes.
+-- When the tick last read a shipping run's PR from GitHub, so it reads at
+-- most every few minutes.
 ALTER TABLE factory_runs ADD COLUMN pr_checked_at timestamp with time zone;
+-- The base branch the run ships against: what its last review saw. A PR
+-- retargeted past it asks, like a head that moved.
+ALTER TABLE factory_runs ADD COLUMN shipped_base_ref text;
+-- The head and base GitHub reported when a "changed after review" request
+-- was filed, so shipping it as is ships exactly what the user was shown.
+ALTER TABLE factory_requests ADD COLUMN pr_head_sha text;
+ALTER TABLE factory_requests ADD COLUMN pr_base_ref text;
 
 CREATE INDEX factory_runs_work_stream_id ON factory_runs (work_stream_id);
 

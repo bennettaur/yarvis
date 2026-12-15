@@ -319,7 +319,7 @@ pub async fn cancel_attempts(state: &AppState, review: Review, run_id: Uuid) {
 }
 
 /// The error on a PR review attempt whose pass no longer matched the PR.
-pub const HEAD_MOVED: &str = "the PR's head moved during the review";
+pub const HEAD_MOVED: &str = "the PR's head or base branch moved during the review";
 
 /// The app's words for why an attempt failed. An error can carry text the
 /// run printed, so an escalation names the kind of failure, not the text;

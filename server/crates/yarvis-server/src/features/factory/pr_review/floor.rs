@@ -99,7 +99,7 @@ impl Sensitive {
             Self::AgentInstructions => "instructions agents or reviewers read",
             Self::GitAndShell => "git hooks, attributes or shell setup",
             Self::Submodules => "submodules",
-            Self::BinaryText => "text files whose diff git shows as binary",
+            Self::BinaryText => "files git shows as binary that aren't a known binary type",
         }
     }
 }
@@ -276,7 +276,29 @@ fn is_build(lower: &str) -> bool {
         || lower.ends_with(".cargo/config")
         || lower.ends_with(".cargo/config.toml")
         || has_dir(lower, ".devcontainer")
+        || name.starts_with("vite.config.")
+        || name.starts_with("vitest.config.")
+        || (name.starts_with("tsconfig") && name.ends_with(".json"))
+        || (name.starts_with("docker-compose")
+            && (name.ends_with(".yml") || name.ends_with(".yaml")))
+        || matches!(
+            name,
+            "bunfig.toml" | "conftest.py" | "justfile" | "taskfile.yml" | "cmakelists.txt"
+        )
+        || name.ends_with(".bzl")
+        || under(lower, "src-tauri/tauri.conf.json")
+        || under(lower, "src-tauri/capabilities/")
         || lower.ends_with(".vscode/tasks.json")
+}
+
+/// Whether `lower` is `path` (a file) or inside it (ending in `/`), at the
+/// repo root or below any folder.
+fn under(lower: &str, path: &str) -> bool {
+    if path.ends_with('/') {
+        lower.starts_with(path) || lower.contains(&format!("/{path}"))
+    } else {
+        lower == path || lower.ends_with(&format!("/{path}"))
+    }
 }
 
 fn is_dependency(lower: &str) -> bool {
@@ -298,7 +320,7 @@ fn is_test(lower: &str) -> bool {
 }
 
 fn is_agent_instructions(lower: &str) -> bool {
-    [".claude", ".cursor", ".codex", ".yarvis"]
+    [".claude", ".cursor", ".codex", ".yarvis", ".clinerules"]
         .iter()
         .any(|dir| has_dir(lower, dir))
         || matches!(
@@ -308,6 +330,8 @@ fn is_agent_instructions(lower: &str) -> bool {
                 | "agents.md"
                 | "gemini.md"
                 | ".cursorrules"
+                | ".windsurfrules"
+                | ".clinerules"
                 | "codeowners"
                 | ".mcp.json"
         )
@@ -331,19 +355,26 @@ fn is_git_or_shell(lower: &str) -> bool {
         )
 }
 
-/// File types that are text, so a binary diff of one means git was told, or
-/// tricked, into hiding its content from the reviewer.
-fn is_text_type(lower: &str) -> bool {
-    const TEXT: [&str; 34] = [
-        "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rb", "go", "java", "kt", "swift", "c",
-        "h", "cc", "cpp", "hpp", "cs", "php", "sh", "bash", "zsh", "sql", "md", "txt", "json",
-        "yml", "yaml", "toml", "html", "css", "xml", "lock",
+/// File types that are binary by nature. Any other file whose diff git shows
+/// as binary may be text git was told, or tricked by a NUL byte, into hiding
+/// from the reviewer.
+fn is_binary_type(lower: &str) -> bool {
+    const IMAGES: &[&str] = &[
+        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
+        "psd",
     ];
-    let name = file_name(lower);
-    match name.rsplit_once('.') {
-        Some((_, ext)) => TEXT.contains(&ext),
-        None => is_build(lower) || is_ci(lower) || is_git_or_shell(lower),
-    }
+    const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2", "eot"];
+    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "jar"];
+    const MEDIA: &[&str] = &[
+        "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
+    ];
+    const COMPILED: &[&str] = &["o", "a", "so", "dylib", "dll", "exe", "class", "wasm"];
+    let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
+        return false;
+    };
+    [IMAGES, FONTS, ARCHIVES, MEDIA, COMPILED]
+        .iter()
+        .any(|kind| kind.contains(&ext))
 }
 
 fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
@@ -371,7 +402,7 @@ fn kinds(change: &Change, binary: &[String]) -> Vec<Sensitive> {
     if change.old_mode == GITLINK_MODE || change.new_mode == GITLINK_MODE {
         kinds.push(Sensitive::Submodules);
     }
-    if binary.contains(&change.new) && is_text_type(&touched[1]) {
+    if binary.contains(&change.new) && !is_binary_type(&touched[1]) {
         kinds.push(Sensitive::BinaryText);
     }
     kinds
@@ -527,17 +558,54 @@ mod tests {
     }
 
     #[test]
-    fn a_submodule_bump_and_a_text_file_shown_as_binary_are_flagged() {
+    fn a_submodule_bump_and_a_binary_diff_of_an_unknown_type_are_flagged() {
         let flag = flag(&["MG\tvendor/lib"]).unwrap();
         assert!(flag.contains("submodules (vendor/lib)"), "{flag}");
-        let changes = raw(&["M\tsrc/a.rs", "M\tlogo.png"]);
-        let binary = binary_paths("-\t-\tsrc/a.rs\0-\t-\tlogo.png\0");
+        let changes = raw(&[
+            "M\tsrc/a.rs",
+            "M\tdata/blob.custom",
+            "M\tlogo.png",
+            "M\tlib/x.WASM",
+        ]);
+        let binary = binary_paths(
+            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tlib/x.WASM\0",
+        );
         let flag = app_flag(&changes, &binary, false).unwrap();
         assert!(
-            flag.contains("text files whose diff git shows as binary (src/a.rs)"),
+            flag.contains(
+                "files git shows as binary that aren't a known binary type (src/a.rs, data/blob.custom)"
+            ),
             "{flag}"
         );
         assert!(!flag.contains("logo.png"), "{flag}");
+        assert!(!flag.contains("x.WASM"), "{flag}");
+    }
+
+    #[test]
+    fn build_and_agent_config_of_every_listed_kind_is_flagged() {
+        for path in [
+            "vite.config.ts",
+            "web/vitest.config.mjs",
+            "src-tauri/tauri.conf.json",
+            "app/src-tauri/capabilities/default.json",
+            "bunfig.toml",
+            "tsconfig.json",
+            "packages/a/tsconfig.build.json",
+            "tests/conftest.py",
+            "Justfile",
+            "Taskfile.yml",
+            "docker-compose.yml",
+            "docker-compose.dev.yaml",
+            "CMakeLists.txt",
+            "tools/defs.bzl",
+            ".windsurfrules",
+            ".clinerules",
+            ".clinerules/style.md",
+        ] {
+            let line = format!("M\t{path}");
+            assert!(flag(&[&line]).is_some(), "{path}");
+        }
+        assert_eq!(flag(&["M\tsrc/tauri.conf.json.md"]), None);
     }
 
     #[test]

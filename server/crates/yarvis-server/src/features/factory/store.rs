@@ -98,6 +98,8 @@ pub struct FactoryRun {
     /// the user chose to ship after the PR changed.
     pub shipped_head_sha: Option<String>,
     #[serde(skip)]
+    pub shipped_base_ref: Option<String>,
+    #[serde(skip)]
     pub pr_checked_at: Option<Timestamp>,
     pub error: Option<String>,
     pub created_at: Timestamp,
@@ -180,6 +182,7 @@ impl FactoryRun {
             ship_stage: None,
             ship_stage_changed_at: None,
             shipped_head_sha: None,
+            shipped_base_ref: None,
             pr_checked_at: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),
@@ -799,9 +802,10 @@ pub async fn finish_build_in(
 pub async fn pass_pr_review_in(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
     let rows = sqlx::query(
         "UPDATE factory_runs SET status = 'pr_open', stage = NULL, updated_at = now(),
-             shipped_head_sha = (SELECT head_sha FROM factory_pr_reviews
-                                 WHERE run_id = $1 AND verdict IS NOT NULL
-                                 ORDER BY created_at DESC, id DESC LIMIT 1)
+             (shipped_head_sha, shipped_base_ref) = (
+                 SELECT head_sha, base_ref FROM factory_pr_reviews
+                 WHERE run_id = $1 AND verdict IS NOT NULL
+                 ORDER BY created_at DESC, id DESC LIMIT 1)
          WHERE id = $1 AND status = 'building' AND stage = 'pr_review'",
     )
     .bind(id)

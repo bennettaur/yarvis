@@ -351,6 +351,7 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         seen => seen,
     };
     let ask_about = match seen {
+        Seen::Nothing if !facts.waiting => return recheck(state, run, false).await,
         Seen::Nothing => return Ok(()),
         Seen::NeedsStream => return hand_off(state, run.id).await,
         Seen::StageMoved(stage) => {
@@ -370,11 +371,12 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
         Seen::PrClosed => Ask::PrClosed,
         Seen::StreamDropped => Ask::StreamDropped,
         Seen::Stalled => Ask::Stalled,
-        Seen::HeadChanged => Ask::HeadChanged,
+        Seen::HeadChanged if facts.waiting => return Ok(()),
+        Seen::HeadChanged => return confirm_head_changed(state, run).await,
     };
     if facts.waiting {
         if facts.open_purpose.as_deref() == Some(RequestPurpose::StreamDropped.as_str()) {
-            return recheck_dropped(state, run).await;
+            return recheck(state, run, true).await;
         }
         return Ok(());
     }
@@ -385,38 +387,66 @@ async fn follow(state: &AppState, run: &FactoryRun, facts: &Followed) -> Result<
             PrOnGithub::Open => Ask::StreamDropped,
             PrOnGithub::Unknown => return Ok(()),
         },
-        // The poller can lag a pass; only GitHub's head says the PR changed.
-        Ask::HeadChanged => match forge_head(state, run, run.pr_number.unwrap_or_default()).await {
-            Ok(head) if Some(head.head_sha.as_str()) != run.shipped_head_sha.as_deref() => {
-                Ask::HeadChanged
-            }
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                tracing::warn!(
-                    "[factory] couldn't read run {}'s PR, trying again: {e}",
-                    run.id
-                );
-                return Ok(());
-            }
-        },
         other => other,
     };
     ask(state, run, ask_about).await
 }
 
-/// How often a run waiting on the user about a dropped stream reads its PR
-/// from GitHub.
-const DROPPED_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
+/// Asks about a head the poller saw move, once GitHub agrees: the poller can
+/// lag a pass, so only GitHub's head says the PR changed.
+async fn confirm_head_changed(state: &AppState, run: &FactoryRun) -> Result<(), String> {
+    let Some(number) = run.pr_number else {
+        return Ok(());
+    };
+    match forge_head(state, run, number).await {
+        Ok(head) if changed_since_review(run, &head) => {
+            let what = Ask::HeadChanged {
+                head_sha: head.head_sha,
+                base_ref: head.base_ref,
+            };
+            ask(state, run, what).await
+        }
+        Ok(_) => Ok(()),
+        Err(e) => {
+            tracing::warn!(
+                "[factory] couldn't read run {}'s PR, trying again: {e}",
+                run.id
+            );
+            Ok(())
+        }
+    }
+}
 
-/// While the user hasn't answered about a dropped stream, the PR can still
-/// merge or close, and with the build workspace archived the poller won't
-/// see it. A merge ends the run; a close swaps the request for the closed-PR
-/// one.
-async fn recheck_dropped(state: &AppState, run: &FactoryRun) -> Result<(), String> {
+/// How often a shipping run reads its PR from GitHub when nothing else
+/// prompted a read.
+const PR_RECHECK: chrono::Duration = chrono::Duration::minutes(10);
+
+/// Whether GitHub's head or base branch differs from what the run's last
+/// review read.
+fn changed_since_review(run: &FactoryRun, head: &yarvis_forge::types::pr::PrHead) -> bool {
+    run.shipped_head_sha
+        .as_deref()
+        .is_some_and(|sha| sha != head.head_sha)
+        || run
+            .shipped_base_ref
+            .as_deref()
+            .is_some_and(|base| base != head.base_ref)
+}
+
+/// Reads a shipping run's PR from GitHub every few minutes. The poller stops
+/// once the build workspace is archived and never reports a retargeted
+/// base, so a merge, a close, a push or a new base can otherwise go unseen.
+/// A merge ends the run. A close or a change files its request; with a
+/// dropped-stream request open (`dropped_open`), that request is cancelled
+/// first, since the new one supersedes it.
+async fn recheck(state: &AppState, run: &FactoryRun, dropped_open: bool) -> Result<(), String> {
     let due = run
         .pr_checked_at
         .as_ref()
-        .is_none_or(|at| Utc::now() - at.0 > DROPPED_RECHECK);
+        .is_none_or(|at| Utc::now() - at.0 > PR_RECHECK);
+    let Some(number) = run.pr_number else {
+        return Ok(());
+    };
     if !due {
         return Ok(());
     }
@@ -426,34 +456,52 @@ async fn recheck_dropped(state: &AppState, run: &FactoryRun) -> Result<(), Strin
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    match pr_state_on_github(state, run).await {
-        PrOnGithub::Merged => end_as_merged(state, run.id).await,
-        PrOnGithub::Closed => {
-            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
-            let Some(locked) = lock_and_get_run(&mut tx, run.id)
-                .await
-                .map_err(|e| e.to_string())?
-            else {
-                return Ok(());
-            };
-            if locked.status != "pr_open" {
-                return Ok(());
-            }
-            let cancelled: Vec<Uuid> = sqlx::query_scalar(
-                "UPDATE factory_requests SET status = 'cancelled'
-                 WHERE run_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
-            )
-            .bind(run.id)
-            .bind(RequestPurpose::StreamDropped.as_str())
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-            tx.commit().await.map_err(|e| e.to_string())?;
-            clear_request_bells(db, &cancelled).await;
-            ask(state, run, Ask::PrClosed).await
+    let head = match forge_head(state, run, number).await {
+        Ok(head) => head,
+        Err(e) => {
+            tracing::warn!(
+                "[factory] couldn't read run {}'s PR, trying again: {e}",
+                run.id
+            );
+            return Ok(());
         }
-        PrOnGithub::Open | PrOnGithub::Unknown => Ok(()),
+    };
+    let next = if head.merged {
+        return end_as_merged(state, run.id).await;
+    } else if head.state == "closed" {
+        Ask::PrClosed
+    } else if changed_since_review(run, &head) {
+        Ask::HeadChanged {
+            head_sha: head.head_sha,
+            base_ref: head.base_ref,
+        }
+    } else {
+        return Ok(());
+    };
+    if dropped_open {
+        let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+        let Some(locked) = lock_and_get_run(&mut tx, run.id)
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        if locked.status != "pr_open" {
+            return Ok(());
+        }
+        let cancelled: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE factory_requests SET status = 'cancelled'
+             WHERE run_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
+        )
+        .bind(run.id)
+        .bind(RequestPurpose::StreamDropped.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        clear_request_bells(db, &cancelled).await;
     }
+    ask(state, run, next).await
 }
 
 enum PrOnGithub {
@@ -525,12 +573,12 @@ pub async fn drop_ship_stream(db: &PgPool, stream_id: Uuid) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Ask {
     PrClosed,
     StreamDropped,
     Stalled,
-    HeadChanged,
+    HeadChanged { head_sha: String, base_ref: String },
 }
 
 fn short_sha(sha: Option<&str>) -> String {
@@ -544,7 +592,7 @@ fn short_sha(sha: Option<&str>) -> String {
 async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let number = run.pr_number.unwrap_or_default();
-    let (purpose, title, body, labels): (_, String, String, [&str; 2]) = match what {
+    let (purpose, title, body, labels): (_, String, String, [&str; 2]) = match &what {
         Ask::PrClosed => (
             RequestPurpose::PrClosed,
             format!("Factory PR closed: {}", ticket(run)),
@@ -570,12 +618,19 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
             ),
             [KEEP_WAITING_OPTION, STOP_RUN_OPTION],
         ),
-        Ask::HeadChanged => (
+        Ask::HeadChanged { head_sha, base_ref } => (
             RequestPurpose::PrHeadChanged,
             format!("Factory PR changed after review: {}", ticket(run)),
             format!(
-                "PR #{number} has commits its review didn't read: the review read {}. Review again sends it back to the PR reviewer. Ship it as is keeps shipping the PR as it is now.",
-                short_sha(run.shipped_head_sha.as_deref())
+                "PR #{number} changed after its review. The review read {} on {}; the PR is now at {} on {}. Review again sends it back to the PR reviewer. Ship it as is ships {} on {}, and asks again if the PR moves past it.",
+                short_sha(run.shipped_head_sha.as_deref()),
+                run.shipped_base_ref
+                    .as_deref()
+                    .unwrap_or("an unknown branch"),
+                short_sha(Some(head_sha)),
+                base_ref,
+                short_sha(Some(head_sha)),
+                base_ref,
             ),
             [REVIEW_AGAIN_OPTION, SHIP_AS_IS_OPTION],
         ),
@@ -610,6 +665,16 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
     )
     .await
     .map_err(|e| e.to_string())?;
+    // What "ship it as is" ships is the head the user was shown.
+    if let (Some(id), Ask::HeadChanged { head_sha, base_ref }) = (request, &what) {
+        sqlx::query("UPDATE factory_requests SET pr_head_sha = $2, pr_base_ref = $3 WHERE id = $1")
+            .bind(id)
+            .bind(head_sha)
+            .bind(base_ref)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     tx.commit().await.map_err(|e| e.to_string())?;
     if let Some(request) = request {
         ring_for(db, request).await;
@@ -713,17 +778,26 @@ async fn ship_new_head(
     if run.status != "pr_open" {
         return Err(AnswerError::Closed);
     }
+    let shown: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT pr_head_sha, pr_base_ref FROM factory_requests WHERE id = $1")
+            .bind(request.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let (Some(head_sha), Some(base_ref)) = shown else {
+        return Err(AnswerError::Invalid(
+            "the request doesn't say which head it would ship".into(),
+        ));
+    };
+    // Exactly what the user was shown. The next tick reads GitHub, and a head
+    // that moved past it since asks again.
     sqlx::query(
-        "UPDATE factory_runs r SET updated_at = now(), shipped_head_sha = COALESCE(
-             (SELECT p.head_sha FROM workspace_repo_pr p
-              JOIN workspace_repos wr ON wr.id = p.workspace_repo_id
-              WHERE wr.workspace_id = r.workspace_id AND wr.repo_id = r.repo_id
-                AND p.pr_number = r.pr_number
-              LIMIT 1),
-             r.shipped_head_sha)
-         WHERE r.id = $1",
+        "UPDATE factory_runs SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,
+             pr_checked_at = NULL
+         WHERE id = $1",
     )
     .bind(run.id)
+    .bind(&head_sha)
+    .bind(&base_ref)
     .execute(&mut *tx)
     .await?;
     record_event(&mut *tx, run.id, "pr_change_shipped", None).await?;
