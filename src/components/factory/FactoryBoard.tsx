@@ -1,8 +1,11 @@
 import type { FactoryRequest, FactoryRun } from "../../lib/factory";
 import type { FactoryLine } from "../../lib/settings";
-import { BOARD_COLUMNS, boardLanes, columnOf, STATUS_CLASS, waitingOn } from "./board";
+import { BOARD_COLUMNS, boardLanes, columnOf, NO_REQUESTS, STATUS_CLASS, waitingOn } from "./board";
 
-const NO_REQUESTS: FactoryRequest[] = [];
+/** One grid column per board column. */
+const COLUMNS_STYLE = {
+  gridTemplateColumns: `repeat(${BOARD_COLUMNS.length}, minmax(0, 1fr))`,
+};
 
 function RunCard({
   run,
@@ -121,7 +124,7 @@ export default function FactoryBoard({
   return (
     <div className="overflow-x-auto">
       <div className="min-w-[72rem] space-y-4">
-        <div className="grid grid-cols-9 gap-2 text-xs font-medium text-zinc-400">
+        <div className="grid gap-2 text-xs font-medium text-zinc-400" style={COLUMNS_STYLE}>
           {BOARD_COLUMNS.map((column) => (
             <div key={column.id}>{column.label}</div>
           ))}
@@ -129,7 +132,10 @@ export default function FactoryBoard({
         {boardLanes(runs, lines).map((lane) => (
           <section key={lane.key} aria-label={`${lane.name} line`} className="space-y-1">
             <h3 className="text-xs font-semibold text-zinc-300">{lane.name}</h3>
-            <div className="grid grid-cols-9 gap-2 rounded-xl border border-zinc-800 bg-zinc-950/40 p-2">
+            <div
+              className="grid gap-2 rounded-xl border border-zinc-800 bg-zinc-950/40 p-2"
+              style={COLUMNS_STYLE}
+            >
               {BOARD_COLUMNS.map((column) => (
                 <ul key={column.id} aria-label={column.label} className="min-h-8 space-y-1.5">
                   {lane.runs

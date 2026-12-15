@@ -252,6 +252,20 @@ export interface FactoryRun {
   prReviews: PrReview[];
 }
 
+/** Whether a run is paused. `pausedAt` outlives a run that went on to ship
+ *  or end, and only a queued or building run has anything left to hold. */
+export function isPaused(run: FactoryRun): boolean {
+  return run.pausedAt !== null && (run.status === "queued" || run.status === "building");
+}
+
+/** The server's limit on a note (`MAX_NOTE_CHARS` in factory/notes.rs). */
+export const MAX_NOTE_CHARS = 2000;
+
+/** What the user is told when a note isn't sent to a session straight away.
+ *  The same words as `NOTE_SAVED` in factory/notes.rs. */
+export const NOTE_SAVED =
+  "Saved on the run. The next step that talks to the planner's or builder's session will read it. If no such step comes (say, the PR passes review and ships), the note is never delivered, and the run's page marks it undelivered.";
+
 export interface FactoryEvent {
   id: string;
   runId: string;
@@ -334,13 +348,6 @@ export async function tellFactoryRun(id: string, text: string): Promise<{ delive
   return { delivered };
 }
 
-export async function listFactoryEvents(id: string): Promise<FactoryEvent[]> {
-  const { events } = await request<{ events: FactoryEvent[] }>(
-    `/api/factory/runs/${encodeURIComponent(id)}/events`,
-  );
-  return events;
-}
-
 export async function getFactoryConfig(): Promise<FactoryConfig> {
   return request<FactoryConfig>("/api/factory/config");
 }
@@ -382,6 +389,8 @@ export interface FactoryRunDetail {
   run: FactoryRun;
   events: FactoryEvent[];
   requests: FactoryRequest[];
+  /** The `user_note` events no session has been given yet. */
+  unreadNoteIds: string[];
 }
 
 export async function getFactoryRunDetail(id: string): Promise<FactoryRunDetail> {

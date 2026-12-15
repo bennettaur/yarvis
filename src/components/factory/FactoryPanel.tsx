@@ -15,7 +15,7 @@ import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
 import RefreshingIndicator from "../RefreshingIndicator";
-import { errorText } from "./board";
+import { errorText, NO_REQUESTS } from "./board";
 import FactoryBoard from "./FactoryBoard";
 import FactoryRequests from "./FactoryRequests";
 import FactoryRunPage from "./FactoryRunPage";
@@ -32,7 +32,6 @@ const POLL_MS = 10_000;
 const NO_RUNS: FactoryRun[] = [];
 const NO_REPOS: Repo[] = [];
 const NO_LINES: FactoryLine[] = [];
-const NO_REQUESTS: FactoryRequest[] = [];
 
 /** A number setting that saves on blur or Enter, so typing "12" saves once. */
 function ConfigNumber({
@@ -118,10 +117,12 @@ export default function FactoryPanel({
   const [error, setError] = useState<string | null>(null);
 
   const { refresh } = runsRes;
+  // The run page polls its own run, and refreshes the list after an action.
   useEffect(() => {
+    if (openRunId) return;
     const timer = setInterval(() => void refresh(), POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, openRunId]);
 
   // Until the user picks, the form queues on the first line, for the first of
   // that line's repos. A line only builds in its own repos, so the repo list
@@ -198,7 +199,7 @@ export default function FactoryPanel({
               disabled={busy}
               onClick={() => void setConfig({ ...config, paused: !config.paused })}
             >
-              {config.paused ? "Resume" : "Pause"}
+              {config.paused ? "Resume factory" : "Pause factory"}
             </button>
           </div>
         ) : null}
