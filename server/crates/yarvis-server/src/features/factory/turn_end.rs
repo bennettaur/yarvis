@@ -45,6 +45,9 @@ pub enum TurnEnd {
         delivered: bool,
     },
     Escalated,
+    /// The run is paused: no reminder and no escalation. Resuming it tells
+    /// a builder whose publish was refused to report again.
+    Paused,
 }
 
 /// A session's turn ended (its Stop hook fired). A running step whose session
@@ -65,6 +68,12 @@ pub async fn on_turn_end(state: &AppState, session_key: &str) -> Result<TurnEnd,
         }
         // A turn ended after the one that went waiting: the session worked.
         resume_for_activity(db, &step).await?;
+    }
+    if get_run(db, step.run_id)
+        .await?
+        .is_some_and(|run| run.paused_at.is_some())
+    {
+        return Ok(TurnEnd::Paused);
     }
     let Some(step) = count_unreported_turn(db, step.id).await? else {
         return Ok(TurnEnd::NotBound);

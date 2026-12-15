@@ -605,13 +605,22 @@ pub(super) async fn fail_from_request(
     if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
-    let mut bells = fail_run_in(&mut tx, run.id, error)
-        .await?
-        .unwrap_or_default();
+    let failed = fail_run_in(&mut tx, run.id, error).await?;
+    let ended_here = failed.is_some();
+    let mut bells = failed.unwrap_or_default();
     tx.commit().await?;
     bells.push(request.id);
     clear_request_bells(db, &bells).await;
     stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
+    // An app-identity run may already have the bot's PR open: it goes too.
+    if ended_here {
+        super::app_identity::approve::retire_bot_pr(
+            state,
+            &run,
+            "The user failed this factory run in Yarvis.",
+        )
+        .await;
+    }
     tick_soon(state);
     Ok(Answered::Failed)
 }

@@ -10,12 +10,15 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+use super::app_identity::GithubIdentity;
+use super::app_identity::publish::{PublishError, Published, fenced, publish_build};
 use super::engine::tick_soon;
 use super::protocol::{
-    BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_BUILD, NEXT_AFTER_WAITING,
-    NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE,
-    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, pr_not_linked, question_rounds_used,
-    wrong_pr_for_fix,
+    APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED,
+    NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE,
+    NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, PUBLISH_PAUSED,
+    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, not_on_published_message, pr_not_linked,
+    question_rounds_used, wrong_pr_for_fix,
 };
 use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
@@ -32,6 +35,7 @@ use super::store::{
 };
 use crate::AppState;
 use crate::features::issues::service::TicketTextFence;
+use crate::features::workspaces::poller::seed_workspace_pr;
 
 /// Why a report was refused, worded for the session, or a database failure.
 #[derive(Debug)]
@@ -119,7 +123,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
         "id": step.id,
         "kind": step.kind.as_str(),
         "status": step.status,
-        "task": task(step.kind),
+        "task": task(step.kind, run.github_identity()),
     });
     match step.kind {
         StepKind::Refine => {
@@ -158,9 +162,10 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
     }))
 }
 
-fn task(kind: StepKind) -> &'static str {
+fn task(kind: StepKind, identity: GithubIdentity) -> &'static str {
     match kind {
         StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
+        StepKind::Build | StepKind::PrReview if identity == GithubIdentity::App => APP_BUILD_TASK,
         StepKind::Build | StepKind::PrReview => BUILD_TASK,
     }
 }
@@ -245,6 +250,11 @@ pub async fn complete_step(
             let refined = RefineData::parse(&data).map_err(caller)?;
             report_refine_done(state, step, &run, &report, &refined).await?
         }
+        StepOutcome::Done
+            if step.kind == StepKind::Build && run.github_identity() == GithubIdentity::App =>
+        {
+            report_app_done(state, step, &run, &report).await?
+        }
         StepOutcome::Done => report_done(state, step, &run, &report).await?,
         StepOutcome::Failed => report_failed(state, step, &run, &report).await?,
         StepOutcome::WaitingForHuman => report_waiting(db, step, &report).await?,
@@ -324,6 +334,177 @@ fn first_build_pr(linked: &[LinkedPr], wanted: Option<i64>) -> Result<&LinkedPr,
             None => NO_LINKED_PR.into(),
         })
     })
+}
+
+/// Done on a repo that uses the GitHub App: the engine publishes the
+/// builder's commits as the bot and opens the PR (or, on a fix round, adds
+/// another bot commit to it), then the PR reviewer reads it, as on any build.
+/// Publishing talks to GitHub, so it runs outside the run's
+/// lock; the step is checked again under it before anything is recorded.
+async fn report_app_done(
+    state: &AppState,
+    step: BoundStep,
+    run: &FactoryRun,
+    report: &Report<'_>,
+) -> Result<Value, ReportError> {
+    let db = state.db.pool().map_err(|e| caller(e.to_string()))?;
+    {
+        let mut tx = db.begin().await?;
+        lock_live(&mut tx, step).await?;
+        if open_request_for_step(db, step.id)
+            .await?
+            .is_some_and(|r| r.kind == RequestKind::Question)
+        {
+            return Err(caller(OPEN_QUESTION_BLOCKS_DONE));
+        }
+    }
+    let published = match publish_build(state, run, report.summary).await {
+        Ok(published) => published,
+        Err(PublishError::NothingNew) => return Err(caller(NOTHING_TO_PUBLISH)),
+        Err(PublishError::Busy) => return Err(caller(PUBLISH_BUSY)),
+        Err(PublishError::Paused) => {
+            // Resuming the run tells the builder to report again (`queue.rs`).
+            sqlx::query("UPDATE factory_steps SET publish_paused = true WHERE id = $1")
+                .bind(step.id)
+                .execute(db)
+                .await?;
+            return Err(caller(PUBLISH_PAUSED));
+        }
+        Err(PublishError::NotOnPublished(published)) => {
+            return Err(caller(not_on_published_message(&published)));
+        }
+        Err(e) => return hold_for_publish_failure(db, step, run, report, &e.message()).await,
+    };
+    let mut tx = db.begin().await?;
+    lock_live(&mut tx, step).await?;
+    if !record_report(&mut tx, report).await? {
+        return Err(caller(NO_LONGER_LIVE));
+    }
+    let Some(cancelled) = finish_build_in(
+        &mut tx,
+        run.id,
+        published.pr_number,
+        Some(&published.pr_url),
+        None,
+    )
+    .await?
+    else {
+        return Err(caller(NO_LONGER_LIVE));
+    };
+    tx.commit().await?;
+    clear_request_bells(db, &cancelled).await;
+    if let Err(e) = link_published_pr(db, run, &published).await {
+        tracing::warn!("[factory] couldn't link the published PR to the workspace: {e}");
+    }
+    tick_soon(state);
+    Ok(json!({
+        "status": "done",
+        "prNumber": published.pr_number,
+        "next": NEXT_AFTER_APP_BUILD,
+    }))
+}
+
+/// Shows the bot's PR on the build workspace, as `link_pull_request` would.
+async fn link_published_pr(
+    db: &PgPool,
+    run: &FactoryRun,
+    published: &Published,
+) -> sqlx::Result<()> {
+    let Some(workspace_id) = run.workspace_id else {
+        return Ok(());
+    };
+    let row: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, branch FROM workspace_repos WHERE workspace_id = $1 AND repo_id = $2",
+    )
+    .bind(workspace_id)
+    .bind(run.repo_id)
+    .fetch_optional(db)
+    .await?;
+    let Some((workspace_repo_id, branch)) = row else {
+        return Ok(());
+    };
+    seed_workspace_pr(
+        db,
+        workspace_repo_id,
+        i64::from(published.pr_number),
+        &branch,
+    )
+    .await
+}
+
+/// The longest publish failure a request shows.
+const MAX_PUBLISH_DETAIL_CHARS: usize = 2000;
+
+/// A publish failure as a request shows it: control characters other than
+/// newlines escaped, and cut to [`MAX_PUBLISH_DETAIL_CHARS`].
+fn publish_failure_detail(why: &str) -> String {
+    let mut detail: String = why
+        .chars()
+        .take(MAX_PUBLISH_DETAIL_CHARS)
+        .flat_map(|c| {
+            if c.is_control() && c != '\n' {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect();
+    if why.chars().count() > MAX_PUBLISH_DETAIL_CHARS {
+        detail.push('…');
+    }
+    detail
+}
+
+/// Holds the step and asks the user what to do when the engine couldn't
+/// publish. Recorded as the builder's blocked report, so Continue and Fail
+/// work as for any escalation.
+async fn hold_for_publish_failure(
+    db: &PgPool,
+    step: BoundStep,
+    run: &FactoryRun,
+    report: &Report<'_>,
+    why: &str,
+) -> Result<Value, ReportError> {
+    let blocked = Report {
+        outcome: StepOutcome::Blocked,
+        ..*report
+    };
+    let mut tx = db.begin().await?;
+    lock_live(&mut tx, step).await?;
+    if !record_report(&mut tx, &blocked).await? {
+        return Err(caller(NO_LONGER_LIVE));
+    }
+    let title = format!("Factory couldn't publish: {}", ticket(run));
+    let body = format!(
+        "The builder reported done, but Yarvis couldn't publish its commits as the GitHub App.\n\n\
+         **What went wrong** (file names and git's output in it come from the build):\n\n{}\n\n\
+         Choose Continue to send the builder back to fix its commits; Yarvis publishes again \
+         when it reports done. Choose Fail to end the run. Pushing the change yourself doesn't \
+         help: the factory merges only commits it published.",
+        fenced(&publish_failure_detail(why))
+    );
+    let request = insert_request(
+        &mut tx,
+        &NewRequest {
+            run_id: run.id,
+            step_id: step.id,
+            kind: RequestKind::Escalation,
+            title: &title,
+            body: &body,
+            body_source: BodySource::App,
+            purpose: RequestPurpose::PublishFailed,
+            options: &escalation_options(),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    if let Err(e) = record_event(db, run.id, "publish_failed", Some(why)).await {
+        tracing::warn!("[factory] couldn't record the failed publish: {e}");
+    }
+    if let Some(id) = request {
+        ring_for(db, id).await;
+    }
+    Ok(json!({ "status": "waiting", "next": NEXT_AFTER_PUBLISH_FAILED }))
 }
 
 async fn report_failed(

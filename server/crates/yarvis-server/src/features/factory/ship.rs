@@ -32,6 +32,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
+use super::app_identity::GithubIdentity;
+use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
 use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
@@ -86,6 +88,8 @@ fn pr_link(run: &FactoryRun, number: i32) -> WorkStreamLinkRef {
 /// Opens the ship stream for a shipping run's PR, or takes over an open one
 /// already shipping it, records it on the run, and tells the user the PR is
 /// ready. Does nothing when the run isn't shipping or already has a stream.
+/// An app-identity run gets no stream: its PR waits for the user's approval
+/// instead.
 /// Holds the run lock throughout, so two callers can't both open a stream.
 pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
@@ -97,6 +101,19 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
         return Ok(());
     };
     if run.status != "pr_open" || run.work_stream_id.is_some() || run.ship_stage.is_some() {
+        return Ok(());
+    }
+    if run.github_identity() == GithubIdentity::App {
+        // No stream: the engine merges the bot's PR once the user approves
+        // it, and asks for that approval here, unless the review passed a
+        // head the engine didn't publish. The lock is released first, since
+        // filing a request takes it again.
+        drop(tx);
+        if run.shipped_head_sha.is_some() && run.shipped_head_sha == run.published_head_sha {
+            request_approval(db, &run, None).await;
+        } else {
+            ask_about_unpublished(db, &run).await;
+        }
         return Ok(());
     }
     let number = run.pr_number.ok_or("the run has no PR")?;
@@ -544,39 +561,69 @@ async fn pr_state_on_github(state: &AppState, run: &FactoryRun) -> PrOnGithub {
 pub const CHANGED_AFTER_REVIEW: &str =
     "This factory PR changed after its review. Answer the 'changed after review' request first.";
 
-/// Whether merging `owner/repo#number` at `head_sha` would ship commits its
-/// factory run's review didn't read: a "changed after review" request is
-/// open, or the head isn't the one the run ships. The user can still merge
-/// on GitHub.
-pub async fn changed_after_review(
+/// Why Yarvis won't merge a factory PR the factory is still working on.
+pub const STILL_BUILDING: &str = "The factory is still building or reviewing this PR. Wait for it to finish, or cancel the run first.";
+
+/// Why Yarvis won't merge an app-identity factory PR itself.
+pub const APPROVE_IN_YARVIS: &str = "Approve it in Yarvis; the factory merges it once CI passes.";
+
+/// What Yarvis's own merge and auto-merge make of a PR a factory run opened.
+pub struct FactoryMerge {
+    /// The PR belongs to a factory run, so merging it needs the approve scope.
+    pub belongs: bool,
+    /// Why the merge is refused, in the user's words.
+    pub refusal: Option<&'static str>,
+}
+
+/// Whether Yarvis may merge `owner/repo#number` at `head_sha`. It refuses
+/// while the factory is building or reviewing the PR, when the merge would
+/// ship commits the run's review didn't read (a "changed after review"
+/// request is open, or the head isn't the one the run ships), and, for a PR
+/// the app opened, unless that head is the published one and the user
+/// approved it from Yarvis. The user can still merge on GitHub.
+pub async fn factory_merge(
     db: &PgPool,
     owner: &str,
     repo: &str,
     number: i64,
     head_sha: &str,
-) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM factory_runs r JOIN repos p ON p.id = r.repo_id
-             WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
-               AND r.pr_number = $3 AND r.status = 'pr_open'
-               AND ((r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
-                    OR EXISTS (SELECT 1 FROM factory_requests q
-                               WHERE q.run_id = r.id AND q.status = 'open'
-                                 AND q.purpose = $5)))",
+) -> sqlx::Result<FactoryMerge> {
+    let runs: Vec<(String, bool, bool)> = sqlx::query_as(
+        "SELECT r.status,
+                (r.shipped_head_sha IS NOT NULL AND r.shipped_head_sha <> $4)
+                  OR EXISTS (SELECT 1 FROM factory_requests q
+                             WHERE q.run_id = r.id AND q.status = 'open' AND q.purpose = $5),
+                r.github_identity = 'app'
+                  AND (r.published_head_sha IS DISTINCT FROM $4
+                       OR r.approval_sha IS DISTINCT FROM $4)
+         FROM factory_runs r JOIN repos p ON p.id = r.repo_id
+         WHERE lower(p.owner) = lower($1) AND lower(p.repo) = lower($2)
+           AND r.pr_number = $3",
     )
     .bind(owner)
     .bind(repo)
     .bind(number)
     .bind(head_sha)
     .bind(RequestPurpose::PrHeadChanged.as_str())
-    .fetch_one(db)
-    .await
+    .fetch_all(db)
+    .await?;
+    let refusal = runs
+        .iter()
+        .find_map(|(status, changed, unapproved)| match status.as_str() {
+            "building" => Some(STILL_BUILDING),
+            "pr_open" if *changed => Some(CHANGED_AFTER_REVIEW),
+            "pr_open" if *unapproved => Some(APPROVE_IN_YARVIS),
+            _ => None,
+        });
+    Ok(FactoryMerge {
+        belongs: !runs.is_empty(),
+        refusal,
+    })
 }
 
 /// Ends a shipping run as merged, under its lock. A merge settles whatever
 /// the run was waiting on, so its open requests close with their bells.
-async fn end_as_merged(state: &AppState, run_id: Uuid) -> Result<(), String> {
+pub(super) async fn end_as_merged(state: &AppState, run_id: Uuid) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     if lock_and_get_run(&mut tx, run_id)
@@ -628,6 +675,35 @@ fn short_sha(sha: Option<&str>) -> String {
         || "an unknown commit".into(),
         |sha| sha.chars().take(7).collect(),
     )
+}
+
+/// Asks the user about a run whose PR closed without merging, as a shipping
+/// run does. App-identity runs call it from their own follow-up.
+pub(super) async fn ask_about_closed_pr(state: &AppState, run: &FactoryRun) -> Result<(), String> {
+    ask(state, run, Ask::PrClosed).await
+}
+
+/// Asks the user about a run whose PR moved or was retargeted after its
+/// review, as a shipping run does. App-identity runs call it from their own
+/// follow-up.
+pub(super) async fn ask_about_changed_pr(
+    state: &AppState,
+    run: &FactoryRun,
+    head_sha: String,
+    base_ref: String,
+) -> Result<(), String> {
+    ask(state, run, Ask::HeadChanged { head_sha, base_ref }).await
+}
+
+/// Sends a shipping run's PR back to the PR reviewer, as Review again on a
+/// "changed after review" question does.
+pub(super) async fn review_shipping_pr_again(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+    via: AnswerVia,
+) -> Result<Answered, AnswerError> {
+    review_new_head(state, request, text, via).await
 }
 
 /// Files a shipping request, unless the run already waits on one.
@@ -694,10 +770,17 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
                     " The PR now targets {now_on}, not {read_on}, the branch the run was built against."
                 ));
             }
-            body.push_str(&format!(
-                " Review again sends it back to the PR reviewer. Ship it as is ships {} on {now_on}, and asks again if the PR moves past it.",
-                short_sha(Some(head_sha)),
-            ));
+            if run.github_identity() == GithubIdentity::App {
+                body.push_str(&format!(
+                    " Review again sends it back to the PR reviewer. Ship it as is keeps {} on {now_on}, drops your approval and asks you to approve again, or to review again if the head isn't the factory's commit; the factory merges only a commit it published.",
+                    short_sha(Some(head_sha)),
+                ));
+            } else {
+                body.push_str(&format!(
+                    " Review again sends it back to the PR reviewer. Ship it as is ships {} on {now_on}, and asks again if the PR moves past it.",
+                    short_sha(Some(head_sha)),
+                ));
+            }
             (
                 RequestPurpose::PrHeadChanged,
                 format!("Factory PR changed after review: {}", ticket(run)),
@@ -853,20 +936,34 @@ async fn ship_new_head(
         ));
     };
     // Exactly what the user was shown. The next tick reads GitHub, and a head
-    // that moved past it since asks again.
+    // that moved past it since asks again. An app run's approval was given
+    // on what the PR was before, so it goes, and the merge waits a fresh
+    // settle time from the next ready mark.
+    let app = run.github_identity() == GithubIdentity::App;
     sqlx::query(
         "UPDATE factory_runs SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,
-             pr_checked_at = NULL
+             pr_checked_at = NULL,
+             approval_review_id = CASE WHEN $4 THEN NULL ELSE approval_review_id END,
+             approval_sha = CASE WHEN $4 THEN NULL ELSE approval_sha END,
+             approved_at = CASE WHEN $4 THEN NULL ELSE approved_at END,
+             pr_ready_at = CASE WHEN $4 THEN NULL ELSE pr_ready_at END
          WHERE id = $1",
     )
     .bind(run.id)
     .bind(&head_sha)
     .bind(&base_ref)
+    .bind(app)
     .execute(&mut *tx)
     .await?;
     record_event(&mut *tx, run.id, "pr_change_shipped", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
+    if app {
+        super::app_identity::approve::dismiss_approval(state, &run).await;
+        if let Some(fresh) = super::store::get_run(db, run.id).await? {
+            super::app_identity::approve::request_approval(db, &fresh, None).await;
+        }
+    }
     Ok(Answered::Shipped)
 }
 
@@ -892,7 +989,11 @@ async fn review_new_head(
         return Err(AnswerError::Closed);
     }
     let moved = sqlx::query(
-        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now()
+        // An approval made before goes with the old head, so it no longer
+        // counts, and only checks after the PR is marked ready again count.
+        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now(),
+             approval_review_id = NULL, approval_sha = NULL, approved_at = NULL,
+             pr_ready_at = NULL
          WHERE id = $1 AND status = 'pr_open'",
     )
     .bind(run.id)
@@ -906,6 +1007,10 @@ async fn review_new_head(
     record_event(&mut *tx, run.id, "pr_review_again", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
+    // The approval Yarvis submitted for an app run was on the old head.
+    if run.github_identity() == GithubIdentity::App {
+        super::app_identity::approve::dismiss_approval(state, &run).await;
+    }
     tick_soon(state);
     Ok(Answered::ReviewingAgain)
 }

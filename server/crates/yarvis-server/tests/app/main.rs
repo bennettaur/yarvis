@@ -25,6 +25,7 @@ mod custom_providers;
 mod digest;
 mod events;
 mod factory;
+mod factory_app_identity;
 mod factory_criteria_review;
 mod factory_feeder;
 mod factory_pr_review;

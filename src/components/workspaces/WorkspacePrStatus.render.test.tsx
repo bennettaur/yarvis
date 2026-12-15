@@ -73,6 +73,7 @@ const repo: WorkspaceRepoDetail = {
     tracker: null,
     playbooks: {},
     verificationChecks: null,
+    githubIdentity: "user",
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
   },
