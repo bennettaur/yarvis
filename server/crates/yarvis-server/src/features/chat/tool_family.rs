@@ -164,8 +164,9 @@ pub enum Confirm {
     /// [`Confirm::Destructive`], and on a typed turn it also asks when `when`
     /// holds for the call's arguments. Used for `send_workspace_slash_command`
     /// (anything but a bare `/compact`), `start_pr_verification_report`
-    /// (`confirmed`, `model` or `effort` given) and `start_pr_guided_review`
-    /// (`regenerate`).
+    /// (`confirmed`, `model` or `effort` given), `start_pr_guided_review`
+    /// (`regenerate`), and `create_repo_issue` and `update_repo_issue` (a repo
+    /// some line's feeder reads).
     DestructiveOr(ConfirmWhen),
     /// Asks when `when` holds. Used for `update_artifact`, `update_diagram`
     /// and `read_web_page`, whose conditions read `spoken` and `reads`

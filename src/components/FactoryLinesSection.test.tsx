@@ -35,9 +35,12 @@ let rejectWith: string | null = null;
 
 stubReposApi({ listRepos: async () => REPOS });
 const lookups: string[] = [];
+// Set to hold a lookup's answer until the test releases it.
+let lookupGate: Promise<void> | null = null;
 stubSidecarApi({
   sidecarFetch: async (path: string) => {
     lookups.push(path);
+    if (lookupGate) await lookupGate;
     const login = new URL(path, "http://x").searchParams.get("login");
     if (login !== "octocat") {
       return new Response(JSON.stringify({ error: "Not Found" }), {
@@ -74,6 +77,7 @@ afterAll(() => {
 beforeEach(() => {
   calls.length = 0;
   lookups.length = 0;
+  lookupGate = null;
   rejectWith = null;
   stored = {
     agentName: null,
@@ -196,6 +200,10 @@ describe("FactoryLinesSection", () => {
     button(host, "Look up").click();
     await waitFor(() => host.textContent?.includes("Not Found") ?? false, "the refusal");
     field<HTMLInputElement>("Ask before building a fed ticket")?.click();
+    await waitFor(
+      () => host.textContent?.includes("built without you reading them") ?? false,
+      "the warning when fed tickets start on their own",
+    );
 
     button(host, "Save lines").click();
     await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
@@ -210,6 +218,93 @@ describe("FactoryLinesSection", () => {
       labels: ["factory", "small"],
     });
     expect(saved.lines[0]?.confirmFed).toBe(false);
+    unmount();
+  });
+
+  it("adds a looked-up id to what was typed while the lookup ran", async () => {
+    stored = {
+      ...stored,
+      factoryLines: [
+        {
+          ...SAVED,
+          feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 1, labels: [] },
+        },
+      ],
+    };
+    let release = () => {};
+    lookupGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const field = (label: string) =>
+      host.querySelector<HTMLInputElement>(`[aria-label='${label}']`);
+    await waitFor(() => field("Author ids")?.value === "7", "the saved feeder");
+    const authors = field("Author ids");
+    const login = field("GitHub login");
+    if (!authors || !login) throw new Error("no feeder fields");
+    type(login, "octocat");
+    await waitFor(() => login.value === "octocat", "the login");
+    button(host, "Look up").click();
+    await waitFor(() => lookups.length === 1, "the lookup asked");
+    type(authors, "7, 9");
+    await waitFor(() => authors.value === "7, 9", "the id typed meanwhile");
+    release();
+    await waitFor(() => authors.value === "7, 9, 583231", "the looked-up id added");
+
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = calls.find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.feeder?.authorIds).toEqual([7, 9, 583231]);
+    unmount();
+  });
+
+  it("picks the feeder's repo from the line's repos and keeps queued through a cleared field", async () => {
+    stored = {
+      ...stored,
+      factoryLines: [
+        {
+          ...SAVED,
+          repos: ["r1", "r2"],
+          feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 2, labels: [] },
+        },
+      ],
+    };
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const picker = () => host.querySelector<HTMLSelectElement>("[aria-label='Feeder repo']");
+    await waitFor(() => (picker()?.options.length ?? 0) === 2, "both repos offered");
+    const select = picker();
+    if (!select) throw new Error("no picker");
+    expect([...select.options].map((o) => o.textContent)).toEqual(["acme/widget", "acme/gadget"]);
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(select, "r2");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => picker()?.value === "r2", "the second repo picked");
+    const keep = host.querySelector<HTMLInputElement>("[aria-label='Keep queued']");
+    if (!keep) throw new Error("no keep queued field");
+    type(keep, "");
+    await waitFor(() => keep.value === "", "the cleared field");
+
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = calls.find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.feeder?.repo).toBe("r2");
+    expect(saved.lines[0]?.feeder?.keepQueued).toBe(2);
+    unmount();
+  });
+
+  it("asks for a repo before a line with none can feed", async () => {
+    stored = { ...stored, factoryLines: [{ ...SAVED, repos: [] }] };
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(
+      () => host.querySelector("[aria-label='Feed from GitHub issues']") !== null,
+      "the feeder toggle",
+    );
+    const toggle = host.querySelector<HTMLInputElement>("[aria-label='Feed from GitHub issues']");
+    expect(toggle?.disabled).toBe(true);
+    expect(host.textContent).toContain("Add a repo to this line first");
     unmount();
   });
 

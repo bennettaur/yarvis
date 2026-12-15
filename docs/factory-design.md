@@ -510,12 +510,17 @@ task. So it is strict:
 - It refuses an issue whose edit history includes anyone not on the author
   list.
 - Comments and linked issues or pages never go into the brief.
-- It refuses issues created by factory sessions or by unattended agents, such as
-  the `project-manager` specialist. For that, Yarvis records where each issue
-  its `create_repo_issue` tool opens came from (`factory_created_issues`), and
-  trusts only one opened from a chat the user was in. It also refuses an issue
-  an unwatched turn edited through `update_repo_issue` (`factory_issue_edits`). Issues filed through
-  `file_yarvis_issue`, which always asks you, are fine.
+- It refuses issues that unattended agents, such as the `project-manager`
+  specialist, opened or edited through Yarvis's own issue tools. Yarvis records
+  where each issue `create_repo_issue` opens came from (`factory_created_issues`,
+  with a pending row written before the call) and each edit an unwatched turn
+  makes through `update_repo_issue` (`factory_issue_edits`). A chat call counts
+  as the user's only when they confirmed it or the turn read nothing untrusted.
+  Issues filed through `file_yarvis_issue`, which always asks you, are fine.
+- It does not refuse an issue a factory session filed or edited with its own
+  `gh`: that runs with the user's login and GitHub records it as theirs. The
+  `fed_confirm` request, which shows the copied ticket before anything builds,
+  is the control for that, and a line may turn it off only with a label filter.
 
 Your account is the author for anything that runs with your GitHub login, so
 "authored by you" is a weaker check than it sounds. See

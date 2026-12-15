@@ -527,17 +527,26 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the step they briefed started. What the tools read back from a run is
   fenced.
   A line's feeder (`factory/feeder.rs`) queues issues with no model
-  involved, under static trust rules: authors by numeric id, no edit or
-  rename by anyone else (GraphQL's edit history, failing closed when it
-  can't read all of it), and not opened or edited by an unwatched turn
-  through `create_repo_issue` or `update_repo_issue`, which record origins in
-  `factory_created_issues` and `factory_issue_edits`
-  (`factory/created_issues.rs`). An untrusted edit is recorded before it is
-  made, and not made when the record fails. It copies the text
-  it checked, never re-reads it, and never feeds an issue that had a run on
-  the line. A line that confirms fed tickets holds each one
-  (`awaiting_confirm`) behind a `fed_confirm` request the engine's admission
-  respects.
+  involved, under static trust rules: authors by numeric id; no edit,
+  rename or required label by anyone else; no transferred or converted
+  issue (GraphQL's edit history and timeline, failing closed when it can't
+  read all of it); and not opened or edited by an unwatched turn through
+  `create_repo_issue` or `update_repo_issue`, which record origins by repo
+  id in `factory_created_issues` and `factory_issue_edits`
+  (`factory/created_issues.rs`), keeping the least trusted. A chat call is
+  trusted only when the user confirmed it or the turn read nothing
+  untrusted, and both tools ask before a chat call on a feeder repo. An
+  untrusted create writes a pending row first, which holds back newer
+  issues on that repo for an hour if its number never comes back; an
+  untrusted edit is recorded before it is made, and not made when the
+  record fails. The feeder copies the text it checked, never re-reads it
+  (Queue again on a fed run re-queues that copy), never feeds an issue that
+  had a run on the line, and does nothing while the factory is paused. The
+  real control is the `fed_confirm` request: a line that confirms fed
+  tickets holds each one (`awaiting_confirm`) behind it, filed in the
+  enqueue's transaction and re-filed for any waiting run that lacks one,
+  and a line may turn it off only with a label filter. Fed briefs leave out
+  the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

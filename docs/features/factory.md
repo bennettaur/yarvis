@@ -54,8 +54,9 @@ a repo's open issues** in the line's **Feeder** settings and pick:
 - **Opened by**: the numeric GitHub user ids whose issues it may feed. Type a
   login under **Add a login's id** and press **Look up** to add its id. Ids,
   not logins, because a login someone gives up can be registered by anyone;
-- **Only with labels**: only issues carrying every one of these labels. Empty
-  feeds any open issue.
+- **Only with labels**: only issues carrying every one of these labels, added
+  by someone on the **Opened by** list. Empty feeds any open issue, and isn't
+  allowed when the line builds fed tickets without asking.
 
 Every 10 minutes the feeder reads the repo's open issues, oldest first, and
 queues the first ones that pass its trust rules until the line has **Keep
@@ -75,30 +76,68 @@ are fixed checks, with no scoring. It skips an issue:
 - opened by anyone not on the **Opened by** list;
 - whose body was edited, or whose title was changed, by anyone not on the
   list. An account GitHub no longer names counts as someone else;
-- with more edits or renames than it can read (50 of each), since it can't
-  check the rest;
+- whose required labels (**Only with labels**, matched whatever their case)
+  were added by anyone not on the list;
+- moved here from another repo, or made from a project draft or note;
+- with more edits, renames and label changes, or more labels, than it can
+  read (50 edits, 100 timeline events, 100 labels), since it can't check the
+  rest;
 - opened through Yarvis's `create_repo_issue` tool, or edited through
-  `update_repo_issue`, by a heads-down pass, a specialist or a scheduled task.
-  GitHub shows those as yours, so Yarvis records where each issue its issue
-  tools open came from, and every edit they make without you watching. One
-  opened or edited from a chat you were in, or filed through
-  `file_yarvis_issue`, which always asks you, is fine. A run already queued
-  keeps the text it copied, so a later edit doesn't change it.
+  `update_repo_issue`, by a heads-down pass, a specialist, a scheduled task,
+  or a chat turn you didn't confirm. GitHub shows those as yours, so Yarvis
+  records where each issue its issue tools open came from, and every edit
+  they make without you watching. A chat call counts as yours when you
+  approved it, or when the turn hadn't read anything untrusted (a web page, a
+  session's reply, an untrusted artifact). The issue tools always ask before
+  a chat call on a repo some line feeds from, so those count as yours. On any
+  other repo, a call made after the turn read something untrusted is recorded
+  as an unconfirmed chat turn and the feeder skips it. Issues filed through
+  `file_yarvis_issue`, which always asks you, are fine;
+- opened while an issue a pass, specialist, scheduled task or unconfirmed
+  chat turn was creating on that repo hadn't reported back yet, for up to an
+  hour. GitHub may have made that issue even though Yarvis never heard its
+  number.
+
+GitHub doesn't record when an issue was converted from a discussion, so the
+feeder can't skip those; one whose author is on your list passes like any
+other.
+
+A run already queued keeps the text it copied, so a later edit doesn't change
+it. **Queue it again** on a fed run whose PR was closed queues that same copy,
+not a fresh read of the issue, and waits for **Start** again when the line asks.
+
+An issue that ran on another line can still be fed to this one; only a run on
+this line, or one still queued, building or shipping anywhere, holds it back.
 
 The issues it passed over on its last look, and why, are under **Passed over
-by feeders** on the Factory page.
+by feeders** on the Factory page. That includes issues already run on this
+line and ones live on another line, so a stalled feeder shows why.
+
+Nothing is fed, asked or rung while the factory is paused.
 
 Those rules can't catch everything that runs with your GitHub login. An issue
-a builder session opens with its own `gh issue create` on a host-mode
-workspace is filed as you, and isn't one of Yarvis's tools, so it passes.
-Builders in the planned locked and container modes, and on repos that use the
-factory's own GitHub App, can't open issues as you, which narrows this.
+a builder session opens or edits with its own `gh issue create` or `gh issue
+edit` on a host-mode workspace is filed as you, and isn't one of Yarvis's
+tools, so it passes. A session using your GitHub login could have written any
+fed ticket. Builders in the planned locked and container modes, and on repos
+that use the factory's own GitHub App, can't open issues as you, which narrows
+this.
 
 That is why **Ask me before building each fed ticket** is on unless you turn
-it off. Each fed ticket then waits on the Factory page with a **Start fed
-ticket** request: **Start** lets it build when the line has room, **Cancel
-the run** drops it, and the feeder won't queue that issue again. The engine
-passes a waiting ticket over, so it holds up neither its line nor the queue.
+it off, and is the real control. Each fed ticket then waits on the Factory page
+with a **Start fed ticket** request that shows the ticket exactly as it will be
+built: the copied title and body, the issue's URL, who opened it, and when it
+was opened and last edited. **Start** lets it build when the line has room,
+**Cancel the run** drops it, and the feeder won't queue that issue again. The
+engine passes a waiting ticket over, so it holds up neither its line nor the
+queue. Turning the option off needs at least one label on the feeder, since the
+labels are then all that picks what gets built, and Settings warns you. It
+doesn't release tickets already waiting: each still needs its **Start**.
+
+The planner and builder briefs of a fed ticket say the fenced copy is the whole
+ticket and that the live issue, its comments and the issues it links to are
+untrusted and not to be read. They name the issue for reference only, without
+its URL.
 
 ## Queue a ticket
 
