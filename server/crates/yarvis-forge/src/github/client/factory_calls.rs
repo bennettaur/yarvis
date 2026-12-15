@@ -107,6 +107,96 @@ fn review_from(node: &Value) -> Option<PrReviewState> {
     })
 }
 
+const FACTORY_PR_STATE_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){ pullRequest(number:$number){
+    state merged isDraft headRefOid baseRefName mergeStateStatus
+    commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{
+      __typename
+      ... on CheckRun { status conclusion completedAt }
+      ... on StatusContext { state createdAt }
+    }}}}}}
+  }}
+}";
+
+const MERGE_WITH_MESSAGE_MUTATION: &str = "mutation($id:ID!,$method:PullRequestMergeMethod!,$head:GitObjectID!,$headline:String!,$body:String!){
+  mergePullRequest(input:{pullRequestId:$id, mergeMethod:$method, expectedHeadOid:$head, commitHeadline:$headline, commitBody:$body}){ clientMutationId }
+}";
+
+/// How one CI check on a PR's head ended, for the factory's merge decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Success,
+    Failure,
+    Pending,
+    /// Skipped or neutral: it ran nothing, so it proves nothing.
+    Skipped,
+}
+
+/// One check on a PR's head: a check run or a commit status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactoryCheck {
+    pub outcome: CheckOutcome,
+    /// When it finished: a check run's completion, a status's creation.
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// What the factory reads about a PR it published before it merges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactoryPrState {
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pub state: String,
+    pub merged: bool,
+    pub is_draft: bool,
+    pub head_sha: Option<String>,
+    pub base_ref: Option<String>,
+    /// GitHub's `mergeStateStatus`; `CLEAN` when the branch rules, required
+    /// checks included, allow a merge.
+    pub merge_state_status: Option<String>,
+    pub checks: Vec<FactoryCheck>,
+}
+
+fn check_from(node: &Value) -> Option<FactoryCheck> {
+    let time = |field: &str| {
+        node[field]
+            .as_str()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Utc))
+    };
+    let (outcome, finished_at) = match node["__typename"].as_str()? {
+        "CheckRun" if node["status"].as_str() != Some("COMPLETED") => (CheckOutcome::Pending, None),
+        "CheckRun" => {
+            let outcome = match node["conclusion"].as_str() {
+                Some("SUCCESS") => CheckOutcome::Success,
+                Some("SKIPPED" | "NEUTRAL") => CheckOutcome::Skipped,
+                _ => CheckOutcome::Failure,
+            };
+            (outcome, time("completedAt"))
+        }
+        "StatusContext" => match node["state"].as_str() {
+            Some("SUCCESS") => (CheckOutcome::Success, time("createdAt")),
+            Some("PENDING" | "EXPECTED") => (CheckOutcome::Pending, None),
+            _ => (CheckOutcome::Failure, time("createdAt")),
+        },
+        _ => return None,
+    };
+    Some(FactoryCheck {
+        outcome,
+        finished_at,
+    })
+}
+
+fn factory_pr_state_from(pr: &Value) -> FactoryPrState {
+    let contexts = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"];
+    FactoryPrState {
+        state: str_or(&pr["state"], ""),
+        merged: pr["merged"].as_bool().unwrap_or(false),
+        is_draft: pr["isDraft"].as_bool().unwrap_or(false),
+        head_sha: opt_str(&pr["headRefOid"]),
+        base_ref: opt_str(&pr["baseRefName"]),
+        merge_state_status: opt_str(&pr["mergeStateStatus"]),
+        checks: arr(contexts).iter().filter_map(check_from).collect(),
+    }
+}
 impl GithubClient {
     /// The app installation on `owner/repo`. Called with the app's JWT.
     pub async fn repo_installation_id(&self, owner: &str, repo: &str) -> Result<i64, ClientError> {
@@ -358,6 +448,122 @@ impl GithubClient {
             }))
     }
 
+    /// The PR's state, head, base, merge state and every check on its head,
+    /// in one GraphQL read.
+    pub async fn factory_pr_state(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<FactoryPrState, ClientError> {
+        repo_path(owner, repo)?;
+        let data = self
+            .graphql_strict(
+                FACTORY_PR_STATE_QUERY,
+                json!({ "owner": owner, "repo": repo, "number": number }),
+            )
+            .await?;
+        let pr = &data["repository"]["pullRequest"];
+        if pr.is_null() {
+            return Err(ClientError::Other(format!(
+                "GitHub has no PR {owner}/{repo}#{number}"
+            )));
+        }
+        Ok(factory_pr_state_from(pr))
+    }
+
+    /// Merges like `merge_pull_request`, with the commit's headline and body
+    /// given, so GitHub doesn't build them from the PR's title and commits.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn merge_pull_request_with_message(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+        method: crate::types::pr::MergeMethod,
+        expected_head_sha: &str,
+        headline: &str,
+        body: &str,
+    ) -> Result<(), ClientError> {
+        let id = self.resolve_pr_node_id(owner, repo, number).await?;
+        self.graphql_strict(
+            MERGE_WITH_MESSAGE_MUTATION,
+            json!({
+                "id": id,
+                "method": method,
+                "head": expected_head_sha,
+                "headline": headline,
+                "body": body,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Dismisses one review, with `message` shown on the PR.
+    pub async fn dismiss_review(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+        review_id: i64,
+        message: &str,
+    ) -> Result<(), ClientError> {
+        let path = format!(
+            "{}/pulls/{number}/reviews/{review_id}/dismissals",
+            repo_path(owner, repo)?
+        );
+        self.send_rest(
+            &path,
+            Method::PUT,
+            &json!({ "message": message, "event": "DISMISS" }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Comments `comment` on the PR, then closes it.
+    pub async fn close_pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+        comment: &str,
+    ) -> Result<(), ClientError> {
+        let base = repo_path(owner, repo)?;
+        self.send_rest(
+            &format!("{base}/issues/{number}/comments"),
+            Method::POST,
+            &json!({ "body": comment }),
+        )
+        .await?;
+        self.send_rest(
+            &format!("{base}/pulls/{number}"),
+            Method::PATCH,
+            &json!({ "state": "closed" }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// The first line of each of the PR's first 100 commits, oldest first.
+    pub async fn pull_request_commit_subjects(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<Vec<String>, ClientError> {
+        let path = format!(
+            "{}/pulls/{number}/commits?per_page=100",
+            repo_path(owner, repo)?
+        );
+        let body = self.api(&path).await?;
+        Ok(arr(&body)
+            .iter()
+            .filter_map(|c| c["commit"]["message"].as_str())
+            .map(|m| m.lines().next().unwrap_or_default().to_string())
+            .collect())
+    }
     /// The commit object `sha`: its tree and parents.
     pub async fn git_commit(
         &self,

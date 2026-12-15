@@ -119,6 +119,9 @@ pub struct FactoryRun {
     /// it approved. Only this approval lets the engine merge.
     pub approval_review_id: Option<i64>,
     pub approval_sha: Option<String>,
+    /// When the engine took the PR out of draft. Only a check that finished
+    /// after it counts toward the merge.
+    pub pr_ready_at: Option<Timestamp>,
     /// The criteria checker's attempts, oldest first. Filled by
     /// [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
@@ -206,6 +209,7 @@ impl FactoryRun {
             published_head_sha: None,
             approval_review_id: None,
             approval_sha: None,
+            pr_ready_at: None,
             criteria_reviews: Vec::new(),
             pr_reviews: Vec::new(),
             steps: Vec::new(),
