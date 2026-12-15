@@ -54,7 +54,7 @@ use crate::features::workspaces::service::get_repo;
 /// pause or schedule itself; and memory is kept out of reach of a turn that
 /// spends its time reading other people's text, since a planted "fact" would
 /// outlive the pass.
-pub const PASS_REFUSED_TOOLS: [&str; 15] = [
+pub const PASS_REFUSED_TOOLS: [&str; 17] = [
     "record_decision",
     "start_heads_down",
     "stop_heads_down",
@@ -73,6 +73,9 @@ pub const PASS_REFUSED_TOOLS: [&str; 15] = [
     "factory_answer",
     "factory_abandon_run",
     "factory_tell_run",
+    // Queueing work and pausing a run are the user's calls, not a pass's.
+    "factory_enqueue",
+    "factory_pause_run",
 ];
 
 /// A pass's own tools that always wait for the user. A routine's body reaches
