@@ -34,11 +34,15 @@ use crate::features::attention::raise::{
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::factory::engine::tick_soon;
 use crate::features::factory::requests::{
-    APPROVE_OPTION, AnswerError, Answered, FactoryRequest, RequestOption, cancel_open_requests,
-    choose_one_of, record_answer, ring_for, ticket_label,
+    APPROVE_OPTION, AnswerError, Answered, BodySource, FactoryRequest, NewRunRequest, RequestKind,
+    RequestOption, RequestPurpose, choose_one_of, insert_run_request, record_answer, ring_for,
+    ticket_label,
 };
+use crate::features::factory::ship::{ask_about_closed_pr, end_as_merged};
 use crate::features::factory::steps::lock_run;
-use crate::features::factory::store::{FactoryRun, clear_request_bells, get_run, record_event};
+use crate::features::factory::store::{
+    FactoryRun, clear_request_bells, get_run, lock_and_get_run, record_event,
+};
 use crate::features::github::github_client;
 
 /// Said on the approval request once the engine sees an approval it didn't
@@ -68,45 +72,54 @@ fn merge_bell_key(run_id: Uuid) -> String {
     format!("factory-merge:{run_id}")
 }
 
+/// Whether `run` is waiting for the user's approval: shipping on the app
+/// identity, with its PR's review passed on the commit the engine published.
+/// A review that passed on any other commit doesn't let it be approved.
+fn awaits_approval(run: &FactoryRun) -> bool {
+    run.status == "pr_open"
+        && run.github_identity() == GithubIdentity::App
+        && run.published_head_sha.is_some()
+        && run.shipped_head_sha == run.published_head_sha
+}
+
 /// Files the request the user approves the run's PR from, and rings the
-/// bell. Nothing when the run already has an open request or is no longer
-/// an app-identity run with its PR open.
+/// bell. Nothing when the run already has an open request, or isn't
+/// waiting for an approval ([`awaits_approval`]).
 pub async fn request_approval(db: &PgPool, run: &FactoryRun, note: Option<&str>) {
-    let Some(number) = run.pr_number else {
-        return;
-    };
-    let title = format!("Approve factory PR: {}#{number}", run.repo_name);
-    let mut body = format!(
-        "The factory built {} ({}) and opened PR #{number} as the yarvis bot. Approving \
-         submits your GitHub approval on the commit the factory published; the factory merges \
-         the PR once CI passes.",
-        ticket(run),
-        run.source_title
-    );
-    if let Some(note) = note {
-        body = format!("{note}\n\n{body}");
-    }
     let filed = async {
         let mut tx = db.begin().await?;
-        lock_run(&mut tx, run.id).await?;
-        // The index on open run-level requests makes a second approval
-        // request a no-op even if the check before it races.
-        let id: Option<Uuid> = sqlx::query_scalar(
-            "INSERT INTO factory_requests
-                (run_id, step_id, kind, title, body, body_source, options, purpose)
-             SELECT $1, NULL, 'gate', $2, $3, 'app', $4, 'approve_pr'
-             WHERE EXISTS (SELECT 1 FROM factory_runs
-                           WHERE id = $1 AND status = 'pr_open' AND github_identity = 'app')
-               AND NOT EXISTS (SELECT 1 FROM factory_requests
-                               WHERE run_id = $1 AND status = 'open')
-             ON CONFLICT (run_id) WHERE status = 'open' AND step_id IS NULL DO NOTHING
-             RETURNING id",
+        let Some(run) = lock_and_get_run(&mut tx, run.id).await? else {
+            return Ok(None);
+        };
+        let Some(number) = run.pr_number.filter(|_| awaits_approval(&run)) else {
+            return Ok(None);
+        };
+        let title = format!("Approve factory PR: {}#{number}", run.repo_name);
+        let mut body = format!(
+            "The factory built {} ({}) and opened PR #{number} as the yarvis bot, and its PR \
+             reviewer passed it. Approving submits your GitHub approval on the commit the \
+             factory published; the factory merges the PR once CI passes.",
+            ticket(&run),
+            run.source_title
+        );
+        if let Some(note) = note {
+            body = format!("{note}\n\n{body}");
+        }
+        let options = approve_options();
+        let id = insert_run_request(
+            &mut tx,
+            &NewRunRequest {
+                run_id: run.id,
+                step_id: None,
+                kind: RequestKind::Gate,
+                title: &title,
+                body: &body,
+                body_source: BodySource::App,
+                purpose: RequestPurpose::ApprovePr,
+                checker_notes: None,
+                options: &options,
+            },
         )
-        .bind(run.id)
-        .bind(&title)
-        .bind(&body)
-        .bind(sqlx::types::Json(approve_options()))
-        .fetch_optional(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok::<_, sqlx::Error>(id)
@@ -158,6 +171,11 @@ pub async fn approve_pr(state: &AppState, run_id: Uuid) -> Result<(), ApproveErr
     let (Some(number), Some(published)) = (run.pr_number, run.published_head_sha.clone()) else {
         return Err(refused("the factory hasn't published this run's PR"));
     };
+    if !awaits_approval(&run) {
+        return Err(refused(
+            "the PR review didn't pass on the commit the factory published, so it can't be approved",
+        ));
+    }
     let number = i64::from(number);
     let (owner, repo) = (&run.repo_owner, &run.repo_name);
     let engine = engine_client(state, owner, repo).await.map_err(failed)?;
@@ -256,8 +274,8 @@ pub(in crate::features::factory) async fn answer_approval(
 /// What the tick found on an app-identity PR.
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
-    /// Merged or closed on GitHub: the run ends so.
-    End(&'static str),
+    /// Merged or closed on GitHub.
+    End(PrEnded),
     /// No recorded approval yet: the request stays open.
     AwaitApproval,
     /// The recorded approval no longer holds: the user approves again.
@@ -278,10 +296,10 @@ fn judge(
     review: Option<&yarvis_forge::github::PrReviewState>,
 ) -> Next {
     if status.merged {
-        return Next::End("merged");
+        return Next::End(PrEnded::Merged);
     }
     if status.state != "open" {
-        return Next::End("closed");
+        return Next::End(PrEnded::Closed);
     }
     let Some(approved) = run.approval_sha.as_deref() else {
         return Next::AwaitApproval;
@@ -313,31 +331,51 @@ fn judge(
     Next::Merge
 }
 
-/// Ends a shipping app-identity run as `merged` or `closed`, with its open
-/// requests and its merge bell.
-async fn end_run(db: &PgPool, run_id: Uuid, status: &str) -> sqlx::Result<()> {
-    let mut tx = db.begin().await?;
-    lock_run(&mut tx, run_id).await?;
-    let ended = sqlx::query(
-        "UPDATE factory_runs SET status = $2, finished_at = now(), updated_at = now()
-         WHERE id = $1 AND status = 'pr_open'",
-    )
-    .bind(run_id)
-    .bind(status)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if ended != 1 {
-        return Ok(());
+/// How an app-identity PR left the open state on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrEnded {
+    Merged,
+    Closed,
+}
+
+/// Settles a run whose PR merged or closed, the way a shipping run's is
+/// settled: a merge ends it as `merged`, a close asks the user (accept it,
+/// or queue the ticket again). Either way the approval request and the
+/// merge bell go, since there is nothing left to approve or merge.
+async fn settle_ended_pr(
+    state: &AppState,
+    db: &PgPool,
+    run: &FactoryRun,
+    how: PrEnded,
+) -> Result<(), String> {
+    match how {
+        PrEnded::Merged => end_as_merged(state, run.id).await?,
+        PrEnded::Closed => {
+            // The question about the close is filed only once no other
+            // request is open.
+            let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+            lock_run(&mut tx, run.id).await.map_err(|e| e.to_string())?;
+            let cancelled: Vec<Uuid> = sqlx::query_scalar(
+                "UPDATE factory_requests SET status = 'cancelled'
+                 WHERE run_id = $1 AND status = 'open' AND purpose = $2 RETURNING id",
+            )
+            .bind(run.id)
+            .bind(RequestPurpose::ApprovePr.as_str())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            clear_request_bells(db, &cancelled).await;
+            ask_about_closed_pr(state, run).await?;
+        }
     }
-    let cancelled = cancel_open_requests(&mut tx, run_id).await?;
-    record_event(&mut *tx, run_id, status, None).await?;
-    tx.commit().await?;
-    clear_request_bells(db, &cancelled).await;
     if let Err(e) =
-        resolve_raised_attention(db, &merge_bell_key(run_id), AttentionSource::System).await
+        resolve_raised_attention(db, &merge_bell_key(run.id), AttentionSource::System).await
     {
-        tracing::warn!("[factory] couldn't clear the merge bell for run {run_id}: {e}");
+        tracing::warn!(
+            "[factory] couldn't clear the merge bell for run {}: {e}",
+            run.id
+        );
     }
     Ok(())
 }
@@ -464,7 +502,7 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
         _ => None,
     };
     match judge(run, &status, review.as_ref()) {
-        Next::End(how) => end_run(db, run.id, how).await.map_err(|e| e.to_string()),
+        Next::End(how) => settle_ended_pr(state, db, run, how).await,
         Next::AwaitApproval => {
             request_approval(db, run, None).await;
             note_outside_approval(state, &engine, run).await;
@@ -546,9 +584,7 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
                 .merge_pull_request(owner, repo, number, MergeMethod::Squash, approved)
                 .await
             {
-                Ok(()) => end_run(db, run.id, "merged")
-                    .await
-                    .map_err(|e| e.to_string()),
+                Ok(()) => settle_ended_pr(state, db, run, PrEnded::Merged).await,
                 Err(e) => {
                     let _ = record_event(db, run.id, "merge_failed", Some(&e.to_string())).await;
                     raise_merge_problem(
@@ -634,7 +670,7 @@ mod tests {
     }
 
     fn run(approved: Option<&str>, published: &str) -> FactoryRun {
-        let mut run = super::super::test_support::run_fixture();
+        let mut run = FactoryRun::for_tests();
         run.status = "pr_open".into();
         run.github_identity = Some("app".into());
         run.pr_number = Some(5);
@@ -699,12 +735,12 @@ mod tests {
             state: "closed".into(),
             ..status("p1", 0, 0)
         };
-        assert_eq!(judge(&ok, &merged, None), Next::End("merged"));
+        assert_eq!(judge(&ok, &merged, None), Next::End(PrEnded::Merged));
         let closed = PrStatus {
             state: "closed".into(),
             ..status("p1", 0, 0)
         };
-        assert_eq!(judge(&ok, &closed, None), Next::End("closed"));
+        assert_eq!(judge(&ok, &closed, None), Next::End(PrEnded::Closed));
     }
 
     #[test]

@@ -1,30 +1,36 @@
 import { ensureOk, sidecarFetch } from "./api";
+import type { ShipStage } from "./headsDown";
 
 /**
  * Client for the factory (`/api/factory`): a queue of tickets, each built in
- * a workspace of its own until it has a draft PR. Types mirror the server's
- * rows.
+ * a workspace of its own until it has a draft PR, which a PR reviewer checks
+ * and a ship stream carries. Types mirror the server's rows.
  */
 
+/** `pr_open` is shipping: the PR passed review and rides a ship stream.
+ *  `merged`, `closed` (the PR closed and the user accepted it) and
+ *  `handed_off` (the user took the PR over) end a shipped run. */
 export type FactoryRunStatus =
   | "queued"
   | "building"
   | "pr_open"
   | "merged"
   | "closed"
+  | "handed_off"
   | "failed"
   | "cancelled";
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 
-export type FactoryStepKind = "refine" | "criteria_review" | "build";
+export type FactoryStepKind = "refine" | "criteria_review" | "build" | "pr_review";
 
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
 /** One agent session doing one job for a run: `refine` (the planner writes
  *  the acceptance criteria), `criteria_review` (the checker reviews them; no
- *  session, so it never reports) or `build`. */
+ *  session, so it never reports), `build` (the builder opens the PR, or fixes
+ *  what the PR reviewer found) or `pr_review` (the PR reviewer; no session). */
 export interface FactoryStep {
   id: string;
   runId: string;
@@ -45,8 +51,14 @@ export type FactoryBodySource = "builder" | "planner" | "app";
 
 /** Where a building run is: the planner writing criteria, the checker
  *  reviewing them, the criteria waiting at gate A, approved and about to
- *  build, or building. */
-export type FactoryStage = "refine" | "criteria_review" | "gate_a" | "build_queued" | "build";
+ *  build, building, or the PR reviewer reviewing the PR. */
+export type FactoryStage =
+  | "refine"
+  | "criteria_review"
+  | "gate_a"
+  | "build_queued"
+  | "build"
+  | "pr_review";
 
 /** One thing the criteria checker found, in its words. */
 export interface CriteriaProblem {
@@ -80,6 +92,45 @@ export interface CriteriaReview {
   finishedAt: string | null;
 }
 
+/** One thing the PR reviewer found, in its words. */
+export interface PrFinding {
+  kind: "unmet" | "bug" | "out_of_scope" | "safety" | "other";
+  /** The 1-based criterion it is about; null for the change as a whole. */
+  criterion: number | null;
+  /** A file and line, as the reviewer wrote it. */
+  location: string | null;
+  detail: string;
+}
+
+/** One attempt by the PR reviewer at reviewing a run's PR. */
+export interface PrReview {
+  id: string;
+  runId: string;
+  stepId: string;
+  /** Counts the reviews since the user last chose Fix again. */
+  round: number;
+  prNumber: number;
+  /** The commit it reviewed, as pushed. */
+  headSha: string | null;
+  agentRunId: string | null;
+  /** Null while it runs and when it failed. */
+  verdict: "pass" | "fix" | null;
+  findings: PrFinding[] | null;
+  /** The reviewer's verdict on each criterion, in its words. */
+  criteriaResults: { n: number; met: boolean; evidence: string }[] | null;
+  /** The criteria it reviewed against. */
+  criteria: string[];
+  needsHuman: boolean | null;
+  needsHumanReason: string | null;
+  /** The diff the reviewer saw was cut short; null if unknown. */
+  diffTruncated: boolean | null;
+  /** App-written reason a person must look, e.g. a change to CI config. */
+  appFlag: string | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
 /** How complete refine judged the ticket. */
 export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
 
@@ -89,6 +140,9 @@ export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
  *  button of any name. */
 export const SEND_BACK_OPTION = "Send back";
 export const REFINE_AGAIN_OPTION = "Answer and refine again";
+/** The PR review's option the server refuses without the user's words, on a
+ *  `pr_review_unresolved` request. */
+export const FIX_AGAIN_OPTION = "Fix again";
 
 /** Why the app made a request. Set only by the app, never by a session, so
  *  it is what to key behaviour on, not an option's label. */
@@ -98,7 +152,13 @@ export type FactoryRequestPurpose =
   | "unreported"
   | "gate"
   | "vague_refine"
-  | "review_failed";
+  | "review_failed"
+  | "pr_review_unresolved"
+  | "pr_review_failed"
+  | "ship_stalled"
+  | "pr_closed"
+  | "stream_dropped"
+  | "pr_head_changed";
 
 export interface FactoryRequestOption {
   label: string;
@@ -122,7 +182,8 @@ export interface FactoryRequest {
   bodySource: FactoryBodySource;
   /** Set by the app only. */
   purpose: FactoryRequestPurpose;
-  /** The criteria checker's words on a gate, apart from the planner's body. */
+  /** The criteria checker's words on a gate, or the PR reviewer's on a
+   *  `pr_review_unresolved` request, apart from the body. */
   checkerNotes: string | null;
   options: FactoryRequestOption[];
   answer: string | null;
@@ -168,6 +229,14 @@ export interface FactoryRun {
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
+  /** The ship stream's stage as the factory last saw it. */
+  shipStage: ShipStage | null;
+  /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
+  shippedHeadSha: string | null;
+  /** Who the build pushes as: `app` runs are published, approved and merged by Yarvis, with no ship stream. Null before the build starts. */
+  githubIdentity: "user" | "app" | null;
+  /** The GitHub approval Yarvis submitted for the user on an `app` run. */
+  approvalReviewId: number | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -177,6 +246,8 @@ export interface FactoryRun {
   steps: FactoryStep[];
   /** The criteria checker's attempts, oldest first. */
   criteriaReviews: CriteriaReview[];
+  /** The PR reviewer's attempts, oldest first. */
+  prReviews: PrReview[];
 }
 
 export interface FactoryEvent {
@@ -262,10 +333,24 @@ export async function listFactoryRequests(): Promise<FactoryRequest[]> {
   return requests;
 }
 
+/** What answering a request did. */
+export interface FactoryAnswerResult {
+  delivered?: boolean;
+  failed?: boolean;
+  shipped?: boolean;
+  ended?: boolean;
+  keptWaiting?: boolean;
+  requeuedRunId?: string;
+  /** The run ended as closed, but the queue refused the ticket, for this reason. */
+  requeueRefused?: string;
+  handedOff?: boolean;
+  reviewingAgain?: boolean;
+}
+
 /** Answers a request with one of its options, the user's own words, or both. */
 export async function answerFactoryRequest(
   id: string,
   answer: { choice?: string; answer?: string },
-): Promise<{ delivered?: boolean; failed?: boolean }> {
+): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
 }

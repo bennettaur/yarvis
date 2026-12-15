@@ -3,6 +3,8 @@ import {
   answerFactoryRequest,
   FACTORY_CACHE_KEYS,
   type FactoryRequest,
+  type FactoryRequestPurpose,
+  FIX_AGAIN_OPTION,
   listFactoryRequests,
   REFINE_AGAIN_OPTION,
   SEND_BACK_OPTION,
@@ -17,8 +19,26 @@ const NO_REQUESTS: FactoryRequest[] = [];
 function needsText(request: FactoryRequest, label: string): boolean {
   if (request.purpose === "gate") return label === SEND_BACK_OPTION;
   if (request.purpose === "vague_refine") return label === REFINE_AGAIN_OPTION;
+  if (request.purpose === "pr_review_unresolved") return label === FIX_AGAIN_OPTION;
   return false;
 }
+
+/** Whose words a request's notes are, by the app's purpose for it. Purposes
+ *  with no notes list no speaker. */
+const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
+  question: null,
+  blocked: null,
+  unreported: null,
+  gate: "The criteria checker says:",
+  vague_refine: "The criteria checker says:",
+  review_failed: "The criteria checker says:",
+  pr_review_unresolved: "The PR reviewer says:",
+  pr_review_failed: "The PR reviewer says:",
+  ship_stalled: null,
+  pr_closed: null,
+  stream_dropped: null,
+  pr_head_changed: null,
+};
 
 /** Who wrote a request's body, as its label says. The title is the app's. */
 function bodyLabel(request: FactoryRequest): string | null {
@@ -42,6 +62,8 @@ function notePlaceholder(request: FactoryRequest): string {
       return "What the planner should change (needed to send back)";
     case "vague_refine":
       return "What the ticket is missing (needed to refine again)";
+    case "pr_review_unresolved":
+      return "What the builder should fix (needed to fix again)";
     default:
       return "Optional note, sent with your choice";
   }
@@ -97,7 +119,9 @@ function RequestCard({
       ) : null}
       {request.checkerNotes ? (
         <div className="space-y-1">
-          <p className="text-xs text-zinc-500">The criteria checker says:</p>
+          {NOTES_SPEAKER[request.purpose] ? (
+            <p className="text-xs text-zinc-500">{NOTES_SPEAKER[request.purpose]}</p>
+          ) : null}
           <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
         </div>
       ) : null}

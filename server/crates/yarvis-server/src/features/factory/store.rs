@@ -10,6 +10,7 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 
 use super::criteria_review::{CriteriaReview, reviews_for_runs};
+use super::pr_review::{PrReview, pr_reviews_for_runs};
 use super::requests::{cancel_open_requests, request_dedupe_key};
 use super::steps::{
     FactoryStep, RefineVerdict, StepKind, StepStatus, end_live_step, lock_run, start_step,
@@ -47,12 +48,16 @@ pub struct FactoryRun {
     /// The snapshot's name, so a run still shows its line after the line is
     /// renamed or deleted.
     pub line_name: Option<String>,
-    /// A run moves forward only: `queued` to `building`, then `pr_open` or
-    /// `failed`. `cancelled` can come from either of the first two.
-    /// `building` means in flight; `stage` says where.
+    /// `pr_open` means shipping: the PR passed review and its ship stream
+    /// carries it. A run moves forward only: `queued` to `building` (in
+    /// flight; `stage` says where), then `pr_open`, then `merged`, `closed`
+    /// (the PR closed unmerged and the user accepted it) or `handed_off` (the
+    /// user took the PR over). `failed` and `cancelled` can come from
+    /// `queued`, `building` or `pr_open`.
     pub status: String,
-    /// Where a building run is: `refine`, `criteria_review`, `gate_a`, `build_queued` or
-    /// `build` ([`Stage`]). Null outside `building`.
+    /// Where a building run is: `refine`, `criteria_review`, `gate_a`,
+    /// `build_queued`, `build` or `pr_review` ([`Stage`]). Null outside
+    /// `building`.
     pub stage: Option<String>,
     #[serde(skip)]
     pub stage_changed_at: Option<Timestamp>,
@@ -76,6 +81,26 @@ pub struct FactoryRun {
     pub workspace_id: Option<Uuid>,
     pub pr_number: Option<i32>,
     pub pr_url: Option<String>,
+    /// The ship stream carrying the PR once review passed. `None` before
+    /// the hand-off, and after the stream was deleted.
+    pub work_stream_id: Option<Uuid>,
+    /// Whether the factory opened that stream, rather than taking over one
+    /// already shipping the PR. Only a stream it opened is dropped when the
+    /// run ends early.
+    #[serde(skip)]
+    pub work_stream_owned: bool,
+    /// The ship stream's stage as the factory last saw it. Set at the
+    /// hand-off, so a run with this and no stream lost its stream.
+    pub ship_stage: Option<String>,
+    #[serde(skip)]
+    pub ship_stage_changed_at: Option<Timestamp>,
+    /// The PR head the run ships: the one its last review read, or the one
+    /// the user chose to ship after the PR changed.
+    pub shipped_head_sha: Option<String>,
+    #[serde(skip)]
+    pub shipped_base_ref: Option<String>,
+    #[serde(skip)]
+    pub pr_checked_at: Option<Timestamp>,
     pub error: Option<String>,
     pub created_at: Timestamp,
     pub started_at: Option<Timestamp>,
@@ -98,6 +123,10 @@ pub struct FactoryRun {
     /// [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
     pub criteria_reviews: Vec<CriteriaReview>,
+    /// The PR reviewer's attempts, oldest first. Filled by [`list_runs`];
+    /// empty elsewhere.
+    #[sqlx(skip)]
+    pub pr_reviews: Vec<PrReview>,
     /// Filled by [`list_runs`]; empty elsewhere.
     #[sqlx(skip)]
     pub steps: Vec<FactoryStep>,
@@ -129,6 +158,61 @@ impl FactoryRun {
     }
 }
 
+#[cfg(test)]
+impl FactoryRun {
+    /// A building run at its build stage, for unit tests.
+    pub fn for_tests() -> Self {
+        FactoryRun {
+            id: Uuid::nil(),
+            repo_id: Uuid::nil(),
+            repo_owner: "o".into(),
+            repo_name: "r".into(),
+            source_kind: "github_issue".into(),
+            source_number: 7,
+            source_title: "Fix the thing".into(),
+            source_body: "It is broken.".into(),
+            source_url: "https://github.com/o/r/issues/7".into(),
+            line_id: None,
+            line_config: None,
+            line_name: None,
+            status: "building".into(),
+            stage: Some("build".into()),
+            stage_changed_at: None,
+            planning_workspace_id: None,
+            criteria: None,
+            refine_verdict: None,
+            refine_notes: None,
+            too_big: false,
+            gate_a_passed_by: None,
+            priority: 0,
+            position: 1.0,
+            workspace_id: None,
+            pr_number: None,
+            pr_url: None,
+            error: None,
+            created_at: Timestamp(chrono::Utc::now()),
+            started_at: None,
+            finished_at: None,
+            updated_at: Timestamp(chrono::Utc::now()),
+            work_stream_id: None,
+            work_stream_owned: false,
+            ship_stage: None,
+            ship_stage_changed_at: None,
+            shipped_head_sha: None,
+            shipped_base_ref: None,
+            pr_checked_at: None,
+            github_identity: None,
+            pr_branch: None,
+            published_head_sha: None,
+            approval_review_id: None,
+            approval_sha: None,
+            criteria_reviews: Vec::new(),
+            pr_reviews: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+}
+
 /// Where a building run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -141,7 +225,10 @@ pub enum Stage {
     /// Approved; the next tick starts the build. A separate stage so only
     /// one tick can claim the start ([`claim_build_start`]).
     BuildQueued,
+    /// The builder works, first on the PR and then on any fixes.
     Build,
+    /// The PR reviewer reviews the PR against the criteria.
+    PrReview,
 }
 
 impl Stage {
@@ -152,6 +239,7 @@ impl Stage {
             "gate_a" => Some(Self::GateA),
             "build_queued" => Some(Self::BuildQueued),
             "build" => Some(Self::Build),
+            "pr_review" => Some(Self::PrReview),
             _ => None,
         }
     }
@@ -163,6 +251,7 @@ impl Stage {
             Self::GateA => "gate_a",
             Self::BuildQueued => "build_queued",
             Self::Build => "build",
+            Self::PrReview => "pr_review",
         }
     }
 }
@@ -203,7 +292,7 @@ pub struct NewRun<'a> {
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
-/// has a run that is queued or building.
+/// has a run that is queued, building or shipping its PR.
 pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<FactoryRun>> {
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
@@ -212,7 +301,7 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
-            WHERE status IN ('queued', 'building')
+            WHERE status IN ('queued', 'building', 'pr_open')
          DO NOTHING
          RETURNING id",
     )
@@ -242,17 +331,31 @@ pub async fn get_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> 
         .await
 }
 
-/// Live runs in the order they run (building first, then the queue in
-/// `claim_next`'s order), then the most recent finished ones.
+/// Every shipping (`pr_open`) run that rides a ship stream, for the tick to
+/// follow. App-identity runs have none: the engine merges them once the user
+/// approves ([`follow_app_prs`]).
+///
+/// [`follow_app_prs`]: super::app_identity::approve::follow_app_prs
+pub async fn shipping_runs(db: &PgPool) -> sqlx::Result<Vec<FactoryRun>> {
+    sqlx::query_as(select_run!(
+        "WHERE f.status = 'pr_open' AND f.github_identity IS DISTINCT FROM 'app'"
+    ))
+    .fetch_all(db)
+    .await
+}
+
+/// Live runs in the order they run (building first, then shipping, then the
+/// queue in `claim_next`'s order), then the most recent finished ones.
 pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<FactoryRun>> {
     let mut live: Vec<FactoryRun> = sqlx::query_as(select_run!(
-        "WHERE f.status IN ('building', 'queued')
-         ORDER BY f.status = 'queued', f.priority DESC, f.position, f.id"
+        "WHERE f.status IN ('building', 'pr_open', 'queued')
+         ORDER BY CASE f.status WHEN 'building' THEN 0 WHEN 'pr_open' THEN 1 ELSE 2 END,
+                  f.priority DESC, f.position, f.id"
     ))
     .fetch_all(db)
     .await?;
     let finished: Vec<FactoryRun> = sqlx::query_as(select_run!(
-        "WHERE f.status NOT IN ('building', 'queued')
+        "WHERE f.status NOT IN ('building', 'pr_open', 'queued')
          ORDER BY f.updated_at DESC LIMIT $1"
     ))
     .bind(finished_limit)
@@ -262,8 +365,12 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     let ids: Vec<Uuid> = live.iter().map(|r| r.id).collect();
     let mut steps: HashMap<Uuid, Vec<FactoryStep>> = HashMap::new();
     let mut reviews: HashMap<Uuid, Vec<CriteriaReview>> = HashMap::new();
+    let mut pr_reviews: HashMap<Uuid, Vec<PrReview>> = HashMap::new();
     for review in reviews_for_runs(db, &ids).await? {
         reviews.entry(review.run_id).or_default().push(review);
+    }
+    for review in pr_reviews_for_runs(db, &ids).await? {
+        pr_reviews.entry(review.run_id).or_default().push(review);
     }
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
@@ -271,6 +378,7 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     for run in &mut live {
         run.steps = steps.remove(&run.id).unwrap_or_default();
         run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
+        run.pr_reviews = pr_reviews.remove(&run.id).unwrap_or_default();
     }
     Ok(live)
 }
@@ -659,10 +767,10 @@ pub async fn fail_run_in(
     Ok(Some(cancelled))
 }
 
-/// Ends a building run with its PR, and its live step as done. `summary` is
-/// the app's note for a step whose session never reported. False when the
-/// run had already moved on.
-pub async fn finish_with_pr(
+/// Ends a build step with its PR and sends the run to PR review. `summary`
+/// is the app's note for a step whose session never reported. False when
+/// the run had already moved on.
+pub async fn finish_build(
     db: &PgPool,
     id: Uuid,
     pr_number: i32,
@@ -670,7 +778,7 @@ pub async fn finish_with_pr(
     summary: Option<&str>,
 ) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    let Some(cancelled) = finish_with_pr_in(&mut tx, id, pr_number, pr_url, summary).await? else {
+    let Some(cancelled) = finish_build_in(&mut tx, id, pr_number, pr_url, summary).await? else {
         return Ok(false);
     };
     tx.commit().await?;
@@ -678,26 +786,120 @@ pub async fn finish_with_pr(
     Ok(true)
 }
 
-/// [`finish_with_pr`] inside the caller's transaction, returning what
-/// [`fail_run_in`] does.
-pub async fn finish_with_pr_in(
+/// [`finish_build`] inside the caller's transaction, under its run lock.
+/// Returns the requests it cancelled, for [`clear_request_bells`] after
+/// commit, or `None` when the run isn't building. A fix round's report
+/// keeps the PR the run already has; the caller refuses another.
+pub async fn finish_build_in(
     conn: &mut PgConnection,
     id: Uuid,
     pr_number: i32,
     pr_url: Option<&str>,
     summary: Option<&str>,
 ) -> sqlx::Result<Option<Vec<Uuid>>> {
-    let Some(cancelled) = end_building_run(conn, id, "pr_open", StepStatus::Done, summary).await?
-    else {
+    let workspace: Option<Option<Uuid>> = sqlx::query_scalar(
+        "UPDATE factory_runs
+         SET stage = 'pr_review', stage_changed_at = now(), updated_at = now(),
+             pr_number = $2, pr_url = COALESCE($3, pr_url)
+         WHERE id = $1 AND status = 'building' AND stage = 'build'
+           AND (pr_number IS NULL OR pr_number = $2)
+         RETURNING workspace_id",
+    )
+    .bind(id)
+    .bind(pr_number)
+    .bind(pr_url)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(workspace) = workspace else {
         return Ok(None);
     };
-    sqlx::query("UPDATE factory_runs SET pr_number = $2, pr_url = $3 WHERE id = $1")
-        .bind(id)
-        .bind(pr_number)
-        .bind(pr_url)
-        .execute(&mut *conn)
-        .await?;
-    record_event(&mut *conn, id, "pr_open", pr_url).await?;
+    end_live_step(&mut *conn, id, StepStatus::Done, summary).await?;
+    let cancelled = cancel_open_requests(&mut *conn, id).await?;
+    // The review step has no session; the tick starts its reviewer. A run
+    // that lost its build workspace fails there.
+    if let Some(workspace) = workspace {
+        start_step(&mut *conn, id, StepKind::PrReview, workspace).await?;
+    }
+    record_event(&mut *conn, id, "pr_review", pr_url).await?;
+    Ok(Some(cancelled))
+}
+
+/// Ends a building run's PR review as passed: the run is `pr_open`, its PR
+/// ready for a ship stream. Under the caller's run lock. False when the run
+/// had already moved on.
+pub async fn pass_pr_review_in(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
+    let rows = sqlx::query(
+        "UPDATE factory_runs SET status = 'pr_open', stage = NULL, updated_at = now(),
+             (shipped_head_sha, shipped_base_ref) = (
+                 SELECT head_sha, base_ref FROM factory_pr_reviews
+                 WHERE run_id = $1 AND verdict IS NOT NULL
+                 ORDER BY created_at DESC, id DESC LIMIT 1)
+         WHERE id = $1 AND status = 'building' AND stage = 'pr_review'",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if rows != 1 {
+        return Ok(false);
+    }
+    end_live_step(&mut *conn, id, StepStatus::Done, None).await?;
+    let pr_url: Option<String> =
+        sqlx::query_scalar("SELECT pr_url FROM factory_runs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    record_event(&mut *conn, id, "pr_open", pr_url.as_deref()).await?;
+    Ok(true)
+}
+
+/// How a shipping run ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShipEnd {
+    Merged,
+    /// The PR closed unmerged, and the user accepted it.
+    Closed,
+    /// The user took the PR over.
+    HandedOff,
+    Failed,
+}
+
+impl ShipEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+            Self::HandedOff => "handed_off",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Ends a shipping (`pr_open`) run and cancels its open requests. Under the
+/// caller's run lock. Returns the cancelled requests, or `None` when the run
+/// isn't shipping.
+pub async fn end_shipping_run_in(
+    conn: &mut PgConnection,
+    id: Uuid,
+    end: ShipEnd,
+    error: Option<&str>,
+) -> sqlx::Result<Option<Vec<Uuid>>> {
+    let rows = sqlx::query(
+        "UPDATE factory_runs
+         SET status = $2, error = COALESCE($3, error), finished_at = now(), updated_at = now()
+         WHERE id = $1 AND status = 'pr_open'",
+    )
+    .bind(id)
+    .bind(end.as_str())
+    .bind(error)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if rows != 1 {
+        return Ok(None);
+    }
+    let cancelled = cancel_open_requests(&mut *conn, id).await?;
+    record_event(&mut *conn, id, end.as_str(), error).await?;
     Ok(Some(cancelled))
 }
 
@@ -709,22 +911,27 @@ pub struct Cancelled {
     /// The planner's workspace, whose session the caller stops. The engine
     /// archives it ([`planning_workspaces_to_archive`]).
     pub planning_workspace_id: Option<Uuid>,
+    /// The ship stream the factory opened for a run that was shipping, which
+    /// the caller drops. `None` for a stream it took over, which stays.
+    /// The PR itself is left alone.
+    pub owned_stream_id: Option<Uuid>,
 }
 
-/// Cancels a queued or building run. `None` when the run had already
-/// finished.
+/// Cancels a queued, building or shipping run. `None` when the run had
+/// already finished.
 pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>> {
     let mut tx = db.begin().await?;
-    let cancelled: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+    let cancelled: Option<(Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
         "UPDATE factory_runs
          SET status = 'cancelled', stage = NULL, finished_at = now(), updated_at = now()
-         WHERE id = $1 AND status IN ('queued', 'building')
-         RETURNING workspace_id, planning_workspace_id",
+         WHERE id = $1 AND status IN ('queued', 'building', 'pr_open')
+         RETURNING workspace_id, planning_workspace_id,
+                   CASE WHEN work_stream_owned THEN work_stream_id END",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((workspace_id, planning_workspace_id)) = cancelled else {
+    let Some((workspace_id, planning_workspace_id, owned_stream_id)) = cancelled else {
         return Ok(None);
     };
     end_live_step(&mut tx, id, StepStatus::Cancelled, None).await?;
@@ -735,6 +942,7 @@ pub async fn cancel_run(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Cancelled>
     Ok(Some(Cancelled {
         workspace_id,
         planning_workspace_id,
+        owned_stream_id,
     }))
 }
 
@@ -836,7 +1044,8 @@ impl BuildProgress {
 
 /// Every building run, with its stage's workspace and that workspace's
 /// status, its live step and the lowest-numbered PR linked to its build
-/// workspace for the run's repo. A PR the user dismissed doesn't count.
+/// workspace for the run's repo; once the run has a PR, only that one. A PR
+/// the user dismissed doesn't count.
 pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> {
     sqlx::query_as(
         "SELECT f.id AS run_id, f.stage, sw.workspace_id,
@@ -862,6 +1071,7 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
             WHERE wr.workspace_id = f.workspace_id
               AND wr.repo_id = f.repo_id
               AND NOT p.dismissed
+              AND (f.pr_number IS NULL OR p.pr_number = f.pr_number)
               -- On the app identity the engine opens the PR itself, so a PR
               -- the builder linked never finishes the build.
               AND f.github_identity IS DISTINCT FROM 'app'

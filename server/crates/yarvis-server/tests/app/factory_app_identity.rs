@@ -18,6 +18,8 @@ use sha2::Sha256;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_forge::github::app::AppJwtSigner;
+use yarvis_git::FakeGitRunner;
+use yarvis_git::runner::{exit, stdout};
 use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build,
 };
@@ -26,12 +28,14 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::APP_BRIEF_REPORTING;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
-use yarvis_server::features::factory::store::get_run;
+use yarvis_server::features::factory::store::{FactoryRun, get_run};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
+use yarvis_server::features::workspaces::State;
 use yarvis_server::features::workspaces::poller::seed_workspace_pr;
 use yarvis_server::settings::TextField;
 
+use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
 use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
 use crate::github::{Fake, Seen, json_reply, setup_with};
@@ -48,6 +52,8 @@ impl AppJwtSigner for FakeSigner {
 /// The published commit the fake PR's head is at, in the tick tests.
 const PUBLISHED: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
+/// The PR's base commit as GitHub reports it.
+const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
 
 /// What the fake GitHub has, changed by the test and by the calls it gets.
 struct Gh {
@@ -72,6 +78,8 @@ struct Gh {
     token_fails: bool,
     open_pr_conflicts: bool,
     base_rewritten: bool,
+    /// The commit GitHub recorded the user's approval on, once one was made.
+    approved_on: Option<String>,
     /// Runs while GitHub records the approval, to change the run meanwhile.
     during_approval: Option<Box<dyn Fn() + Send>>,
     /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`.
@@ -94,6 +102,7 @@ impl Default for Gh {
             token_fails: false,
             open_pr_conflicts: false,
             base_rewritten: false,
+            approved_on: None,
             during_approval: None,
             log: Vec::new(),
         }
@@ -128,6 +137,7 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 .approval_lands_on
                 .map(Value::from)
                 .unwrap_or_else(|| seen.body["commit_id"].clone());
+            gh.approved_on = commit.as_str().map(str::to_string);
             json_reply(
                 200,
                 &json!({ "id": 9, "state": "APPROVED", "commit_id": commit }),
@@ -136,7 +146,7 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
         ("GET", "/repos/acme/widget/pulls/5/reviews/9") => match gh.review {
             Some(state) => json_reply(
                 200,
-                &json!({ "id": 9, "state": state, "commit_id": PUBLISHED, "user": { "login": "me" } }),
+                &json!({ "id": 9, "state": state, "commit_id": gh.approved_on.as_deref().unwrap_or(PUBLISHED), "user": { "login": "me" } }),
             ),
             None => json_reply(404, &json!({ "message": "Not Found" })),
         },
@@ -148,7 +158,18 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             };
             json_reply(200, &reviews)
         }
-        ("GET", "/repos/acme/widget/pulls/5") => json_reply(200, &json!({ "draft": gh.draft })),
+        ("GET", "/repos/acme/widget/pulls/5") => json_reply(
+            200,
+            &json!({
+                "number": 5,
+                "draft": gh.draft,
+                "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
+                "merged": gh.pr_state == "MERGED",
+                "head": { "sha": gh.head, "ref": "factory-7" },
+                "base": { "ref": "main", "sha": BASE },
+                "node_id": "PR_node",
+            }),
+        ),
         ("POST", "/graphql") => graphql(gh, seen),
         ("GET", p) if p.starts_with("/repos/acme/widget/compare/") => {
             let status = if gh.base_rewritten {
@@ -232,6 +253,7 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
         return match commit_on_origin(gh.origin.as_deref().unwrap(), input) {
             Ok(oid) => {
                 gh.log.push("commit");
+                gh.head = oid.clone();
                 json_reply(
                     200,
                     &json!({ "data": { "createCommitOnBranch": { "commit": { "oid": oid } } } }),
@@ -366,6 +388,20 @@ impl AppBuild {
     /// route the Settings page uses. `user_token` is the user's saved GitHub
     /// token; without `signer` no app key is saved.
     async fn start_with(user_token: Option<&str>, signer: bool) -> Self {
+        Self::start_full(user_token, signer, None).await
+    }
+
+    /// A run whose PR reviewer can run: workspace git answers the reviewer's
+    /// fetch and export as [`reviewer_git`] does, rather than failing.
+    async fn start_reviewed() -> Self {
+        Self::start_full(Some("ghp_user"), true, Some(reviewer_git())).await
+    }
+
+    async fn start_full(
+        user_token: Option<&str>,
+        signer: bool,
+        git: Option<FakeGitRunner>,
+    ) -> Self {
         let (mut api, fake) = setup_with(user_token, |endpoints| {
             if signer {
                 Forge::with_app_signer(endpoints, Arc::new(FakeSigner))
@@ -376,7 +412,16 @@ impl AppBuild {
         .await;
         let gh: Shared = Arc::default();
         serve(&fake, gh.clone());
-        let root = offline_workspaces(&mut api);
+        let root = match git {
+            Some(git) => {
+                let root = tempfile::tempdir().unwrap();
+                api.state.workspaces = State::with_root(root.path())
+                    .with_git(Arc::new(git))
+                    .with_starter(|_| Box::pin(async { Err("no sessions in tests".to_string()) }));
+                root
+            }
+            None => offline_workspaces(&mut api),
+        };
         no_background_ticks(&mut api);
         api.state
             .settings
@@ -413,13 +458,14 @@ impl AppBuild {
         self.gh.lock().unwrap()
     }
 
-    /// Puts the run where a publish leaves it: its PR open as the bot, at
-    /// the commit the engine published.
+    /// Puts the run where a passed review of a publish leaves it: its PR open
+    /// as the bot, reviewed at the commit the engine published.
     async fn publish(&self) {
         sqlx::query(
             "UPDATE factory_runs SET status = 'pr_open', pr_number = 5,
                     pr_url = 'https://github.com/acme/widget/pull/5', published_head_sha = $2,
-                    pr_branch = 'factory-7'
+                    pr_branch = 'factory-7', stage = NULL, shipped_head_sha = $2,
+                    shipped_base_ref = 'main'
              WHERE id = $1",
         )
         .bind(self.run_id)
@@ -905,7 +951,7 @@ async fn an_answer_that_isnt_approve_is_refused() {
 // ---- the tick ----
 
 #[tokio::test]
-async fn a_pr_closed_on_github_ends_the_run_and_its_request() {
+async fn a_pr_closed_on_github_drops_the_approval_and_asks_as_a_shipping_run_does() {
     let build = awaiting_approval().await;
     let (request, _) = build.open_request().await.expect("an approval request");
     assert!(!build.pending_bells().await.is_empty());
@@ -917,15 +963,24 @@ async fn a_pr_closed_on_github_ends_the_run_and_its_request() {
     build.gh().pr_state = "CLOSED";
 
     build.tick().await;
-    let ended = run(&build.api, build.run_id).await;
-    assert_eq!(ended.status, "closed");
-    assert!(ended.finished_at.is_some());
     assert_eq!(build.request_status(request).await, "cancelled");
-    assert!(build.pending_bells().await.is_empty());
+    let (asked, purpose) = build.open_request().await.expect("the closed-PR question");
+    assert_eq!(purpose, "pr_closed");
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
     assert_eq!(
         build.calls("GET", "/repos/acme/widget/pulls/5/reviews/9"),
         0
     );
+    // A second tick sees the same close and files nothing more.
+    build.tick().await;
+    assert_eq!(build.open_request().await.map(|(id, _)| id), Some(asked));
+
+    let (status, body) = build.answer(asked, "Accept the close").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ended = run(&build.api, build.run_id).await;
+    assert_eq!(ended.status, "closed");
+    assert!(ended.finished_at.is_some());
+    assert!(build.pending_bells().await.is_empty());
 }
 
 #[tokio::test]
@@ -1355,7 +1410,8 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
 
     let published = origin_ref(&dir.path().join("origin.git")).unwrap();
     let done = run(&build.api, build.run_id).await;
-    assert_eq!(done.status, "pr_open");
+    assert_eq!(done.status, "building");
+    assert_eq!(done.stage.as_deref(), Some("pr_review"));
     assert_eq!(done.pr_number, Some(5));
     assert_eq!(done.published_head_sha.as_deref(), Some(published.as_str()));
     assert_eq!(done.pr_branch.as_deref(), Some("factory-7"));
@@ -1366,8 +1422,10 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
     );
     assert_eq!(git(&clone, &["rev-parse", "factory-7^{tree}"]), built_tree);
     assert!(build.events("local_sync_failed").await.is_empty());
-    let (_, purpose) = build.open_request().await.expect("an approval request");
-    assert_eq!(purpose, "approve_pr");
+    assert!(
+        build.open_request().await.is_none(),
+        "the PR reviewer reads it before the user is asked to approve"
+    );
 }
 
 #[tokio::test]
@@ -1640,4 +1698,296 @@ impl Drop for GitDaemon {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+// ---- the PR reviewer, end to end ----
+
+/// A workspace git that answers the PR reviewer: its fetch and checks pass,
+/// `rev-parse` has whatever commit it's asked about, and `archive` writes a
+/// real tar of one file so the export unpacks. Everything else fails, as
+/// offline provisioning does.
+fn reviewer_git() -> FakeGitRunner {
+    FakeGitRunner::with_options(|args, _| {
+        let mut rest = args;
+        loop {
+            match rest.first().map(String::as_str) {
+                Some("-c") => rest = &rest[2..],
+                Some(flag) if flag.starts_with("--") => rest = &rest[1..],
+                _ => break,
+            }
+        }
+        match rest.first().map(String::as_str) {
+            Some("init" | "fetch" | "status" | "update-ref" | "for-each-ref" | "ls-files") => {
+                stdout("")
+            }
+            Some("ls-tree") => stdout("100644 blob aa       16\ta.txt\0"),
+            Some("rev-parse") => {
+                let asked = rest.last().unwrap().trim_end_matches("^{commit}");
+                stdout(&format!("{asked}\n"))
+            }
+            Some("merge-base") => stdout(&format!("{BASE}\n")),
+            Some("diff") if rest.iter().any(|a| a == "--raw") => {
+                stdout(":100644 100644 aaaaaaa bbbbbbb M\0a.txt\0")
+            }
+            Some("diff") if rest.iter().any(|a| a == "--numstat") => stdout(""),
+            Some("diff") => stdout("diff --git a/a.txt b/a.txt\n+one\n"),
+            Some("archive") => {
+                let out = rest
+                    .iter()
+                    .position(|a| a == "-o")
+                    .map(|i| rest[i + 1].clone())
+                    .unwrap();
+                let src = tempfile::tempdir().unwrap();
+                std::fs::write(src.path().join("a.txt"), "one\n").unwrap();
+                let made = std::process::Command::new("tar")
+                    .arg("-cf")
+                    .arg(&out)
+                    .arg("-C")
+                    .arg(src.path())
+                    .arg("a.txt")
+                    .status()
+                    .unwrap();
+                assert!(made.success());
+                stdout("")
+            }
+            _ => exit(1, "offline"),
+        }
+    })
+}
+
+fn reviewer_answer(verdict: &str) -> Value {
+    let findings = if verdict == "fix" {
+        json!([{ "criterion": 1, "kind": "unmet", "location": "a.txt:1", "detail": "It says one, not two." }])
+    } else {
+        json!([])
+    };
+    json!({
+        "verdict": verdict,
+        "needsHuman": false,
+        "needsHumanReason": null,
+        "findings": findings,
+        "criteria": [{ "n": 1, "met": verdict == "pass", "evidence": "a.txt" }],
+    })
+}
+
+impl AppBuild {
+    /// Gets the build ready for its reviewer: the workspace held active once
+    /// offline provisioning gives up, its worktree registered, and a fake
+    /// `claude` that answers each reviewer run with the next of `verdicts`.
+    async fn ready_for_review(&self, fakes: &Path, verdicts: &[&str]) {
+        crate::common::until("provisioning to finish", || async {
+            let status: String =
+                sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                    .bind(self.workspace_id)
+                    .fetch_one(self.db())
+                    .await
+                    .unwrap();
+            (status != "creating").then_some(())
+        })
+        .await;
+        sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
+            .bind(self.workspace_id)
+            .execute(self.db())
+            .await
+            .unwrap();
+        let worktree: String =
+            sqlx::query_scalar("SELECT worktree_path FROM workspace_repos WHERE workspace_id = $1")
+                .bind(self.workspace_id)
+                .fetch_one(self.db())
+                .await
+                .unwrap();
+        // A real worktree of the builder's clone, detached so it doesn't hold
+        // the branch the builder commits on, for the reviewer's tamper check.
+        let clone: String = sqlx::query_scalar(
+            "SELECT primary_clone_path FROM repos
+             WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
+        )
+        .bind(self.run_id)
+        .fetch_one(self.db())
+        .await
+        .unwrap();
+        std::fs::create_dir_all(Path::new(&worktree).parent().unwrap()).unwrap();
+        git(
+            Path::new(&clone),
+            &["worktree", "add", "-q", "--detach", &worktree, "HEAD"],
+        );
+
+        let d = std::fs::canonicalize(fakes).unwrap();
+        for (i, verdict) in verdicts.iter().enumerate() {
+            std::fs::write(
+                d.join(format!("answer-{}.jsonl", i + 1)),
+                lines(&[result_line(
+                    json!({ "structured_output": reviewer_answer(verdict) }),
+                )]),
+            )
+            .unwrap();
+        }
+        let dd = d.display();
+        let program = fake_claude(
+            fakes,
+            "claude",
+            &format!(
+                r#"n=$(cat "{dd}/count" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{dd}/count"
+cat > /dev/null
+cat "{dd}/answer-$n.jsonl""#
+            ),
+        );
+        self.api
+            .state
+            .settings
+            .set_agent(None, Some(program))
+            .unwrap();
+    }
+
+    /// Waits for the run's open request, which the review's hand-off files
+    /// just after the run is shipping.
+    async fn request_until(&self) -> (Uuid, String) {
+        crate::common::until("a request", || self.open_request()).await
+    }
+
+    /// Ticks, which starts the reviewer, then waits until `done` holds.
+    async fn tick_until(&self, what: &str, done: impl Fn(&FactoryRun) -> bool) {
+        self.tick().await;
+        crate::common::until(what, || async {
+            let now = run(&self.api, self.run_id).await;
+            done(&now).then_some(())
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn an_app_run_is_reviewed_then_approved_on_the_reviewed_head_then_merged() {
+    let build = AppBuild::start_reviewed().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "First");
+    });
+    build.point_at(&clone).await;
+    let fakes = tempfile::tempdir().unwrap();
+    build.ready_for_review(fakes.path(), &["pass"]).await;
+
+    build.report_done().await;
+    let published = run(&build.api, build.run_id)
+        .await
+        .published_head_sha
+        .expect("a published head");
+    assert!(build.open_request().await.is_none());
+
+    build
+        .tick_until("the review to pass", |r| r.status == "pr_open")
+        .await;
+    let passed = run(&build.api, build.run_id).await;
+    assert_eq!(passed.shipped_head_sha.as_deref(), Some(published.as_str()));
+    assert!(
+        passed.work_stream_id.is_none(),
+        "an app run gets no ship stream"
+    );
+    let (request, purpose) = build.request_until().await;
+    assert_eq!(purpose, "approve_pr");
+    assert_eq!(build.gh().log, ["commit", "open_pr"]);
+
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let review = build
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.method == "POST" && s.path == "/repos/acme/widget/pulls/5/reviews")
+        .expect("the user's approval");
+    assert_eq!(review.body["commit_id"], json!(published));
+    assert_eq!(build.gh().log, ["commit", "open_pr", "ready"]);
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["commit", "open_pr", "ready", "merge"]);
+    let merged = run(&build.api, build.run_id).await;
+    assert_eq!(merged.status, "merged");
+    assert!(build.pending_bells().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_fix_round_publishes_another_bot_commit_and_the_reviewer_reads_it() {
+    let build = AppBuild::start_reviewed().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "First");
+    });
+    build.point_at(&clone).await;
+    let fakes = tempfile::tempdir().unwrap();
+    build.ready_for_review(fakes.path(), &["fix", "pass"]).await;
+
+    build.report_done().await;
+    let first = run(&build.api, build.run_id)
+        .await
+        .published_head_sha
+        .unwrap();
+    build
+        .tick_until("the fix to go back to the builder", |r| {
+            r.stage.as_deref() == Some("build")
+        })
+        .await;
+    assert!(
+        build.open_request().await.is_none(),
+        "no approval while fixes are owed"
+    );
+
+    builder_commits(&clone, "a.txt", "two\n", "Second");
+    let reply = build.report_done().await;
+    assert_eq!(reply["prNumber"], 5);
+    let second = run(&build.api, build.run_id).await;
+    let second_head = second.published_head_sha.clone().unwrap();
+    assert_ne!(second_head, first);
+    assert_eq!(second.stage.as_deref(), Some("pr_review"));
+    assert_eq!(build.gh().log, ["commit", "open_pr", "commit"]);
+
+    build
+        .tick_until("the second review to pass", |r| r.status == "pr_open")
+        .await;
+    let passed = run(&build.api, build.run_id).await;
+    assert_eq!(
+        passed.shipped_head_sha.as_deref(),
+        Some(second_head.as_str()),
+        "the review passed the republished head"
+    );
+    let reviewed: Vec<String> = sqlx::query_scalar(
+        "SELECT head_sha FROM factory_pr_reviews WHERE run_id = $1 ORDER BY created_at, id",
+    )
+    .bind(build.run_id)
+    .fetch_all(build.db())
+    .await
+    .unwrap();
+    assert_eq!(reviewed, [first, second_head.clone()]);
+    let (_, purpose) = build.request_until().await;
+    assert_eq!(purpose, "approve_pr");
+}
+
+#[tokio::test]
+async fn an_approval_is_refused_when_the_review_passed_another_commit() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    assert!(build.open_request().await.is_some(), "an approval request");
+    sqlx::query("UPDATE factory_runs SET shipped_head_sha = $2 WHERE id = $1")
+        .bind(build.run_id)
+        .bind(OTHER)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("review didn't pass"), "{why}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn no_approval_is_offered_while_the_reviewed_head_isnt_the_published_one() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    sqlx::query("UPDATE factory_runs SET shipped_head_sha = $2 WHERE id = $1")
+        .bind(build.run_id)
+        .bind(OTHER)
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.tick().await;
+    assert!(build.open_request().await.is_none());
 }
