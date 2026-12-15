@@ -73,6 +73,11 @@ struct Gh {
     /// Each check as (status, conclusion).
     checks: Vec<(&'static str, Option<&'static str>)>,
     merge_refusal: Option<&'static str>,
+    /// The login of whoever opened the open PR on the branch.
+    pr_author: &'static str,
+    /// Commits the app made through `createCommitOnBranch`; GitHub signs
+    /// those and names the bot as their author.
+    bot_commits: Vec<String>,
     /// How long ago each check finished; `None` finishes it as it is read.
     checks_finished_minutes_ago: Option<i64>,
     /// GitHub's `mergeStateStatus`.
@@ -107,6 +112,8 @@ impl Default for Gh {
             approval_lands_on: None,
             checks: vec![("COMPLETED", Some("SUCCESS"))],
             merge_refusal: None,
+            pr_author: "yarvis[bot]",
+            bot_commits: Vec::new(),
             checks_finished_minutes_ago: None,
             merge_state: "CLEAN",
             base: "main",
@@ -134,7 +141,9 @@ fn serve(fake: &Fake, gh: Shared) {
 fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
     let path = seen.path.as_str();
     match (seen.method.as_str(), path) {
-        ("GET", "/repos/acme/widget/installation") => json_reply(200, &json!({ "id": 42 })),
+        ("GET", "/repos/acme/widget/installation") => {
+            json_reply(200, &json!({ "id": 42, "app_slug": "yarvis" }))
+        }
         ("POST", "/app/installations/42/access_tokens") if gh.token_fails => {
             json_reply(500, &json!({ "message": "boom" }))
         }
@@ -239,7 +248,25 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             let mut parts = shown.split(' ');
             let tree = parts.next().unwrap();
             let parents: Vec<Value> = parts.map(|p| json!({ "sha": p })).collect();
-            json_reply(200, &json!({ "tree": { "sha": tree }, "parents": parents }))
+            let by_bot = gh.bot_commits.iter().any(|c| c == sha);
+            let (author, committer) = if by_bot {
+                (
+                    "1+yarvis[bot]@users.noreply.github.com",
+                    "noreply@github.com",
+                )
+            } else {
+                ("dev@example.com", "dev@example.com")
+            };
+            json_reply(
+                200,
+                &json!({
+                    "tree": { "sha": tree },
+                    "parents": parents,
+                    "author": { "email": author },
+                    "committer": { "email": committer },
+                    "verification": { "verified": by_bot },
+                }),
+            )
         }
         ("POST", "/repos/acme/widget/pulls") if gh.open_pr_conflicts => json_reply(
             422,
@@ -257,7 +284,7 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             &json!([{
                 "number": 5,
                 "html_url": "https://github.com/acme/widget/pull/5",
-                "user": { "type": "Bot" },
+                "user": { "type": "Bot", "login": gh.pr_author },
                 "head": { "ref": "factory-7" },
                 "base": { "ref": "main" },
             }]),
@@ -293,6 +320,7 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             Ok(oid) => {
                 gh.log.push("commit");
                 gh.head = oid.clone();
+                gh.bot_commits.push(oid.clone());
                 json_reply(
                     200,
                     &json!({ "data": { "createCommitOnBranch": { "commit": { "oid": oid } } } }),
@@ -1927,6 +1955,55 @@ async fn a_pr_already_open_from_the_branch_is_adopted() {
     let published = build.publish_now().await.unwrap();
     assert_eq!(published.pr_number, 5);
     assert_eq!(run(&build.api, build.run_id).await.pr_number, Some(5));
+}
+
+#[tokio::test]
+async fn a_matching_commit_the_app_didnt_make_isnt_adopted() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let built = local_branch(&clone);
+    build.publish_now().await.unwrap();
+    sqlx::query(
+        "UPDATE factory_runs SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
+                pr_url = NULL WHERE id = $1",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
+    git(&clone, &["update-ref", "refs/heads/factory-7", &built]);
+    // The same tree and parent, but pushed by a person rather than made by
+    // the app.
+    build.gh().bot_commits.clear();
+
+    let refused = build.publish_now().await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("commits the factory didn't publish"),
+        "{refused:?}"
+    );
+    assert_eq!(run(&build.api, build.run_id).await.published_head_sha, None);
+}
+
+#[tokio::test]
+async fn a_pr_another_bot_opened_from_the_branch_isnt_adopted() {
+    let build = AppBuild::start().await;
+    build.gh().open_pr_conflicts = true;
+    build.gh().pr_author = "other-app[bot]";
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let refused = build.publish_now().await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("opening the PR failed"),
+        "{refused:?}"
+    );
+    assert_eq!(run(&build.api, build.run_id).await.pr_number, None);
 }
 
 #[tokio::test]

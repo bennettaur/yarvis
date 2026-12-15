@@ -159,6 +159,22 @@ pub async fn installation_token(
     Ok(token)
 }
 
+/// The login of the app's bot account on `owner/repo`, `<slug>[bot]`: the
+/// author the engine's own commits and PRs carry.
+pub async fn app_bot_login(state: &AppState, owner: &str, repo: &str) -> Result<String, String> {
+    let client_id = client_id(state)?;
+    let signer = signer(state).await?;
+    let jwt = app_jwt(&client_id, signer.as_ref(), Utc::now().timestamp())?;
+    let app_client = create_github_client(state.forge.github_config(), &jwt);
+    let slug = app_client
+        .repo_installation_app_slug(owner, repo)
+        .await
+        .map_err(|e| {
+            format!("couldn't read the GitHub App's installation on {owner}/{repo}: {e}")
+        })?;
+    Ok(format!("{slug}[bot]"))
+}
+
 /// A client acting as the app on `owner/repo`, with the engine's write token.
 pub async fn engine_client(
     state: &AppState,

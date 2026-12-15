@@ -23,7 +23,7 @@ use yarvis_git::{
     GitError, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
 };
 
-use super::{claim_run, engine_client, release_run};
+use super::{app_bot_login, claim_run, engine_client, release_run};
 use crate::AppState;
 use crate::features::factory::store::{FactoryRun, get_run, record_event};
 
@@ -137,6 +137,9 @@ struct Target {
     base_branch: String,
     /// The private ref the PR branch is fetched into.
     fetched_ref: String,
+    /// The app's bot account, `<slug>[bot]`, which authors the engine's
+    /// commits and PRs.
+    bot_login: String,
 }
 
 async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishError> {
@@ -162,6 +165,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
         branch,
         base_branch,
         fetched_ref: format!("refs/yarvis/factory-published/{}", run.id),
+        bot_login: String::new(),
     })
 }
 
@@ -742,9 +746,10 @@ async fn follow_published(
 
 /// Whether `remote`, the PR branch's head on GitHub, is a commit an earlier
 /// publish made for this change but never recorded: its only parent is
-/// `parent` and its tree is the builder's head tree. Comparing the tree
-/// rather than looking for the bot's signature is enough, since it means the
-/// branch already holds exactly what this publish would put there.
+/// `parent`, its tree is the builder's head tree, and it is the app's own,
+/// authored by its bot and signed by GitHub, as a commit the engine makes
+/// through the API is. A matching tree pushed by anyone else isn't adopted,
+/// since the engine would then vouch for a commit it didn't make.
 async fn is_unrecorded_publish(
     github: &GithubClient,
     target: &Target,
@@ -757,7 +762,15 @@ async fn is_unrecorded_publish(
         .await
         .map_err(failed)?;
     let head_tree = rev_parse(&target.clone, &format!("{head}^{{tree}}")).await?;
-    Ok(commit.parents == [parent.to_string()] && commit.tree == head_tree)
+    let by_the_bot = commit.author_email.as_deref().is_some_and(|email| {
+        email.ends_with(&format!("+{}@users.noreply.github.com", target.bot_login))
+    });
+    let signed_by_github =
+        commit.verified && commit.committer_email.as_deref() == Some("noreply@github.com");
+    Ok(commit.parents == [parent.to_string()]
+        && commit.tree == head_tree
+        && by_the_bot
+        && signed_by_github)
 }
 
 /// Records `published` as the run's published head, if it still has the
@@ -849,7 +862,10 @@ async fn publish_claimed(
     run: &FactoryRun,
     summary: &str,
 ) -> Result<Published, PublishError> {
-    let target = load_target(db, run).await?;
+    let mut target = load_target(db, run).await?;
+    target.bot_login = app_bot_login(state, &target.owner, &target.repo)
+        .await
+        .map_err(PublishError::Failed)?;
     let github = engine_client(state, &target.owner, &target.repo)
         .await
         .map_err(PublishError::Failed)?;
@@ -1038,8 +1054,8 @@ async fn ensure_pr(
 }
 
 /// Opens the run's draft PR as the bot. When GitHub says one is open from
-/// the branch already (422), that one is the run's PR, as long as a bot
-/// opened it.
+/// the branch already (422), that one is the run's PR, as long as the app's
+/// bot opened it.
 async fn open_pr(
     github: &GithubClient,
     target: &Target,
@@ -1067,6 +1083,7 @@ async fn open_pr(
                 &target.repo,
                 &target.branch,
                 &target.base_branch,
+                &target.bot_login,
             )
             .await
             .map_err(failed)?
