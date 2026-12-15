@@ -15,6 +15,8 @@ import {
   type PrFinding,
   type PrReview,
   type RefineVerdict,
+  setFactoryRunPaused,
+  tellFactoryRun,
 } from "../../lib/factory";
 import { SHIP_STAGE_LABEL } from "../../lib/headsDown";
 import { useCachedResource } from "../../lib/resourceCache";
@@ -304,6 +306,10 @@ const EVENT_LABEL: Record<string, string> = {
   requeue_refused: "Couldn't queue the ticket again",
   failed: "Failed",
   cancelled: "Cancelled",
+  user_note: "You left a note",
+  note_delivered: "Your note went to the running session",
+  paused: "You paused the run",
+  resumed: "You resumed the run",
 };
 
 function eventLabel(kind: string): string {
@@ -364,7 +370,64 @@ function Timeline({ entries }: { entries: TimelineEntry[] }) {
   );
 }
 
+/** The user's note for a live run. A running step's session gets it now;
+ *  either way it is kept for the next step. No confirm: the user typed it. */
+function TellRun({ runId, onSent }: { runId: string; onSent: () => Promise<unknown> }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    setResult(null);
+    try {
+      const { delivered } = await tellFactoryRun(runId, text);
+      setText("");
+      setResult(
+        delivered
+          ? "Sent to the running session, and saved on the run."
+          : "Saved; the next step will read it.",
+      );
+      await onSent();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="space-y-1">
+      <h2 className="text-sm font-semibold text-zinc-200">Tell the run something</h2>
+      <textarea
+        aria-label="Note for the run"
+        className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-sm text-zinc-200"
+        rows={2}
+        maxLength={2000}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="flex items-center gap-2 text-xs">
+        <button
+          type="button"
+          className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600 disabled:opacity-50"
+          disabled={busy || text.trim() === ""}
+          onClick={() => void send()}
+        >
+          Send
+        </button>
+        {result ? <span className="text-zinc-400">{result}</span> : null}
+        {error ? <span className="text-red-400">{error}</span> : null}
+      </div>
+    </section>
+  );
+}
+
 const LIVE: FactoryRun["status"][] = ["queued", "building", "pr_open"];
+/** A shipping run has nothing left for the engine to start, so only these pause. */
+const PAUSABLE: FactoryRun["status"][] = ["queued", "building"];
 
 export default function FactoryRunPage({
   runId,
@@ -431,6 +494,9 @@ export default function FactoryRunPage({
       <header className="space-y-1">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className={`font-medium ${STATUS_CLASS[run.status]}`}>{statusLabel(run)}</span>
+          {run.pausedAt && PAUSABLE.includes(run.status) ? (
+            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-amber-300">Paused</span>
+          ) : null}
           <a
             href={run.sourceUrl}
             target="_blank"
@@ -493,6 +559,16 @@ export default function FactoryRunPage({
                 </button>
               </>
             ) : null}
+            {PAUSABLE.includes(run.status) ? (
+              <button
+                type="button"
+                className="rounded-lg border border-zinc-800 px-2 py-1 text-zinc-300 hover:border-zinc-600"
+                disabled={busy}
+                onClick={() => void act(() => setFactoryRunPaused(run.id, !run.pausedAt))}
+              >
+                {run.pausedAt ? "Resume" : "Pause"}
+              </button>
+            ) : null}
             {LIVE.includes(run.status) ? (
               <button
                 type="button"
@@ -522,6 +598,10 @@ export default function FactoryRunPage({
             ))}
           </ul>
         </section>
+      ) : null}
+
+      {LIVE.includes(run.status) ? (
+        <TellRun runId={run.id} onSent={() => Promise.all([refresh(), onChanged()])} />
       ) : null}
 
       <Criteria run={run} />

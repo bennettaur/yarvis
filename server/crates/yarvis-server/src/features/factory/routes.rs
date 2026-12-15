@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
-use super::queue::{QueueError, QueueTicket, abandon_run, queue_ticket};
+use super::notes::{NoteError, NoteOutcome, add_note};
+use super::queue::{QueueError, QueueTicket, abandon_run, pause_run, queue_ticket};
 use super::requests::{Answer, AnswerError, answer_request, open_requests, run_requests};
 use super::store::{Direction, get_run, get_run_detail, list_events, list_runs, move_run};
 use crate::AppState;
@@ -28,6 +29,9 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/events", get(events_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
+        .route("/runs/{id}/pause", post(pause_route))
+        .route("/runs/{id}/resume", post(resume_route))
+        .route("/runs/{id}/notes", post(note_route))
         .route("/requests", get(requests_route))
         .route("/requests/{id}/answer", post(answer_route))
         .route("/config", get(get_config_route).put(put_config_route))
@@ -143,6 +147,48 @@ async fn move_route(
     };
     let moved = move_run(db, id, direction).await?;
     Ok(Json(json!({ "moved": moved })).into_response())
+}
+
+async fn pause_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    set_paused_route(&state, &id, true).await
+}
+
+async fn resume_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    set_paused_route(&state, &id, false).await
+}
+
+async fn set_paused_route(state: &AppState, id: &str, paused: bool) -> ApiResult<Response> {
+    let id = run_id(id)?;
+    if !pause_run(state, id, paused).await? {
+        let already = if paused { "paused" } else { "running" };
+        return Err(ApiError::conflict(format!(
+            "not found, finished or shipping, or already {already}"
+        )));
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    text: String,
+}
+
+async fn note_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let id = run_id(&id)?;
+    let input: NoteBody = json_body(&body)?;
+    let delivered = match add_note(&state, id, &input.text).await {
+        Ok(outcome) => outcome == NoteOutcome::Delivered,
+        Err(NoteError::Refused(reason)) => return Err(ApiError::bad_request(reason)),
+        Err(NoteError::Db(e)) => return Err(e.into()),
+    };
+    Ok(Json(json!({ "ok": true, "delivered": delivered })).into_response())
 }
 
 async fn get_config_route(State(state): State<AppState>) -> ApiResult<Json<FactoryConfig>> {

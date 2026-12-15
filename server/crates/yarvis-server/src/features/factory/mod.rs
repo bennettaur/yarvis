@@ -6,6 +6,7 @@ pub mod config;
 pub mod criteria_review;
 pub mod engine;
 pub mod lines;
+pub mod notes;
 pub mod pr_review;
 pub mod protocol;
 pub mod queue;

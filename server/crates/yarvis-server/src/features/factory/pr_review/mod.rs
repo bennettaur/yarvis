@@ -50,7 +50,8 @@ pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, Revie
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
 use self::snapshot::forge_head;
 use super::engine::tick_soon;
-use super::protocol::{pr_fix_message, send_to_session, user_fix_message};
+use super::notes::send_step_message;
+use super::protocol::{pr_fix_message, user_fix_message};
 use super::refine::fail_from_request;
 use super::report::ticket;
 use super::requests::{
@@ -308,7 +309,9 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
         return Ok(Due::Nothing);
     };
-    if run.status != "building" || run.stage() != Some(Stage::PrReview) {
+    // A paused run waits with its result unsettled: settling could start a
+    // fix round or hand the PR to a ship stream.
+    if run.status != "building" || run.stage() != Some(Stage::PrReview) || run.paused_at.is_some() {
         return Ok(Due::Nothing);
     }
     let Some(workspace) = run.workspace_id else {
@@ -694,7 +697,7 @@ async fn settle_answer(
         tx.commit().await?;
         let pr_number = run.pr_number.unwrap_or_default();
         let message = pr_fix_message(pr_number, &fenced_findings(&answer.findings));
-        let delivered = send_to_session(state, ctx.workspace, &message).await;
+        let delivered = send_step_message(state, run.id, ctx.workspace, &message).await;
         let detail = if delivered {
             "delivered"
         } else {
@@ -961,7 +964,13 @@ async fn fix_again(
     start_step(&mut tx, run.id, StepKind::Build, workspace).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
-    let delivered = send_to_session(state, workspace, &user_fix_message(pr_number, answer)).await;
+    let delivered = send_step_message(
+        state,
+        run.id,
+        workspace,
+        &user_fix_message(pr_number, answer),
+    )
+    .await;
     tick_soon(state);
     Ok(Answered::Resumed { delivered })
 }

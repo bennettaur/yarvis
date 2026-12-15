@@ -237,6 +237,8 @@ export interface FactoryRun {
   shipStage: ShipStage | null;
   /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
   shippedHeadSha: string | null;
+  /** When the user paused the run; the engine starts nothing new for it meanwhile. */
+  pausedAt: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -313,6 +315,23 @@ export async function moveFactoryRun(id: string, direction: "up" | "down"): Prom
     { direction },
   );
   return moved;
+}
+
+/** Pauses or resumes a queued or building run. */
+export async function setFactoryRunPaused(id: string, paused: boolean): Promise<void> {
+  const action = paused ? "pause" : "resume";
+  await request(`/api/factory/runs/${encodeURIComponent(id)}/${action}`, "POST");
+}
+
+/** Leaves the user's note for a run. `delivered` when a running step's
+ *  session got it now; otherwise the next step reads it. */
+export async function tellFactoryRun(id: string, text: string): Promise<{ delivered: boolean }> {
+  const { delivered } = await request<{ delivered: boolean }>(
+    `/api/factory/runs/${encodeURIComponent(id)}/notes`,
+    "POST",
+    { text },
+  );
+  return { delivered };
 }
 
 export async function listFactoryEvents(id: string): Promise<FactoryEvent[]> {

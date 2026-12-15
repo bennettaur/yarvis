@@ -16,6 +16,7 @@ use yarvis_server::features::attention::service::{
 };
 use yarvis_server::features::chat::tool_family::ToolDeps;
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::notes::{all_notes, unread_notes};
 use yarvis_server::features::factory::requests::FAILED_BY_USER;
 use yarvis_server::features::factory::steps::{FactoryStep, StepStatus};
 use yarvis_server::features::factory::tools::tools as factory_tools;
@@ -1264,4 +1265,201 @@ async fn abandoning_through_the_assistant_cancels_the_run_once() {
     );
     assert_eq!(build.run_status().await, "cancelled");
     assert!(build.chat("factory_abandon_run", input).await["error"].is_string());
+}
+
+// ---- pausing a run, notes for a run, reordering ----
+
+#[tokio::test]
+async fn a_paused_queued_run_is_passed_over_until_it_resumes() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let first = queue(&api, repo, 1).await;
+    let second = queue(&api, repo, 2).await;
+
+    let (status, body) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/pause", first.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/pause", first.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(run(&api, first.id).await.paused_at.is_some());
+
+    tick(&api.state).await.unwrap();
+    assert_eq!(run(&api, first.id).await.status, "queued");
+    assert_eq!(run(&api, second.id).await.status, "building");
+
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/resume", first.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(run(&api, first.id).await.paused_at.is_none());
+    // The line builds one at a time, so the slot is freed first.
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/cancel", second.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    tick(&api.state).await.unwrap();
+    assert_eq!(run(&api, first.id).await.status, "building");
+}
+
+#[tokio::test]
+async fn a_paused_build_keeps_its_session_and_its_time_limit_stops() {
+    let build = Build::start().await;
+    build.hold_workspace_active().await;
+    let paused = build
+        .chat(
+            "factory_pause_run",
+            json!({ "runId": build.run_id.to_string(), "paused": true }),
+        )
+        .await;
+    assert_eq!(paused["ok"], true, "{paused}");
+    build.age_step_clock(30).await;
+    tick(&build.api().state).await.unwrap();
+    assert_eq!(build.run_status().await, "building");
+    assert_eq!(build.step().await.status, StepStatus::Running);
+
+    let resumed = build
+        .chat(
+            "factory_pause_run",
+            json!({ "runId": build.run_id.to_string(), "paused": false }),
+        )
+        .await;
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    tick(&build.api().state).await.unwrap();
+    assert_eq!(
+        build.run_status().await,
+        "building",
+        "the pause didn't count"
+    );
+    let again = build
+        .chat(
+            "factory_pause_run",
+            json!({ "runId": build.run_id.to_string(), "paused": false }),
+        )
+        .await;
+    assert!(again["error"].is_string());
+
+    let (_, body) = build
+        .api()
+        .get(&format!("/api/factory/runs/{}", build.run_id))
+        .await;
+    let kinds: Vec<&str> = body["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert!(
+        kinds.contains(&"paused") && kinds.contains(&"resumed"),
+        "{kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_note_for_a_queued_run_goes_into_its_first_brief() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 3).await;
+
+    let (status, body) = api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/notes", queued.id),
+            Some(json!({ "text": "Use the v2 API." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["delivered"], false);
+    let unread = unread_notes(api.db(), queued.id).await.unwrap();
+    assert!(unread.section.contains("Use the v2 API."));
+
+    tick(&api.state).await.unwrap();
+    assert_eq!(run(&api, queued.id).await.status, "building");
+    let unread = unread_notes(api.db(), queued.id).await.unwrap();
+    assert_eq!(unread.section, "", "the planner's brief carried the note");
+    let all = all_notes(api.db(), queued.id).await.unwrap();
+    assert!(all.section.contains("<user-note-"), "{}", all.section);
+}
+
+#[tokio::test]
+async fn a_note_through_the_assistant_is_saved_when_no_session_takes_it() {
+    let build = Build::start().await;
+    let told = build
+        .chat(
+            "factory_tell_run",
+            json!({ "runId": build.run_id.to_string(), "text": "Skip the docs." }),
+        )
+        .await;
+    assert_eq!(told["ok"], true, "{told}");
+    assert_eq!(told["message"], "saved; the next step will read it");
+    let unread = unread_notes(build.db(), build.run_id).await.unwrap();
+    assert!(unread.section.contains("Skip the docs."));
+
+    let empty = build
+        .chat(
+            "factory_tell_run",
+            json!({ "runId": build.run_id.to_string(), "text": "  " }),
+        )
+        .await;
+    assert_eq!(empty["error"], "the note is empty");
+    build.cancel().await;
+    let (status, _) = build
+        .api()
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/notes", build.run_id),
+            Some(json!({ "text": "Too late." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reordering_through_the_assistant_moves_a_queued_run() {
+    let mut api = Api::new().await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let first = queue(&api, repo, 1).await;
+    let second = queue(&api, repo, 2).await;
+    let build = Build {
+        mcp: Mcp::on_api(api),
+        run_id: second.id,
+        workspace_id: Uuid::nil(),
+        _root: tempfile::tempdir().unwrap(),
+    };
+    let moved = build
+        .chat(
+            "factory_reorder",
+            json!({ "runId": second.id.to_string(), "direction": "up" }),
+        )
+        .await;
+    assert_eq!(moved["moved"], true);
+    let order: Vec<Uuid> =
+        sqlx::query_scalar("SELECT id FROM factory_runs WHERE status = 'queued' ORDER BY position")
+            .fetch_all(build.db())
+            .await
+            .unwrap();
+    assert_eq!(order, [second.id, first.id]);
 }

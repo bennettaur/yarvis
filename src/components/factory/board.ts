@@ -112,6 +112,9 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
 /** What a run waits on, in one line: the user when it has an open request,
  *  else whoever has it now. */
 export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
+  if (run.pausedAt && (run.status === "queued" || run.status === "building")) {
+    return open.length > 0 ? `Paused · ${waitingOn({ ...run, pausedAt: null }, open)}` : "Paused";
+  }
   if (open.length > 0) {
     const first = `${REQUEST_SHORT[open[0].purpose]}: you`;
     return open.length > 1 ? `${first} (+${open.length - 1} more)` : first;

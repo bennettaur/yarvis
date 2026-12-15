@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
+use super::notes::brief_with_notes;
 use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::BRIEF_REPORTING;
 use super::refine::{archive_finished_planning, start_refine};
@@ -296,12 +297,15 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     let notes = repo_notes(db, run.repo_id)
         .await
         .map_err(|e| format!("couldn't read the repo's playbooks: {e}"))?;
+    let brief = brief_with_notes(db, run.id, builder_brief(run, &notes))
+        .await
+        .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
         state,
         CreateWorkspaceInput {
             name: run.source_title.clone(),
             repo_ids: vec![run.repo_id],
-            brief: Some(builder_brief(run, &notes)),
+            brief: Some(brief),
             // The snapshot's harness, so editing the line after queueing
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
@@ -576,6 +580,7 @@ mod tests {
             run_id: Uuid::nil(),
             stage: Some("build".into()),
             open_request: false,
+            paused: false,
             workspace_id: Some(Uuid::nil()),
             workspace_status: Some("active".into()),
             workspace_error: None,
@@ -585,6 +590,20 @@ mod tests {
             step_status: Some(StepStatus::Running),
             unreported_turns: 0,
         }
+    }
+
+    #[test]
+    fn a_paused_run_has_no_time_limit() {
+        let stale = BuildProgress {
+            started_at: Some(Timestamp(Utc::now() - HOUR * 3)),
+            ..progress()
+        };
+        assert_eq!(judge(&stale, Utc::now(), HOUR), Judgement::TimedOut);
+        let paused = BuildProgress {
+            paused: true,
+            ..stale
+        };
+        assert_eq!(judge(&paused, Utc::now(), HOUR), Judgement::StillBuilding);
     }
 
     #[test]

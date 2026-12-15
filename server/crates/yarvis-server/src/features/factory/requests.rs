@@ -11,8 +11,9 @@ use yarvis_db::Timestamp;
 
 use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
+use super::notes::send_step_message;
 use super::pr_review::answer_pr_review;
-use super::protocol::{resume_message, send_to_session};
+use super::protocol::resume_message;
 use super::refine::{answer_gate, answer_vague, stop_run_sessions};
 use super::ship::answer_ship;
 use super::steps::{
@@ -803,7 +804,7 @@ pub async fn answer_request(
     {
         Some((workspace_id, work)) => {
             let message = resume_message(question, work, choice, text);
-            let delivered = send_to_session(state, workspace_id, &message).await;
+            let delivered = send_step_message(state, request.run_id, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
             } else {

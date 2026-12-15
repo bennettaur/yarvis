@@ -21,10 +21,11 @@ use uuid::Uuid;
 
 use super::criteria_review::cancel_checker;
 use super::engine::{Started, tick_soon};
+use super::notes::{brief_with_notes, send_step_message};
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
     OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message, send_to_session,
+    send_back_message,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
@@ -126,12 +127,15 @@ pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) ->
 pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let settings = RefineSettings::of(run);
+    let brief = brief_with_notes(db, run.id, planner_brief(run, settings.max_question_rounds))
+        .await
+        .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
         state,
         CreateWorkspaceInput {
             name: format!("Plan: {}", run.source_title),
             repo_ids: vec![run.repo_id],
-            brief: Some(planner_brief(run, settings.max_question_rounds)),
+            brief: Some(brief),
             harness: run.line().map(|line| line.harness),
             denied_tools: PLANNER_DENIED_TOOLS.map(String::from).into(),
             ..CreateWorkspaceInput::default()
@@ -559,7 +563,7 @@ async fn refine_again(
     } else {
         refine_again_message(note)
     };
-    let delivered = send_to_session(state, planning, &message).await;
+    let delivered = send_step_message(state, run.id, planning, &message).await;
     let kind = if send_back {
         "sent_back"
     } else {
