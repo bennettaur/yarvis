@@ -234,8 +234,8 @@ pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bo
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only
 /// one server publishes its build or moves its PR on at a time. The claim's
-/// expiry, or `None` when another holds it. Released by [`release_run`]; a
-/// claim that isn't lapses.
+/// expiry, or `None` when another holds it or the run is paused. Released by
+/// [`release_run`]; a claim that isn't lapses.
 pub(super) async fn claim_run(
     db: &PgPool,
     run_id: Uuid,
@@ -245,6 +245,7 @@ pub(super) async fn claim_run(
     sqlx::query_scalar(
         "UPDATE factory_runs SET app_claimed_until = now() + make_interval(secs => $3)
          WHERE id = $1 AND status = $2
+           AND (paused_at IS NULL OR status NOT IN ('queued', 'building'))
            AND (app_claimed_until IS NULL OR app_claimed_until < now())
          RETURNING app_claimed_until",
     )

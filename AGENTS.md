@@ -522,6 +522,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   the one the engine published. Only that approval, submitted from Yarvis,
   lets the engine merge through the app, and only once a check passed after
   the PR left draft and GitHub reports the merge clean.
+  The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
+  built-in family, not MCP tools. Queueing, answering, abandoning, notes and
+  pausing are `Confirm::Always`, since a gate is the user's decision, and
+  reordering is in the destructive set. Answering, abandoning and
+  `factory_tell_run` are in `PASS_REFUSED_TOOLS` and `NEVER_DELEGATABLE`: a
+  note is typed into a session that acts with its own permissions. Queueing
+  and pausing are pass-refused too. A note goes in through `send_to_session`
+  with an app lead-in, only to a refine or build step with no request open,
+  under the run lock, and reaches later steps fenced as the user's words
+  (`factory/notes.rs`). Notes count as read only once a send got through or
+  the step they briefed started. What the tools read back from a run is
+  fenced.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

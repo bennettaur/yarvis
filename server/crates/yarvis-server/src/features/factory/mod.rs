@@ -7,6 +7,7 @@ pub mod config;
 pub mod criteria_review;
 pub mod engine;
 pub mod lines;
+pub mod notes;
 pub mod pr_review;
 pub mod protocol;
 pub mod queue;
@@ -18,6 +19,7 @@ pub mod routes;
 pub mod ship;
 pub mod steps;
 pub mod store;
+pub mod tools;
 pub mod turn_end;
 
 use std::sync::Arc;

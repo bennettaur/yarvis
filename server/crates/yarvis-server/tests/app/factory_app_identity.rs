@@ -28,7 +28,7 @@ use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
-use yarvis_server::features::factory::store::{FactoryRun, get_run};
+use yarvis_server::features::factory::store::{FactoryRun, get_run, set_paused};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
@@ -38,6 +38,7 @@ use yarvis_server::settings::TextField;
 use crate::agent_runs::{fake_claude, lines, result_line};
 use crate::common::features::Api;
 use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
+use crate::factory_steps::call_factory_tool;
 use crate::github::{Fake, Seen, json_reply, setup_with};
 use crate::issues::offline_workspaces;
 
@@ -961,6 +962,87 @@ async fn a_pr_whose_head_moved_past_the_published_commit_cant_be_approved() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
     assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
+}
+
+#[tokio::test]
+async fn a_paused_build_isnt_published_until_the_run_resumes() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    set_paused(build.db(), build.run_id, true).await.unwrap();
+
+    let key = build.builder_key();
+    let step = bound_step(build.db(), &key)
+        .await
+        .unwrap()
+        .expect("a live build step");
+    let refused = complete_step(
+        &build.api.state,
+        step,
+        &key,
+        CompleteInput {
+            outcome: StepOutcome::Done,
+            summary: "Added a.txt.".into(),
+            data: None,
+        },
+    )
+    .await
+    .expect_err("a paused run publishes nothing");
+    assert!(format!("{refused:?}").contains("paused"), "{refused:?}");
+    assert!(
+        !build.fake.seen().iter().any(|s| s.method != "GET"),
+        "nothing went to GitHub"
+    );
+
+    set_paused(build.db(), build.run_id, false).await.unwrap();
+    assert_eq!(build.report_done().await["status"], "done");
+}
+
+#[tokio::test]
+async fn a_paused_run_submits_no_approval() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    sqlx::query("UPDATE factory_runs SET paused_at = now() WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(body.to_string().contains("paused"), "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+    assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
+}
+
+#[tokio::test]
+async fn an_approval_through_the_assistant_is_submitted_and_marked_as_the_chats() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+
+    let answered = call_factory_tool(
+        &build.api,
+        "factory_answer",
+        json!({ "requestId": request.to_string(), "choice": "Approve" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["ok"], true, "{answered}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 1);
+    let via: Option<String> =
+        sqlx::query_scalar("SELECT answered_via FROM factory_requests WHERE id = $1")
+            .bind(request)
+            .fetch_one(build.db())
+            .await
+            .unwrap();
+    assert_eq!(via.as_deref(), Some("chat"));
 }
 
 /// Answers the approval request with `choice`, expecting a refusal that

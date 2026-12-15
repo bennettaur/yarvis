@@ -80,6 +80,8 @@ pub enum PublishError {
     /// The builder's branch doesn't build on the commit the engine last
     /// published, which it holds: its local branch was never moved there.
     NotOnPublished(String),
+    /// The user paused the run, so nothing goes to GitHub until they resume it.
+    Paused,
     /// Another report for the run is publishing.
     Busy,
     /// git, GitHub or the app's token failed. The words can quote git's
@@ -93,6 +95,7 @@ impl PublishError {
             Self::Refused(why) | Self::Failed(why) => why.clone(),
             Self::NothingNew => "the builder's branch has no new commits to publish".into(),
             Self::Busy => "another report for this run is publishing".into(),
+            Self::Paused => "the run is paused".into(),
             Self::NotOnPublished(published) => {
                 format!("the builder's branch doesn't build on the published commit {published}")
             }
@@ -931,7 +934,16 @@ pub async fn publish_build(
         .await
         .map_err(failed)?
     else {
-        return Err(PublishError::Busy);
+        // The claim passes over a paused run.
+        let paused = get_run(db, run.id)
+            .await
+            .map_err(failed)?
+            .is_some_and(|r| r.paused_at.is_some());
+        return Err(if paused {
+            PublishError::Paused
+        } else {
+            PublishError::Busy
+        });
     };
     let published = match get_run(db, run.id).await {
         Ok(Some(fresh)) => publish_claimed(state, db, &fresh, summary).await,
