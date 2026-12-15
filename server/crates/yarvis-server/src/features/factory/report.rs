@@ -16,7 +16,7 @@ use super::engine::tick_soon;
 use super::protocol::{
     APP_BUILD_TASK, BUILD_TASK, NEXT_AFTER_APP_BUILD, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED,
     NEXT_AFTER_BUILD, NEXT_AFTER_PUBLISH_FAILED, NEXT_AFTER_WAITING, NO_LINKED_PR, NO_LONGER_LIVE,
-    NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY,
+    NO_OPEN_QUESTION, NOTHING_TO_PUBLISH, OPEN_QUESTION_BLOCKS_DONE, PUBLISH_BUSY, PUBLISH_PAUSED,
     QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, not_on_published_message, pr_not_linked,
     question_rounds_used, wrong_pr_for_fix,
 };
@@ -362,6 +362,7 @@ async fn report_app_done(
         Ok(published) => published,
         Err(PublishError::NothingNew) => return Err(caller(NOTHING_TO_PUBLISH)),
         Err(PublishError::Busy) => return Err(caller(PUBLISH_BUSY)),
+        Err(PublishError::Paused) => return Err(caller(PUBLISH_PAUSED)),
         Err(PublishError::NotOnPublished(published)) => {
             return Err(caller(not_on_published_message(&published)));
         }

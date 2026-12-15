@@ -53,7 +53,7 @@ as it is then. The session
 works from that copy, so editing the issue afterwards doesn't change what gets
 built. To pick up an edit, cancel the run and queue the issue again. The same
 goes for the line: a queued or running ticket keeps the harness and repos its
-line had when you queued it. Each row on the Factory page shows the line's
+line had when you queued it. The board shows the run under the line's
 name from then, even after you rename or delete the line.
 
 An issue can only be in the queue once at a time. After its run finishes, fails
@@ -85,22 +85,23 @@ The planner also judges the ticket:
 - **complete**: it could write criteria without asking anything.
 - **had gaps**: something missing changed what gets built, so it asked you.
   It asks with `factory_ask_human`, one question at a time, up to the line's
-  **Questions the planner may ask** across the whole run, send-backs included. After that, it has to
-  write criteria from what it has.
+  **Questions the planner may ask** across the whole run, send-backs
+  included. After that, it has to write criteria from what it has.
 - **too big for one PR**: the run is flagged on the Factory page and still
   builds as one PR. The planner's notes say how it would split the ticket.
 - **too vague**: there isn't enough to say what to build. With **Stop**, the
   run fails ("The ticket is too vague to build") and the planner's notes show
-  why. With **Ask**, the run waits on you (see [Waiting on you](#waiting-on-you)).
+  why. With **Ask**, the run waits on you (see
+  [Waiting on you](#waiting-on-you)).
 
-The criteria and the planner's notes show on the run's row, labelled as the
+The criteria and the planner's notes show on the run's page, labelled as the
 planner's words. With the criteria checker on, they go to it next. Once they
 are through, with **Criteria approval** set to **Ask**, they wait for you at
 gate A. With **Auto**, the build starts on the next check.
 
 Refine has the same time limit as a build, and the same reminders when the
-planner ends a turn without reporting. Press **Planner** on a refining run's
-row to watch it.
+planner ends a turn without reporting. Press **Open workspace** beside the
+refine step on a run's page to watch it.
 
 ## The criteria checker
 
@@ -115,7 +116,7 @@ the code it rests on. It doesn't rewrite the criteria.
 It sees the ticket the way the planner and you did, with hidden text such as
 HTML comments taken out. It is told to judge the criteria against the repo's
 committed code. If the planner's checkout had uncommitted changes, or commits
-that aren't on the remote, when the check started, the run's row says so, the
+that aren't on the remote, when the check started, the run's page says so, the
 checker is told to ignore them, and the check still runs.
 
 The checker has only Read, Grep and Glob, kept to the checkout. It gets no
@@ -124,7 +125,7 @@ files. Each check has 15 minutes.
 
 - **Pass**: the criteria go on to gate A or the build, as **Criteria
   approval** says. Anything the checker noted on a pass is kept, shown on
-  the row, and shown at gate A if the gate opens.
+  the run's page, and shown at gate A if the gate opens.
 - **Revise**: the planner gets what the checker found, fenced and labelled as
   the checker's words, as material to weigh rather than instructions, in the
   same session. It revises the criteria, and they are checked again.
@@ -142,7 +143,7 @@ files. Each check has 15 minutes.
   person to look". A flagged revise goes to you, not back to the planner.
 
 At gate A, what the checker said shows below the planner's criteria,
-labelled as the checker's words. Each round shows on the run's row. A check
+labelled as the checker's words. Each round shows on the run's page. A check
 that crashes, times out or answers in the wrong shape runs once more. If that
 fails too, the run waits on you ("Factory criteria review failed") with
 **Review again** and **Fail the run**.
@@ -165,10 +166,11 @@ Once the criteria are through, the factory stops the planner and opens a
 workspace for the build, the same way **Start work** does on an issue. The
 ticket's text and the criteria reach the builder fenced, as the requirements
 for the change, so neither can change how the build runs. The brief says
-whether you approved the criteria or the line let them through. The repo's **Build and test** and
-**Tooling** [playbook](workspaces.md#repo-playbooks) text goes in too, under
-headings of its own and unfenced: you wrote it in Settings, so the session
-follows it as your own instructions. The session is told to:
+whether you approved the criteria or the line let them through. The repo's
+**Build and test** and **Tooling** [playbook](workspaces.md#repo-playbooks)
+text goes in too, under headings of its own and unfenced: you wrote it in
+Settings, so the session follows it as your own instructions. The session is
+told to:
 
 1. read the acceptance criteria and satisfy each one;
 2. make the change, with tests;
@@ -186,8 +188,8 @@ Anyone who can file an issue on a repo can write a ticket, and the session
 runs with your GitHub sign-in, so read an issue before you queue one you
 didn't write.
 
-You can watch any build: press **Workspace** on its row to open the workspace
-and its terminal.
+You can watch any build: press **Open workspace** beside its step on the
+run's page to open the workspace and its terminal.
 
 ## The PR reviewer
 
@@ -223,9 +225,9 @@ It answers **pass** or **fix**, with its verdict on each criterion and up to
 15 findings. Each finding is an unmet criterion, a bug, a change outside the
 ticket, a safety problem or something else, with a file and line where it
 can. A pass that leaves a criterion unmet, or carries an unmet, bug or
-safety finding, counts as an answer in the wrong shape. The Factory page
-shows every review on the run's row, labelled as the reviewer's words, and
-notes when the diff was cut short.
+safety finding, counts as an answer in the wrong shape. A run's page shows
+every review, labelled as the reviewer's words, and notes when the diff was
+cut short.
 
 - **Pass**: the factory checks GitHub once more. If the PR's head moved, or
   it was retargeted at another branch, while the review ran, it reviews the
@@ -310,7 +312,7 @@ and its stream once a minute:
 - the PR's head moved past the commit its review read, or the PR was
   retargeted at another branch, as the poller sees it or GitHub reports it:
   it asks you ("Factory PR changed after review"), naming the commit and
-  branch the review read and the ones the PR has now. The row shows the
+  branch the review read and the ones the PR has now. The run's page shows the
   commit the run ships ("Reviewed at …").
 
 Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
@@ -440,8 +442,8 @@ Each run is made of steps, each one agent session doing one job. A refine
 step is the planner writing criteria. It runs again in the same planner
 session when you send the criteria back or fill in a vague ticket. A build
 step is the builder, and runs again for each fix round. The criteria check
-and the PR review are steps too, with no session. Each run's row on the
-Factory page lists its steps, where each one stands, and the summary its
+and the PR review are steps too, with no session. Each run's page lists
+its steps, where each one stands, and the summary its
 session wrote.
 
 A step's session reports back through three Yarvis MCP tools, offered only to
@@ -483,10 +485,10 @@ its time limit starts again from then. Its question or escalation stays open.
 
 A session's question, a step the factory paused, criteria waiting at gate A,
 or a ticket too vague to refine shows on the Factory page under **Waiting on
-you** and in the attention bell's Build group, opening the Factory page. The
-title is always the app's. Text a session wrote, such as a question, the reason it
-gave for being blocked, or the planner's criteria, is labelled as the
-builder's or the planner's words.
+you** and in the attention bell's Build group, opening the run's page. The
+title is always the app's. Text a session wrote, such as a question, the
+reason it gave for being blocked, or the planner's criteria, is labelled as
+the builder's or the planner's words.
 
 - Answer a question by picking one of its options, writing your own answer, or
   both. The session gets it as its next instruction and carries on.
@@ -511,7 +513,7 @@ builder's or the planner's words.
 - A closed PR offers **Accept the close**, which ends the run as **PR
   closed**, and **Queue it again**, which ends it the same way and then
   queues the ticket as a new run on its line, the same way the queue button
-  does. If the line refuses the ticket, the run stays closed and its row
+  does. If the line refuses the ticket, the run stays closed and its page
   says why.
 - A dropped, deleted or done stream offers **Leave the PR to me**, which ends
   the run as **Handed to you**, and **Fail the run**.
@@ -534,6 +536,100 @@ Answering needs the same permission as answering an agent's question, so a
 device without it can read the requests but can't answer them. Cancelling a
 run closes its open requests and clears their bell items.
 
+## The board and a run's page
+
+The Factory page's board has a lane for each line and a column for each
+stage: Queued, Refine, Criteria review, Gate A, Building, PR review, Fix
+rounds, Shipping, and Done or failed. A build after the PR reviewer sent the
+PR back sits under Fix rounds. Each run is a card in its stage's column, with
+one line saying what it waits on, such as "Builder working" or "Ship stream:
+CI". A run with a request open for you has an amber outline and says so, as
+in "Gate A: you". Queued cards have arrows to move a run up or down among
+runs of the same priority.
+
+Click a card to open the run's page. It shows:
+
+- where the run is, with links to the issue, the PR and the ship stream
+  (which opens the Heads down page);
+- **Move up**, **Move down**, **Pause this run** or **Resume this run**, and
+  **Cancel**, while the run can still take them;
+- **Tell the run something**, a box for a note to the run (see
+  [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
+- the requests waiting on you, answered there as on the Factory page;
+- the acceptance criteria, labelled as the planner's;
+- each step with its outcome, its summary, and **Open workspace** for the
+  workspace it ran in;
+- each round of the criteria checker and the PR reviewer, labelled as theirs;
+- a timeline of the run's events, the requests it made, and your answers.
+  A note no session has been given yet is marked "not delivered yet".
+
+## Pausing a run and leaving it a note
+
+**Pause this run** on a queued or building run's page holds that one run.
+While it is paused, the run:
+
+- starts no step: no refine, no build, no fix round and no hand-off to a ship
+  stream;
+- starts no criteria check or PR review, and settles none that finishes
+  meanwhile, so a checker's send-back or a reviewer's verdict waits until you
+  resume;
+- takes no answers to its requests: answering one says "This run is paused.
+  Resume it to answer, or cancel the run.";
+- publishes nothing on a repo that builds as the GitHub App: a builder that
+  reports done is told to wait, and to report done again once you resume;
+- doesn't take a build slot or hold up its line if it is queued, so the next
+  run goes ahead of it.
+
+A session already running is left alone. The step's time limit doesn't run
+while the run is paused, the same as while it waits on you. Its card says
+"Run paused". **Resume this run** picks it up again on the next check, with a
+fresh time limit for a running step. A shipping run can't be paused, since
+the ship stream has it. Nor can a GitHub App run waiting on your approval or
+the merge.
+
+**Tell the run something** leaves the run a note in your words, such as
+"use the v2 API", up to 2000 characters. If the planner or the builder is
+working and hasn't asked you anything, its session gets the note now,
+starting "From the user:", along with any earlier note it hasn't had. Either
+way the note is kept on the run. The next step that talks to the planner's or
+the builder's session reads every note it hasn't had, quoted as yours: a new
+refine or build, an answer you send, a send-back, or a fix round. A criteria
+check or PR review has no session, so it never gets a note.
+
+If no such step comes, say because the PR passes review and ships, the note
+is never delivered. The run's page marks a note no session has had yet as
+"not delivered yet". The note box doesn't ask you to confirm, since you typed
+the note yourself.
+
+## Asking the assistant
+
+The chat assistant has tools for the factory:
+
+- `factory_queue` lists the lines, every live run with where it is, and the
+  requests waiting on you, so "what's blocked on me?" has an answer;
+- `factory_run_status` reads one run as its page shows it;
+- `factory_enqueue` queues an issue on a line, naming the repo as
+  `owner/name`;
+- `factory_answer` records your answer to a request;
+- `factory_abandon_run` cancels a run;
+- `factory_tell_run` passes a run your note, as the note box does;
+- `factory_pause_run` pauses or resumes a run;
+- `factory_reorder` moves a queued run up or down.
+
+Queueing, answering, cancelling, notes, pausing and resuming always ask you
+to confirm first, however the message was sent. Reordering asks on a spoken
+turn, like the app's other destructive tools. An answer the assistant
+recorded shows as yours, "through the assistant", on the run's timeline.
+
+A heads-down pass never gets `factory_enqueue`, `factory_answer`,
+`factory_abandon_run`, `factory_tell_run` or `factory_pause_run`: queueing
+work, answering a gate, ending or pausing a run are your calls, and a note
+reaches a session that acts with its own permissions. A specialist never gets
+`factory_answer`, `factory_abandon_run` or `factory_tell_run`, even with a
+grant. What a run shows that someone else wrote, such as the ticket, a
+session's summary or a reviewer's findings, reaches the assistant fenced as
+quoted text.
+
 ## Run states
 
 - **Queued**: waiting its turn. Use the arrows to reorder the queue.
@@ -549,15 +645,19 @@ run closes its open requests and clears their bell items.
 - **Reviewing the PR**: the builder reported its PR, or linked one without
   reporting, and the PR reviewer is reviewing it, or the run waits on you
   after the review.
-- **Shipping**: the review passed and a ship stream carries the PR. The row
+- **Shipping**: the review passed and a ship stream carries the PR. Its card
   shows the stream's stage.
 - **Merged**: the PR merged.
 - **PR closed**: the PR closed without merging and you accepted it.
 - **Handed to you**: you took the PR over from a dropped or stalled stream.
-- **Waiting for your approval** and **Approved, merging**: on a repo that
-  builds as the GitHub App, the review passed and the run waits for your
-  approval, then for Yarvis to merge. No ship stream is opened.
-- **Failed**: the row says why. A run fails when its planning or build
+- On a repo that builds as the GitHub App, a run with an open PR has no ship
+  stream, and its card and page say what it waits on instead: **Waiting for
+  your approval**, **Approved, marking ready**, **Approved, merging once CI
+  passes**, or the question it has for you (**CI failed**, **PR moved after
+  your approval**, **GitHub refused the merge**, **PR has commits the
+  factory didn't publish**, **PR changed after review**, **PR closed on
+  GitHub**).
+- **Failed**: the run's page says why. A run fails when its planning or build
   workspace couldn't be created or didn't provision, or was archived or
   deleted before refine finished or a PR was linked. It also fails when
   refine or the build ran past the time limit, when the planner or the
@@ -607,8 +707,8 @@ amber. It only warns. It never stops a ticket from starting.
 two hours to start with: refine without reporting its criteria, a build
 without linking a PR. It is what frees the slot when a session stops early or
 sits waiting at a prompt. Time spent waiting on your answer doesn't count:
-the clock starts again when the session carries on. **Pause** stops queued
-tickets from starting. Runs already in flight carry on.
+the clock starts again when the session carries on. **Pause factory** stops
+queued tickets from starting. Runs already in flight carry on.
 
 Both are kept in the `factory` section of `settings.json`. The lines and the
 warning threshold are `factoryLines` and `factoryInFlightWarning`; see

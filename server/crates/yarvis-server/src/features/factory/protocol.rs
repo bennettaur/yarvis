@@ -67,6 +67,9 @@ pub const NOTHING_TO_PUBLISH: &str = "Your branch has no commits Yarvis hasn't a
 /// Said to the builder when an earlier done report is still publishing.
 pub const PUBLISH_BUSY: &str = "Yarvis is still publishing your commits from an earlier report. Wait a minute, then report done again.";
 
+/// Said to the builder when it reports done on a run the user paused.
+pub const PUBLISH_PAUSED: &str = "The user paused this run, so Yarvis won't publish your commits yet. End your turn now. Report done again once the user tells you the run is resumed.";
+
 /// Said to the builder when the engine couldn't publish its work. The user
 /// is asked what to do; their answer arrives as the next instruction.
 pub const NEXT_AFTER_PUBLISH_FAILED: &str = "Yarvis couldn't publish your commits, and the user has been asked what to do. End your turn now. If they want you to carry on, that arrives as your next instruction.";

@@ -1,11 +1,15 @@
-//! Queueing a ticket on a line: the one path for the Factory page's queue
-//! button and for queueing a ticket again after its PR was closed.
+//! Queueing a ticket on a line, and cancelling a run. Queueing is the one
+//! path for the Factory page's queue button and for queueing a ticket again
+//! after its PR was closed.
 
 use uuid::Uuid;
 
 use super::engine::tick_soon;
 use super::lines::current_lines;
-use super::store::{FactoryRun, NewRun, enqueue};
+use super::refine::stop_run_sessions;
+use super::review_run::pool;
+use super::ship::drop_ship_stream;
+use super::store::{FactoryRun, NewRun, cancel_run, enqueue, get_run, set_paused};
 use crate::AppState;
 use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
@@ -128,4 +132,58 @@ pub async fn queue_ticket(
     };
     tick_soon(state);
     Ok(run)
+}
+
+/// Cancels a run that hasn't finished: the one path for the Factory page's
+/// cancel button and the assistant's `factory_abandon_run`. `false` when the
+/// run is unknown or already finished.
+pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
+    let db = pool(state)?;
+    let before = get_run(db, id).await?;
+    let Some(cancelled) = cancel_run(db, id).await? else {
+        return Ok(false);
+    };
+    // A cancelled run's sessions are stopped, or the builder would carry on,
+    // open a PR nobody is waiting for, and run beside the next build past the
+    // limit. The engine archives the planning workspace.
+    stop_run_sessions(
+        state,
+        id,
+        [cancelled.workspace_id, cancelled.planning_workspace_id],
+    )
+    .await;
+    // A shipping run's stream is dropped; its PR stays for the user.
+    if let Some(stream) = cancelled.owned_stream_id {
+        drop_ship_stream(db, stream).await;
+    }
+    // An approval Yarvis submitted for an app run no longer stands for
+    // anything.
+    if let Some(run) = before {
+        super::app_identity::approve::dismiss_approval(state, &run).await;
+    }
+    tick_soon(state);
+    Ok(true)
+}
+
+/// Pauses or resumes a queued or building run: the one path for the run
+/// page's button and the assistant's `factory_pause_run`. A resumed run is
+/// picked up on the next tick, so it ticks soon. `false` when nothing
+/// changed.
+pub async fn pause_run(state: &AppState, id: Uuid, paused: bool) -> sqlx::Result<bool> {
+    let changed = set_paused(pool(state)?, id, paused).await?;
+    if changed && !paused {
+        tick_soon(state);
+    }
+    Ok(changed)
+}
+
+/// Why pausing or resuming a run changed nothing, for the route and the
+/// assistant's tool.
+pub fn pause_refusal(paused: bool) -> String {
+    let state = if paused {
+        "already paused"
+    } else {
+        "not paused"
+    };
+    format!("no such run, it is finished or shipping, or it is {state}")
 }

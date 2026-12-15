@@ -133,6 +133,19 @@ cat "{d}/answer-$n.jsonl""#
         std::fs::read_to_string(self.file(name)).unwrap()
     }
 
+    async fn set_paused(&self, paused: bool) {
+        let action = if paused { "pause" } else { "resume" };
+        let (status, body) = self
+            .api()
+            .call(
+                "POST",
+                &format!("/api/factory/runs/{}/{action}", self.refine.run_id),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
     async fn stage(&self) -> Option<String> {
         self.refine.run().await.stage
     }
@@ -791,6 +804,80 @@ async fn cancelling_a_run_in_review_cancels_its_checker() {
     .await;
     let reviews = checker.reviews().await;
     assert_eq!(reviews[0]["error"], "the run ended");
+}
+
+// ---- pausing ----
+
+#[tokio::test]
+async fn a_paused_run_starts_no_checker_until_resumed() {
+    let checker = Checker::start(json!({}), vec![pass(1)]).await;
+    checker.refine.report_ok(complete(&["It works"])).await;
+    checker.set_paused(true).await;
+    checker.refine.tick().await;
+    assert_eq!(checker.stage().await.as_deref(), Some("criteria_review"));
+    assert!(checker.reviews().await.is_empty());
+    assert!(!checker.file("count").exists(), "the checker ran");
+
+    checker.set_paused(false).await;
+    checker.review_until_stage("build_queued").await;
+    assert_eq!(checker.reviews().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_send_back_that_finished_while_paused_settles_only_on_resume() {
+    let checker = Checker::start(json!({}), vec![pass(1)]).await;
+    checker.refine.report_ok(complete(&["It works"])).await;
+    let Reply::Answer(answer) = revise(1, "Nothing covers the empty list.") else {
+        unreachable!()
+    };
+    let agent_run = checker.insert_agent_run("succeeded", Some(answer)).await;
+    checker.insert_attempt(Some(agent_run), 1, None).await;
+    checker.set_paused(true).await;
+
+    checker.refine.tick().await;
+    assert_eq!(checker.stage().await.as_deref(), Some("criteria_review"));
+    let kinds: Vec<String> = checker
+        .refine
+        .steps()
+        .await
+        .into_iter()
+        .map(|s| s.kind)
+        .collect();
+    assert_eq!(kinds, ["refine", "criteria_review"]);
+    let reviews = checker.reviews().await;
+    assert_eq!(reviews.len(), 1, "{reviews:?}");
+    assert_eq!(reviews[0]["verdict"], Value::Null);
+
+    checker.set_paused(false).await;
+    checker.review_until_stage("refine").await;
+    let reviews = checker.reviews().await;
+    assert_eq!(reviews[0]["verdict"], "revise");
+}
+
+#[tokio::test]
+async fn a_run_paused_after_gate_a_waits_in_the_build_queue_until_resumed() {
+    let checker = Checker::start(json!({ "gateA": "ask" }), vec![pass(1)]).await;
+    checker.refine.report_ok(complete(&["It works"])).await;
+    checker.review_until_stage("gate_a").await;
+    let request = checker.refine.only_request().await;
+    let (status, body) = checker
+        .refine
+        .answer(&request, json!({ "choice": "Approve" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(checker.stage().await.as_deref(), Some("build_queued"));
+
+    checker.set_paused(true).await;
+    checker.refine.tick().await;
+    let run = checker.refine.run().await;
+    assert_eq!(run.stage.as_deref(), Some("build_queued"));
+    assert_eq!(run.workspace_id, None);
+
+    checker.set_paused(false).await;
+    checker.refine.tick().await;
+    let run = checker.refine.run().await;
+    assert_eq!(run.stage.as_deref(), Some("build"));
+    assert!(run.workspace_id.is_some());
 }
 
 // ---- what a server that died leaves behind, recovered by the tick ----

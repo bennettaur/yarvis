@@ -9,6 +9,7 @@ use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identit
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
+use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING};
 use super::refine::{archive_finished_planning, start_refine};
@@ -183,6 +184,11 @@ fn judge(
     } else {
         ("the workspace", "before a PR was linked")
     };
+    // A paused run settles nothing and has no time limit. Resuming it gives
+    // a running step a fresh clock.
+    if progress.paused {
+        return Judgement::StillBuilding;
+    }
     if let Some(number) = progress.pr_number {
         // The session reports done itself after linking its PR, so the PR
         // settles the run only once the session has ended a turn without
@@ -306,12 +312,15 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     let identity = snapshot_identity(db, run.id)
         .await
         .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
+    let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
+        .await
+        .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
         state,
         CreateWorkspaceInput {
             name: run.source_title.clone(),
             repo_ids: vec![run.repo_id],
-            brief: Some(builder_brief(run, &notes, identity)),
+            brief: Some(brief),
             // The snapshot's harness, so editing the line after queueing
             // doesn't change who builds it. The kick-off falls back to the
             // default when the user has since stopped allowing it.
@@ -355,6 +364,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
     match recorded {
         Ok(true) => {
             start_kick_off(state, workspace.id);
+            notes_started(state, run.id, workspace.id, notes_through).await;
             Ok(Started::Started)
         }
         Ok(false) => Ok(Started::Cancelled),
@@ -615,6 +625,7 @@ mod tests {
             run_id: Uuid::nil(),
             stage: Some("build".into()),
             open_request: false,
+            paused: false,
             workspace_id: Some(Uuid::nil()),
             workspace_status: Some("active".into()),
             workspace_error: None,
@@ -624,6 +635,20 @@ mod tests {
             step_status: Some(StepStatus::Running),
             unreported_turns: 0,
         }
+    }
+
+    #[test]
+    fn a_paused_run_has_no_time_limit() {
+        let stale = BuildProgress {
+            started_at: Some(Timestamp(Utc::now() - HOUR * 3)),
+            ..progress()
+        };
+        assert_eq!(judge(&stale, Utc::now(), HOUR), Judgement::TimedOut);
+        let paused = BuildProgress {
+            paused: true,
+            ..stale
+        };
+        assert_eq!(judge(&paused, Utc::now(), HOUR), Judgement::StillBuilding);
     }
 
     #[test]

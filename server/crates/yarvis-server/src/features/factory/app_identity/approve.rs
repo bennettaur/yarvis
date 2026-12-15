@@ -39,10 +39,11 @@ use crate::features::attention::raise::{
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
 use crate::features::factory::engine::tick_soon;
-use crate::features::factory::protocol::{app_merge_fix_message, send_to_session};
+use crate::features::factory::notes::send_step_message;
+use crate::features::factory::protocol::app_merge_fix_message;
 use crate::features::factory::refine::stop_run_sessions;
 use crate::features::factory::requests::{
-    APPROVE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
+    APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind,
     RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
     insert_run_request, record_answer, ring_for, ticket_label,
@@ -388,11 +389,20 @@ pub(in crate::features::factory) async fn answer_approval(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     match choice {
         Some(APPROVE_OPTION) => {}
-        Some(FAIL_OPTION) => return fail_app_run(state, request, text).await,
-        _ => return Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(FAIL_OPTION) => return fail_app_run(state, request, text, via).await,
+        _ => return Err(choose_one_of(request)),
+    }
+    // Checked before GitHub, since the approval can't be taken back once
+    // submitted; record_answer checks again under the lock.
+    let paused = get_run(answer_pool(state)?, request.run_id)
+        .await?
+        .is_some_and(|run| run.paused_at.is_some());
+    if paused {
+        return Err(AnswerError::Paused);
     }
     approve_pr(state, request.run_id)
         .await
@@ -400,7 +410,7 @@ pub(in crate::features::factory) async fn answer_approval(
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     lock_run(&mut tx, request.run_id).await?;
-    let answered = record_answer(&mut tx, request.id, text, choice).await?;
+    let answered = record_answer(&mut tx, request.id, text, choice, via).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
     tick_soon(state);
@@ -417,11 +427,12 @@ pub(in crate::features::factory) async fn answer_app_pr(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     match (RequestPurpose::parse(&request.purpose), choice) {
-        (_, Some(FAIL_OPTION)) => fail_app_run(state, request, text).await,
+        (_, Some(FAIL_OPTION)) => fail_app_run(state, request, text, via).await,
         (Some(RequestPurpose::AppPrUnpublished), Some(REVIEW_AGAIN_OPTION)) => {
-            review_shipping_pr_again(state, request, text).await
+            review_shipping_pr_again(state, request, text, via).await
         }
         (
             Some(
@@ -430,8 +441,8 @@ pub(in crate::features::factory) async fn answer_app_pr(
                 | RequestPurpose::AppMergeRefused,
             ),
             Some(FIX_AGAIN_OPTION),
-        ) => fix_app_pr(state, request, text).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        ) => fix_app_pr(state, request, text, via).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -443,6 +454,7 @@ async fn fix_app_pr(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
@@ -454,7 +466,7 @@ async fn fix_app_pr(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
         ));
     };
-    if !record_answer(&mut tx, request.id, text, Some(FIX_AGAIN_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(FIX_AGAIN_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     let moved = sqlx::query(
@@ -477,7 +489,7 @@ async fn fix_app_pr(
     resolve_merge_bell(db, run.id).await;
     dismiss_approval(state, &run).await;
     let message = app_merge_fix_message(pr_number, text);
-    let delivered = send_to_session(state, workspace, &message).await;
+    let delivered = send_step_message(state, run.id, workspace, &message).await;
     tick_soon(state);
     Ok(Answered::Resumed { delivered })
 }
@@ -488,13 +500,14 @@ async fn fail_app_run(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     let Some(cancelled) =

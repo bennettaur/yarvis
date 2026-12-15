@@ -21,15 +21,16 @@ use uuid::Uuid;
 
 use super::criteria_review::cancel_checker;
 use super::engine::{Started, tick_soon};
+use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
     OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message, send_to_session,
+    send_back_message,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
-    APPROVE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest,
-    NewRunRequest, REFINE_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
+    APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
+    FactoryRequest, NewRunRequest, REFINE_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
     SEND_BACK_OPTION, answer_pool, choose_one_of, insert_run_request, open_request_for_step,
     record_answer, ring_for,
 };
@@ -126,12 +127,16 @@ pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) ->
 pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let settings = RefineSettings::of(run);
+    let (brief, notes_through) =
+        brief_with_notes(db, run.id, planner_brief(run, settings.max_question_rounds))
+            .await
+            .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
     let workspace = create_workspace(
         state,
         CreateWorkspaceInput {
             name: format!("Plan: {}", run.source_title),
             repo_ids: vec![run.repo_id],
-            brief: Some(planner_brief(run, settings.max_question_rounds)),
+            brief: Some(brief),
             harness: run.line().map(|line| line.harness),
             denied_tools: PLANNER_DENIED_TOOLS.map(String::from).into(),
             ..CreateWorkspaceInput::default()
@@ -154,6 +159,7 @@ pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<S
     match recorded {
         Ok(true) => {
             start_kick_off(state, workspace.id);
+            notes_started(state, run.id, workspace.id, notes_through).await;
             Ok(Started::Started)
         }
         Ok(false) => Ok(Started::Cancelled),
@@ -458,17 +464,18 @@ pub(super) async fn answer_gate(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     match choice {
-        Some(APPROVE_OPTION) => approve_gate(state, request, text).await,
+        Some(APPROVE_OPTION) => approve_gate(state, request, text, via).await,
         Some(SEND_BACK_OPTION) => {
             let note = text.ok_or_else(|| {
                 AnswerError::Invalid("write what the planner should change".into())
             })?;
-            refine_again(state, request, Stage::GateA, note).await
+            refine_again(state, request, Stage::GateA, note, via).await
         }
-        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_AT_GATE).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, via, FAILED_AT_GATE).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -479,16 +486,17 @@ pub(super) async fn answer_vague(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     match choice {
         Some(REFINE_AGAIN_OPTION) => {
             let note = text.ok_or_else(|| {
                 AnswerError::Invalid("write the details the ticket is missing".into())
             })?;
-            refine_again(state, request, Stage::Refine, note).await
+            refine_again(state, request, Stage::Refine, note, via).await
         }
-        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, via, FAILED_BY_USER).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -496,13 +504,14 @@ async fn approve_gate(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(APPROVE_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(APPROVE_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     if !pass_gate_a(&mut tx, request.run_id, Stage::GateA, GateAPassedBy::User).await? {
@@ -522,6 +531,7 @@ async fn refine_again(
     request: &FactoryRequest,
     from: Stage,
     note: &str,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let send_back = from == Stage::GateA;
@@ -540,7 +550,7 @@ async fn refine_again(
                 .into(),
         ));
     };
-    if !record_answer(&mut tx, request.id, Some(note), Some(choice)).await? {
+    if !record_answer(&mut tx, request.id, Some(note), Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
     let in_refine = if send_back {
@@ -559,7 +569,7 @@ async fn refine_again(
     } else {
         refine_again_message(note)
     };
-    let delivered = send_to_session(state, planning, &message).await;
+    let delivered = send_step_message(state, run.id, planning, &message).await;
     let kind = if send_back {
         "sent_back"
     } else {
@@ -581,6 +591,7 @@ pub(super) async fn fail_from_request(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
     error: &str,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
@@ -588,7 +599,7 @@ pub(super) async fn fail_from_request(
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(FAIL_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     let failed = fail_run_in(&mut tx, run.id, error).await?;

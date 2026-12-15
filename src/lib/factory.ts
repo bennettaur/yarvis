@@ -158,7 +158,12 @@ export type FactoryRequestPurpose =
   | "ship_stalled"
   | "pr_closed"
   | "stream_dropped"
-  | "pr_head_changed";
+  | "pr_head_changed"
+  | "approve_pr"
+  | "app_pr_unpublished"
+  | "app_checks_failed"
+  | "app_head_moved"
+  | "app_merge_refused";
 
 export interface FactoryRequestOption {
   label: string;
@@ -190,6 +195,8 @@ export interface FactoryRequest {
   choice: string | null;
   createdAt: string;
   answeredAt: string | null;
+  /** `factory-page` or `chat` (the assistant recorded the user's answer). */
+  answeredVia?: string | null;
   repoOwner: string;
   repoName: string;
   sourceNumber: number;
@@ -229,6 +236,8 @@ export interface FactoryRun {
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
+  /** The ship stream carrying the PR, once review passed it. */
+  workStreamId: string | null;
   /** The ship stream's stage as the factory last saw it. */
   shipStage: ShipStage | null;
   /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
@@ -240,7 +249,9 @@ export interface FactoryRun {
   /** When Yarvis took an approved `app` run's PR out of draft; only checks after it count toward the merge. */
   prReadyAt: string | null;
   /** The purpose of the run's open request, if it has one: what the run is waiting on. */
-  openRequestPurpose: string | null;
+  openRequestPurpose: FactoryRequestPurpose | null;
+  /** When the user paused the run; the engine starts nothing new for it meanwhile. */
+  pausedAt: string | null;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -253,6 +264,20 @@ export interface FactoryRun {
   /** The PR reviewer's attempts, oldest first. */
   prReviews: PrReview[];
 }
+
+/** Whether a run is paused. `pausedAt` outlives a run that went on to ship
+ *  or end, and only a queued or building run has anything left to hold. */
+export function isPaused(run: FactoryRun): boolean {
+  return run.pausedAt !== null && (run.status === "queued" || run.status === "building");
+}
+
+/** The server's limit on a note (`MAX_NOTE_CHARS` in factory/notes.rs). */
+export const MAX_NOTE_CHARS = 2000;
+
+/** What the user is told when a note isn't sent to a session straight away.
+ *  The same words as `NOTE_SAVED` in factory/notes.rs. */
+export const NOTE_SAVED =
+  "Saved on the run. The next step that talks to the planner's or builder's session will read it. If no such step comes (say, the PR passes review and ships), the note is never delivered, and the run's page marks it undelivered.";
 
 export interface FactoryEvent {
   id: string;
@@ -277,6 +302,8 @@ export const FACTORY_CACHE_KEYS = {
   /** The core settings, for the lines and the warning threshold. Settings'
    *  Factory lines section invalidates it on save. */
   settings: "factory:settings",
+  /** One run's page. */
+  run: (id: string) => `factory:run:${id}`,
 };
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -317,11 +344,21 @@ export async function moveFactoryRun(id: string, direction: "up" | "down"): Prom
   return moved;
 }
 
-export async function listFactoryEvents(id: string): Promise<FactoryEvent[]> {
-  const { events } = await request<{ events: FactoryEvent[] }>(
-    `/api/factory/runs/${encodeURIComponent(id)}/events`,
+/** Pauses or resumes a queued or building run. */
+export async function setFactoryRunPaused(id: string, paused: boolean): Promise<void> {
+  const action = paused ? "pause" : "resume";
+  await request(`/api/factory/runs/${encodeURIComponent(id)}/${action}`, "POST");
+}
+
+/** Leaves the user's note for a run. `delivered` when a running step's
+ *  session got it now; otherwise the next step reads it. */
+export async function tellFactoryRun(id: string, text: string): Promise<{ delivered: boolean }> {
+  const { delivered } = await request<{ delivered: boolean }>(
+    `/api/factory/runs/${encodeURIComponent(id)}/notes`,
+    "POST",
+    { text },
   );
-  return events;
+  return { delivered };
 }
 
 export async function getFactoryConfig(): Promise<FactoryConfig> {
@@ -357,4 +394,18 @@ export async function answerFactoryRequest(
   answer: { choice?: string; answer?: string },
 ): Promise<FactoryAnswerResult> {
   return request(`/api/factory/requests/${encodeURIComponent(id)}/answer`, "POST", answer);
+}
+
+/** One run as its page shows it: the run, its events oldest first, and
+ *  every request it made, answered ones included. */
+export interface FactoryRunDetail {
+  run: FactoryRun;
+  events: FactoryEvent[];
+  requests: FactoryRequest[];
+  /** The `user_note` events no session has been given yet. */
+  unreadNoteIds: string[];
+}
+
+export async function getFactoryRunDetail(id: string): Promise<FactoryRunDetail> {
+  return request<FactoryRunDetail>(`/api/factory/runs/${encodeURIComponent(id)}`);
 }

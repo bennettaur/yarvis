@@ -10,8 +10,7 @@ import {
   SEND_BACK_OPTION,
 } from "../../lib/factory";
 import { useCachedResource } from "../../lib/resourceCache";
-
-const NO_REQUESTS: FactoryRequest[] = [];
+import { errorText, NO_REQUESTS } from "./board";
 
 /** The option the server refuses without the user's own words, by the app's
  *  purpose for the request. A label alone never counts: a session's question
@@ -38,6 +37,11 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   pr_closed: null,
   stream_dropped: null,
   pr_head_changed: null,
+  approve_pr: null,
+  app_pr_unpublished: null,
+  app_checks_failed: null,
+  app_head_moved: null,
+  app_merge_refused: null,
 };
 
 /** Who wrote a request's body, as its label says. The title is the app's. */
@@ -72,11 +76,7 @@ function notePlaceholder(request: FactoryRequest): string {
 /** Builders ask in the background, so the list re-reads on its own. */
 const POLL_MS = 10_000;
 
-function errorText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
-
-function RequestCard({
+export function RequestCard({
   request,
   onAnswered,
 }: {

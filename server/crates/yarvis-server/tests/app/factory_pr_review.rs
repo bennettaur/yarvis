@@ -434,6 +434,33 @@ cat "{dd}/answer-$n.jsonl""#
         .await
     }
 
+    async fn set_paused(&self, paused: bool) {
+        let action = if paused { "pause" } else { "resume" };
+        let (status, body) = self
+            .api
+            .call(
+                "POST",
+                &format!("/api/factory/runs/{}/{action}", self.run_id),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Starts the reviewer on a [`Reply::Gated`] answer, pauses the run,
+    /// lets the answer arrive and waits for the agent run to finish.
+    async fn finish_a_review_while_paused(&self) {
+        self.tick().await;
+        let agent_run = self.agent_run_until(0).await;
+        self.set_paused(true).await;
+        self.release(1);
+        until("the reviewer run to finish", || async {
+            (self.agent_run_status(&agent_run).await == "succeeded").then_some(())
+        })
+        .await;
+        self.tick().await;
+    }
+
     async fn run(&self) -> FactoryRun {
         run(&self.api, self.run_id).await
     }
@@ -1087,6 +1114,55 @@ async fn a_shipping_run_is_outside_the_lines_limit() {
     let next = queue(&review.api, review.run().await.repo_id, 8).await;
     review.tick().await;
     assert_eq!(run(&review.api, next.id).await.status, "building");
+}
+
+// ---- pausing ----
+
+#[tokio::test]
+async fn a_paused_run_starts_no_pr_review_until_resumed() {
+    let review = Review::start(2, vec![pass()]).await;
+    review.set_paused(true).await;
+    review.tick().await;
+    assert_eq!(review.run().await.stage.as_deref(), Some("pr_review"));
+    assert!(review.reviews().await.is_empty());
+    assert!(
+        !std::fs::canonicalize(review.dir.path())
+            .unwrap()
+            .join("count")
+            .exists(),
+        "the reviewer ran"
+    );
+
+    review.set_paused(false).await;
+    review.review_until_shipping().await;
+}
+
+#[tokio::test]
+async fn a_fix_that_arrived_while_paused_starts_no_build_until_resumed() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(fix())), pass()]).await;
+    review.finish_a_review_while_paused().await;
+    assert_eq!(review.run().await.stage.as_deref(), Some("pr_review"));
+    assert_eq!(review.build_steps().await, ["done"]);
+    assert_eq!(review.events("pr_sent_back").await, 0);
+    assert_eq!(review.reviews().await[0]["verdict"], Value::Null);
+
+    review.set_paused(false).await;
+    review.review_until_stage("build").await;
+    assert_eq!(review.build_steps().await, ["done", "running"]);
+}
+
+#[tokio::test]
+async fn a_pass_that_arrived_while_paused_doesnt_open_the_pr_until_resumed() {
+    let review = Review::start(2, vec![Reply::Gated(reply_value(pass()))]).await;
+    review.finish_a_review_while_paused().await;
+    let run = review.run().await;
+    assert_eq!(run.stage.as_deref(), Some("pr_review"));
+    assert_eq!(run.work_stream_id, None);
+    assert_eq!(review.reviews().await[0]["verdict"], Value::Null);
+
+    review.set_paused(false).await;
+    review.review_until_shipping().await;
+    assert_eq!(review.reviews().await[0]["verdict"], "pass");
 }
 
 // ---- more of the review ----
