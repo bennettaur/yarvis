@@ -39,6 +39,7 @@ use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
+pub(crate) use env::session_token;
 use env::{harness_token, session_env, ssh_auth_sock};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,

@@ -76,7 +76,7 @@ async fn a_read_prints_the_server_s_output_and_exit_code() {
         seen.clone(),
     )
     .await;
-    let ran = run(Some(port), &["pr", "checks", "--jq", ".[] | .name"]).await;
+    let ran = run(Some(port), &["pr", "checks", "--json", "name,state"]).await;
     assert_eq!(ran.code, 8);
     assert_eq!(ran.stdout, "checks out\n");
     assert_eq!(ran.stderr, "a warning\n");
@@ -84,7 +84,7 @@ async fn a_read_prints_the_server_s_output_and_exit_code() {
     let (headers, body) = &seen[0];
     assert_eq!(
         body,
-        &json!({ "args": ["pr", "checks", "--jq", ".[] | .name"] })
+        &json!({ "args": ["pr", "checks", "--json", "name,state"] })
     );
     assert_eq!(headers["authorization"], "Bearer attention");
     assert_eq!(headers["x-yarvis-session-key"], "ws-claude:x");

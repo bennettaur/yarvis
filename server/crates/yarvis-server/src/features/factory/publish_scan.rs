@@ -8,10 +8,15 @@
 //! they look like. A finding names the place and line but never the
 //! value, since the message goes to a request the user reads.
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde_json::Value;
 use yarvis_llm::error::credential_shapes;
 
+use super::steps::agent_session_key;
+use super::store::FactoryRun;
 use crate::AppState;
+use crate::pty::session_token;
 
 /// Shorter values in the secret blob are settings, not credentials (a chat
 /// id, a region), and would match ordinary text.
@@ -50,29 +55,68 @@ impl HeldSecrets {
     pub fn from_root(root: &Value) -> Self {
         fn walk(value: &Value, out: &mut Vec<String>) {
             match value {
-                Value::String(s) if s.trim().len() >= MIN_HELD_SECRET_LEN => {
-                    out.push(s.trim().to_string());
-                }
+                Value::String(s) => out.push(s.clone()),
                 Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
                 Value::Object(map) => map.values().for_each(|v| walk(v, out)),
                 _ => {}
             }
         }
+        let mut values = Vec::new();
+        walk(root, &mut values);
+        Self::from_values(values.iter().map(String::as_str))
+    }
+
+    /// Each value, and the forms it can leave in:
+    /// - each line of a value that spans lines (a PEM key), since the scan
+    ///   reads line by line and a file may hold only part of it;
+    /// - the standard base64 of a one-line value, unpadded so it also
+    ///   matches at the start of a longer encoding.
+    fn from_values<'a>(values: impl Iterator<Item = &'a str>) -> Self {
         let mut out = Vec::new();
-        walk(root, &mut out);
+        let mut keep = |s: &str| {
+            let s = s.trim();
+            if s.len() >= MIN_HELD_SECRET_LEN {
+                out.push(s.to_string());
+                if !s.contains('\n') {
+                    out.push(STANDARD_NO_PAD.encode(s));
+                }
+            }
+        };
+        for value in values {
+            keep(value);
+            if value.trim().contains('\n') {
+                value.lines().for_each(&mut keep);
+            }
+        }
         out.sort();
         out.dedup();
         Self(out)
     }
 
-    /// Reads the blob. A failed read is an error, never an empty list: a
+    /// Reads the blob and adds the tokens the run's terminals hold: the
+    /// ingest and MCP tokens every session gets, and the build agent's own
+    /// session token. A failed read is an error, never an empty list: a
     /// publish checked against nothing would pass whatever it carries.
-    pub async fn read(state: &AppState) -> Result<Self, String> {
+    pub async fn read(state: &AppState, run: &FactoryRun) -> Result<Self, String> {
         let root =
             state.secrets.read_root_async().await.map_err(|e| {
                 format!("couldn't read the stored secrets to check the publish: {e}")
             })?;
-        Ok(Self::from_root(&root))
+        let tokens = &state.session_tokens;
+        let session = run
+            .workspace_id
+            .map(|ws| session_token(&tokens.signing_key, &agent_session_key(ws)));
+        let mut held = Self::from_root(&root);
+        held.add([tokens.attention.as_str(), tokens.mcp.as_str()]);
+        held.add(session.as_deref());
+        Ok(held)
+    }
+
+    fn add<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
+        let more = Self::from_values(values.into_iter());
+        self.0.extend(more.0);
+        self.0.sort();
+        self.0.dedup();
     }
 }
 
@@ -135,13 +179,22 @@ pub fn scan_changed(
 pub fn scan_diff(diff: &str, held: &HeldSecrets) -> Option<Finding> {
     let mut file = String::new();
     let mut line = 0usize;
+    // Between a `diff --git` line and the file's first hunk. Only there is
+    // `+++ ` a header: inside a hunk it is an added line starting `++ `.
+    let mut in_header = false;
     for raw in diff.lines() {
-        if let Some(path) = raw.strip_prefix("+++ ") {
-            file = path.strip_prefix("b/").unwrap_or(path).to_string();
+        if raw.starts_with("diff --git ") {
+            in_header = true;
             continue;
         }
-        if raw.starts_with("--- ") || raw.starts_with("diff --git ") {
-            continue;
+        if in_header {
+            if let Some(path) = raw.strip_prefix("+++ ") {
+                file = path.strip_prefix("b/").unwrap_or(path).to_string();
+            }
+            if !raw.starts_with("@@ ") {
+                continue;
+            }
+            in_header = false;
         }
         if let Some(hunk) = raw.strip_prefix("@@ ") {
             // `@@ -a,b +c,d @@`: the new version's lines start at `c`.
@@ -265,6 +318,49 @@ mod tests {
             ("src/a.rs", 12, "an AWS access key")
         );
         assert_eq!(scan_diff(&diff.replace("+let", " let"), &held), None);
+    }
+
+    #[test]
+    fn an_added_line_that_starts_like_a_header_is_still_scanned() {
+        let held = HeldSecrets::default();
+        let diff = "diff --git a/notes.md b/notes.md\n\
+                    --- a/notes.md\n\
+                    +++ b/notes.md\n\
+                    @@ -1,1 +1,3 @@\n\
+                    \x20intro\n\
+                    +--- not a header\n\
+                    +++ ghp_ABCDEFGHIJKLMNOPQRSTUV\n";
+        let finding = scan_diff(diff, &held).unwrap();
+        assert_eq!(
+            (finding.place.as_str(), finding.line),
+            ("notes.md", 3),
+            "{finding:?}"
+        );
+    }
+
+    #[test]
+    fn each_line_of_a_held_key_is_held_on_its_own() {
+        let pem = "-----BEGIN TEST KEY-----\n\
+                   QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo\n\
+                   MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3A\n\
+                   -----END TEST KEY-----\n";
+        let held = HeldSecrets::from_root(&json!({ "key": pem }));
+        let leaked = b"fn main() {}\n// MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3A\n";
+        let finding = scan("src/a.rs", leaked, &held).unwrap();
+        assert_eq!((finding.line, finding.kind), (2, "a secret Yarvis holds"));
+    }
+
+    #[test]
+    fn a_held_secret_in_base64_is_found() {
+        let held = held();
+        // "plain-looking-held-value-0001" in standard base64, and inside a
+        // basic auth header where it starts the encoding.
+        let encoded = b"auth: cGxhaW4tbG9va2luZy1oZWxkLXZhbHVlLTAwMDE=\n";
+        assert!(scan("a", encoded, &held).is_some());
+        let mut held_extra = HeldSecrets::default();
+        held_extra.add(["a-session-token-value-001"]);
+        assert!(scan("a", b"YS1zZXNzaW9uLXRva2VuLXZhbHVlLTAwMQ", &held_extra).is_some());
+        assert!(scan("a", b"a-session-token-value-001", &held_extra).is_some());
     }
 
     #[test]

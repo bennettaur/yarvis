@@ -388,7 +388,9 @@ cut short.
     or added lines, found by the same check the engine runs before it
     publishes as the app. Here it only detects: the builder pushed the PR
     itself, so the credential is on GitHub already. The request names the
-    kind of secret and where it is, never the value.
+    kind of secret and where it is, never the value. When the diff was too
+    big for the reviewer to see whole, the check couldn't read all of it
+    either, and the request says the credential scan is incomplete.
 
   The request says which, in the app's words.
 
@@ -457,7 +459,11 @@ works differently:
   repo's own `repos/<owner>/<repo>/`. Yarvis checks the command itself and
   rebuilds it before running it, always against the build's repo, so the
   builder can't widen it by calling Yarvis directly. Anything else fails
-  with a message listing what works. If no token can be had, the read
+  with a message listing what works. `--jq` and `--template` don't work,
+  since Yarvis's `gh` would evaluate them where the token is; the builder
+  pipes `--json` or `gh api` output to its own `jq` instead. A build runs at
+  most two reads at once, and each read's output stops at 4 MB. If no token
+  can be had, the read
   fails; it never falls back to your login. Every agent session in the build
   workspace's agent tab runs this way, with no SSH agent and unsigned
   commits, including one you start or restart yourself there. If Yarvis
@@ -495,7 +501,10 @@ works differently:
   API keys, `hf_…`, `npm_…`, GitLab's `glpat-…`, AWS `AKIA…` keys and private
   key headers), and for any secret Yarvis itself holds at least 12
   characters long, such as your saved GitHub token, your provider keys and
-  the app's private key, whatever it looks like. A line that was already in
+  the app's private key, whatever it looks like. It also looks for the
+  tokens the build's terminals hold, each line of a secret that spans lines
+  (such as a private key), and the base64 form of each secret. A line that
+  was already in
   the file before the build doesn't count, since it was public already. A
   match stops the publish and waits on you with **Factory couldn't
   publish**, naming the kind of secret, the file and the line but never the

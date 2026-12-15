@@ -2205,6 +2205,29 @@ async fn a_secret_yarvis_holds_is_caught_whatever_it_looks_like() {
 }
 
 #[tokio::test]
+async fn the_build_terminal_s_own_tokens_are_held_secrets_too() {
+    let build = AppBuild::start().await;
+    let tokens = &build.api.state.session_tokens;
+    let session = session_token(
+        &tokens.signing_key,
+        &format!("ws-claude:{}", build.workspace_id),
+    );
+    for leaked in [&session, &tokens.attention, &tokens.mcp] {
+        let dir = tempfile::tempdir().unwrap();
+        let (clone, _) = builder_clone(dir.path(), |clone| {
+            commit_file(clone, "a.txt", &format!("ok\n{leaked}\n"), "Add a.txt");
+        });
+        build.point_at(&clone).await;
+        let result = build.publish_now().await;
+        assert!(
+            is_refused(&result, "a secret Yarvis holds on line 2 of a.txt"),
+            "{result:?}"
+        );
+    }
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
 async fn a_credential_in_the_pr_text_or_commit_message_publishes_nothing() {
     let build = AppBuild::start().await;
     let dir = tempfile::tempdir().unwrap();

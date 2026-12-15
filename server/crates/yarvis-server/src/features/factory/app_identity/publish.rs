@@ -1121,7 +1121,7 @@ async fn publish_claimed(
     let mut target = load_target(db, run).await?;
     // Checked before anything goes to GitHub, since every path below can
     // open the PR.
-    let held = HeldSecrets::read(state)
+    let held = HeldSecrets::read(state, run)
         .await
         .map_err(PublishError::Failed)?;
     check_for_secrets(

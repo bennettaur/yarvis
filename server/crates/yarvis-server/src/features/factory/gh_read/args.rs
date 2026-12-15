@@ -97,23 +97,14 @@ pub struct ReadRequest {
     pub command: Command,
     /// `--json` fields, for the commands that take them.
     pub json: Option<String>,
-    pub jq: Option<String>,
     /// `--repo`, if given. It must be the run's repo.
     pub repo: Option<String>,
 }
 
 /// The flags each command accepts. `true` means it takes a value.
-const PR_VIEW_FLAGS: &[(&str, &str, bool)] = &[
-    ("-c", "--comments", false),
-    ("", "--json", true),
-    ("-q", "--jq", true),
-];
+const PR_VIEW_FLAGS: &[(&str, &str, bool)] = &[("-c", "--comments", false), ("", "--json", true)];
 const PR_DIFF_FLAGS: &[(&str, &str, bool)] = &[("", "--name-only", false), ("", "--patch", false)];
-const PR_CHECKS_FLAGS: &[(&str, &str, bool)] = &[
-    ("", "--required", false),
-    ("", "--json", true),
-    ("-q", "--jq", true),
-];
+const PR_CHECKS_FLAGS: &[(&str, &str, bool)] = &[("", "--required", false), ("", "--json", true)];
 const RUN_VIEW_FLAGS: &[(&str, &str, bool)] = &[
     ("", "--log", false),
     ("", "--log-failed", false),
@@ -121,7 +112,6 @@ const RUN_VIEW_FLAGS: &[(&str, &str, bool)] = &[
     ("-a", "--attempt", true),
     ("-v", "--verbose", false),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
 const RUN_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-b", "--branch", true),
@@ -131,13 +121,9 @@ const RUN_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-e", "--event", true),
     ("-c", "--commit", true),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
-const ISSUE_VIEW_FLAGS: &[(&str, &str, bool)] = &[
-    ("-c", "--comments", false),
-    ("", "--json", true),
-    ("-q", "--jq", true),
-];
+const ISSUE_VIEW_FLAGS: &[(&str, &str, bool)] =
+    &[("-c", "--comments", false), ("", "--json", true)];
 const PR_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-s", "--state", true),
     ("-L", "--limit", true),
@@ -146,7 +132,6 @@ const PR_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-B", "--base", true),
     ("-H", "--head", true),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
 const ISSUE_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-s", "--state", true),
@@ -155,7 +140,6 @@ const ISSUE_LIST_FLAGS: &[(&str, &str, bool)] = &[
     ("-A", "--author", true),
     ("-a", "--assignee", true),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
 const SEARCH_CODE_FLAGS: &[(&str, &str, bool)] = &[
     ("", "--filename", true),
@@ -163,7 +147,6 @@ const SEARCH_CODE_FLAGS: &[(&str, &str, bool)] = &[
     ("", "--language", true),
     ("-L", "--limit", true),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
 const SEARCH_ISSUES_FLAGS: &[(&str, &str, bool)] = &[
     ("", "--state", true),
@@ -171,13 +154,8 @@ const SEARCH_ISSUES_FLAGS: &[(&str, &str, bool)] = &[
     ("", "--author", true),
     ("-L", "--limit", true),
     ("", "--json", true),
-    ("-q", "--jq", true),
 ];
-const API_FLAGS: &[(&str, &str, bool)] = &[
-    ("-X", "--method", true),
-    ("", "--paginate", false),
-    ("-q", "--jq", true),
-];
+const API_FLAGS: &[(&str, &str, bool)] = &[("-X", "--method", true), ("", "--paginate", false)];
 /// Accepted on every command.
 const REPO_FLAG: (&str, &str, bool) = ("-R", "--repo", true);
 
@@ -201,6 +179,19 @@ impl Parsed {
     }
 }
 
+const EXPRESSION_REFUSAL: &str = "--jq and --template don't work here: pipe the --json or gh \
+     api output to your own jq instead";
+
+/// `--jq` and `--template` in any form: `--jq x`, `--jq=x`, `-q x`, `-qx`,
+/// `-q=x`. The server's gh evaluates them with its own environment, which
+/// holds the installation token (`env.GH_TOKEN` in jq prints it).
+fn evaluates_expression(arg: &str) -> bool {
+    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+    name == "--jq"
+        || name == "--template"
+        || (!arg.starts_with("--") && (arg.starts_with("-q") || arg.starts_with("-t")))
+}
+
 fn split(args: &[String], table: &[(&str, &'static str, bool)]) -> Result<Parsed, String> {
     let lookup = |arg: &str| {
         table
@@ -222,6 +213,9 @@ fn split(args: &[String], table: &[(&str, &'static str, bool)]) -> Result<Parsed
         if !arg.starts_with('-') || arg == "-" {
             parsed.positionals.push(arg.clone());
             continue;
+        }
+        if evaluates_expression(arg) {
+            return Err(EXPRESSION_REFUSAL.to_string());
         }
         let (name, inline) = match arg.split_once('=') {
             Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
@@ -306,13 +300,13 @@ fn plain_value(value: &str, flag: &str) -> Result<String, String> {
 }
 
 /// The filter flags a list or search was given, each value checked as a
-/// [`plain_value`]. `--limit`, `--json`, `--jq` and `--repo` are handled on
+/// [`plain_value`]. `--limit`, `--json` and `--repo` are handled on
 /// their own.
 fn filters(parsed: &Parsed) -> Result<Vec<(&'static str, String)>, String> {
     parsed
         .flags
         .iter()
-        .filter(|(name, _)| !["--limit", "--json", "--jq", "--repo"].contains(name))
+        .filter(|(name, _)| !["--limit", "--json", "--repo"].contains(name))
         .filter_map(|(name, value)| value.as_ref().map(|v| (*name, v)))
         .map(|(name, value)| Ok((name, plain_value(value, name)?)))
         .collect()
@@ -485,7 +479,6 @@ pub fn parse(args: &[String]) -> Result<ReadRequest, String> {
             .value("--json")
             .map(|j| json_fields(&j))
             .transpose()?,
-        jq: parsed.value("--jq"),
         repo: parsed.value("--repo"),
     })
 }
@@ -688,10 +681,6 @@ impl ReadRequest {
             push("--json");
             push(json);
         }
-        if let Some(jq) = &self.jq {
-            push("--jq");
-            push(jq);
-        }
         if repo_flag.is_none() {
             push("--repo");
             push(repo);
@@ -768,21 +757,70 @@ mod tests {
         );
     }
 
+    const EXPRESSION_FLAGS: [&str; 4] = ["--jq", "-q", "--template", "-t"];
+
     #[test]
-    fn a_jq_expression_stays_one_argument() {
-        let request = parse(&[
+    fn jq_and_templates_are_refused_in_every_form() {
+        for command in [
+            "pr view 1 --json title",
+            "pr checks --json name",
+            "run view 9 --json jobs",
+            "run list --json status",
+            "issue view 3 --json body",
+            "pr list --json number",
+            "issue list --json number",
+            "search code word --json path",
+            "search prs word --json number",
+            "api repos/acme/widget/pulls",
+        ] {
+            for flag in EXPRESSION_FLAGS {
+                let mut forms = vec![format!("{flag} .x"), format!("{flag}=.x")];
+                if !flag.starts_with("--") {
+                    forms.push(format!("{flag}.x"));
+                }
+                for form in forms {
+                    let err = built(&format!("{command} {form}")).unwrap_err();
+                    assert!(err.contains("own jq"), "{command} {form}: {err}");
+                }
+            }
+        }
+        // The expression is the flag's value even when it holds spaces.
+        let err = parse(&[
             "pr".into(),
             "view".into(),
             "--json".into(),
-            "files".into(),
+            "title".into(),
             "--jq".into(),
-            ".files[] | .path".into(),
+            "env.GH_TOKEN".into(),
         ])
-        .unwrap();
-        let args = request
-            .gh_args("acme/widget", Some(&PrRef::Number(1)))
-            .unwrap();
-        assert!(args.contains(&".files[] | .path".to_string()));
+        .unwrap_err();
+        assert!(err.contains("own jq"), "{err}");
+    }
+
+    #[test]
+    fn no_rebuilt_command_carries_an_expression_flag() {
+        for allowed in [
+            "pr view 12 --json title,body",
+            "pr checks --json name",
+            "run view 99 --log --json jobs",
+            "run list --json status",
+            "issue view 3 -c --json body",
+            "pr list -s open --json number",
+            "issue list --json number,title",
+            "search code word --json path",
+            "search issues word --json number",
+            "api repos/acme/widget/pulls --paginate",
+        ] {
+            let args = built(allowed).unwrap();
+            for flag in EXPRESSION_FLAGS {
+                assert!(
+                    !args
+                        .iter()
+                        .any(|a| a == flag || a.starts_with(&format!("{flag}="))),
+                    "{allowed} -> {args:?}"
+                );
+            }
+        }
     }
 
     #[test]

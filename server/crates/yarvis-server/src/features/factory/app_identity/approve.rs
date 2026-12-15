@@ -1087,7 +1087,7 @@ async fn merge_now(
         .await
         .map_err(|e| e.to_string())?;
     let (headline, body) = merge_message(run, number, &subjects);
-    let held = HeldSecrets::read(state).await?;
+    let held = HeldSecrets::read(state, run).await?;
     if let Some(finding) = scan("the merge message", headline.as_bytes(), &held)
         .or_else(|| scan("the merge message", body.as_bytes(), &held))
     {

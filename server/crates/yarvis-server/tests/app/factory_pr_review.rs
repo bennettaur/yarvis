@@ -1301,6 +1301,18 @@ async fn a_credential_in_the_pr_description_is_caught_too() {
 }
 
 #[tokio::test]
+async fn a_diff_too_big_to_scan_whole_says_the_credential_scan_is_incomplete() {
+    let review = Review::start(2, vec![pass()]).await;
+    *review.forge.diff.lock().unwrap() = format!(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,2 @@\n{}",
+        "+filler line of ordinary code\n".repeat(5000)
+    );
+    let request = review.request_until("pr_review_unresolved").await;
+    let body = request["body"].as_str().unwrap();
+    assert!(body.contains("Credential scan incomplete"), "{request}");
+}
+
+#[tokio::test]
 async fn a_credential_the_pr_removes_doesnt_count() {
     let review = Review::start(2, vec![pass()]).await;
     *review.forge.diff.lock().unwrap() = format!(

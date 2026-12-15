@@ -528,13 +528,14 @@ async fn launch(
         repo_lock: format!("factory-snapshot:{}", run.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
-    let app_flag = match secret_flag(state, &run, &head, context.path()).await? {
-        Some(secret) => Some(match read.app_flag {
-            Some(flag) => format!("{secret} {flag}"),
-            None => secret,
-        }),
-        None => read.app_flag,
-    };
+    let app_flag =
+        match secret_flag(state, &run, &head, context.path(), read.diff_truncated).await? {
+            Some(secret) => Some(match read.app_flag {
+                Some(flag) => format!("{secret} {flag}"),
+                None => secret,
+            }),
+            None => read.app_flag,
+        };
     sqlx::query(
         "UPDATE factory_pr_reviews SET head_sha = $2, diff_truncated = $3, app_flag = $4,
              base_ref = $5
@@ -624,22 +625,30 @@ async fn secret_flag(
     run: &FactoryRun,
     head: &yarvis_forge::types::pr::PrHead,
     context: &Path,
+    diff_truncated: bool,
 ) -> Result<Option<String>, String> {
     if run.github_identity() == GithubIdentity::App {
         return Ok(None);
     }
-    let held = HeldSecrets::read(state).await?;
+    let held = HeldSecrets::read(state, run).await?;
     let diff = std::fs::read_to_string(context.join(DIFF_FILE))
         .map_err(|e| format!("couldn't read the PR's diff back to check it: {e}"))?;
     let finding = scan("the PR title", head.title.as_bytes(), &held)
         .or_else(|| scan("the PR body", head.body.as_bytes(), &held))
         .or_else(|| scan_diff(&diff, &held));
-    Ok(finding.map(|f| {
+    let found = finding.map(|f| {
         format!(
             "The PR carries {}. It is on GitHub already: remove it from the branch's history \
              and replace the credential if it's real.",
             f.located()
         )
+    });
+    // The diff file stops at the reviewer's cap, so lines past it went
+    // unchecked.
+    Ok(found.or_else(|| {
+        diff_truncated.then(|| {
+            "Credential scan incomplete: the diff was too large to check whole.".to_string()
+        })
     }))
 }
 
