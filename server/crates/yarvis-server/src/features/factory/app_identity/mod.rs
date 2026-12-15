@@ -217,10 +217,19 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 /// it. An error when it can't be told, so the caller refuses to launch rather
 /// than hand a builder the user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
+    workspace_builds_as_app(&state.db, workspace_id).await
+}
+
+/// [`builder_uses_app`] on the database alone, for the core, which holds no
+/// `AppState`.
+pub async fn workspace_builds_as_app(
+    db: &yarvis_db::Db,
+    workspace_id: Uuid,
+) -> Result<bool, String> {
     let refused = |e: String| {
         format!("couldn't tell whether this workspace builds as the factory's GitHub App: {e}")
     };
-    let db = state.db.pool().map_err(|e| refused(e.to_string()))?;
+    let db = db.pool().map_err(|e| refused(e.to_string()))?;
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
              OR EXISTS (SELECT 1 FROM factory_runs

@@ -400,12 +400,20 @@ works differently:
   also be updated on GitHub. If your approval is dismissed, it asks you to
   approve again. A PR merged on GitHub ends the run as **Merged**. A PR
   closed without merging cancels the approval request and asks you, as for
-  a shipping run. When your approval stops counting (it lapsed, the PR
-  closed, or you cancel the run), Yarvis dismisses it on GitHub.
+  a shipping run. If the PR is retargeted after your approval, **Review
+  again** dismisses the approval, and **Ship it as is** dismisses it and
+  asks you to approve the PR again on its new branch. When your approval
+  stops counting (it lapsed, the PR
+  closed, or you cancel the run), Yarvis dismisses it on GitHub. A run that
+  fails on its own (a time limit, its workspace archived, a review that
+  couldn't run) has its bot PR closed with a comment, as **Fail the run**
+  does.
 - Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
   unless you approved its published commit in Yarvis. Merging any factory
-  PR from Yarvis needs a device with the approve permission.
+  PR from Yarvis needs a device with the approve permission. A stack merge
+  from a workspace's Stack tab holds every layer it would merge to the
+  same rules.
 
 Set up the repo's branch protection or ruleset for this: require status
 checks (the factory merges on the checks for the commit you approved, and
@@ -581,7 +589,9 @@ While it is paused, the run:
 - takes no answers to its requests: answering one says "This run is paused.
   Resume it to answer, or cancel the run.";
 - publishes nothing on a repo that builds as the GitHub App: a builder that
-  reports done is told to wait, and to report done again once you resume;
+  reports done is told to wait, and is told to report done again once you
+  resume. Its turns that end meanwhile bring no reminder and no "didn't
+  report" request;
 - doesn't take a build slot or hold up its line if it is queued, so the next
   run goes ahead of it.
 

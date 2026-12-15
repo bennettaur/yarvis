@@ -1194,7 +1194,7 @@ async fn gh_of_started_agent(server: &Server, workspace: &str) -> (u16, String) 
 async fn insert_workspace(server: &Server, factory_app_builder: bool) -> String {
     let id: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO workspaces (name, slug, root_path, status, factory_app_builder)
-         VALUES ('Build', 'build', '/tmp/build', 'active', $1) RETURNING id",
+         VALUES ('Build', gen_random_uuid()::text, '/tmp/build', 'active', $1) RETURNING id",
     )
     .bind(factory_app_builder)
     .fetch_one(server.state.db.pool().unwrap())
@@ -1243,4 +1243,24 @@ async fn no_agent_starts_when_the_server_cant_tell_if_the_workspace_is_an_app_bu
     let (status, body) = gh_of_started_agent(&server, workspace).await;
     assert_eq!(status, 500, "{body}");
     assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+}
+
+/// A plain shell in an app builder's agent tab would have the user's `gh`,
+/// SSH agent and signing, so an attach there never spawns one. An ordinary
+/// workspace's tab still gets a shell.
+#[tokio::test]
+async fn an_app_builders_tab_never_gets_a_plain_shell() {
+    let server = serve(PtyOptions::default()).await;
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let builder = format!("ws-claude:{}", insert_workspace(&server, true).await);
+    let mut client = Client::connect(&server, &builder, hello(&token, &server)).await;
+    let error = client.wait_for_text("error").await;
+    assert_eq!(error["error"], "the factory builder's session has ended");
+    assert_eq!(client.wait_for_close().await, 4400);
+    assert!(!server.state.pty.exists(&builder));
+
+    let ordinary = format!("ws-claude:{}", insert_workspace(&server, false).await);
+    let mut client = Client::connect(&server, &ordinary, hello(&token, &server)).await;
+    client.wait_for_text("attached").await;
+    assert!(server.state.pty.exists(&ordinary));
 }

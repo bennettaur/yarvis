@@ -29,7 +29,8 @@ use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_pub
 use yarvis_server::features::factory::queue::nudge_paused_publish;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
-use yarvis_server::features::factory::store::{FactoryRun, get_run, set_paused};
+use yarvis_server::features::factory::store::{FactoryRun, fail_run, get_run, set_paused};
+use yarvis_server::features::factory::turn_end::{TurnEnd, on_turn_end};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
@@ -159,6 +160,7 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 .map(Value::from)
                 .unwrap_or_else(|| seen.body["commit_id"].clone());
             gh.approved_on = commit.as_str().map(str::to_string);
+            gh.review = Some("APPROVED");
             json_reply(
                 200,
                 &json!({ "id": 9, "state": "APPROVED", "commit_id": commit }),
@@ -1042,6 +1044,16 @@ async fn a_paused_build_isnt_published_until_the_run_resumes() {
     };
     assert!(flagged().await);
 
+    // The builder's turns end without a report while paused, which would
+    // otherwise remind it and then escalate.
+    for _ in 0..3 {
+        assert_eq!(
+            on_turn_end(&build.api.state, &key).await.unwrap(),
+            TurnEnd::Paused
+        );
+    }
+    assert!(build.open_request().await.is_none());
+
     // Resuming tells the builder to report again; a send that doesn't get
     // through leaves the flag for the next try.
     set_paused(build.db(), build.run_id, false).await.unwrap();
@@ -1480,6 +1492,51 @@ async fn a_pr_retargeted_after_its_review_asks_instead_of_merging() {
             .await
             .unwrap();
     assert_eq!(shown.as_deref(), Some("release"));
+}
+
+/// A retargeted, approved app PR, with the request it files.
+async fn retargeted_after_approval() -> (AppBuild, Uuid) {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().base = "release";
+    build.tick().await;
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "pr_head_changed");
+    (build, request)
+}
+
+#[tokio::test]
+async fn review_again_on_a_retargeted_app_pr_dismisses_the_approval() {
+    let (build, request) = retargeted_after_approval().await;
+
+    let (status, body) = build.answer(request, "Review again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["dismiss"]);
+}
+
+// The approval was given for a PR into `main`. Shipping it into `release`
+// is a different change, so it needs approving again.
+#[tokio::test]
+async fn ship_as_is_on_a_retargeted_app_pr_asks_for_a_new_approval() {
+    let (build, request) = retargeted_after_approval().await;
+    let body = build.request_body(request).await;
+    assert!(body.contains("asks you to approve again"), "{body}");
+
+    let (status, body) = build.answer(request, "Ship it as is").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["dismiss"]);
+    let shipped = run(&build.api, build.run_id).await;
+    assert_eq!(shipped.shipped_base_ref.as_deref(), Some("release"));
+    assert_eq!(shipped.approval_review_id, None);
+    assert_eq!(shipped.approval_sha, None);
+    assert_eq!(shipped.pr_ready_at, None);
+    let (_, purpose) = build.open_request().await.expect("an approval request");
+    assert_eq!(purpose, "approve_pr");
+
+    // Nothing merges on the old approval.
+    build.tick().await;
+    assert_eq!(build.gh().log, ["dismiss"]);
 }
 
 #[tokio::test]
@@ -2755,4 +2812,91 @@ async fn yarvis_merges_an_app_pr_only_on_the_approved_published_head() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     let (status, body) = merge(PUBLISHED).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+// A fix round that fails on the engine's side (here a time limit) leaves
+// the bot's PR open. The tick closes it once, as Fail the run would.
+#[tokio::test]
+async fn an_app_run_that_fails_on_the_engines_side_has_its_pr_closed_once() {
+    let build = AppBuild::start().await;
+    sqlx::query("UPDATE factory_runs SET pr_number = 5 WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    assert!(
+        fail_run(build.db(), build.run_id, "the build ran out of time")
+            .await
+            .unwrap()
+    );
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["comment", "close"]);
+    build.tick().await;
+    assert_eq!(build.gh().log, ["comment", "close"]);
+}
+
+// Fix again on failed CI goes back through the builder and the reviewer.
+// CI on the new commit finishes before the user approves it, and the
+// factory still merges it once the PR has been ready past the settle time.
+#[tokio::test]
+async fn fix_again_runs_through_a_new_approval_to_the_merge() {
+    let build = AppBuild::start_reviewed().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "First");
+    });
+    build.point_at(&clone).await;
+    let fakes = tempfile::tempdir().unwrap();
+    build
+        .ready_for_review(fakes.path(), &["pass", "pass"])
+        .await;
+
+    build.report_done().await;
+    build
+        .tick_until("the review to pass", |r| r.status == "pr_open")
+        .await;
+    let (request, _) = build.request_until().await;
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    build.tick().await;
+    build.past_settle().await;
+    build.gh().checks = vec![("COMPLETED", Some("FAILURE"))];
+    build.tick().await;
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "app_checks_failed");
+
+    let (status, body) = build.answer(request, "Fix again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["commit", "open_pr", "ready", "dismiss"]);
+    builder_commits(&clone, "a.txt", "two\n", "Second");
+    build.report_done().await;
+    let second = run(&build.api, build.run_id)
+        .await
+        .published_head_sha
+        .unwrap();
+    // CI on the new commit finishes before the user approves it.
+    build.gh().checks = vec![("COMPLETED", Some("SUCCESS"))];
+    build
+        .tick_until("the second review to pass", |r| r.status == "pr_open")
+        .await;
+    let (request, purpose) = build.request_until().await;
+    assert_eq!(purpose, "approve_pr");
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    build.tick().await;
+    let ready = run(&build.api, build.run_id).await;
+    // The PR left draft in the first round, so only the time is recorded,
+    // and the settle time runs from it.
+    assert!(ready.pr_ready_at.is_some());
+    assert_eq!(build.gh().log.last(), Some(&"commit"));
+    build.tick().await;
+    assert_eq!(build.gh().log.last(), Some(&"commit"), "settling");
+    build.past_settle().await;
+    build.tick().await;
+    assert_eq!(build.gh().log.last(), Some(&"merge"));
+    let merged = run(&build.api, build.run_id).await;
+    assert_eq!(merged.status, "merged");
+    assert_eq!(merged.approval_sha.as_deref(), Some(second.as_str()));
 }
