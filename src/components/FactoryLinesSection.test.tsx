@@ -25,6 +25,7 @@ const SAVED: FactoryLine = {
   gateA: "auto",
   criteriaReview: "on",
   criteriaReviewRounds: 2,
+  fixRounds: 2,
 };
 
 let stored: Partial<Settings>;
@@ -143,6 +144,7 @@ describe("FactoryLinesSection", () => {
         gateA: "auto",
         criteriaReview: "on",
         criteriaReviewRounds: 2,
+        fixRounds: 2,
       },
     ]);
     unmount();

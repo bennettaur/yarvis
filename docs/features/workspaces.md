@@ -741,7 +741,8 @@ The merge is all or nothing on GitHub's side. If any PR in range can't merge,
 none do, and you see the reason `gh` gave. If the stack changes between your
 confirmation and the merge (an agent restacking in the same worktree, say), the
 merge is refused rather than landing a different set than the one you agreed
-to.
+to. So is a merge where any of those PRs gained commits since the page last
+loaded the stack: reload it, look at what changed, and merge again.
 
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.

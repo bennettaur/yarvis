@@ -3,24 +3,22 @@
 
 use chrono::Utc;
 use sqlx::PgPool;
-use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::approve::follow_app_prs;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
 use super::criteria_review::advance_all;
 use super::lines::current_lines;
+use super::pr_review::advance_all as advance_pr_reviews;
 use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING};
 use super::refine::{archive_finished_planning, start_refine};
+use super::ship::follow_shipping_runs;
 use super::steps::StepStatus;
 use super::store::{
-    self, BuildProgress, FactoryRun, GateAPassedBy, Stage, building_progress, claim_build_start,
-    claim_next, fail_run, finish_with_pr, record_event, set_workspace,
+    BuildProgress, FactoryRun, GateAPassedBy, Stage, building_progress, claim_build_start,
+    claim_next, fail_run, finish_build, record_event, set_workspace,
 };
 use crate::AppState;
-use crate::features::attention::nav_target::pr_nav_target;
-use crate::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
-use crate::features::attention::service::AttentionCategory;
 use crate::features::issues::service::{TicketTextFence, UpsertLinkInput, upsert_link};
 use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::{
@@ -38,13 +36,13 @@ const UNREPORTED_PR_SUMMARY: &str = "A PR was linked, but the builder didn't rep
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickSummary {
     pub started: usize,
-    pub pr_opened: usize,
+    pub built: usize,
     pub failed: usize,
 }
 
 impl TickSummary {
     pub fn is_empty(&self) -> bool {
-        self.started == 0 && self.pr_opened == 0 && self.failed == 0
+        self.started == 0 && self.built == 0 && self.failed == 0
     }
 }
 
@@ -58,7 +56,7 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     for progress in building_progress(db).await.map_err(|e| e.to_string())? {
         // One run's error mustn't stop the rest settling or the queue moving.
         match settle(state, db, &progress, timeout).await {
-            Ok(Settled::PrOpen) => summary.pr_opened += 1,
+            Ok(Settled::Built) => summary.built += 1,
             Ok(Settled::Failed) => summary.failed += 1,
             Ok(Settled::Unchanged) => {}
             Err(e) => tracing::warn!("[factory] couldn't settle run {}: {e}", progress.run_id),
@@ -66,6 +64,12 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     }
     if let Err(e) = advance_all(state, db).await {
         tracing::warn!("[factory] couldn't move the criteria reviews on: {e}");
+    }
+    if let Err(e) = advance_pr_reviews(state, db).await {
+        tracing::warn!("[factory] couldn't move the PR reviews on: {e}");
+    }
+    if let Err(e) = follow_shipping_runs(state, db).await {
+        tracing::warn!("[factory] couldn't follow the shipping runs: {e}");
     }
     if let Err(e) = archive_finished_planning(state, db).await {
         tracing::warn!("[factory] couldn't archive finished planning workspaces: {e}");
@@ -134,7 +138,8 @@ async fn start_or_fail(
 /// What this tick did to a building run.
 #[derive(Debug, PartialEq, Eq)]
 enum Settled {
-    PrOpen,
+    /// The build is done and goes to PR review.
+    Built,
     Failed,
     Unchanged,
 }
@@ -142,7 +147,8 @@ enum Settled {
 /// What a building run's workspace says about it.
 #[derive(Debug, PartialEq, Eq)]
 enum Judgement {
-    PrOpen(i32),
+    /// A linked PR settles the build step.
+    Built(i32),
     Failed(String),
     /// Past the time limit with no PR. Unlike other failures, its session may
     /// still be running.
@@ -163,10 +169,10 @@ fn judge(
             .is_none_or(|at| now - at.0 > limit)
     };
     let refining = match progress.stage() {
-        // The checker's run has its own timeout and retry, and the gate and a
-        // queued build wait on the user or the next tick: none has a session
-        // to watch.
-        Some(Stage::CriteriaReview | Stage::GateA | Stage::BuildQueued) => {
+        // The two reviewers' runs have their own timeout and retry, and the
+        // gate and a queued build wait on the user or the next tick: none has
+        // a session to watch.
+        Some(Stage::CriteriaReview | Stage::GateA | Stage::BuildQueued | Stage::PrReview) => {
             return Judgement::StillBuilding;
         }
         Some(Stage::Refine) => true,
@@ -189,7 +195,7 @@ fn judge(
         // Until then a running step keeps its time limit, so linking any PR
         // can't keep a looping builder going for good.
         return if settles {
-            Judgement::PrOpen(number)
+            Judgement::Built(number)
         } else if progress.held_for_user() {
             Judgement::StillBuilding
         } else if older_than(timeout) {
@@ -266,10 +272,10 @@ async fn settle(
             }
             Ok(Settled::Failed)
         }
-        Judgement::PrOpen(number) => {
+        Judgement::Built(number) => {
             // Reached only when the session linked a PR and then ended a turn
-            // without reporting; a report of done ends the run itself.
-            let finished = finish_with_pr(
+            // without reporting; a report of done moves the run on itself.
+            let finished = finish_build(
                 db,
                 progress.run_id,
                 number,
@@ -277,51 +283,13 @@ async fn settle(
                 Some(UNREPORTED_PR_SUMMARY),
             )
             .await?;
-            if !finished {
-                return Ok(Settled::Unchanged);
-            }
-            // The run is already pr_open, so a failed bell is logged rather
-            // than retried: the PR shows on the Factory page either way.
-            let told = match store::get_run(db, progress.run_id).await {
-                Ok(Some(run)) => tell_user_pr_is_ready(db, &run, number).await,
-                Ok(None) => Ok(()),
-                Err(e) => Err(e),
-            };
-            if let Err(e) = told {
-                tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
-            }
-            Ok(Settled::PrOpen)
+            Ok(if finished {
+                Settled::Built
+            } else {
+                Settled::Unchanged
+            })
         }
     }
-}
-
-pub(super) async fn tell_user_pr_is_ready(
-    db: &PgPool,
-    run: &FactoryRun,
-    number: i32,
-) -> sqlx::Result<()> {
-    let title = format!(
-        "Factory PR ready: {}/{}#{number}",
-        run.repo_owner, run.repo_name
-    );
-    raise_attention(
-        db,
-        RaiseAttention {
-            body: Some(format!(
-                "The factory built #{} ({}). The PR is a draft waiting for your review.",
-                run.source_number, run.source_title
-            )),
-            nav_target: Some(pr_nav_target(&PrRef::Github {
-                owner: run.repo_owner.clone(),
-                repo: run.repo_name.clone(),
-                number: i64::from(number),
-            })),
-            dedupe_key: Some(format!("factory-pr:{}", run.id)),
-            ..RaiseAttention::new(AttentionCategory::Review, RaisableKind::Action, title)
-        },
-    )
-    .await?;
-    Ok(())
 }
 
 /// Opens the run's workspace and starts its builder session in the
@@ -668,7 +636,7 @@ mod tests {
             unreported_turns: 1,
             ..linked.clone()
         };
-        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::PrOpen(12));
+        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::Built(12));
         let waiting = BuildProgress {
             step_status: Some(StepStatus::Waiting),
             ..unreported
@@ -724,46 +692,7 @@ mod tests {
     }
 
     fn run() -> FactoryRun {
-        FactoryRun {
-            id: Uuid::nil(),
-            repo_id: Uuid::nil(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-            source_kind: "github_issue".into(),
-            source_number: 7,
-            source_title: "Fix the thing".into(),
-            source_body: "It is broken.".into(),
-            source_url: "https://github.com/o/r/issues/7".into(),
-            line_id: None,
-            line_config: None,
-            line_name: None,
-            status: "building".into(),
-            stage: Some("build".into()),
-            stage_changed_at: None,
-            planning_workspace_id: None,
-            criteria: None,
-            refine_verdict: None,
-            refine_notes: None,
-            too_big: false,
-            gate_a_passed_by: None,
-            priority: 0,
-            position: 1.0,
-            workspace_id: None,
-            pr_number: None,
-            pr_url: None,
-            error: None,
-            created_at: Timestamp(Utc::now()),
-            started_at: None,
-            finished_at: None,
-            updated_at: Timestamp(Utc::now()),
-            github_identity: None,
-            pr_branch: None,
-            published_head_sha: None,
-            approval_review_id: None,
-            approval_sha: None,
-            criteria_reviews: Vec::new(),
-            steps: Vec::new(),
-        }
+        FactoryRun::for_tests()
     }
 
     #[test]

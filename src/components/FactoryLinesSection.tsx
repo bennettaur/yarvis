@@ -9,6 +9,7 @@ import {
   type FactoryLinePriority,
   getSettings,
   MAX_CRITERIA_REVIEW_ROUNDS,
+  MAX_FIX_ROUNDS,
   MAX_LINE_IN_FLIGHT,
   MAX_QUESTION_ROUNDS,
   type Settings,
@@ -62,6 +63,7 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     gateA: "auto",
     criteriaReview: "on",
     criteriaReviewRounds: 2,
+    fixRounds: 2,
   };
 }
 
@@ -222,6 +224,17 @@ function LineEditor({
             value={line.criteriaReviewRounds}
             disabled={line.criteriaReview === "skip"}
             onChange={(e) => onChange({ ...line, criteriaReviewRounds: Number(e.target.value) })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="PR fix rounds">
+          <input
+            aria-label="PR fix rounds"
+            type="number"
+            min={0}
+            max={MAX_FIX_ROUNDS}
+            value={line.fixRounds}
+            onChange={(e) => onChange({ ...line, fixRounds: Number(e.target.value) })}
             className={inputClass}
           />
         </Field>

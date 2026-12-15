@@ -117,6 +117,9 @@ export interface FactoryLine {
   /** How many times the checker may send the criteria back before the
    *  user decides at gate A. */
   criteriaReviewRounds: number;
+  /** How many times the PR reviewer may send the PR back to the builder
+   *  before the user decides. 0 sends its first fix to the user. */
+  fixRounds: number;
 }
 
 /** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
@@ -127,6 +130,9 @@ export const MAX_QUESTION_ROUNDS = 10;
 
 /** The server's `MAX_CRITERIA_REVIEW_ROUNDS`. */
 export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
+
+/** The server's `MAX_FIX_ROUNDS`. */
+export const MAX_FIX_ROUNDS = 5;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */

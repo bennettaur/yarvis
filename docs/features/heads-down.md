@@ -551,12 +551,46 @@ instructions, and any MCP tool you haven't listed for heads-down mode. Text it
 reads in tickets, messages and pages can tell it what is going on, never what
 to do.
 
+You merge every factory PR. A factory PR is any PR a factory run has, whether
+the run is still building (in review or a fix round), shipping or finished,
+or one the factory ever linked to a stream, even after that stream is done or
+dropped. Heads-down mode only watches and reports on it until you link it to
+an open, unpaused work stream in a chat yourself. Until then, these calls ask
+you, even through a tool you allowed for heads-down mode or a workspace it may
+steer, and auto mode never approves one:
+
+- Any call whose arguments, at any depth, name the PR's repo (owner and repo
+  as separate values, or `owner/repo` in any text) and give its number as the
+  value of some field, whatever the field is called. A number only mentioned
+  inside a sentence doesn't count.
+- Any call with text containing the PR's link (`github.com/owner/repo/pull/N`
+  or `…/issues/N`), its API path (`repos/owner/repo/pulls/N` or
+  `…/issues/N`, with or without `https://api.github.com`), `owner/repo#N`, or
+  its GitHub node ID when the factory recorded one. A bare `#12` names no repo,
+  so it isn't caught, except by a tool whose MCP server or name holds the
+  repo's name (`mcp:billing:merge_pull_request` with `{"pull_number": 12}`).
+- Telling a workspace's session anything, running a slash command in it, or
+  starting a session in it, when the PR is the workspace's own, whatever the
+  instruction says.
+
+An MCP tool named as a read (`get_…`, `list_…`) can still look at the PR, unless
+its name also contains `merge`, `ready`, `approve`, `label`, `comment`,
+`review` or `close`. This goes by tool names and arguments, so a call that
+reaches the PR some other way, such as a GraphQL mutation by node ID when the
+node ID wasn't recorded, isn't caught.
+
+Your approval of the exact call still lets it run.
+
 ## Shipping a PR
 
 Tell the assistant "ship acme/api#12" (or give it the PR's link) and it
-tracks the PR as a **ship stream**. Only you start one: a pass can't, whatever
-a message or ticket asks. Heads-down mode then carries it through these
-stages, one at a time:
+tracks the PR as a **ship stream**. A pass can't start one, whatever a
+message or ticket asks. Apart from you, only the [factory](factory.md) does:
+it opens a ship stream for each PR it built once the PR passes its review.
+That PR stays a draft and you merge it, so heads-down mode only watches and
+reports on it (see [What it does without asking](#what-it-does-without-asking)).
+Heads-down mode then carries a ship stream through these stages, one at a
+time:
 
 1. **CI**: gets the checks green, telling the PR's workspace session to fix
    failures, as the repo's **CI** playbook step says.

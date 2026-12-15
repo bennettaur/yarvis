@@ -95,6 +95,12 @@ export default function WorkspaceStackView({
   // What the confirm button promises, and what the server recomputes before it
   // merges anything.
   const plan = stack && target ? mergePlan(stack, target.number) : [];
+  // Each layer's head as shown, so a push after this render is refused.
+  const planHeads = Object.fromEntries(
+    (stack?.entries ?? [])
+      .filter((entry) => plan.includes(entry.number))
+      .map((entry) => [entry.number, entry.headSha ?? ""]),
+  );
   const staleCount = needsUpdateCount(stack);
 
   const merge = async () => {
@@ -107,6 +113,7 @@ export default function WorkspaceStackView({
         repo.id,
         target.number,
         plan,
+        planHeads,
         method || undefined,
         worktree,
       );

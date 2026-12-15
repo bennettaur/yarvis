@@ -33,8 +33,6 @@
 pub mod approve;
 pub mod credential;
 pub mod publish;
-#[cfg(test)]
-mod test_support;
 
 use std::sync::Arc;
 

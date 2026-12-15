@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::super::review_run::one_line;
 use super::super::store::FactoryRun;
 use crate::features::agent_runs::service::spotlight;
 use crate::features::issues::service::{TicketTextFence, sanitize_issue_text};
@@ -77,17 +78,6 @@ pub struct CheckerAnswer {
     pub problems: Vec<Problem>,
     /// One entry per criterion, in order.
     pub evidence: Vec<Evidence>,
-}
-
-/// Collapses whitespace to single spaces and caps the length, so the
-/// checker's words stay one short line wherever they show.
-fn one_line(text: &str, max: usize) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(max)
-        .collect()
 }
 
 impl CheckerAnswer {

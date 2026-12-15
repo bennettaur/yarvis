@@ -21,6 +21,7 @@ use super::service::{self, StarInput};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::ship::{CHANGED_AFTER_REVIEW, changed_after_review};
 use crate::features::pr::guides::retire_guide;
 use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
 use crate::features::review_workspaces::review_marks::mark_reviewed;
@@ -559,6 +560,21 @@ fn method_name(method: MergeMethod) -> &'static str {
     }
 }
 
+/// Refuses a merge of a factory PR whose change since review is unsettled.
+async fn refuse_unreviewed_factory_change(
+    state: &AppState,
+    pr: &Pr,
+    head_sha: &str,
+) -> Result<(), Failure> {
+    let changed = changed_after_review(&db(state)?, &pr.owner, &pr.repo, pr.number, head_sha)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if changed {
+        return Err(Failure::Api(ApiError::conflict(CHANGED_AFTER_REVIEW)));
+    }
+    Ok(())
+}
+
 /// Merges the PR now with the given strategy, a merge commit by default.
 async fn merge(
     State(state): State<AppState>,
@@ -571,6 +587,7 @@ async fn merge(
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
         let merge = merge_body(&body)?;
+        refuse_unreviewed_factory_change(&state, &pr, &merge.head_sha).await?;
         let db = db(&state)?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         gh.merge_pull_request(&pr.owner, &pr.repo, pr.number, strategy, &merge.head_sha)
@@ -597,6 +614,7 @@ async fn enable_auto_merge(
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
         let merge = merge_body(&body)?;
+        refuse_unreviewed_factory_change(&state, &pr, &merge.head_sha).await?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         gh.enable_auto_merge(&pr.owner, &pr.repo, pr.number, strategy, &merge.head_sha)
             .await?;

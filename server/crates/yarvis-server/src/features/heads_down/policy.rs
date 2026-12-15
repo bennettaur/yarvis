@@ -9,7 +9,8 @@
 //! What the user allowed is decided from state a pass can't write. A pass
 //! reads tickets, messages and recaps that anyone can author, so "this
 //! workspace is linked to a stream" only counts when a chat turn made the
-//! link, never when the pass did.
+//! link, never when the pass did. A link the factory made is not the user's
+//! go-ahead either: acting on a PR only the factory linked always asks.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -165,18 +166,28 @@ fn open_statuses() -> Vec<&'static str> {
 /// like work on no stream at all. A watch only reports, so a ticket or
 /// workspace linked to one isn't work the user put in the loop's hands.
 async fn is_chat_linked_to_open_stream(db: &PgPool, ref_key: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM work_stream_links
-             JOIN work_streams ON work_streams.id = work_stream_links.stream_id
-             WHERE work_stream_links.ref_key = $1 AND work_stream_links.created_by = 'chat'
-               AND work_streams.kind = 'work' AND work_streams.status::text = ANY($2)
-               AND work_streams.paused_at IS NULL)",
+    Ok(!chat_linked_to_open_streams(db, &[ref_key.to_string()])
+        .await?
+        .is_empty())
+}
+
+/// Which of `ref_keys` are linked the way [`is_chat_linked_to_open_stream`] asks.
+async fn chat_linked_to_open_streams(
+    db: &PgPool,
+    ref_keys: &[String],
+) -> sqlx::Result<HashSet<String>> {
+    let linked: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT work_stream_links.ref_key FROM work_stream_links
+         JOIN work_streams ON work_streams.id = work_stream_links.stream_id
+         WHERE work_stream_links.ref_key = ANY($1) AND work_stream_links.created_by = 'chat'
+           AND work_streams.kind = 'work' AND work_streams.status::text = ANY($2)
+           AND work_streams.paused_at IS NULL",
     )
-    .bind(ref_key)
+    .bind(ref_keys)
     .bind(open_statuses())
-    .fetch_one(db)
-    .await
+    .fetch_all(db)
+    .await?;
+    Ok(linked.into_iter().collect())
 }
 
 fn ticket_key(provider: TicketProvider, key: String) -> String {
@@ -321,9 +332,15 @@ pub async fn decide_call(
     if starts_planned_work(db, tool, args).await? {
         return Ok(CallDecision::Run);
     }
+    // Review prep and planned work above only read a PR or start on a ticket.
+    // Anything past here that acts on a factory PR waits for the user, even
+    // through a tool allowed unattended or a session the loop may steer: the
+    // user merges every factory PR, and the factory's links aren't their
+    // go-ahead. Their own approval of the exact call below still is.
     let needs_user = opts.merge_held
         || (!opts.within_working_hours && is_merge_call(tool, args))
-        || reverts_or_deploys(tool, args);
+        || reverts_or_deploys(tool, args)
+        || touches_factory_pr(db, tool, args).await?;
     if WORKSPACE_TOOLS.contains(&tool)
         && !needs_user
         && let Some(workspace_id) =
@@ -423,6 +440,12 @@ pub fn merge_call_target(tool: &str, args: &Value) -> Option<MergeTarget> {
     {
         return None;
     }
+    pr_target_in_args(args)
+}
+
+/// The PR a call's arguments name: a GitHub PR URL, or a PR number with the
+/// repo beside it. The repo is empty when the arguments give only a number.
+fn pr_target_in_args(args: &Value) -> Option<MergeTarget> {
     for key in ["url", "prUrl", "pr_url", "pullRequestUrl"] {
         if let Some(m) = string_arg(args, key).and_then(|url| PR_URL_RE.captures(url)) {
             return Some(MergeTarget {
@@ -648,21 +671,8 @@ fn never_auto_approved(tool: &str, args: &Value) -> bool {
 /// the wording, so every instruction waits for the user. The workspace counts
 /// when a stream links it, or links a PR the workspace has.
 async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool> {
-    let urls: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
-         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
-         WHERE workspace_repos.workspace_id = $1",
-    )
-    .bind(workspace_id)
-    .fetch_all(db)
-    .await?;
     let mut ref_keys = vec![workspace_key(workspace_id)];
-    ref_keys.extend(urls.into_iter().flatten().map(|url| {
-        ref_key_of(&WorkStreamLinkRef::Pr {
-            provider: PrProvider::Github,
-            url,
-        })
-    }));
+    ref_keys.extend(workspace_pr_keys(db, workspace_id).await?);
     let stages: Vec<&str> = AFTER_MERGE_STAGES.iter().map(|s| s.as_str()).collect();
     sqlx::query_scalar(
         "SELECT EXISTS (
@@ -676,6 +686,333 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .bind(stages)
     .fetch_one(db)
     .await
+}
+
+/// The URLs of the PRs a workspace has.
+async fn workspace_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String>> {
+    let urls: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
+         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
+         WHERE workspace_repos.workspace_id = $1",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?;
+    Ok(urls.into_iter().flatten().collect())
+}
+
+/// The work-stream ref keys of the PRs a workspace has.
+async fn workspace_pr_keys(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String>> {
+    Ok(workspace_pr_urls(db, workspace_id)
+        .await?
+        .into_iter()
+        .map(|url| {
+            ref_key_of(&WorkStreamLinkRef::Pr {
+                provider: PrProvider::Github,
+                url,
+            })
+        })
+        .collect())
+}
+
+/// A GitHub PR, its owner and repo lower-cased, since GitHub ignores case there.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct PrId {
+    owner: String,
+    repo: String,
+    number: i64,
+}
+
+impl PrId {
+    fn new(owner: &str, repo: &str, number: i64) -> Self {
+        Self {
+            owner: owner.to_lowercase(),
+            repo: repo.to_lowercase(),
+            number,
+        }
+    }
+
+    fn ref_key(&self) -> String {
+        ref_key_of(&WorkStreamLinkRef::Pr {
+            provider: PrProvider::Github,
+            url: format!(
+                "https://github.com/{}/{}/pull/{}",
+                self.owner, self.repo, self.number
+            ),
+        })
+    }
+}
+
+/// The PR a GitHub PR link points at.
+fn github_pr_of(url: &str) -> Option<PrId> {
+    let m = PR_URL_RE.captures(url)?;
+    Some(PrId::new(&m[1], &m[2], m[3].parse().ok()?))
+}
+
+/// A PR heads-down mode only watches, because the factory made it.
+#[derive(Debug)]
+struct FactoryPr {
+    id: PrId,
+    /// GitHub's GraphQL node ID for it, when the factory read one.
+    node_id: Option<String>,
+}
+
+/// The factory's PRs the user hasn't handed to heads-down mode: every PR a
+/// factory run has, whatever its status (one still building is in review or a
+/// fix round), and one the factory ever linked to a stream, open or closed,
+/// so closing the ship stream doesn't lift it. The user merges every factory
+/// PR, and nothing the factory did is them handing it over; a chat link to an
+/// open, unpaused stream is.
+async fn factory_prs(db: &PgPool) -> sqlx::Result<Vec<FactoryPr>> {
+    type RunRow = (String, String, Option<i32>, Option<String>, Option<String>);
+    let runs: Vec<RunRow> = sqlx::query_as(
+        "SELECT repos.owner, repos.repo, factory_runs.pr_number, factory_runs.pr_url,
+                factory_runs.pr_node_id
+         FROM factory_runs JOIN repos ON repos.id = factory_runs.repo_id
+         WHERE factory_runs.pr_number IS NOT NULL OR factory_runs.pr_url IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    let linked: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT ref_key FROM work_stream_links WHERE created_by = 'factory'",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut node_ids: HashMap<PrId, String> = HashMap::new();
+    let mut protected: BTreeSet<PrId> = BTreeSet::new();
+    for (owner, repo, number, url, node_id) in runs {
+        let id = match number {
+            Some(n) => PrId::new(&owner, &repo, i64::from(n)),
+            None => match url.as_deref().and_then(github_pr_of) {
+                Some(id) => id,
+                None => continue,
+            },
+        };
+        if let Some(node_id) = node_id
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+        {
+            node_ids.insert(id.clone(), node_id);
+        }
+        protected.insert(id);
+    }
+    for key in linked {
+        // A PR's ref key is `["pr", "<its canonical URL>"]`.
+        if let Ok((kind, url)) = serde_json::from_str::<(String, String)>(&key)
+            && kind == "pr"
+            && let Some(id) = github_pr_of(&url)
+        {
+            protected.insert(id);
+        }
+    }
+    if protected.is_empty() {
+        return Ok(Vec::new());
+    }
+    let keys: Vec<String> = protected.iter().map(PrId::ref_key).collect();
+    let handed_over = chat_linked_to_open_streams(db, &keys).await?;
+    Ok(protected
+        .into_iter()
+        .filter(|id| !handed_over.contains(&id.ref_key()))
+        .map(|id| FactoryPr {
+            node_id: node_ids.remove(&id),
+            id,
+        })
+        .collect())
+}
+
+/// A PR's REST path or web link: `/repos/o/r/pulls/N`, `repos/o/r/issues/N`
+/// (as `gh api` takes it), `github.com/o/r/pull/N` or `github.com/o/r/issues/N`.
+/// The `\b` keeps the number whole, so `pull/41` never matches inside `pull/410`.
+static PR_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    regex(
+        r"(?i)(?:\brepos/|github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:pulls?|issues)/(\d+)\b",
+    )
+});
+
+/// A positive whole number, as a PR number is.
+fn whole_number(n: f64) -> Option<i64> {
+    (n.fract() == 0.0 && n > 0.0 && n < 9e15).then_some(n as i64)
+}
+
+/// Whether `hay` names the repo `path` (`owner/repo`, lower-cased) whole,
+/// not inside a longer owner or repo name: `acme/billing.git` counts,
+/// `acme/billing-v2` and `xacme/billing` don't.
+fn names_repo_path(hay: &str, path: &str) -> bool {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    hay.match_indices(path).any(|(at, _)| {
+        let before = hay[..at].chars().next_back();
+        let rest = &hay[at + path.len()..];
+        let rest = rest.strip_prefix(".git").unwrap_or(rest);
+        let after_ok = match rest.chars().next() {
+            None => true,
+            // A full stop ending a sentence, not a longer name.
+            Some('.') => !rest[1..].starts_with(name_char),
+            Some(c) => !name_char(c),
+        };
+        before.is_none_or(|c| !name_char(c)) && after_ok
+    })
+}
+
+/// What a call's arguments could name a PR by, gathered from every value at
+/// any depth.
+#[derive(Default)]
+struct ArgFacts {
+    /// Every string, invisible characters dropped and lookalikes folded.
+    strings: Vec<String>,
+    /// The same, trimmed and lower-cased.
+    lowered: Vec<String>,
+    /// Every positive whole number given as a value, as a number or as
+    /// digits (`"12"`, `"#12"`), under any key. Numbers inside longer text
+    /// don't count.
+    numbers: HashSet<i64>,
+    /// PRs a string names by REST path, link or `owner/repo#N`.
+    refs: HashSet<PrId>,
+}
+
+impl ArgFacts {
+    fn of(args: &Value) -> Self {
+        let mut facts = Self::default();
+        facts.add(args);
+        facts
+    }
+
+    fn add(&mut self, value: &Value) {
+        match value {
+            Value::Number(n) => {
+                if let Some(n) = n.as_f64().and_then(whole_number) {
+                    self.numbers.insert(n);
+                }
+            }
+            Value::String(s) => {
+                let text = readable(s);
+                let trimmed = text.trim();
+                if let Some(n) = trimmed
+                    .strip_prefix('#')
+                    .unwrap_or(trimmed)
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(whole_number)
+                {
+                    self.numbers.insert(n);
+                }
+                for caps in PR_PATH
+                    .captures_iter(&text)
+                    .chain(PR_REF.captures_iter(&text))
+                {
+                    if let Ok(number) = caps[3].parse() {
+                        self.refs.insert(PrId::new(&caps[1], &caps[2], number));
+                    }
+                }
+                self.lowered.push(trimmed.to_lowercase());
+                self.strings.push(text);
+            }
+            Value::Array(items) => items.iter().for_each(|v| self.add(v)),
+            Value::Object(map) => map.values().for_each(|v| self.add(v)),
+            _ => {}
+        }
+    }
+
+    /// Whether the arguments name `pr`: by REST path, link or `owner/repo#N`;
+    /// by its node ID; or by its repo (owner and repo as values of their own,
+    /// or `owner/repo` in any string) with its number as some key's value.
+    /// Whether the call names `pr`. A bare PR number counts when the args
+    /// name its repo, or when the tool's server or name does, as a
+    /// repo-scoped server's `merge` taking only `{pull_number}` would.
+    fn names(&self, pr: &FactoryPr, tool: &str) -> bool {
+        if self.refs.contains(&pr.id) {
+            return true;
+        }
+        if let Some(node_id) = &pr.node_id
+            && self.strings.iter().any(|s| s.contains(node_id.as_str()))
+        {
+            return true;
+        }
+        self.numbers.contains(&pr.id.number)
+            && (self.names_repo(&pr.id) || tool_names_repo(tool, &pr.id.repo))
+    }
+
+    fn names_repo(&self, id: &PrId) -> bool {
+        let has_value = |want: &str| self.lowered.iter().any(|s| s == want);
+        let path = format!("{}/{}", id.owner, id.repo);
+        (has_value(&id.owner) && has_value(&id.repo))
+            || self.lowered.iter().any(|s| names_repo_path(s, &path))
+    }
+}
+
+/// Whether an MCP tool's server or name holds the repo's name whole:
+/// `mcp:billing:merge_pr` and `mcp:github:billing_merge` name `billing`,
+/// `mcp:github:merge_pr` doesn't. A hit only makes heads-down ask, so a
+/// broader match than the repo alone (`billing-v2`) errs the safe way.
+fn tool_names_repo(tool: &str, repo: &str) -> bool {
+    let Some(rest) = tool.strip_prefix("mcp:") else {
+        return false;
+    };
+    let rest = rest.to_lowercase();
+    let repo = repo.to_lowercase();
+    let word_char = |c: char| c.is_ascii_alphanumeric();
+    rest.match_indices(repo.as_str()).any(|(at, _)| {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + repo.len()..].chars().next();
+        !before.is_some_and(word_char) && !after.is_some_and(word_char)
+    })
+}
+
+/// Words that make a tool named as a read act on a PR as well, as in
+/// `get_merge_…` or `list_reviews_and_approve`. Matched anywhere in the name.
+const PR_ACTION_WORDS: [&str; 7] = [
+    "merge", "ready", "approve", "label", "comment", "review", "close",
+];
+
+/// An MCP tool that only reads a PR, so it may look at a factory PR. Narrower
+/// than [`is_read_only_name`], which the revert and deploy checks share.
+fn only_reads_pr(tool: &str) -> bool {
+    if !tool.starts_with("mcp:") || !is_read_only_name(&name_words(tool)) {
+        return false;
+    }
+    let name = tool_name(tool).to_lowercase();
+    !PR_ACTION_WORDS.iter().any(|w| name.contains(w))
+}
+
+/// Tools that tell a workspace's session what to do, or start one. The
+/// session acts on its own PR without the call naming it.
+fn steers_a_session(tool: &str) -> bool {
+    matches!(
+        tool,
+        "send_workspace_instruction" | "send_workspace_slash_command" | "start_workspace_session"
+    )
+}
+
+/// Whether a call may act on a factory PR (see [`factory_prs`]), which waits
+/// for the user whatever else would let it run. A call does when any of its
+/// arguments name the PR (see [`ArgFacts::names`]), or when it steers or
+/// starts the session of a workspace whose own PR is one, whatever it says.
+/// An MCP tool that only reads (see [`only_reads_pr`]) never counts.
+async fn touches_factory_pr(db: &PgPool, tool: &str, args: &Value) -> sqlx::Result<bool> {
+    if only_reads_pr(tool) {
+        return Ok(false);
+    }
+    let prs = factory_prs(db).await?;
+    if prs.is_empty() {
+        return Ok(false);
+    }
+    let facts = ArgFacts::of(args);
+    if prs.iter().any(|pr| facts.names(pr, tool)) {
+        return Ok(true);
+    }
+    if !steers_a_session(tool) {
+        return Ok(false);
+    }
+    let Some(workspace_id) =
+        string_arg(args, "workspaceId").and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(false);
+    };
+    Ok(workspace_pr_urls(db, workspace_id)
+        .await?
+        .iter()
+        .filter_map(|url| github_pr_of(url))
+        .any(|id| prs.iter().any(|pr| pr.id == id)))
 }
 
 /// A call that merges a PR, through an MCP tool or by telling a workspace's session to.
@@ -1141,13 +1478,14 @@ impl PassHooks {
         let question = approval_question(tool);
         let situation = approval_situation(tool, args);
         // A failed review is a no, never a reason to drop the question. A
-        // merge outside working hours, a revert and a deploy are never the
-        // decision model's to allow.
+        // merge outside working hours, a revert, a deploy and anything acting
+        // on a factory PR are never the decision model's to allow.
+        let reviewable = self.opts.review.is_some()
+            && (self.opts.within_working_hours || !is_merge_call(tool, args))
+            && !never_auto_approved(tool, args)
+            && !touches_factory_pr(db, tool, args).await?;
         let reason = match &self.opts.review {
-            Some(review)
-                if (self.opts.within_working_hours || !is_merge_call(tool, args))
-                    && !never_auto_approved(tool, args) =>
-            {
+            Some(review) if reviewable => {
                 let call = AutoApproveCall {
                     tool: tool.to_string(),
                     args: args.clone(),

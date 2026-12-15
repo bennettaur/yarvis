@@ -1,7 +1,7 @@
 //! A run's steps. A step is one job in a run: a planner or builder session's
 //! turn at refining or building, bound to that session's terminal, or one
-//! review by the criteria checker, which has no session. Requests, what a run
-//! waits on the user for, are in `requests.rs`.
+//! review by the criteria checker or the PR reviewer, which have no session.
+//! Requests, what a run waits on the user for, are in `requests.rs`.
 //!
 //! A building run's `stage` says where it is. Gate A is the user's approval
 //! of the criteria before anything is built; it is "A" because the factory's
@@ -19,22 +19,36 @@
 //! | gate_a          | build_queued        | the user approved                           |
 //! | gate_a          | refine              | the user sent the criteria back             |
 //! | build_queued    | build               | the tick created the build workspace        |
+//! | build           | pr_review           | the builder reported done with its PR, or   |
+//! |                 |                     | the engine settled it after a quiet turn    |
+//! | pr_review       | build               | the reviewer asked for a fix, rounds left,  |
+//! |                 |                     | or the user chose Fix again                 |
+//! | pr_review       | (run is pr_open)    | the reviewer passed, or the user chose      |
+//! |                 |                     | Ship it as is                               |
+//! | pr_review       | (waits)             | the reviewer wants a person, or still wants |
+//! |                 |                     | a fix after the line's `fixRounds`          |
 //!
 //! A run can wait on a request with no live step: at gate A, on the
-//! escalation for a vague ticket, and on the one after the checker failed
-//! twice. Those requests are filed with `insert_run_request`.
+//! escalation for a vague ticket, on the ones after the criteria checker or
+//! the PR reviewer failed twice, on an unresolved PR review, and while
+//! shipping (`ship.rs`). Those requests are filed with `insert_run_request`.
 //!
 //! Who moves each status:
 //!
 //! | What    | Change                       | Moved by                                            |
 //! |---------|------------------------------|-----------------------------------------------------|
 //! | run     | queued → building            | the engine's claim (`store::claim_next`)            |
-//! | run     | building → pr_open           | the session reporting done, or the engine settling  |
-//! |         |                              | a linked PR after an unreported turn                |
+//! | run     | building → pr_open           | the PR reviewer passing, or the user shipping it    |
+//! |         |                              | from the unresolved review's request                |
 //! | run     | building → failed            | the session reporting failed; the engine (workspace |
 //! |         |                              | error, archived, time limit); the user failing it   |
 //! |         |                              | from an escalation                                  |
-//! | run     | queued/building → cancelled  | the user's Cancel                                   |
+//! | run     | pr_open → merged             | the tick following the PR (`ship.rs`) seeing it     |
+//! |         |                              | merged                                              |
+//! | run     | pr_open → closed/handed_off/ | the user, from a shipping request (`ship.rs`)       |
+//! |         | failed                       |                                                     |
+//! | run     | queued/building/pr_open →    | the user's Cancel                                   |
+//! |         | cancelled                    |                                                     |
 //! | step    | → running                    | recording the workspace (`store::set_workspace`)    |
 //! | step    | running → waiting            | the session reporting waiting_for_human or blocked, |
 //! |         |                              | or a second turn end without a report               |
@@ -80,7 +94,11 @@ pub enum StepKind {
     /// A read-only Claude Code run judges the criteria. It has no session,
     /// so it never reports through the factory tools.
     CriteriaReview,
+    /// The builder opens the PR, or fixes what the PR reviewer found.
     Build,
+    /// A read-only Claude Code run reviews the PR against the criteria. Like
+    /// the criteria checker, it has no session.
+    PrReview,
 }
 
 impl StepKind {
@@ -89,6 +107,7 @@ impl StepKind {
             "refine" => Some(Self::Refine),
             "criteria_review" => Some(Self::CriteriaReview),
             "build" => Some(Self::Build),
+            "pr_review" => Some(Self::PrReview),
             _ => None,
         }
     }
@@ -98,19 +117,22 @@ impl StepKind {
             Self::Refine => "refine",
             Self::CriteriaReview => "criteria_review",
             Self::Build => "build",
+            Self::PrReview => "pr_review",
         }
     }
 
     /// Whether an agent session does the step and reports it.
     pub fn has_session(self) -> bool {
-        self != Self::CriteriaReview
+        !matches!(self, Self::CriteriaReview | Self::PrReview)
     }
 
     /// Checks the `data` a session reported for a step of this kind.
     pub fn check_data(self, data: &Value) -> Result<(), String> {
         match self {
             Self::Refine => RefineData::parse(data).map(|_| ()),
-            Self::CriteriaReview => Err("the criteria checker doesn't report this way".into()),
+            Self::CriteriaReview | Self::PrReview => {
+                Err("a review has no session to report this way".into())
+            }
             Self::Build => BUILD_DATA.validate(data),
         }
     }
@@ -381,9 +403,10 @@ pub async fn bound_step(db: &PgPool, session_key: &str) -> sqlx::Result<Option<B
 }
 
 /// Whether any of `workspace_ids` is the planning or build workspace of a run
-/// still in flight, and if so whether every such run's repo is known to be
-/// private. A planner's terminal keeps its session between steps (at gate A,
-/// in review), so its tool limits follow the run, not only a live step.
+/// still in flight (building, or shipping its PR), and if so whether every
+/// such run's repo is known to be private. A planner's terminal keeps its
+/// session between steps (at gate A, in review), and a builder's while its
+/// PR ships, so their tool limits follow the run, not only a live step.
 pub async fn in_flight_run_workspace(
     db: &PgPool,
     workspace_ids: &[Uuid],
@@ -393,7 +416,7 @@ pub async fn in_flight_run_workspace(
     }
     let private: Vec<Option<bool>> = sqlx::query_scalar(
         "SELECT repo_private FROM factory_runs
-         WHERE status = 'building'
+         WHERE status IN ('building', 'pr_open')
            AND (planning_workspace_id = ANY($1) OR workspace_id = ANY($1))",
     )
     .bind(workspace_ids)
