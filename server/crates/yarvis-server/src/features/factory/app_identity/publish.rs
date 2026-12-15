@@ -77,6 +77,9 @@ pub enum PublishError {
     Refused(String),
     /// The builder's branch has no commits past the fork point.
     NothingNew,
+    /// The builder's branch doesn't build on the commit the engine last
+    /// published, which it holds: its local branch was never moved there.
+    NotOnPublished(String),
     /// Another report for the run is publishing.
     Busy,
     /// git, GitHub or the app's token failed. The words can quote git's
@@ -90,6 +93,9 @@ impl PublishError {
             Self::Refused(why) | Self::Failed(why) => why.clone(),
             Self::NothingNew => "the builder's branch has no new commits to publish".into(),
             Self::Busy => "another report for this run is publishing".into(),
+            Self::NotOnPublished(published) => {
+                format!("the builder's branch doesn't build on the published commit {published}")
+            }
         }
     }
 }
@@ -482,10 +488,7 @@ async fn parent_of(
             fetch_pr_branch(target).await.map_err(failed)?;
         }
         if !is_ancestor(&target.clone, published, head).await? {
-            return Err(PublishError::Refused(
-                "the builder's branch doesn't build on the commit the factory last published"
-                    .into(),
-            ));
+            return Err(PublishError::NotOnPublished(published.clone()));
         }
         return Ok(published.clone());
     }

@@ -340,6 +340,16 @@ pub async fn send_to_session(state: &AppState, workspace_id: Uuid, text: &str) -
     sent.delivered()
 }
 
+/// Told the builder when its branch doesn't sit on the commit Yarvis last
+/// published, as after Yarvis couldn't move the local branch there. The
+/// published commit has the tree of the work it published, so a soft reset
+/// onto it keeps everything since and makes it one new commit on top.
+pub fn not_on_published_message(published: &str) -> String {
+    format!(
+        "Your branch doesn't build on {published}, the commit Yarvis last published for this PR. Run `git reset --soft {published}`, then commit again: your work since stays staged and becomes one commit on top of it. Then report done again."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
