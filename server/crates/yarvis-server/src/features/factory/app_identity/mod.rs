@@ -195,16 +195,19 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 }
 
 /// Whether `workspace_id` is the build workspace of a run that builds with
-/// the app identity, whatever the run's status, so its agent session gets the
-/// read-only `gh` and unsigned commits. An error when it can't be told, so the
-/// caller refuses to launch rather than hand a builder the user's `gh`.
+/// the app identity, whatever the run's status, so every agent session in it
+/// gets the read-only `gh` and unsigned commits. The workspace's own flag is
+/// set when the factory creates it, so this holds before the run row names
+/// it. An error when it can't be told, so the caller refuses to launch rather
+/// than hand a builder the user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
     let refused = |e: String| {
         format!("couldn't tell whether this workspace builds as the factory's GitHub App: {e}")
     };
     let db = state.db.pool().map_err(|e| refused(e.to_string()))?;
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM factory_runs
+        "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
+             OR EXISTS (SELECT 1 FROM factory_runs
                         WHERE workspace_id = $1 AND github_identity = 'app')",
     )
     .bind(workspace_id)

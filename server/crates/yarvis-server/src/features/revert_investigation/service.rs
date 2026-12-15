@@ -599,6 +599,7 @@ async fn open_investigation_workspace(
             brief: Some(brief),
             harness: None,
             denied_tools: Vec::new(),
+            factory_app_builder: false,
         },
     )
     .await

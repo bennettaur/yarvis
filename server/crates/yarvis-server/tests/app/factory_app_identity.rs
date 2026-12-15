@@ -1991,3 +1991,27 @@ async fn no_approval_is_offered_while_the_reviewed_head_isnt_the_published_one()
     build.tick().await;
     assert!(build.open_request().await.is_none());
 }
+
+#[tokio::test]
+async fn an_app_build_workspace_is_marked_when_its_created_so_every_session_there_is_a_builder() {
+    let build = AppBuild::start().await;
+    let marked: bool =
+        sqlx::query_scalar("SELECT factory_app_builder FROM workspaces WHERE id = $1")
+            .bind(build.workspace_id)
+            .fetch_one(build.db())
+            .await
+            .unwrap();
+    assert!(marked);
+    // The flag alone is enough, as when the server stopped before the run
+    // row named the workspace.
+    sqlx::query("UPDATE factory_runs SET workspace_id = NULL WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    assert!(
+        builder_uses_app(&build.api.state, build.workspace_id)
+            .await
+            .unwrap()
+    );
+}
