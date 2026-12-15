@@ -217,7 +217,7 @@ impl LlmError {
 /// a credential in a query string, Set-Cookie, and a Postgres connection string
 /// with embedded credentials.
 static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    let patterns: [(&str, &str); 12] = [
+    let patterns: [(&str, &str); 17] = [
         (
             r#"(?i)(authorization"?\s*[:=]\s*"?\s*bearer\s+)[^\s",}]+"#,
             "${1}[redacted]",
@@ -253,6 +253,13 @@ static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             r"(?i)(postgres(?:ql)?://[^:@/\s]+:)[^@\s]+(@)",
             "${1}[redacted]${2}",
         ),
+        // A password in any URL's userinfo, as a git remote or registry URL carries it.
+        (
+            r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]+:)[^@\s/]+(@)",
+            "${1}[redacted]${2}",
+        ),
+        // A bearer token printed outside an Authorization header, as in a build log.
+        (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}[redacted]"),
         // The optional `c` covers Cerebras keys: `\b` won't fire between `c` and
         // `sk-`, so a bare `sk-` pattern silently misses them.
         (
@@ -260,7 +267,11 @@ static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             "[redacted-token]",
         ),
         (r"\b(hf_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
-        (r"\b(ghp_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
+        // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens.
+        (r"\b(gh[pousr]_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
+        (r"\b(npm_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
+        (r"\b(glpat-[A-Za-z0-9_-]{16,})", "[redacted-token]"),
+        (r"\b(AKIA[0-9A-Z]{16})\b", "[redacted-token]"),
         (r"\b(github_pat_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
     ];
     patterns
@@ -582,6 +593,49 @@ mod tests {
         let out = error_detail(&error);
         assert!(out.contains("[redacted-token]"));
         assert!(!out.contains("abcdef0123456789"));
+    }
+
+    #[test]
+    fn redacts_the_credentials_a_build_log_can_print() {
+        // Built at run time, so the source holds nothing a secret scanner
+        // takes for a real token.
+        let body = "0123456789abcdefABCDEF";
+        let secrets = [
+            "https://x-access-token:s3cr3tvalue@github.com/acme/widget.git".to_string(),
+            format!("gho_{body}"),
+            format!("ghs_{body}"),
+            format!("ghu_{body}"),
+            format!("ghr_{body}"),
+            format!("npm_{body}0123456789abcd"),
+            format!("glpat-{}", &body[..20]),
+            format!("AKIA{}", "IOSFODNN7EXAMPLE"),
+            "curl -H Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig".to_string(),
+        ];
+        for line in &secrets {
+            let out = redact_secrets(line);
+            assert!(out.contains("[redacted"), "{line} -> {out}");
+        }
+        let url = redact_secrets("fetching https://user:hunter2pass@registry.example.com/pkg");
+        assert!(!url.contains("hunter2pass"), "{url}");
+        assert!(
+            url.contains("https://user:[redacted]@registry.example.com/pkg"),
+            "{url}"
+        );
+        for secret in [
+            "0123456789abcdefABCDEF",
+            "IOSFODNN7EXAMPLE",
+            "eyJhbGciOiJIUzI1NiJ9",
+        ] {
+            assert!(
+                !secrets
+                    .iter()
+                    .any(|line| redact_secrets(line).contains(secret)),
+                "{secret} survived"
+            );
+        }
+        // Ordinary build output stays as it was.
+        let plain = "Compiling serde v1.0.0 (https://github.com/serde-rs/serde)";
+        assert_eq!(redact_secrets(plain), plain);
     }
 
     #[test]

@@ -566,9 +566,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   shell line. It builds the base image (`base.Containerfile`, embedded,
   with the host's Claude Code version, which must be a plain `x.y.z`) and
   a layer per repo from a link-free export of its default branch in the
-  snapshot repo, each tagged by a hash of what went into it. A build claims
-  its `factory_container_images` row first, so one runs per image across
-  instances, and its stored output is redacted.
+  snapshot repo, bind-mounted rather than copied in, each tagged by a hash
+  of what went into it. A build claims its `factory_container_images` row
+  (a layer only once its base is ready) and refreshes the claim between
+  steps, so one runs per image across instances. Its stored output is
+  redacted and served only to the admin scope.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

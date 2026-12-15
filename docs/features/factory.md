@@ -587,7 +587,9 @@ Builders run from two images, each with a **Rebuild** and a **Check** button.
 Rebuilds are only ever started from there.
 
 - **The base image**: Debian with git, ripgrep, Rust, Bun, Node, Python with
-  `uv`, and Claude Code at your Mac's version. Its recipe ships with Yarvis.
+  `uv`, and Claude Code at your Mac's version. Its recipe ships with Yarvis,
+  with Debian's image and the Rust, Bun and `uv` installers pinned to fixed
+  versions; Debian's packages still come from its mirrors when it builds.
   A new Claude Code version or a new Yarvis recipe gives it a new tag, so
   **Check** shows it out of date.
 - **A layer per repo**, for each repo that builds in a container. It is
@@ -598,21 +600,28 @@ Rebuilds are only ever started from there.
   --frozen-lockfile --ignore-scripts` for each `bun.lock`, so builders start
   with their dependencies downloaded. Package install scripts don't run
   unless your setup script runs them. Links in the repo are left out. The
-  repo's files are removed again, so the image keeps what the script
-  installed and the downloaded dependencies. Settings shows the commit it was
+  repo and the setup script are mounted only for those steps, never copied
+  in, so the image keeps what the script installed and the downloaded
+  dependencies, not the source. Don't put secrets in the setup script:
+  whatever it installs stays in the image. Settings shows the commit it was
   built from. **Check** fetches the default branch and says the layer is out
-  of date when its lockfiles, manifests or script changed, or the base image
-  did; a change to the rest of the source doesn't count.
+  of date when its lockfiles, manifests, Cargo, Bun or npm config
+  (`.cargo/config.toml`, `bunfig.toml`, `.npmrc`) or script changed, or the
+  base image did; a change to the rest of the source doesn't count.
 
-A layer build runs your own default branch and your own script with the
-network on, inside the build VM. That is your trunk, trusted as your own
-work is; a PR's code never reaches an image build.
+A layer build runs your own script with the network on, inside the build
+VM. Fetching dependencies can run code from your default branch too: a
+`.cargo/config` credential provider, a toolchain path in `rust-toolchain`,
+or what `bunfig.toml` or `.npmrc` sets up. That is your trunk, trusted as
+your own work is; a PR's code never reaches an image build.
 
 Only one build of an image runs at a time, across every app instance on the
 Mac. A build stops after 50 minutes, and one whose server stopped mid-build
-is given up after an hour. A failed rebuild keeps the last image it had,
-and Settings shows the end of the build's output, with anything shaped like
-a credential removed.
+is given up after 75 minutes. A failed rebuild keeps the last image it had.
+**Show build output** shows the end of the last build's output, with
+anything shaped like a credential removed; reading it needs a device with
+the admin scope. Whether stopping a build also stops the work in the
+build VM hasn't been checked against Apple's `container` yet.
 
 ## Steps and reports
 

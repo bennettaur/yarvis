@@ -20,7 +20,7 @@ use yarvis_server::features::factory::containers::images::{BASE_CONTAINERFILE, b
 use yarvis_server::features::factory::containers::runner::{
     ContainerRunner, Invocation, Output, Program, RunFuture,
 };
-use yarvis_server::features::factory::containers::store::{claim, finish, get_image};
+use yarvis_server::features::factory::containers::store::{claim, finish, get_image, touch};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -189,6 +189,25 @@ async fn settled(api: &Api, key: &str) -> Value {
             .filter(|row| row["status"] != "building")
     })
     .await
+}
+
+/// The row once a build after `before` has finished: a repo layer is claimed
+/// only after the route answers, so its old row can still read ready.
+async fn rebuilt(api: &Api, key: &str, before: &Value) -> Value {
+    until(&format!("the {key} rebuild to finish"), || async {
+        image_row(api, key)
+            .await
+            .filter(|row| row["status"] != "building" && row["finishedAt"] != before["finishedAt"])
+    })
+    .await
+}
+
+async fn output(api: &Api, path: &str) -> Value {
+    let (status, body) = api
+        .get(&format!("/api/factory/containers/{path}/output"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -361,7 +380,7 @@ async fn one_build_runs_per_image_until_its_claim_goes_stale() {
     gate.add_permits(1);
     assert_eq!(settled(&api, "base").await["status"], "ready");
 
-    // A claim an hour old belongs to a server that stopped mid-build.
+    // A claim past the takeover window belongs to a server that stopped mid-build.
     sqlx::query(
         "UPDATE factory_container_images
          SET status = 'building', started_at = now() - interval '2 hours'",
@@ -424,11 +443,16 @@ async fn a_failed_rebuild_keeps_the_last_image_and_a_redacted_tail() {
     let row = settled(&api, "base").await;
     assert_eq!(row["status"], "failed");
     assert_eq!(row["tag"], base_tag(CLAUDE), "the last image stays usable");
-    let output = row["output"].as_str().unwrap();
+    assert!(
+        row.get("output").is_none() && row.get("error").is_none(),
+        "{row}"
+    );
+    let stored = output(&api, "base").await;
+    let output = stored["output"].as_str().unwrap();
     assert!(output.len() <= 8 * 1024);
     assert!(output.ends_with("ERROR: apt-get failed\n"), "{output}");
     assert!(!output.contains(&token), "{output}");
-    assert!(row["error"].as_str().unwrap().contains("failed"));
+    assert!(stored["error"].as_str().unwrap().contains("failed"));
 }
 
 #[tokio::test]
@@ -467,10 +491,11 @@ async fn a_repo_layer_builds_from_the_default_branch_with_links_left_out() {
     assert!(!layer.args.iter().any(|a| a == "--build-arg"));
     let containerfile = &layer.files["Containerfile"];
     assert!(containerfile.starts_with(&format!("FROM {}\n", base_tag(CLAUDE))));
-    assert!(containerfile.contains("RUN bash -euo pipefail /opt/yarvis/layer/setup.sh"));
+    assert!(containerfile.contains("bash -euo pipefail /opt/yarvis/layer/setup.sh"));
+    assert!(!containerfile.contains("COPY"), "{containerfile}");
     assert_eq!(layer.files["layer/setup.sh"], "apt-get install -y jq");
-    assert_eq!(layer.files["layer/cargo-dirs"], ".\nserver\n");
-    assert_eq!(layer.files["layer/bun-dirs"], ".\n");
+    assert_eq!(layer.files["layer/cargo-dirs"], "\nserver\n");
+    assert_eq!(layer.files["layer/bun-dirs"], "\n");
     assert!(layer.files["layer/fetch-deps.sh"].contains("--frozen-lockfile --ignore-scripts"));
     assert_eq!(layer.files["repo/src/main.rs"], "fn main() {}\n");
     assert!(layer.links.is_empty(), "{:?}", layer.links);
@@ -508,6 +533,7 @@ async fn a_layer_goes_stale_with_its_lockfiles_and_script_but_not_its_source() {
     let (_, body) = api.call("POST", &check, None).await;
     assert_eq!(body["state"], "stale");
 
+    let before = image_row(&api, &format!("repo:{repo}")).await.unwrap();
     api.call(
         "POST",
         &format!("/api/factory/containers/repos/{repo}/rebuild"),
@@ -515,7 +541,7 @@ async fn a_layer_goes_stale_with_its_lockfiles_and_script_but_not_its_source() {
     )
     .await;
     assert_eq!(
-        settled(&api, &format!("repo:{repo}")).await["status"],
+        rebuilt(&api, &format!("repo:{repo}"), &before).await["status"],
         "ready"
     );
     let (_, body) = api.call("POST", &check, None).await;
@@ -549,5 +575,101 @@ async fn rebuilding_an_image_needs_admin() {
         .call_as(Some(&reader), "GET", "/api/factory/containers", None)
         .await;
     assert_eq!(status, StatusCode::OK);
+    for path in ["base", &format!("repos/{}", Uuid::new_v4())] {
+        let (status, _) = api
+            .call_as(
+                Some(&reader),
+                "GET",
+                &format!("/api/factory/containers/{path}/output"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
     assert!(fake.builds().is_empty());
+}
+
+#[tokio::test]
+async fn a_layer_is_claimed_only_once_its_base_is_built() {
+    let mut api = Api::new().await;
+    let gate = Arc::new(Semaphore::new(0));
+    let fake = Arc::new(Fake {
+        gate: Some(gate.clone()),
+        ..Fake::new()
+    });
+    with_fake(&mut api, fake.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, _clone) = origin(dir.path());
+    let repo = add_repo(&api, &origin, "").await;
+    let key = format!("repo:{repo}");
+
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/factory/containers/repos/{repo}/rebuild"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    until("the base build to start", || async {
+        (!fake.builds().is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(image_row(&api, "base").await.unwrap()["status"], "building");
+    assert!(
+        image_row(&api, &key).await.is_none(),
+        "claimed during the base build"
+    );
+
+    gate.add_permits(2);
+    assert_eq!(settled(&api, &key).await["status"], "ready");
+    assert_eq!(fake.builds().len(), 2);
+}
+
+#[tokio::test]
+async fn a_heartbeat_keeps_a_long_build_from_being_taken_over() {
+    let api = Api::new().await;
+    let db = api.db();
+    let build = claim(db, "base", None).await.unwrap().unwrap();
+    sqlx::query("UPDATE factory_container_images SET started_at = now() - interval '2 hours'")
+        .execute(db)
+        .await
+        .unwrap();
+    touch(db, "base", build).await.unwrap();
+    assert!(claim(db, "base", None).await.unwrap().is_none());
+
+    // A heartbeat from a build that lost its claim refreshes nothing.
+    sqlx::query("UPDATE factory_container_images SET started_at = now() - interval '2 hours'")
+        .execute(db)
+        .await
+        .unwrap();
+    let taker = claim(db, "base", None).await.unwrap().unwrap();
+    sqlx::query("UPDATE factory_container_images SET started_at = now() - interval '2 hours'")
+        .execute(db)
+        .await
+        .unwrap();
+    touch(db, "base", build).await.unwrap();
+    assert!(claim(db, "base", None).await.unwrap().is_some(), "{taker}");
+}
+
+#[tokio::test]
+async fn a_failed_check_says_nothing_of_the_remote_credentials() {
+    let mut api = Api::new().await;
+    let fake = Arc::new(Fake::new());
+    with_fake(&mut api, fake.clone());
+    let repo = add_repo(
+        &api,
+        Path::new("https://x-access-token:s3cr3tvalue@127.0.0.1:9/acme/widget.git"),
+        "",
+    )
+    .await;
+    let (status, body) = api
+        .call(
+            "POST",
+            &format!("/api/factory/containers/repos/{repo}/check"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(!body.to_string().contains("s3cr3tvalue"), "{body}");
 }

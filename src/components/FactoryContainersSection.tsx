@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   type ContainerImage,
+  type ContainerImageOutput,
   type ContainerStatus,
   checkContainerImage,
   FRESHNESS_LABELS,
+  getContainerImageOutput,
   getContainerStatus,
   type ImageFreshness,
   rebuildContainerImage,
@@ -50,7 +52,14 @@ function ImageRow({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [freshness, setFreshness] = useState<ImageFreshness | null>(null);
+  const [output, setOutput] = useState<ContainerImageOutput | null>(null);
   const building = image?.status === "building";
+  const finishedAt = image?.finishedAt;
+
+  // Output read for one build is stale once another finishes.
+  useEffect(() => {
+    if (finishedAt !== undefined) setOutput(null);
+  }, [finishedAt]);
 
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -111,15 +120,36 @@ function ImageRow({
           {freshness.commit ? ` (default branch at ${freshness.commit.slice(0, 12)})` : ""}.
         </p>
       )}
-      {image?.error && <p className="mt-2 text-xs text-red-400">{image.error}</p>}
+      {image?.status === "failed" && (
+        <p className="mt-2 text-xs text-red-400">The last build failed.</p>
+      )}
       {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
-      {image?.output && (
-        <details className="mt-2">
-          <summary className="cursor-pointer text-xs text-zinc-500">Build output</summary>
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-2 text-[11px] text-zinc-400">
-            {image.output}
-          </pre>
-        </details>
+      {image?.finishedAt && !building && (
+        <div className="mt-2">
+          {output ? (
+            <>
+              {output.error && <p className="text-xs text-red-400">{output.error}</p>}
+              {output.output && (
+                <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-zinc-950 p-2 text-[11px] text-zinc-400">
+                  {output.output}
+                </pre>
+              )}
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  setOutput(await getContainerImageOutput(repoId));
+                })
+              }
+              className="text-xs text-zinc-500 underline hover:text-zinc-300"
+            >
+              Show build output
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

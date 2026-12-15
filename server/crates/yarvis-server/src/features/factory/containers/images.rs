@@ -1,7 +1,8 @@
 //! What goes into the factory's container images and how each is tagged.
-//! A tag is a hash of everything that went into the image, so an image
-//! whose inputs changed gets a new tag, and an existing tag is never reused
-//! for different contents.
+//! A tag is a hash of the inputs Yarvis controls, so an image whose inputs
+//! changed gets a new tag. It names the inputs, not the exact bytes: what a
+//! build downloads (Debian packages, crates) can differ between two builds
+//! of one tag.
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -11,10 +12,12 @@ pub const BASE_CONTAINERFILE: &str = include_str!("base.Containerfile");
 /// Run in a repo layer after the user's setup script.
 pub const FETCH_DEPS_SCRIPT: &str = include_str!("fetch-deps.sh");
 
-/// Files whose contents decide what a repo layer fetches. A layer is
-/// rebuilt when any of them changes at the base commit, but not for a
+/// Files whose contents decide what a repo layer fetches, or what runs
+/// while it does: a `.cargo` config can name a credential provider, a
+/// toolchain file a path, and `bunfig.toml` or `.npmrc` a registry. A layer
+/// is out of date when any of them changes at the base commit, but not for a
 /// change to the rest of the source.
-const LAYER_INPUTS: [&str; 7] = [
+const LAYER_INPUTS: [&str; 9] = [
     "Cargo.lock",
     "Cargo.toml",
     "bun.lock",
@@ -22,7 +25,28 @@ const LAYER_INPUTS: [&str; 7] = [
     "package.json",
     "rust-toolchain",
     "rust-toolchain.toml",
+    "bunfig.toml",
+    ".npmrc",
 ];
+
+/// Cargo's config files, matched with their folder.
+const CARGO_CONFIGS: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
+
+fn is_layer_input(path: &str, name: &str) -> bool {
+    LAYER_INPUTS.contains(&name)
+        || CARGO_CONFIGS
+            .iter()
+            .any(|config| path == *config || path.ends_with(&format!("/{config}")))
+}
+
+/// A folder the fetch script may `cd` into below the repo root: no `.` or
+/// `..` segment and no segment read as an option.
+fn is_plain_dir(dir: &str) -> bool {
+    dir.is_empty()
+        || dir
+            .split('/')
+            .all(|segment| !matches!(segment, "" | "." | "..") && !segment.starts_with('-'))
+}
 
 fn short_hash(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
@@ -48,7 +72,7 @@ pub fn base_tag(claude_version: &str) -> String {
 pub struct LayerInputs {
     /// Each input file and its blob id, sorted by path.
     pub files: Vec<(String, String)>,
-    /// Folders holding a Cargo.lock, `.` for the root.
+    /// Folders holding a Cargo.lock, empty for the root.
     pub cargo_dirs: Vec<String>,
     /// Folders holding a bun.lock or bun.lockb.
     pub bun_dirs: Vec<String>,
@@ -71,11 +95,8 @@ pub fn layer_inputs(listing: &str) -> LayerInputs {
         if !matches!(mode, "100644" | "100755") || path.chars().any(char::is_control) {
             continue;
         }
-        let (dir, name) = match path.rsplit_once('/') {
-            Some((dir, name)) => (dir, name),
-            None => (".", path),
-        };
-        if !LAYER_INPUTS.contains(&name) {
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if !is_layer_input(path, name) || !is_plain_dir(dir) {
             continue;
         }
         inputs.files.push((path.to_string(), blob.to_string()));
@@ -94,27 +115,29 @@ pub fn layer_inputs(listing: &str) -> LayerInputs {
 
 /// The layer's Containerfile. The setup script runs as root, so it can
 /// install system packages; dependencies are fetched as the builder, into
-/// the caches its builds read. The repo's files are removed again, so only
-/// what the script installed and the caches stay in the image.
+/// the caches its builds read. The repo and Yarvis's layer files are bind
+/// mounts for those two steps only, so neither the source nor the setup
+/// script stays in the image: only what the script installed and the caches.
 pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> String {
+    let layer = "--mount=type=bind,source=layer,target=/opt/yarvis/layer";
+    // Writable so the script may work in its checkout; what it writes there
+    // is thrown away with the mount.
     let setup = if has_setup {
-        "RUN bash -euo pipefail /opt/yarvis/layer/setup.sh\n"
+        format!(
+            "RUN --mount=type=bind,source=repo,target=/mnt/seed,rw {layer} \\\n    \
+             cd /mnt/seed && bash -euo pipefail /opt/yarvis/layer/setup.sh\n"
+        )
     } else {
-        ""
+        String::new()
     };
     format!(
         "FROM {base_tag}\n\
          LABEL yarvis.factory=\"1\" yarvis.image=\"repo\" yarvis.repo=\"{repo_id}\"\n\
          USER root\n\
-         COPY --chown=builder:builder repo/ /seed/\n\
-         COPY layer/ /opt/yarvis/layer/\n\
-         WORKDIR /seed\n\
          {setup}\
          USER builder\n\
-         RUN bash /opt/yarvis/layer/fetch-deps.sh\n\
-         USER root\n\
-         RUN rm -rf /seed /opt/yarvis/layer\n\
-         USER builder\n\
+         RUN --mount=type=bind,source=repo,target=/mnt/seed {layer} \\\n    \
+         bash /opt/yarvis/layer/fetch-deps.sh\n\
          WORKDIR /work\n"
     )
 }
@@ -145,7 +168,11 @@ mod tests {
         100644 blob fff\tsrc/main.rs\0\
         120000 blob 111\tlinked/Cargo.lock\0\
         160000 commit 222\tvendor/bun.lock\0\
-        100644 blob 333\tbad\nname/Cargo.lock\0";
+        100644 blob 333\tbad\nname/Cargo.lock\0\
+        100644 blob 444\t.cargo/config.toml\0\
+        100644 blob 555\ttools/.npmrc\0\
+        100644 blob 666\t-opt/Cargo.lock\0\
+        100644 blob 777\tsrc/config\0";
 
     #[test]
     fn only_lockfiles_and_manifests_go_into_the_tag() {
@@ -154,15 +181,17 @@ mod tests {
         assert_eq!(
             paths,
             [
+                ".cargo/config.toml",
                 "Cargo.lock",
                 "bun.lock",
                 "package.json",
                 "server/Cargo.lock",
-                "server/crates/x/Cargo.toml"
+                "server/crates/x/Cargo.toml",
+                "tools/.npmrc"
             ]
         );
-        assert_eq!(inputs.cargo_dirs, [".", "server"]);
-        assert_eq!(inputs.bun_dirs, ["."]);
+        assert_eq!(inputs.cargo_dirs, ["", "server"]);
+        assert_eq!(inputs.bun_dirs, [""]);
     }
 
     #[test]
@@ -208,6 +237,24 @@ mod tests {
     fn the_base_tag_follows_the_claude_version() {
         assert_ne!(base_tag("2.1.3"), base_tag("2.1.4"));
         assert!(base_tag("2.1.3").starts_with("yarvis-factory-base:"));
+    }
+
+    #[test]
+    fn a_folder_the_fetch_could_misread_is_refused() {
+        assert!(is_plain_dir(""));
+        assert!(is_plain_dir("server/crates"));
+        assert!(is_plain_dir(".cargo"));
+        for bad in [".", "..", "a/../b", "a/./b", "-x", "a/-x", "a//b"] {
+            assert!(!is_plain_dir(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn neither_the_source_nor_the_script_is_copied_into_the_image() {
+        let file = layer_containerfile("b", Uuid::nil(), true);
+        assert!(!file.contains("COPY"), "{file}");
+        assert!(file.contains("--mount=type=bind,source=repo,target=/mnt/seed "));
+        assert!(file.contains("--mount=type=bind,source=layer,target=/opt/yarvis/layer"));
     }
 
     #[test]

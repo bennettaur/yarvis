@@ -41,6 +41,9 @@ stubSidecarApi({
       }
       return json({ started: true }, { status: 202 });
     }
+    if (path.endsWith("/output")) {
+      return json({ output: "Step 3/9 apt-get", error: "`container build` failed" });
+    }
     return json(status);
   },
 });
@@ -64,8 +67,6 @@ beforeEach(() => {
         baseCommit: null,
         startedAt: null,
         finishedAt: "2026-12-15T09:00:00Z",
-        output: "",
-        error: null,
       },
     ],
   };
@@ -115,6 +116,20 @@ describe("FactoryContainersSection", () => {
     ]);
     // The reload the rebuild starts.
     await waitFor(() => !button(row, "Rebuild").disabled, "the reload");
+    unmount();
+  });
+});
+
+describe("FactoryContainersSection build output", () => {
+  it("reads a build's output only when asked", async () => {
+    status.images[0] = { ...status.images[0], status: "failed" } as ContainerStatus["images"][0];
+    const { host, unmount } = await mountForInteraction(createElement(FactoryContainersSection));
+    await waitFor(() => host.textContent?.includes("The last build failed") ?? false, "the row");
+    expect(host.textContent).not.toContain("apt-get");
+
+    button(host, "Show build output").click();
+    await waitFor(() => host.textContent?.includes("Step 3/9 apt-get") ?? false, "the output");
+    expect(host.textContent).toContain("`container build` failed");
     unmount();
   });
 });

@@ -2,10 +2,12 @@
 //! whether the image a repo would run from is current. Builds run in the
 //! background; their outcome lands on the image's row for Settings to show.
 //!
-//! A repo layer runs the repo's default branch (its package manifests and
-//! the user's container setup script) inside the build VM with the network
-//! on. That is the user's own trunk, so it is trusted as their work is; a
-//! PR's code never reaches an image build.
+//! A repo layer runs the user's container setup script inside the build VM
+//! with the network on, and fetching its dependencies can run code from the
+//! default branch too: a `.cargo/config` credential provider, a path in
+//! `rust-toolchain`, or a registry hook in `bunfig.toml` or `.npmrc`. That
+//! is the user's own trunk, so it is trusted as their work is; a PR's code
+//! never reaches an image build.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,15 +21,15 @@ use super::images::{
     BASE_CONTAINERFILE, FETCH_DEPS_SCRIPT, base_tag, layer_containerfile, layer_inputs, repo_tag,
 };
 use super::runner::{ContainerRunner, Invocation, Program};
-use super::store::{BASE_KEY, claim, finish, get_image, repo_key};
+use super::store::{BASE_KEY, claim, finish, get_image, is_building, repo_key, touch};
 use crate::AppState;
 use crate::features::agent_runs::service::configured_claude_program;
 use crate::features::factory::pr_review::snapshot::{
     FETCH_TIMEOUT, checked_branch, ensure_repo, export, run_git, snapshot_repo,
 };
 
-/// Past this a build is stopped. Under the hour after which another
-/// instance may take the claim over, so a live build is never taken over.
+/// Past this a build is stopped. Part of the sum behind
+/// [`super::store::TAKEOVER_AFTER_SECS`].
 const BUILD_TIMEOUT: Duration = Duration::from_secs(50 * 60);
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -72,9 +74,16 @@ async fn load_repo(db: &PgPool, repo_id: Uuid) -> Result<LayerRepo, StartError> 
     })
 }
 
+/// The runtime's state, checked at most every few seconds.
 pub async fn runtime_status(state: &AppState) -> RuntimeStatus {
+    let containers = &state.factory_containers;
+    if let Some(status) = containers.cached_runtime().await {
+        return status;
+    }
     let program = configured_claude_program(state).await;
-    detect(state.factory_containers.runner(), program).await
+    let status = detect(containers.runner(), program).await;
+    containers.cache_runtime(&status).await;
+    status
 }
 
 /// The host's Claude Code version once the runtime can build.
@@ -197,8 +206,9 @@ pub async fn start_base_rebuild(state: &AppState) -> Result<(), StartError> {
     Ok(())
 }
 
-/// Claims the repo's layer and builds it in the background, building the
-/// base image first when it's missing or out of date.
+/// Builds the repo's layer in the background, building the base image first
+/// when it's missing or out of date. The layer is claimed only once the base
+/// is ready, so its claim never waits out a base build.
 pub async fn start_repo_rebuild(state: &AppState, repo_id: Uuid) -> Result<(), StartError> {
     let db = state
         .db
@@ -208,15 +218,45 @@ pub async fn start_repo_rebuild(state: &AppState, repo_id: Uuid) -> Result<(), S
     let repo = load_repo(&db, repo_id).await?;
     let version = ready_version(state).await?;
     let key = repo_key(repo_id);
-    let build_id = claim(&db, &key, Some(repo_id))
-        .await?
-        .ok_or(StartError::Busy)?;
+    if is_building(&db, &key).await? {
+        return Err(StartError::Busy);
+    }
     let state = state.clone();
     tokio::spawn(async move {
-        let (result, output) = build_layer(&state, &db, &repo, &version).await;
+        let base = ensure_base(state.factory_containers.runner(), &db, &version).await;
+        let Some(build_id) = claim_or_log(&db, &key, repo_id).await else {
+            return;
+        };
+        let (result, output) = match base {
+            Ok(base) => build_layer(&state, &db, &repo, &base, &key, build_id).await,
+            Err(e) => (Err(e), String::new()),
+        };
         record(&db, &key, build_id, result, &output).await;
     });
     Ok(())
+}
+
+/// Claims the repo's layer, or logs why not: another rebuild of it can start
+/// while this one waits on the base.
+async fn claim_or_log(db: &PgPool, key: &str, repo_id: Uuid) -> Option<Uuid> {
+    match claim(db, key, Some(repo_id)).await {
+        Ok(Some(build_id)) => Some(build_id),
+        Ok(None) => {
+            tracing::info!("[factory] another build of the {key} image is running");
+            None
+        }
+        Err(e) => {
+            tracing::warn!("[factory] couldn't claim the {key} image: {e}");
+            None
+        }
+    }
+}
+
+/// Keeps the claim alive between a layer build's steps.
+async fn heartbeat(db: &PgPool, key: &str, build_id: Uuid) {
+    if let Err(e) = touch(db, key, build_id).await {
+        tracing::warn!("[factory] couldn't refresh the {key} image's claim: {e}");
+    }
 }
 
 async fn record(
@@ -329,19 +369,18 @@ async fn build_layer(
     state: &AppState,
     db: &PgPool,
     repo: &LayerRepo,
-    version: &str,
+    base: &str,
+    key: &str,
+    build_id: Uuid,
 ) -> (Result<(String, Option<String>), String>, String) {
     let runner = state.factory_containers.runner();
-    let base = match ensure_base(runner, db, version).await {
-        Ok(tag) => tag,
-        Err(e) => return (Err(e), String::new()),
-    };
     let (commit, listing) = match fetch_default_branch(state, repo).await {
         Ok(found) => found,
         Err(e) => return (Err(e), String::new()),
     };
+    heartbeat(db, key, build_id).await;
     let inputs = layer_inputs(&listing);
-    let tag = repo_tag(repo.id, &base, &repo.setup, &inputs);
+    let tag = repo_tag(repo.id, base, &repo.setup, &inputs);
     let context = match tempfile::Builder::new().prefix("yarvis-image-").tempdir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -367,13 +406,14 @@ async fn build_layer(
         write(&layer.join("bun-dirs"), &lines(&inputs.bun_dirs))?;
         write(
             &context.path().join("Containerfile"),
-            &layer_containerfile(&base, repo.id, !repo.setup.is_empty()),
+            &layer_containerfile(base, repo.id, !repo.setup.is_empty()),
         )
     }
     .await;
     if let Err(e) = prepared {
         return (Err(e), String::new());
     }
+    heartbeat(db, key, build_id).await;
     let (result, output) = container_build(runner, &tag, context.path(), &[]).await;
     (result.map(|()| (tag, Some(commit))), output)
 }

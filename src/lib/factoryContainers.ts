@@ -31,7 +31,10 @@ export interface ContainerImage {
   baseCommit: string | null;
   startedAt: string | null;
   finishedAt: string | null;
-  /** The end of the build's output, redacted. */
+}
+
+/** The last build's output tail and error, both redacted. Needs the admin scope. */
+export interface ContainerImageOutput {
   output: string;
   error: string | null;
 }
@@ -73,6 +76,13 @@ export function checkContainerImage(repoId: string | null): Promise<ImageFreshne
     ? `/api/factory/containers/repos/${encodeURIComponent(repoId)}/check`
     : "/api/factory/containers/base/check";
   return request<ImageFreshness>(path, "POST");
+}
+
+export function getContainerImageOutput(repoId: string | null): Promise<ContainerImageOutput> {
+  const path = repoId
+    ? `/api/factory/containers/repos/${encodeURIComponent(repoId)}/output`
+    : "/api/factory/containers/base/output";
+  return request<ContainerImageOutput>(path);
 }
 
 export const FRESHNESS_LABELS: Record<ImageFreshnessState, string> = {
