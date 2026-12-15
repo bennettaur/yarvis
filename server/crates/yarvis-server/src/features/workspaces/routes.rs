@@ -93,10 +93,12 @@ fn db(state: &AppState) -> ApiResult<&sqlx::PgPool> {
 }
 
 /// An error the service wrote for the user, with a status by kind:
-/// "not found" is 404, "being archived" 409, anything else 400.
+/// "not found" is 404, "being archived" 409, a missing scope 403, anything /// else 400.
 fn error_status(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => {
             let message = other.to_string();
             let status = if message.contains("not found") {
@@ -114,7 +116,9 @@ fn error_status(e: WorkspaceError) -> ApiError {
 /// A 400 with the service's message.
 fn bad_request(e: WorkspaceError) -> ApiError {
     match e {
-        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) => e.into(),
+        WorkspaceError::Db(_) | WorkspaceError::Unavailable(_) | WorkspaceError::Forbidden(_) => {
+            e.into()
+        }
         other => ApiError::bad_request(other.to_string()),
     }
 }

@@ -608,7 +608,7 @@ pub async fn merge_workspace_repo_stack_with(
         let head = merge.expected_heads.get(number).map_or("", String::as_str);
         let check = factory_merge(db, &context.owner, &context.repo, *number, head).await?;
         if check.belongs && !merge.may_approve {
-            return Err(WorkspaceError::invalid(format!(
+            return Err(WorkspaceError::Forbidden(format!(
                 "#{number} is a factory PR, and merging one needs a device with the approve scope"
             )));
         }

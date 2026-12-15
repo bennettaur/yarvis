@@ -14,10 +14,12 @@
 //! - that head is the commit the engine published itself;
 //! - the PR still targets the branch its review read;
 //! - the PR has been out of draft for a settle time, and on the approved
-//!   commit no check is failing, running or expected, and at least one
-//!   passed (skipped, neutral, cancelled and stale checks don't count);
+//!   commit no check is failing, running, expected or cancelled, and at
+//!   least one passed (skipped, neutral and stale checks don't count);
 //! - GitHub reports the merge state as `CLEAN`, so the repo's required
-//!   checks and rules hold.
+//!   checks and rules hold;
+//! - the base branch has required status checks, so a check the PR adds
+//!   itself can't stand in for CI.
 //!
 //! An approval from anywhere else doesn't count, since a session running
 //! with the user's `gh` login could approve the bot's PR as them. When the
@@ -268,13 +270,13 @@ impl MergeBlock {
 fn stuck_reason(number: i64, next: &Next) -> String {
     match next {
         Next::WaitForChecks => format!(
-            "A check on PR #{number} has been pending, expected or queued for over \
+            "A check on PR #{number} has been pending, expected, queued or cancelled for over \
              {PENDING_GRACE_MINUTES} minutes"
         ),
         Next::NoChecks => format!(
             "No CI check has passed on the commit you approved on PR #{number} in the \
              {NO_CHECKS_GRACE_MINUTES} minutes since it left draft (skipped, neutral and \
-             cancelled checks don't count)"
+             stale checks don't count)"
         ),
         Next::NotClean(state) if state == "BEHIND" => format!(
             "GitHub says PR #{number} is behind its base branch: update the branch on GitHub, or \
@@ -588,9 +590,25 @@ pub(in crate::features::factory) async fn dismiss_approval(state: &AppState, run
     }
 }
 
+/// Claims the run's one `pr_retired` event, so the user's Fail and the
+/// tick ([`retire_failed_app_prs`]) never both close its PR. False when it
+/// was already claimed. `detail` says why a PR was left open instead.
+async fn claim_retire(db: &PgPool, run_id: Uuid, detail: Option<&str>) -> sqlx::Result<bool> {
+    let claimed: Option<i32> = sqlx::query_scalar(
+        "INSERT INTO factory_events (run_id, kind, detail) VALUES ($1, 'pr_retired', $2)
+         ON CONFLICT (run_id) WHERE kind = 'pr_retired' DO NOTHING
+         RETURNING 1",
+    )
+    .bind(run_id)
+    .bind(detail)
+    .fetch_optional(db)
+    .await?;
+    Ok(claimed.is_some())
+}
+
 /// After an app-identity run ended without merging: dismisses its approval
-/// and closes the bot's PR with `why` as a comment. Best-effort; a PR left
-/// open is still never merged by the factory.
+/// and closes the bot's PR with `why` as a comment, once per run.
+/// Best-effort; a PR left open is still never merged by the factory.
 pub(in crate::features::factory) async fn retire_bot_pr(
     state: &AppState,
     run: &FactoryRun,
@@ -602,21 +620,9 @@ pub(in crate::features::factory) async fn retire_bot_pr(
     let (Some(number), Ok(db)) = (run.pr_number, state.db.pool()) else {
         return;
     };
-    // Once per run: the tick retires what a failure elsewhere left open
-    // ([`retire_failed_app_prs`]), and must not close it a second time.
-    let claimed: sqlx::Result<Option<i32>> = sqlx::query_scalar(
-        "INSERT INTO factory_events (run_id, kind)
-         SELECT $1, 'pr_retired'
-         WHERE NOT EXISTS (
-             SELECT 1 FROM factory_events WHERE run_id = $1 AND kind = 'pr_retired')
-         RETURNING 1",
-    )
-    .bind(run.id)
-    .fetch_optional(db)
-    .await;
-    match claimed {
-        Ok(Some(_)) => {}
-        Ok(None) => return,
+    match claim_retire(db, run.id, None).await {
+        Ok(true) => {}
+        Ok(false) => return,
         Err(e) => {
             tracing::warn!("[factory] couldn't record retiring PR #{number}: {e}");
             return;
@@ -639,10 +645,14 @@ pub(in crate::features::factory) async fn retire_bot_pr(
 /// What a PR the factory closed after its run failed says.
 const RUN_FAILED_NOTE: &str = "This factory run failed in Yarvis, so the factory closed its PR.";
 
+/// Why the tick left a failed run's PR open.
+const SOMEONE_ELSES_COMMITS: &str = "left open: the PR has commits the app didn't make";
+
 /// Every tick: closes the bot's PR of an app-identity run that failed on
 /// the engine's side (a time limit, a workspace archived, a review that
 /// couldn't run), the way Fail the run does. Only runs that failed in the
-/// last day, so an old PR isn't closed long after.
+/// last day, so an old PR isn't closed long after. A PR someone else pushed
+/// to is left open, since closing it would drop their work from view.
 pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), String> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT f.id FROM factory_runs f
@@ -655,11 +665,35 @@ pub async fn retire_failed_app_prs(state: &AppState, db: &PgPool) -> Result<(), 
     .await
     .map_err(|e| e.to_string())?;
     for id in ids {
-        if let Some(run) = get_run(db, id).await.map_err(|e| e.to_string())? {
-            retire_bot_pr(state, &run, RUN_FAILED_NOTE).await;
+        let Some(run) = get_run(db, id).await.map_err(|e| e.to_string())? else {
+            continue;
+        };
+        match only_bot_commits(state, &run).await {
+            Ok(true) => retire_bot_pr(state, &run, RUN_FAILED_NOTE).await,
+            Ok(false) => {
+                claim_retire(db, run.id, Some(SOMEONE_ELSES_COMMITS))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(e) => tracing::warn!("[factory] couldn't read run {id}'s PR commits: {e}"),
         }
     }
     Ok(())
+}
+
+/// Whether every commit on the run's PR was authored by the app's bot.
+async fn only_bot_commits(state: &AppState, run: &FactoryRun) -> Result<bool, String> {
+    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let Some(number) = run.pr_number.map(i64::from) else {
+        return Ok(true);
+    };
+    let bot = super::app_bot_login(state, owner, repo).await?;
+    let engine = engine_client(state, owner, repo).await?;
+    let authors = engine
+        .pull_request_commit_authors(owner, repo, number)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(authors.iter().all(|a| a.as_deref() == Some(bot.as_str())))
 }
 
 /// What the tick found on an app-identity PR.
@@ -997,7 +1031,24 @@ async fn follow(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), S
             ask_about_blocked_merge(db, run, MergeBlock::ChecksFailed).await;
             Ok(())
         }
-        Next::Merge => merge_now(state, db, run, &engine, number).await,
+        Next::Merge => {
+            // Any passing check counts toward the merge, so without required
+            // checks a check the PR itself adds could stand in for CI.
+            let base = run.shipped_base_ref.as_deref().unwrap_or_default();
+            let required = engine
+                .branch_requires_status_checks(owner, repo, base)
+                .await
+                .map_err(|e| e.to_string())?;
+            if required {
+                return merge_now(state, db, run, &engine, number).await;
+            }
+            let why = format!(
+                "This repo's {base} has no required status checks, so the factory can't tell \
+                 real CI from any passing check. Add required checks, or merge it yourself"
+            );
+            ask_about_blocked_merge(db, run, MergeBlock::Stuck(why)).await;
+            Ok(())
+        }
     }
 }
 
