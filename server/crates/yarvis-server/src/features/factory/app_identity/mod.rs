@@ -36,7 +36,7 @@ pub mod publish;
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -217,34 +217,39 @@ pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bo
 }
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only
-/// one server publishes its build or moves its PR on at a time. False when
-/// another holds it. Released by [`release_run`]; a claim that isn't lapses.
+/// one server publishes its build or moves its PR on at a time. The claim's
+/// expiry, or `None` when another holds it. Released by [`release_run`]; a
+/// claim that isn't lapses.
 pub(super) async fn claim_run(
     db: &PgPool,
     run_id: Uuid,
     status: &str,
     seconds: i32,
-) -> sqlx::Result<bool> {
-    let claimed: Option<Uuid> = sqlx::query_scalar(
+) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar(
         "UPDATE factory_runs SET app_claimed_until = now() + make_interval(secs => $3)
          WHERE id = $1 AND status = $2
            AND (app_claimed_until IS NULL OR app_claimed_until < now())
-         RETURNING id",
+         RETURNING app_claimed_until",
     )
     .bind(run_id)
     .bind(status)
     .bind(f64::from(seconds))
     .fetch_optional(db)
-    .await?;
-    Ok(claimed.is_some())
+    .await
 }
 
-/// Gives up a claim from [`claim_run`].
-pub(super) async fn release_run(db: &PgPool, run_id: Uuid) {
-    let released = sqlx::query("UPDATE factory_runs SET app_claimed_until = NULL WHERE id = $1")
-        .bind(run_id)
-        .execute(db)
-        .await;
+/// Gives up a claim from [`claim_run`]. `until` is the claim's own expiry,
+/// so a holder that outlived its claim can't release the next holder's.
+pub(super) async fn release_run(db: &PgPool, run_id: Uuid, until: DateTime<Utc>) {
+    let released = sqlx::query(
+        "UPDATE factory_runs SET app_claimed_until = NULL
+         WHERE id = $1 AND app_claimed_until = $2",
+    )
+    .bind(run_id)
+    .bind(until)
+    .execute(db)
+    .await;
     if let Err(e) = released {
         tracing::warn!("[factory] couldn't release the claim on run {run_id}: {e}");
     }

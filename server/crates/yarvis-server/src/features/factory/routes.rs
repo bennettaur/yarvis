@@ -97,6 +97,7 @@ async fn cancel_route(
 ) -> ApiResult<Response> {
     let db = state.db.pool()?;
     let id = run_id(&id)?;
+    let before = get_run(db, id).await?;
     let Some(cancelled) = cancel_run(db, id).await? else {
         return Err(ApiError::conflict("not found, or already finished"));
     };
@@ -112,6 +113,10 @@ async fn cancel_route(
     // A shipping run's stream is dropped; its PR stays for the user.
     if let Some(stream) = cancelled.owned_stream_id {
         drop_ship_stream(db, stream).await;
+    }
+    // An approval Yarvis submitted no longer stands for anything.
+    if let Some(run) = before {
+        super::app_identity::approve::dismiss_approval(&state, &run).await;
     }
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())

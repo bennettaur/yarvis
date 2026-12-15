@@ -110,6 +110,12 @@ pub enum RequestPurpose {
     StreamDropped,
     /// The PR's head moved past the one the run ships.
     PrHeadChanged,
+    /// An app-identity PR the review passed holds commits the engine didn't
+    /// publish, so it can't be approved.
+    AppPrUnpublished,
+    /// An approved app-identity PR the engine can't merge: CI failed, its
+    /// head moved past the approval, or GitHub refused the merge.
+    AppMergeBlocked,
 }
 
 impl RequestPurpose {
@@ -129,6 +135,8 @@ impl RequestPurpose {
             Self::PrClosed => "pr_closed",
             Self::StreamDropped => "stream_dropped",
             Self::PrHeadChanged => "pr_head_changed",
+            Self::AppPrUnpublished => "app_pr_unpublished",
+            Self::AppMergeBlocked => "app_merge_blocked",
         }
     }
 
@@ -148,6 +156,8 @@ impl RequestPurpose {
             "pr_closed" => Self::PrClosed,
             "stream_dropped" => Self::StreamDropped,
             "pr_head_changed" => Self::PrHeadChanged,
+            "app_pr_unpublished" => Self::AppPrUnpublished,
+            "app_merge_blocked" => Self::AppMergeBlocked,
             _ => return None,
         })
     }
@@ -166,7 +176,9 @@ impl RequestPurpose {
             | Self::StreamDropped
             | Self::PrHeadChanged
             | Self::PublishFailed
-            | Self::ApprovePr => None,
+            | Self::ApprovePr
+            | Self::AppPrUnpublished
+            | Self::AppMergeBlocked => None,
         }
     }
 }
@@ -697,7 +709,14 @@ pub async fn answer_request(
         Some(RequestPurpose::ApprovePr)
             if request.kind == RequestKind::Gate && request.body_source() == BodySource::App =>
         {
-            return super::app_identity::approve::answer_approval(state, &request, choice).await;
+            return super::app_identity::approve::answer_approval(state, &request, choice, text)
+                .await;
+        }
+        Some(RequestPurpose::AppPrUnpublished | RequestPurpose::AppMergeBlocked)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return super::app_identity::approve::answer_app_pr(state, &request, choice, text)
+                .await;
         }
         Some(RequestPurpose::PrReviewUnresolved | RequestPurpose::PrReviewFailed)
             if escalation && request.body_source() == BodySource::App =>

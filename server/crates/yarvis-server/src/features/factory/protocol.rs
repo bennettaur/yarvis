@@ -204,6 +204,19 @@ pub fn user_fix_message(pr_number: i32, answer: &str, identity: GithubIdentity) 
     )
 }
 
+/// Typed to the builder when the user sends an approved app-identity PR the
+/// engine couldn't merge (CI failed, its head moved, GitHub refused it) back
+/// for fixes. `answer` is the user's own words, when they wrote any.
+pub fn app_merge_fix_message(pr_number: i32, answer: Option<&str>) -> String {
+    let said = answer
+        .map(|a| format!(" They wrote: {a}"))
+        .unwrap_or_default();
+    format!(
+        "The user approved pull request #{pr_number} in Yarvis, but it couldn't be merged: its CI failed, it changed after the approval, or GitHub refused the merge. Look at the PR's checks and fix what is wrong.{said} {}",
+        fix_hand_over(GithubIdentity::App)
+    )
+}
+
 /// Typed to the planner when the user fills in a ticket it found too vague.
 pub fn refine_again_message(answer: &str) -> String {
     format!(

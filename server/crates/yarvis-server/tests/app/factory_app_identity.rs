@@ -73,6 +73,12 @@ struct Gh {
     /// Each check as (status, conclusion).
     checks: Vec<(&'static str, Option<&'static str>)>,
     merge_refusal: Option<&'static str>,
+    /// How long ago each check finished; `None` finishes it as it is read.
+    checks_finished_minutes_ago: Option<i64>,
+    /// GitHub's `mergeStateStatus`.
+    merge_state: &'static str,
+    /// The branch the PR targets.
+    base: &'static str,
     /// An approval on the head that Yarvis didn't submit.
     outside_approval: bool,
     token_fails: bool,
@@ -82,7 +88,10 @@ struct Gh {
     approved_on: Option<String>,
     /// Runs while GitHub records the approval, to change the run meanwhile.
     during_approval: Option<Box<dyn Fn() + Send>>,
-    /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`.
+    /// Runs while GitHub lists the PR's commits, just before a merge.
+    during_commit_list: Option<Box<dyn Fn() + Send>>,
+    /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`,
+    /// `dismiss`, `comment`, `close`.
     log: Vec<&'static str>,
 }
 
@@ -98,12 +107,16 @@ impl Default for Gh {
             approval_lands_on: None,
             checks: vec![("COMPLETED", Some("SUCCESS"))],
             merge_refusal: None,
+            checks_finished_minutes_ago: None,
+            merge_state: "CLEAN",
+            base: "main",
             outside_approval: false,
             token_fails: false,
             open_pr_conflicts: false,
             base_rewritten: false,
             approved_on: None,
             during_approval: None,
+            during_commit_list: None,
             log: Vec::new(),
         }
     }
@@ -166,11 +179,37 @@ fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
                 "state": if gh.pr_state == "OPEN" { "open" } else { "closed" },
                 "merged": gh.pr_state == "MERGED",
                 "head": { "sha": gh.head, "ref": "factory-7" },
-                "base": { "ref": "main", "sha": BASE },
+                "base": { "ref": gh.base, "sha": BASE },
                 "node_id": "PR_node",
             }),
         ),
         ("POST", "/graphql") => graphql(gh, seen),
+        ("GET", "/repos/acme/widget/pulls/5/commits") => {
+            if let Some(hook) = &gh.during_commit_list {
+                hook();
+            }
+            json_reply(
+                200,
+                &json!([
+                    { "commit": { "message": "Add the widget\n\nWith a body" } },
+                    { "commit": { "message": "Fix the widget" } },
+                ]),
+            )
+        }
+        ("PUT", "/repos/acme/widget/pulls/5/reviews/9/dismissals") => {
+            gh.log.push("dismiss");
+            gh.review = Some("DISMISSED");
+            json_reply(200, &json!({ "id": 9, "state": "DISMISSED" }))
+        }
+        ("POST", "/repos/acme/widget/issues/5/comments") => {
+            gh.log.push("comment");
+            json_reply(201, &json!({ "id": 1 }))
+        }
+        ("PATCH", "/repos/acme/widget/pulls/5") => {
+            gh.log.push("close");
+            gh.pr_state = "CLOSED";
+            json_reply(200, &json!({ "number": 5, "state": "closed" }))
+        }
         ("GET", p) if p.starts_with("/repos/acme/widget/compare/") => {
             let status = if gh.base_rewritten {
                 "diverged"
@@ -262,11 +301,16 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             Err(why) => json_reply(200, &json!({ "errors": [{ "message": why }] })),
         };
     }
+    let finished = (chrono::Utc::now()
+        - chrono::Duration::minutes(gh.checks_finished_minutes_ago.unwrap_or(0)))
+    .to_rfc3339();
+
     let contexts: Vec<Value> = gh
         .checks
         .iter()
         .map(|(status, conclusion)| {
-            json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion })
+            json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion,
+                    "completedAt": finished })
         })
         .collect();
     json_reply(
@@ -276,7 +320,9 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             "state": gh.pr_state,
             "merged": gh.pr_state == "MERGED",
             "mergeable": "MERGEABLE",
-            "mergeStateStatus": "CLEAN",
+            "mergeStateStatus": gh.merge_state,
+            "isDraft": gh.draft,
+            "baseRefName": gh.base,
             "headRefOid": gh.head,
             "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
                 "nodes": contexts
@@ -481,11 +527,12 @@ impl AppBuild {
     }
 
     /// Records an approval of the published head, `minutes_ago`, as
-    /// `approve_pr` would, with the PR out of draft.
+    /// `approve_pr` would, with the PR marked ready by the engine then too.
     async fn approved(&self, minutes_ago: i32) {
         sqlx::query(
             "UPDATE factory_runs SET approval_review_id = 9, approval_sha = $2,
-                    approved_at = now() - make_interval(mins => $3)
+                    approved_at = now() - make_interval(mins => $3),
+                    pr_ready_at = now() - make_interval(mins => $3)
              WHERE id = $1",
         )
         .bind(self.run_id)
@@ -513,6 +560,17 @@ impl AppBuild {
             .fetch_one(self.db())
             .await
             .unwrap()
+    }
+
+    async fn request_options(&self, id: Uuid) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT o->>'label' FROM factory_requests, jsonb_array_elements(options) o
+             WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_all(self.db())
+        .await
+        .unwrap()
     }
 
     async fn request_status(&self, id: Uuid) -> String {
@@ -789,7 +847,7 @@ async fn with_no_app_key_saved_the_token_fails_and_a_publish_escalates() {
 // ---- approving and merging ----
 
 #[tokio::test]
-async fn approving_marks_the_pr_ready_and_a_later_tick_merges_the_approved_head() {
+async fn approving_leaves_the_pr_to_the_tick_which_marks_it_ready_then_merges_the_approved_head() {
     let build = AppBuild::start().await;
     build.publish().await;
 
@@ -811,8 +869,17 @@ async fn approving_marks_the_pr_ready_and_a_later_tick_merges_the_approved_head(
     let approved = run(&build.api, build.run_id).await;
     assert_eq!(approved.approval_review_id, Some(9));
     assert_eq!(approved.approval_sha.as_deref(), Some(PUBLISHED));
-    assert_eq!(build.gh().log, ["ready"]);
+    assert!(build.gh().log.is_empty(), "approving doesn't mark ready");
+    assert!(approved.pr_ready_at.is_none());
     assert_eq!(build.request_status(request).await, "answered");
+
+    build.tick().await;
+    assert_eq!(
+        build.gh().log,
+        ["ready"],
+        "nothing merges in the ready tick"
+    );
+    assert!(run(&build.api, build.run_id).await.pr_ready_at.is_some());
 
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
@@ -828,6 +895,12 @@ async fn approving_marks_the_pr_ready_and_a_later_tick_merges_the_approved_head(
         .unwrap();
     assert_eq!(merge.body["variables"]["head"], PUBLISHED);
     assert_eq!(merge.body["variables"]["method"], "SQUASH");
+    let headline = merge.body["variables"]["headline"].as_str().unwrap();
+    assert!(headline.ends_with(" (#5)"), "{headline}");
+    assert_eq!(
+        merge.body["variables"]["body"],
+        "Closes #7\n\n- Add the widget\n- Fix the widget"
+    );
     let merged = run(&build.api, build.run_id).await;
     assert_eq!(merged.status, "merged");
     assert!(merged.finished_at.is_some());
@@ -999,7 +1072,7 @@ async fn a_pr_merged_on_github_ends_the_run_as_merged() {
 }
 
 #[tokio::test]
-async fn failed_ci_rings_once_however_many_ticks_see_it() {
+async fn failed_ci_asks_once_to_fix_again_or_fail_however_many_ticks_see_it() {
     let build = AppBuild::start().await;
     build.publish().await;
     build.approved(0).await;
@@ -1007,35 +1080,242 @@ async fn failed_ci_rings_once_however_many_ticks_see_it() {
 
     build.tick().await;
     build.tick().await;
-    let bells = build.pending_bells().await;
-    assert_eq!(bells.len(), 1, "{bells:?}");
-    assert!(bells[0].contains("CI failed"), "{bells:?}");
-    sqlx::query("UPDATE attention_items SET status = 'resolved'")
-        .execute(build.db())
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "app_merge_blocked");
+    let body = build.request_body(request).await;
+    assert!(body.contains("CI failed"), "{body}");
+    assert_eq!(
+        build.request_options(request).await,
+        ["Fix again", "Fail the run"]
+    );
+    let asked: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_requests WHERE run_id = $1")
+        .bind(build.run_id)
+        .fetch_one(build.db())
         .await
         .unwrap();
-    build.tick().await;
-    assert!(
-        build.pending_bells().await.is_empty(),
-        "a dismissed bell stays dismissed"
-    );
-    assert_eq!(build.events("merge_blocked").await.len(), 1);
+    assert_eq!(asked, 1);
+    assert_eq!(build.pending_bells().await.len(), 1, "the request rings");
     assert!(build.gh().log.is_empty());
 }
 
 #[tokio::test]
-async fn a_merge_github_refuses_rings_and_names_squash() {
+async fn fix_again_on_a_blocked_merge_sends_the_builder_back_and_drops_the_approval() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = vec![("COMPLETED", Some("FAILURE"))];
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("a request");
+
+    let (status, body) = build.answer(request, "Fix again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let fixing = run(&build.api, build.run_id).await;
+    assert_eq!(fixing.status, "building");
+    assert_eq!(fixing.stage.as_deref(), Some("build"));
+    assert_eq!(fixing.approval_review_id, None);
+    assert_eq!(fixing.approval_sha, None);
+    assert_eq!(fixing.pr_ready_at, None);
+    assert_eq!(build.gh().log, ["dismiss"]);
+    assert_eq!(build.events("pr_fix_again").await.len(), 1);
+    let build_steps: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM factory_steps WHERE run_id = $1 AND kind = 'build'
+           AND status = 'running'",
+    )
+    .bind(build.run_id)
+    .fetch_one(build.db())
+    .await
+    .unwrap();
+    assert_eq!(build_steps, 1);
+}
+
+#[tokio::test]
+async fn fail_on_a_blocked_merge_ends_the_run_and_closes_the_bot_pr() {
     let build = AppBuild::start().await;
     build.publish().await;
     build.approved(0).await;
     build.gh().merge_refusal = Some("Squash merges are not allowed on this repository.");
+    build.tick().await;
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "app_merge_blocked");
+    let body = build.request_body(request).await;
+    assert!(body.contains("allow squash merging"), "{body}");
+    assert_eq!(build.events("merge_failed").await.len(), 1);
+
+    let (status, body) = build.answer(request, "Fail the run").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(run(&build.api, build.run_id).await.status, "failed");
+    assert_eq!(build.gh().log, ["dismiss", "comment", "close"]);
+    assert!(build.pending_bells().await.is_empty());
+}
+
+#[tokio::test]
+async fn fail_on_the_approval_request_ends_the_run_and_closes_the_bot_pr() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    assert_eq!(
+        build.request_options(request).await,
+        ["Approve", "Fail the run"]
+    );
+
+    let (status, body) = build.answer(request, "Fail the run").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(run(&build.api, build.run_id).await.status, "failed");
+    assert_eq!(
+        build.gh().log,
+        ["comment", "close"],
+        "no approval to dismiss"
+    );
+}
+
+#[tokio::test]
+async fn a_check_that_finished_before_the_pr_was_ready_doesnt_count() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(10).await;
+    build.gh().checks_finished_minutes_ago = Some(20);
 
     build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
     assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
-    assert_eq!(build.events("merge_failed").await.len(), 1);
+
+    build.gh().checks_finished_minutes_ago = None;
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+}
+
+#[tokio::test]
+async fn skipped_and_neutral_checks_dont_count_as_ci() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = vec![
+        ("COMPLETED", Some("SKIPPED")),
+        ("COMPLETED", Some("NEUTRAL")),
+    ];
+
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    build.gh().checks.push(("COMPLETED", Some("SUCCESS")));
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+}
+
+#[tokio::test]
+async fn nothing_merges_until_github_calls_the_merge_state_clean() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().merge_state = "BLOCKED";
+
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert!(build.pending_bells().await.is_empty(), "within the grace");
+
+    build.approved(31).await;
+    build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 1, "{bells:?}");
-    assert!(bells[0].contains("allow squash merging"), "{bells:?}");
+    assert!(bells[0].contains("merge state BLOCKED"), "{bells:?}");
+
+    build.gh().merge_state = "CLEAN";
+    build.tick().await;
+    assert_eq!(build.gh().log, ["merge"]);
+    assert!(build.pending_bells().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_pr_retargeted_after_its_review_asks_instead_of_merging() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().base = "release";
+
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "pr_head_changed");
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+    let shown: Option<String> =
+        sqlx::query_scalar("SELECT pr_base_ref FROM factory_requests WHERE id = $1")
+            .bind(request)
+            .fetch_one(build.db())
+            .await
+            .unwrap();
+    assert_eq!(shown.as_deref(), Some("release"));
+}
+
+#[tokio::test]
+async fn a_pr_retargeted_before_the_approval_cant_be_approved() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    build.gh().base = "release";
+
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("different branch"), "{body}");
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+#[tokio::test]
+async fn a_cancel_that_lands_while_the_merge_is_prepared_wins() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    // Its own connection: the test's pool runs on the test's runtime, which
+    // is blocked inside the fake's handler while this runs.
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+    let options = (*build.db().connect_options())
+        .clone()
+        .options([("search_path", schema)]);
+    let run_id = build.run_id;
+    build.gh().during_commit_list = Some(Box::new(move || {
+        let options = options.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                use sqlx::Connection;
+                let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
+                sqlx::query("UPDATE factory_runs SET status = 'cancelled' WHERE id = $1")
+                    .bind(run_id)
+                    .execute(&mut db)
+                    .await
+                    .unwrap();
+            });
+        })
+        .join()
+        .unwrap();
+    }));
+
+    build.tick().await;
+    assert!(!build.gh().log.contains(&"merge"), "{:?}", build.gh().log);
+    assert_eq!(run(&build.api, build.run_id).await.status, "cancelled");
+}
+
+#[tokio::test]
+async fn cancelling_an_approved_run_dismisses_the_approval() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+
+    let (status, body) = build
+        .api
+        .call(
+            "POST",
+            &format!("/api/factory/runs/{}/cancel", build.run_id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(build.gh().log, ["dismiss"]);
 }
 
 #[tokio::test]
@@ -1066,7 +1346,11 @@ async fn an_approved_pr_with_no_checks_waits_and_rings_once_after_the_grace() {
 /// again.
 async fn lapses(build: &AppBuild, why: &str) {
     build.tick().await;
-    assert!(build.gh().log.is_empty());
+    assert_eq!(
+        build.gh().log,
+        ["dismiss"],
+        "the stale approval is dismissed"
+    );
     let lapsed = run(&build.api, build.run_id).await;
     assert_eq!(lapsed.approval_review_id, None);
     assert_eq!(lapsed.status, "pr_open");
@@ -1106,12 +1390,28 @@ async fn an_approval_gone_from_github_is_asked_for_again() {
 }
 
 #[tokio::test]
-async fn a_pr_that_moved_after_the_approval_is_asked_for_again() {
+async fn a_pr_that_moved_after_the_approval_asks_to_fix_again_or_fail() {
     let build = AppBuild::start().await;
     build.publish().await;
     build.approved(0).await;
     build.gh().head = OTHER.into();
-    lapses(&build, "the PR changed after you approved it").await;
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["dismiss"]);
+    let moved = run(&build.api, build.run_id).await;
+    assert_eq!(moved.approval_review_id, None);
+    assert_eq!(moved.status, "pr_open");
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "app_merge_blocked");
+    let body = build.request_body(request).await;
+    assert!(
+        body.contains("moved past the commit you approved"),
+        "{body}"
+    );
+    assert_eq!(
+        build.request_options(request).await,
+        ["Fix again", "Fail the run"]
+    );
 }
 
 #[tokio::test]
@@ -1896,6 +2196,13 @@ async fn an_app_run_is_reviewed_then_approved_on_the_reviewed_head_then_merged()
         .find(|s| s.method == "POST" && s.path == "/repos/acme/widget/pulls/5/reviews")
         .expect("the user's approval");
     assert_eq!(review.body["commit_id"], json!(published));
+    assert_eq!(
+        build.gh().log,
+        ["commit", "open_pr"],
+        "approving doesn't mark ready"
+    );
+
+    build.tick().await;
     assert_eq!(build.gh().log, ["commit", "open_pr", "ready"]);
 
     build.tick().await;
@@ -1979,7 +2286,7 @@ async fn an_approval_is_refused_when_the_review_passed_another_commit() {
 }
 
 #[tokio::test]
-async fn no_approval_is_offered_while_the_reviewed_head_isnt_the_published_one() {
+async fn a_reviewed_head_the_factory_didnt_publish_asks_to_review_again_or_fail() {
     let build = AppBuild::start().await;
     build.publish().await;
     sqlx::query("UPDATE factory_runs SET shipped_head_sha = $2 WHERE id = $1")
@@ -1989,7 +2296,23 @@ async fn no_approval_is_offered_while_the_reviewed_head_isnt_the_published_one()
         .await
         .unwrap();
     build.tick().await;
-    assert!(build.open_request().await.is_none());
+    let (request, purpose) = build.open_request().await.expect("a request");
+    assert_eq!(purpose, "app_pr_unpublished");
+    let body = build.request_body(request).await;
+    assert!(
+        body.contains("commits the factory didn't publish"),
+        "{body}"
+    );
+    assert_eq!(
+        build.request_options(request).await,
+        ["Review again", "Fail the run"]
+    );
+
+    let (status, body) = build.answer(request, "Review again").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reviewing = run(&build.api, build.run_id).await;
+    assert_eq!(reviewing.status, "building");
+    assert_eq!(reviewing.stage.as_deref(), Some("pr_review"));
 }
 
 #[tokio::test]
@@ -2014,4 +2337,25 @@ async fn an_app_build_workspace_is_marked_when_its_created_so_every_session_ther
             .await
             .unwrap()
     );
+}
+
+#[tokio::test]
+async fn the_approval_request_says_when_the_user_shipped_the_pr_as_it_was() {
+    let build = AppBuild::start().await;
+    sqlx::query(
+        "INSERT INTO factory_requests
+             (run_id, kind, title, body, purpose, status, choice, answered_at)
+         VALUES ($1, 'escalation', 'Needs a person', 'b', 'pr_review_unresolved', 'answered',
+                 'Ship it as is', now())",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
+    build.publish().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    let body = build.request_body(request).await;
+    assert!(body.contains("you chose to ship it as it was"), "{body}");
+    assert!(!body.contains("reviewer passed it"), "{body}");
 }

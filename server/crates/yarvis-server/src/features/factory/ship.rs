@@ -33,7 +33,7 @@ use uuid::Uuid;
 use yarvis_forge::types::pr::PrRef;
 
 use super::app_identity::GithubIdentity;
-use super::app_identity::approve::request_approval;
+use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
 use super::pr_review::snapshot::{checked_branch, forge_head};
 use super::queue::{QueueError, QueueTicket, queue_ticket};
@@ -104,10 +104,15 @@ pub async fn hand_off(state: &AppState, run_id: Uuid) -> Result<(), String> {
     }
     if run.github_identity() == GithubIdentity::App {
         // No stream: the engine merges the bot's PR once the user approves
-        // it, and asks for that approval here. The lock is released first,
-        // since filing the request takes it again.
+        // it, and asks for that approval here, unless the review passed a
+        // head the engine didn't publish. The lock is released first, since
+        // filing a request takes it again.
         drop(tx);
-        request_approval(db, &run, None).await;
+        if run.shipped_head_sha.is_some() && run.shipped_head_sha == run.published_head_sha {
+            request_approval(db, &run, None).await;
+        } else {
+            ask_about_unpublished(db, &run).await;
+        }
         return Ok(());
     }
     let number = run.pr_number.ok_or("the run has no PR")?;
@@ -647,6 +652,28 @@ pub(super) async fn ask_about_closed_pr(state: &AppState, run: &FactoryRun) -> R
     ask(state, run, Ask::PrClosed).await
 }
 
+/// Asks the user about a run whose PR moved or was retargeted after its
+/// review, as a shipping run does. App-identity runs call it from their own
+/// follow-up.
+pub(super) async fn ask_about_changed_pr(
+    state: &AppState,
+    run: &FactoryRun,
+    head_sha: String,
+    base_ref: String,
+) -> Result<(), String> {
+    ask(state, run, Ask::HeadChanged { head_sha, base_ref }).await
+}
+
+/// Sends a shipping run's PR back to the PR reviewer, as Review again on a
+/// "changed after review" question does.
+pub(super) async fn review_shipping_pr_again(
+    state: &AppState,
+    request: &FactoryRequest,
+    text: Option<&str>,
+) -> Result<Answered, AnswerError> {
+    review_new_head(state, request, text).await
+}
+
 /// Files a shipping request, unless the run already waits on one.
 async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
@@ -905,7 +932,11 @@ async fn review_new_head(
         return Err(AnswerError::Closed);
     }
     let moved = sqlx::query(
-        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now()
+        // An approval made before goes with the old head, so it no longer
+        // counts, and only checks after the PR is marked ready again count.
+        "UPDATE factory_runs SET status = 'building', stage = 'pr_review', updated_at = now(),
+             approval_review_id = NULL, approval_sha = NULL, approved_at = NULL,
+             pr_ready_at = NULL
          WHERE id = $1 AND status = 'pr_open'",
     )
     .bind(run.id)

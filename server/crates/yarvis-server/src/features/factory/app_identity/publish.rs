@@ -339,6 +339,45 @@ pub fn commit_message(subjects: &[String], fallback: &str) -> (String, String) {
     }
 }
 
+/// The bot's PR title: the ticket's title, defused as commit subjects are
+/// ([`defuse`]), since GitHub reads the title into the squash commit.
+pub fn pr_title(run: &FactoryRun) -> String {
+    let printable: String = run
+        .source_title
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    let title = defuse(&printable)
+        .trim()
+        .chars()
+        .take(MAX_HEADLINE_CHARS)
+        .collect::<String>();
+    if title.is_empty() {
+        format!("Factory build of #{}", run.source_number)
+    } else {
+        title
+    }
+}
+
+/// The squash commit's headline and body when the engine merges PR
+/// `number`: the defused title with the PR number, then `Closes #<ticket>`
+/// and the defused subjects of the PR's commits. Given explicitly, so GitHub
+/// doesn't build the message from text the build wrote.
+pub fn merge_message(run: &FactoryRun, number: i64, subjects: &[String]) -> (String, String) {
+    let headline = format!("{} (#{number})", pr_title(run));
+    let (first, rest) = commit_message(subjects, "");
+    let mut body = format!("Closes #{}", run.source_number);
+    let listed: Vec<String> = std::iter::once(first)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("- {s}"))
+        .chain(rest.lines().map(str::to_string).filter(|l| !l.is_empty()))
+        .collect();
+    if !listed.is_empty() {
+        body.push_str("\n\n");
+        body.push_str(&listed.join("\n"));
+    }
+    (headline, body)
+}
 /// A Markdown code fence longer than any run of backticks in `text`, so
 /// words from the build show as text: no mentions, links or formatting.
 pub fn fenced(text: &str) -> String {
@@ -787,18 +826,18 @@ pub async fn publish_build(
     summary: &str,
 ) -> Result<Published, PublishError> {
     let db = state.db.pool().map_err(failed)?;
-    if !claim_run(db, run.id, "building", PUBLISH_CLAIM_SECONDS)
+    let Some(until) = claim_run(db, run.id, "building", PUBLISH_CLAIM_SECONDS)
         .await
         .map_err(failed)?
-    {
+    else {
         return Err(PublishError::Busy);
-    }
+    };
     let published = match get_run(db, run.id).await {
         Ok(Some(fresh)) => publish_claimed(state, db, &fresh, summary).await,
         Ok(None) => Err(failed("the run no longer exists")),
         Err(e) => Err(failed(e)),
     };
-    release_run(db, run.id).await;
+    release_run(db, run.id, until).await;
     published
 }
 
@@ -1012,7 +1051,7 @@ async fn open_pr(
             &target.owner,
             &target.repo,
             &NewPullRequest {
-                title: &run.source_title,
+                title: &pr_title(run),
                 body: &pr_body(run, summary),
                 head: &target.branch,
                 base: &target.base_branch,
@@ -1050,6 +1089,33 @@ async fn open_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn titled(title: &str) -> FactoryRun {
+        let mut run = FactoryRun::for_tests();
+        run.source_title = title.into();
+        run.source_number = 7;
+        run
+    }
+
+    #[test]
+    fn the_pr_title_closes_nothing_and_skips_no_ci() {
+        assert_eq!(
+            pr_title(&titled("Fix login, closes #9 [skip ci]")),
+            "Fix login, refs #9"
+        );
+        assert_eq!(pr_title(&titled("  \u{7}  ")), "Factory build of #7");
+    }
+
+    #[test]
+    fn the_merge_commit_is_the_defused_title_and_closes_only_the_ticket() {
+        let subjects = [
+            "Add the page [skip ci]".to_string(),
+            "Fixes #3 too".to_string(),
+        ];
+        let (headline, body) = merge_message(&titled("Resolves #4: add a page"), 5, &subjects);
+        assert_eq!(headline, "refs #4: add a page (#5)");
+        assert_eq!(body, "Closes #7\n\n- Add the page\n- refs #3 too");
+    }
 
     fn change(status: char, src: &str, dst: &str, path: &str) -> RawChange {
         RawChange {
