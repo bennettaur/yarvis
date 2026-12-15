@@ -59,6 +59,10 @@ pub struct CreatedPr {
 pub struct GitCommit {
     pub tree: String,
     pub parents: Vec<String>,
+    pub author_email: Option<String>,
+    pub committer_email: Option<String>,
+    /// GitHub verified the commit's signature.
+    pub verified: bool,
 }
 
 /// `name` with each `/`-separated segment percent-encoded, so a branch name
@@ -205,6 +209,22 @@ impl GithubClient {
         body["id"].as_i64().ok_or_else(|| {
             ClientError::Other(format!(
                 "GitHub's answer for the app installation on {owner}/{repo} had no id"
+            ))
+        })
+    }
+
+    /// The slug of the app installed on `owner/repo`. Called with the app's
+    /// JWT. Its bot account's login is `<slug>[bot]`.
+    pub async fn repo_installation_app_slug(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<String, ClientError> {
+        let path = format!("{}/installation", repo_path(owner, repo)?);
+        let body = self.api(&path).await?;
+        opt_str(&body["app_slug"]).ok_or_else(|| {
+            ClientError::Other(format!(
+                "GitHub's answer for the app installation on {owner}/{repo} had no app slug"
             ))
         })
     }
@@ -416,14 +436,15 @@ impl GithubClient {
         Ok(arr(&body).iter().filter_map(review_from).collect())
     }
 
-    /// The open pull request a bot opened from `head` into `base`, if any.
-    /// One a person opened from the same branch is left out.
+    /// The open pull request the account `login` opened from `head` into
+    /// `base`, if any. One anyone else opened from the same branch is left out.
     pub async fn bot_pull_request_for_head(
         &self,
         owner: &str,
         repo: &str,
         head: &str,
         base: &str,
+        login: &str,
     ) -> Result<Option<CreatedPr>, ClientError> {
         let path = format!(
             "{}/pulls?state=open&per_page=100&head={}:{}&base={}",
@@ -436,7 +457,7 @@ impl GithubClient {
         Ok(arr(&body)
             .iter()
             .filter(|pr| {
-                pr["user"]["type"].as_str() == Some("Bot")
+                pr["user"]["login"].as_str() == Some(login)
                     && pr["head"]["ref"].as_str() == Some(head)
                     && pr["base"]["ref"].as_str() == Some(base)
             })
@@ -564,7 +585,8 @@ impl GithubClient {
             .map(|m| m.lines().next().unwrap_or_default().to_string())
             .collect())
     }
-    /// The commit object `sha`: its tree and parents.
+    /// The commit object `sha`: its tree, parents, who wrote it and whether
+    /// GitHub verified its signature.
     pub async fn git_commit(
         &self,
         owner: &str,
@@ -584,7 +606,13 @@ impl GithubClient {
             .iter()
             .filter_map(|p| opt_str(&p["sha"]))
             .collect();
-        Ok(GitCommit { tree, parents })
+        Ok(GitCommit {
+            tree,
+            parents,
+            author_email: opt_str(&body["author"]["email"]),
+            committer_email: opt_str(&body["committer"]["email"]),
+            verified: body["verification"]["verified"].as_bool().unwrap_or(false),
+        })
     }
 }
 
