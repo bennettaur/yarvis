@@ -383,7 +383,12 @@ cut short.
   - a submodule bump;
   - a file whose diff git shows as binary, unless it is a known binary type
     (images, fonts, archives, audio and video, compiled objects);
-  - a diff too big for the reviewer to see whole.
+  - a diff too big for the reviewer to see whole;
+  - on a run that builds as you, a credential in the PR's title, description
+    or added lines, found by the same check the engine runs before it
+    publishes as the app. Here it only detects: the builder pushed the PR
+    itself, so the credential is on GitHub already. The request names the
+    kind of secret and where it is, never the value.
 
   The request says which, in the app's words.
 
@@ -443,9 +448,17 @@ of your login: edit the repo in **Settings → Repositories** and set
 **Factory builds as** to **The yarvis GitHub App**. A build on such a repo
 works differently:
 
-- The builder's `gh` gets a read-only token for that one repo, so it can read
-  the repo, PRs and CI logs. If no token can be had, that `gh` fails; it
-  never falls back to your login. Every agent session in the build
+- The builder's `gh` holds no GitHub token. It sends each command to Yarvis,
+  which runs it with a read-only token for that one repo and passes back the
+  output. Only reads work: `pr view`, `pr diff`, `pr checks`, `pr list`,
+  `issue view`, `issue list`, `run view` (with `--log` and `--log-failed`),
+  `run list`, `search code`, `search issues` and `search prs` (plain words,
+  no qualifiers such as `repo:`), and `api` with `GET` on paths under the
+  repo's own `repos/<owner>/<repo>/`. Yarvis checks the command itself and
+  rebuilds it before running it, always against the build's repo, so the
+  builder can't widen it by calling Yarvis directly. Anything else fails
+  with a message listing what works. If no token can be had, the read
+  fails; it never falls back to your login. Every agent session in the build
   workspace's agent tab runs this way, with no SSH agent and unsigned
   commits, including one you start or restart yourself there. If Yarvis
   can't tell whether the workspace builds as the app, the session doesn't
@@ -478,14 +491,17 @@ works differently:
 - Before anything goes to GitHub, Yarvis checks what it would publish for
   credentials: every line the build adds to a file, the commit message, and
   the PR's title and description. It looks for token shapes with a known
-  prefix (GitHub's `ghp_`, `ghs_` and the like, `github_pat_`, `sk-…` API
-  keys, `hf_…`, private key headers, a Postgres URL with a password), and for
-  any secret Yarvis itself holds, such as your saved GitHub token and your
-  provider keys, whatever it looks like. A line that was already in the file
-  before the build doesn't count, since it was public already. A match stops
-  the publish and waits on you with **Factory couldn't publish**, naming the
-  file and line but never the value. Choose **Continue** to send the builder
-  back to remove it.
+  prefix (GitHub's `ghp_`, `ghs_`, `gho_` and the like, `github_pat_`, `sk-…`
+  API keys, `hf_…`, `npm_…`, GitLab's `glpat-…`, AWS `AKIA…` keys and private
+  key headers), and for any secret Yarvis itself holds at least 12
+  characters long, such as your saved GitHub token, your provider keys and
+  the app's private key, whatever it looks like. A line that was already in
+  the file before the build doesn't count, since it was public already. A
+  match stops the publish and waits on you with **Factory couldn't
+  publish**, naming the kind of secret, the file and the line but never the
+  value. Choose **Continue** to send the builder back to remove it. The
+  squash commit's message is checked the same way before the merge; a match
+  holds the merge and asks you to **Fix again** or **Fail the run**.
 - The PR reviewer then reviews the bot's PR as it would any factory PR (see
   [The PR reviewer](#the-pr-reviewer)). On a fix, the builder commits its
   fixes without pushing and reports done; Yarvis publishes them as another

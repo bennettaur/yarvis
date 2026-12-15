@@ -11,10 +11,32 @@ use serde_json::{Value, json};
 
 use super::args::ALLOWED_COMMANDS;
 use crate::features::attention::ingest::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
-use crate::features::factory::app_identity::credential::session_env;
 
 /// Longer than the server's own `gh` timeout, so its answer arrives first.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// The connection details the core put in the terminal's environment.
+struct SessionEnv {
+    port: String,
+    attention_token: String,
+    session_key: String,
+    session_token: String,
+}
+
+fn session_env(var: impl Fn(&str) -> Option<String>) -> Option<SessionEnv> {
+    let get = |name: &str| var(name).filter(|v| !v.is_empty());
+    let port = get("YARVIS_SIDECAR_PORT")?;
+    // Digits only: the port is spliced into the URL.
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(SessionEnv {
+        port,
+        attention_token: get("YARVIS_ATTENTION_TOKEN")?,
+        session_key: get("YARVIS_SESSION_KEY")?,
+        session_token: get("YARVIS_SESSION_TOKEN")?,
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,4 +103,39 @@ pub async fn run() -> i32 {
     let _ = std::io::stdout().write_all(output.stdout.as_bytes());
     let _ = std::io::stderr().write_all(output.stderr.as_bytes());
     output.exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_session_env_needs_every_variable_and_a_numeric_port() {
+        let full = |name: &str| {
+            Some(
+                match name {
+                    "YARVIS_SIDECAR_PORT" => "4321",
+                    _ => "x",
+                }
+                .to_string(),
+            )
+        };
+        assert!(session_env(full).is_some());
+        assert!(
+            session_env(|name| (name != "YARVIS_SESSION_TOKEN").then(|| "1".to_string())).is_none()
+        );
+        assert!(
+            session_env(|name| {
+                Some(
+                    if name == "YARVIS_SIDECAR_PORT" {
+                        "43/x"
+                    } else {
+                        "x"
+                    }
+                    .to_string(),
+                )
+            })
+            .is_none()
+        );
+    }
 }

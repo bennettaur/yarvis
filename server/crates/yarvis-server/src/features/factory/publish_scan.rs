@@ -8,39 +8,14 @@
 //! they look like. A finding names the place and line but never the
 //! value, since the message goes to a request the user reads.
 
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::Value;
+use yarvis_llm::error::credential_shapes;
 
 use crate::AppState;
 
 /// Shorter values in the secret blob are settings, not credentials (a chat
 /// id, a region), and would match ordinary text.
-const MIN_HELD_SECRET_LEN: usize = 16;
-
-/// Token shapes with a prefix no ordinary code carries. The name-based
-/// patterns `redact_secrets` also uses (`token = …`, `api_key: …`) are left
-/// out: they match `let token = request.token` in any source file.
-static SHAPES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (
-            r"\bc?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,}",
-            "an API key",
-        ),
-        (r"\bhf_[A-Za-z0-9]{16,}", "a Hugging Face token"),
-        (r"\bgh[pousr]_[A-Za-z0-9_]{16,}", "a GitHub token"),
-        (r"\bgithub_pat_[A-Za-z0-9_]{16,}", "a GitHub token"),
-        (
-            r"(?i)postgres(?:ql)?://[^:@/\s]+:[^@\s]+@",
-            "a database URL with a password",
-        ),
-        (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a private key"),
-    ]
-    .into_iter()
-    .map(|(pattern, kind)| (Regex::new(pattern).expect("valid regex"), kind))
-    .collect()
-});
+const MIN_HELD_SECRET_LEN: usize = 12;
 
 /// Where a credential turned up. Holds no part of the value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,11 +27,14 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// What matched and where: "a GitHub token on line 3 of src/a.rs".
+    pub fn located(&self) -> String {
+        format!("{} on line {} of {}", self.kind, self.line, self.place)
+    }
+
+    /// [`Self::located`], for a publish the scan stopped.
     pub fn message(&self) -> String {
-        format!(
-            "{} on line {} of {}, so nothing was published",
-            self.kind, self.line, self.place
-        )
+        format!("{}, so nothing was published", self.located())
     }
 }
 
@@ -66,8 +44,9 @@ pub struct HeldSecrets(Vec<String>);
 
 impl HeldSecrets {
     /// Every string in the blob at least [`MIN_HELD_SECRET_LEN`] long, at any
-    /// depth. The blob holds credentials and the few settings that guard
-    /// access, so taking all of it misses no key a new feature adds.
+    /// depth: the saved GitHub token, the provider keys, the GitHub App's
+    /// private key and the rest. Taking all of it misses no key a new
+    /// feature adds.
     pub fn from_root(root: &Value) -> Self {
         fn walk(value: &Value, out: &mut Vec<String>) {
             match value {
@@ -128,7 +107,7 @@ pub fn scan_changed(
             .iter()
             .flat_map(|secret| text.match_indices(secret.as_str()))
             .map(|(offset, _)| (offset, "a secret Yarvis holds"))
-            .chain(SHAPES.iter().flat_map(|(pattern, kind)| {
+            .chain(credential_shapes().iter().flat_map(|(pattern, kind)| {
                 pattern.find_iter(&text).map(move |m| (m.start(), *kind))
             }))
             .collect();
@@ -149,6 +128,43 @@ pub fn scan_changed(
             line: line_of(&text, offset),
             kind,
         })
+}
+
+/// The first credential on a line a unified diff adds, named by the file
+/// and its line in the new version. Removed and unchanged lines don't count.
+pub fn scan_diff(diff: &str, held: &HeldSecrets) -> Option<Finding> {
+    let mut file = String::new();
+    let mut line = 0usize;
+    for raw in diff.lines() {
+        if let Some(path) = raw.strip_prefix("+++ ") {
+            file = path.strip_prefix("b/").unwrap_or(path).to_string();
+            continue;
+        }
+        if raw.starts_with("--- ") || raw.starts_with("diff --git ") {
+            continue;
+        }
+        if let Some(hunk) = raw.strip_prefix("@@ ") {
+            // `@@ -a,b +c,d @@`: the new version's lines start at `c`.
+            line = hunk
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix('+'))
+                .and_then(|range| range.split(',').next())
+                .and_then(|start| start.parse().ok())
+                .unwrap_or(1);
+            continue;
+        }
+        match raw.as_bytes().first() {
+            Some(b'+') => {
+                if let Some(found) = scan(&file, &raw.as_bytes()[1..], held) {
+                    return Some(Finding { line, ..found });
+                }
+                line += 1;
+            }
+            Some(b' ') => line += 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -192,10 +208,8 @@ mod tests {
             ("github_pat_ABCDEFGHIJKLMNOPQRSTUV", "a GitHub token"),
             ("key: sk-ant-ABCDEFGHIJKLMNOPQRST", "an API key"),
             ("hf_ABCDEFGHIJKLMNOPQRSTUV", "a Hugging Face token"),
-            (
-                "postgres://me:hunter2@db/app",
-                "a database URL with a password",
-            ),
+            ("AKIAABCDEFGHIJKLMNOP", "an AWS access key"),
+            ("glpat-ABCDEFGHIJKLMNOPQRST", "a GitLab token"),
             ("-----BEGIN RSA PRIVATE KEY-----", "a private key"),
         ] {
             assert_eq!(
@@ -210,23 +224,47 @@ mod tests {
     fn ordinary_code_passes() {
         let held = HeldSecrets::default();
         let code = b"let token = request.token_value;\nlet api_key = config.api_key;\n\
-                     postgres://localhost/app\nAuthorization: Bearer ${TOKEN}\n";
+                     postgres://me:pw@localhost/app\nAuthorization: Bearer ${TOKEN}\n";
         assert_eq!(scan("src/a.rs", code, &held), None);
     }
 
     #[test]
     fn a_line_already_in_the_old_file_does_not_count() {
         let held = HeldSecrets::default();
-        let old = b"intro\nexport DB=postgres://me:pw@localhost/app\n";
-        let new = b"intro\nexport DB=postgres://me:pw@localhost/app\nmore text\n";
+        let old = b"intro\nexample = gho_ABCDEFGHIJKLMNOPQRSTUV\n";
+        let new = b"intro\nexample = gho_ABCDEFGHIJKLMNOPQRSTUV\nmore text\n";
         assert_eq!(scan_changed("docs/setup.md", new, Some(old), &held), None);
-        let added =
-            b"intro\nexport DB=postgres://me:pw@localhost/app\nghp_ABCDEFGHIJKLMNOPQRSTUV\n";
+        let added = b"intro\nexample = gho_ABCDEFGHIJKLMNOPQRSTUV\nghp_ABCDEFGHIJKLMNOPQRSTUV\n";
         assert_eq!(
             scan_changed("docs/setup.md", added, Some(old), &held).map(|f| f.line),
             Some(3)
         );
         assert!(scan_changed("docs/setup.md", new, None, &held).is_some());
+    }
+
+    #[test]
+    fn a_diff_is_scanned_on_its_added_lines_with_new_line_numbers() {
+        let held = HeldSecrets::default();
+        let diff = "diff --git a/old.txt b/old.txt\n\
+                    --- a/old.txt\n\
+                    +++ b/old.txt\n\
+                    @@ -1,3 +1,3 @@\n\
+                    \x20keep\n\
+                    -gone ghp_ABCDEFGHIJKLMNOPQRSTUV\n\
+                    +fine\n\
+                    diff --git a/src/a.rs b/src/a.rs\n\
+                    --- a/src/a.rs\n\
+                    +++ b/src/a.rs\n\
+                    @@ -9,2 +10,3 @@ fn main() {\n\
+                    \x20one\n\
+                    \x20two\n\
+                    +let k = \"AKIAABCDEFGHIJKLMNOP\";\n";
+        let finding = scan_diff(diff, &held).unwrap();
+        assert_eq!(
+            (finding.place.as_str(), finding.line, finding.kind),
+            ("src/a.rs", 12, "an AWS access key")
+        );
+        assert_eq!(scan_diff(&diff.replace("+let", " let"), &held), None);
     }
 
     #[test]

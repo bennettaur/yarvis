@@ -6,8 +6,26 @@
 //! unchecked.
 
 /// What the shim says when a command isn't on the list.
-pub const ALLOWED_COMMANDS: &str = "gh pr view, gh pr diff, gh pr checks, gh run view (with \
-     --log or --log-failed), gh run list, gh issue view, and gh api with GET on this run's repo";
+pub const ALLOWED_COMMANDS: &str = "gh pr view, gh pr diff, gh pr checks, gh pr list, gh issue \
+     view, gh issue list, gh run view (with --log or --log-failed), gh run list, gh search code, \
+     gh search issues and gh search prs (plain words, no qualifiers), and gh api with GET under \
+     this run's repo";
+
+/// Most results a list or search returns.
+const MAX_LIMIT: u64 = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Prs,
+    Issues,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Code,
+    Issues,
+    Prs,
+}
 
 /// A PR named by number or by branch. A URL could name another repo, so
 /// it's refused.
@@ -51,6 +69,19 @@ pub enum Command {
     IssueView {
         issue: u64,
         comments: bool,
+    },
+    /// `gh pr list` or `gh issue list`, with checked filter values.
+    List {
+        kind: ListKind,
+        filters: Vec<(&'static str, String)>,
+        limit: Option<u64>,
+    },
+    /// `gh search`, held to the run's repo: its words carry no qualifier.
+    Search {
+        kind: SearchKind,
+        words: Vec<String>,
+        filters: Vec<(&'static str, String)>,
+        limit: Option<u64>,
     },
     Api {
         /// Relative to the API root, without a leading slash, and inside
@@ -104,6 +135,41 @@ const RUN_LIST_FLAGS: &[(&str, &str, bool)] = &[
 ];
 const ISSUE_VIEW_FLAGS: &[(&str, &str, bool)] = &[
     ("-c", "--comments", false),
+    ("", "--json", true),
+    ("-q", "--jq", true),
+];
+const PR_LIST_FLAGS: &[(&str, &str, bool)] = &[
+    ("-s", "--state", true),
+    ("-L", "--limit", true),
+    ("-l", "--label", true),
+    ("-A", "--author", true),
+    ("-B", "--base", true),
+    ("-H", "--head", true),
+    ("", "--json", true),
+    ("-q", "--jq", true),
+];
+const ISSUE_LIST_FLAGS: &[(&str, &str, bool)] = &[
+    ("-s", "--state", true),
+    ("-L", "--limit", true),
+    ("-l", "--label", true),
+    ("-A", "--author", true),
+    ("-a", "--assignee", true),
+    ("", "--json", true),
+    ("-q", "--jq", true),
+];
+const SEARCH_CODE_FLAGS: &[(&str, &str, bool)] = &[
+    ("", "--filename", true),
+    ("", "--extension", true),
+    ("", "--language", true),
+    ("-L", "--limit", true),
+    ("", "--json", true),
+    ("-q", "--jq", true),
+];
+const SEARCH_ISSUES_FLAGS: &[(&str, &str, bool)] = &[
+    ("", "--state", true),
+    ("", "--label", true),
+    ("", "--author", true),
+    ("-L", "--limit", true),
     ("", "--json", true),
     ("-q", "--jq", true),
 ];
@@ -239,6 +305,48 @@ fn plain_value(value: &str, flag: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{flag} doesn't take {value:?}"))
 }
 
+/// The filter flags a list or search was given, each value checked as a
+/// [`plain_value`]. `--limit`, `--json`, `--jq` and `--repo` are handled on
+/// their own.
+fn filters(parsed: &Parsed) -> Result<Vec<(&'static str, String)>, String> {
+    parsed
+        .flags
+        .iter()
+        .filter(|(name, _)| !["--limit", "--json", "--jq", "--repo"].contains(name))
+        .filter_map(|(name, value)| value.as_ref().map(|v| (*name, v)))
+        .map(|(name, value)| Ok((name, plain_value(value, name)?)))
+        .collect()
+}
+
+fn limit(parsed: &Parsed) -> Result<Option<u64>, String> {
+    parsed
+        .value("--limit")
+        .map(|l| number(&l, "--limit").map(|n| n.min(MAX_LIMIT)))
+        .transpose()
+}
+
+/// A search's words. A qualifier (`repo:`, `org:`, anything with a colon)
+/// is refused rather than escaped: GitHub ORs `repo:` qualifiers, so one in
+/// the words would widen the search past the run's repo.
+fn search_words(positionals: &[String]) -> Result<Vec<String>, String> {
+    if positionals.is_empty() || positionals.len() > 20 {
+        return Err("gh search needs between 1 and 20 words".to_string());
+    }
+    positionals
+        .iter()
+        .map(|word| {
+            let ok = !word.is_empty()
+                && word.len() <= 200
+                && !word.starts_with('-')
+                && !word.contains([':', '"', '\\'])
+                && !word.chars().any(char::is_control);
+            ok.then(|| word.clone()).ok_or_else(|| {
+                format!("{word:?} can't be searched for here: plain words only, no qualifiers")
+            })
+        })
+        .collect()
+}
+
 fn no_positionals(parsed: &Parsed, what: &str) -> Result<(), String> {
     if parsed.positionals.is_empty() {
         Ok(())
@@ -257,11 +365,37 @@ pub fn parse(args: &[String]) -> Result<ReadRequest, String> {
         ["run", "view", ..] => (RUN_VIEW_FLAGS, &args[2..]),
         ["run", "list", ..] => (RUN_LIST_FLAGS, &args[2..]),
         ["issue", "view", ..] => (ISSUE_VIEW_FLAGS, &args[2..]),
+        ["pr", "list", ..] => (PR_LIST_FLAGS, &args[2..]),
+        ["issue", "list", ..] => (ISSUE_LIST_FLAGS, &args[2..]),
+        ["search", "code", ..] => (SEARCH_CODE_FLAGS, &args[2..]),
+        ["search", "issues" | "prs", ..] => (SEARCH_ISSUES_FLAGS, &args[2..]),
         ["api", ..] => (API_FLAGS, &args[1..]),
         _ => return Err(format!("only these work here: {ALLOWED_COMMANDS}")),
     };
     let parsed = split(rest, table)?;
     let command = match words.as_slice() {
+        ["pr" | "issue", "list", ..] => {
+            no_positionals(&parsed, "gh pr list and gh issue list")?;
+            Command::List {
+                kind: if words[0] == "pr" {
+                    ListKind::Prs
+                } else {
+                    ListKind::Issues
+                },
+                filters: filters(&parsed)?,
+                limit: limit(&parsed)?,
+            }
+        }
+        ["search", kind, ..] => Command::Search {
+            kind: match *kind {
+                "code" => SearchKind::Code,
+                "issues" => SearchKind::Issues,
+                _ => SearchKind::Prs,
+            },
+            words: search_words(&parsed.positionals)?,
+            filters: filters(&parsed)?,
+            limit: limit(&parsed)?,
+        },
         ["pr", "view", ..] => Command::PrView {
             pr: pr_ref(&parsed.positionals)?,
             comments: parsed.has("--comments"),
@@ -354,6 +488,19 @@ pub fn parse(args: &[String]) -> Result<ReadRequest, String> {
         jq: parsed.value("--jq"),
         repo: parsed.value("--repo"),
     })
+}
+
+fn filter_args(filters: &[(&'static str, String)], limit: Option<u64>) -> Vec<String> {
+    let mut args = Vec::new();
+    for (flag, value) in filters {
+        args.push((*flag).to_string());
+        args.push(value.clone());
+    }
+    if let Some(limit) = limit {
+        args.push("--limit".to_string());
+        args.push(limit.to_string());
+    }
+    args
 }
 
 /// Refuses an `api` path outside the run's repo. `repo` is `owner/name`.
@@ -493,6 +640,39 @@ impl ReadRequest {
                     push("--comments");
                 }
             }
+            Command::List {
+                kind,
+                filters,
+                limit,
+            } => {
+                push(match kind {
+                    ListKind::Prs => "pr",
+                    ListKind::Issues => "issue",
+                });
+                push("list");
+                for arg in filter_args(filters, *limit) {
+                    push(&arg);
+                }
+            }
+            Command::Search {
+                kind,
+                words,
+                filters,
+                limit,
+            } => {
+                push("search");
+                push(match kind {
+                    SearchKind::Code => "code",
+                    SearchKind::Issues => "issues",
+                    SearchKind::Prs => "prs",
+                });
+                for word in words {
+                    push(word);
+                }
+                for arg in filter_args(filters, *limit) {
+                    push(&arg);
+                }
+            }
             Command::Api { path, paginate } => {
                 check_api_path(path, repo)?;
                 push("api");
@@ -570,6 +750,22 @@ mod tests {
             built("pr view 12 -R acme/widget").unwrap(),
             argv("pr view 12 --repo acme/widget")
         );
+        assert_eq!(
+            built("pr list -s open -A someone -L 999").unwrap(),
+            argv("pr list --state open --author someone --limit 200 --repo acme/widget")
+        );
+        assert_eq!(
+            built("issue list --label bug --json number,title").unwrap(),
+            argv("issue list --label bug --json number,title --repo acme/widget")
+        );
+        assert_eq!(
+            built("search code parse_args --extension rs").unwrap(),
+            argv("search code parse_args --extension rs --repo acme/widget")
+        );
+        assert_eq!(
+            built("search prs flaky test --state closed").unwrap(),
+            argv("search prs flaky test --state closed --repo acme/widget")
+        );
     }
 
     #[test]
@@ -594,7 +790,14 @@ mod tests {
         for bad in [
             "pr create --fill",
             "pr merge 7",
-            "pr list",
+            "pr list --search repo:other/x",
+            "pr list extra",
+            "issue list --label a:b",
+            "search repos widget",
+            "search code",
+            "search code token repo:acme/other",
+            "search issues ORG:acme",
+            "search prs a --owner acme",
             "auth token",
             "repo clone acme/widget",
             "run rerun 99",
