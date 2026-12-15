@@ -39,7 +39,8 @@ use yarvis_db::Timestamp;
 pub use self::checker::{CheckerAnswer, Evidence, Problem, ProblemKind, ReviewVerdict};
 use self::checker::{answer_schema, checker_prompt, fenced_problems};
 use super::engine::tick_soon;
-use super::protocol::{checker_send_back_message, send_to_session};
+use super::notes::send_step_message;
+use super::protocol::checker_send_back_message;
 use super::refine::{GateReason, RefineSettings, fail_from_request, gate_or_build};
 use super::report::ticket;
 use super::requests::{
@@ -170,7 +171,12 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
         return Ok(Due::Nothing);
     };
-    if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
+    // A paused run waits with its result unsettled: settling could start the
+    // planner again or let the criteria through.
+    if run.status != "building"
+        || run.stage() != Some(Stage::CriteriaReview)
+        || run.paused_at.is_some()
+    {
         return Ok(Due::Nothing);
     }
     let Some(step_id) = live_review_step(&mut tx, Review::Criteria, run_id).await? else {
@@ -456,7 +462,7 @@ async fn settle_answer(
         start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
         tx.commit().await?;
         let message = checker_send_back_message(&fenced_problems(&answer.problems));
-        let delivered = send_to_session(state, planning, &message).await;
+        let delivered = send_step_message(state, run.id, planning, &message).await;
         let detail = if delivered {
             "delivered"
         } else {

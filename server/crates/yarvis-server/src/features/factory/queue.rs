@@ -9,7 +9,7 @@ use super::lines::current_lines;
 use super::refine::stop_run_sessions;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
-use super::store::{FactoryRun, NewRun, cancel_run, enqueue};
+use super::store::{FactoryRun, NewRun, cancel_run, enqueue, set_paused};
 use crate::AppState;
 use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
@@ -157,4 +157,16 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     }
     tick_soon(state);
     Ok(true)
+}
+
+/// Pauses or resumes a queued or building run: the one path for the run
+/// page's button and the assistant's `factory_pause_run`. A resumed run is
+/// picked up on the next tick, so it ticks soon. `false` when nothing
+/// changed.
+pub async fn pause_run(state: &AppState, id: Uuid, paused: bool) -> sqlx::Result<bool> {
+    let changed = set_paused(pool(state)?, id, paused).await?;
+    if changed && !paused {
+        tick_soon(state);
+    }
+    Ok(changed)
 }

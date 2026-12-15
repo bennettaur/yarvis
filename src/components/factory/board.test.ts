@@ -50,6 +50,16 @@ describe("waitingOn", () => {
     expect(waitingOn(run({ status: "pr_open", shipStage: "ci" }), [])).toBe("Ship stream: CI");
     expect(waitingOn(run({ status: "failed" }), [])).toBe("Failed");
   });
+
+  it("says a paused run is paused, keeping what waits on the user", () => {
+    const gate = { purpose: "gate" } as FactoryRequest;
+    const paused = "2026-12-13T10:00:00Z";
+    expect(waitingOn(run({ stage: "build", pausedAt: paused }), [])).toBe("Paused");
+    expect(waitingOn(run({ stage: "gate_a", pausedAt: paused }), [gate])).toBe(
+      "Paused · Gate A: you",
+    );
+    expect(waitingOn(run({ status: "queued", pausedAt: paused }), [])).toBe("Paused");
+  });
 });
 
 describe("boardLanes", () => {

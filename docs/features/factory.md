@@ -434,13 +434,34 @@ Click a card to open the run's page. It shows:
 
 - where the run is, with links to the issue, the PR and the ship stream
   (which opens the Heads down page);
-- **Move up**, **Move down** and **Cancel**, while the run can still take them;
+- **Move up**, **Move down**, **Pause** or **Resume**, and **Cancel**, while
+  the run can still take them;
+- **Tell the run something**, a box for a note to the run (see
+  [Pausing a run and leaving it a note](#pausing-a-run-and-leaving-it-a-note));
 - the requests waiting on you, answered there as on the Factory page;
 - the acceptance criteria, labelled as the planner's;
 - each step with its outcome, its summary, and **Open workspace** for the
   workspace it ran in;
 - each round of the criteria checker and the PR reviewer, labelled as theirs;
 - a timeline of the run's events, the requests it made, and your answers.
+
+## Pausing a run and leaving it a note
+
+**Pause** on a queued or building run's page holds that one run. A paused
+run starts nothing new: no step, no build, no review, no fix round and no
+hand-off to a ship stream. A session already running is left alone. The
+step's time limit doesn't run while the run is paused, the same as while it
+waits on you. A paused queued run doesn't take a build slot or hold up its
+line, so the next run goes ahead of it. Its card says "Paused". **Resume**
+picks it up again on the next check, with a fresh time limit for a running
+step. A shipping run can't be paused, since the ship stream has it.
+
+**Tell the run something** leaves the run a note in your words, such as
+"use the v2 API". If a step is running, its session gets the note now,
+starting "From the user:". Either way the note is kept on the run, and the
+next step's session reads every note it hasn't had, quoted as yours. With no
+step running, the page says the note is saved for the next step. The note box
+doesn't ask you to confirm, since you typed the note yourself.
 
 ## Asking the assistant
 
@@ -451,13 +472,18 @@ The chat assistant has tools for the factory:
 - `factory_run_status` reads one run as its page shows it;
 - `factory_enqueue` queues an issue on a line;
 - `factory_answer` records your answer to a request;
-- `factory_abandon_run` cancels a run.
+- `factory_abandon_run` cancels a run;
+- `factory_tell_run` passes a run your note, as the note box does;
+- `factory_pause_run` pauses or resumes a run;
+- `factory_reorder` moves a queued run up or down.
 
-Queueing, answering and cancelling always ask you to confirm first, however
-the message was sent. An answer the assistant recorded shows as yours,
-"through the assistant", on the run's timeline. A heads-down pass and a
-specialist never get `factory_answer` or `factory_abandon_run`: only you
-answer a gate or end a run. What a run shows that someone else wrote, such
+Queueing, answering, cancelling, notes, pausing and resuming always ask you
+to confirm first, however the message was sent. Reordering doesn't ask, since
+it only changes the order of the local queue. An answer the assistant
+recorded shows as yours, "through the assistant", on the run's timeline. A
+heads-down pass and a specialist never get `factory_answer`,
+`factory_abandon_run` or `factory_tell_run`: only you answer a gate or end a
+run, and a note reaches a session that acts with its own permissions. What a run shows that someone else wrote, such
 as the ticket, a session's summary or a reviewer's findings, reaches the
 assistant fenced as quoted text.
 
