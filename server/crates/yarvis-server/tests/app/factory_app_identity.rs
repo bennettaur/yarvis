@@ -1801,6 +1801,22 @@ fn local_branch(clone: &Path) -> String {
 
 impl AppBuild {
     async fn point_at(&self, clone: &Path) {
+        let worktree = std::fs::canonicalize(clone.parent().unwrap())
+            .unwrap()
+            .join("build-worktree");
+        if !worktree.exists() {
+            git(
+                clone,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    worktree.to_str().unwrap(),
+                    "main",
+                ],
+            );
+        }
         let dir = clone.parent().unwrap();
         let daemon = GitDaemon::serve(dir).await;
         git(
@@ -1822,10 +1838,13 @@ impl AppBuild {
         .await
         .unwrap();
         sqlx::query(
-            "UPDATE workspace_repos SET branch = 'factory-7', base_branch = 'main'
+            // A worktree of the clone, as a build workspace has, for the
+            // integrity check before a publish.
+            "UPDATE workspace_repos SET branch = 'factory-7', base_branch = 'main', worktree_path = $2
              WHERE workspace_id = $1",
         )
         .bind(self.workspace_id)
+        .bind(worktree.to_str().unwrap())
         .execute(self.db())
         .await
         .unwrap();
@@ -2450,11 +2469,14 @@ impl AppBuild {
         .fetch_one(self.db())
         .await
         .unwrap();
-        std::fs::create_dir_all(Path::new(&worktree).parent().unwrap()).unwrap();
-        git(
-            Path::new(&clone),
-            &["worktree", "add", "-q", "--detach", &worktree, "HEAD"],
-        );
+        // `point_at` already made one for a run that publishes.
+        if !Path::new(&worktree).exists() {
+            std::fs::create_dir_all(Path::new(&worktree).parent().unwrap()).unwrap();
+            git(
+                Path::new(&clone),
+                &["worktree", "add", "-q", "--detach", &worktree, "HEAD"],
+            );
+        }
 
         let d = std::fs::canonicalize(fakes).unwrap();
         for (i, verdict) in verdicts.iter().enumerate() {

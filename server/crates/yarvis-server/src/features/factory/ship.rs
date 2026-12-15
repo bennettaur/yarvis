@@ -769,10 +769,17 @@ async fn ask(state: &AppState, run: &FactoryRun, what: Ask) -> Result<(), String
                     " The PR now targets {now_on}, not {read_on}, the branch the run was built against."
                 ));
             }
-            body.push_str(&format!(
-                " Review again sends it back to the PR reviewer. Ship it as is ships {} on {now_on}, and asks again if the PR moves past it.",
-                short_sha(Some(head_sha)),
-            ));
+            if run.github_identity() == GithubIdentity::App {
+                body.push_str(&format!(
+                    " Review again sends it back to the PR reviewer. Ship it as is keeps {} on {now_on}, drops your approval and asks you to approve again; the factory merges only a commit it published.",
+                    short_sha(Some(head_sha)),
+                ));
+            } else {
+                body.push_str(&format!(
+                    " Review again sends it back to the PR reviewer. Ship it as is ships {} on {now_on}, and asks again if the PR moves past it.",
+                    short_sha(Some(head_sha)),
+                ));
+            }
             (
                 RequestPurpose::PrHeadChanged,
                 format!("Factory PR changed after review: {}", ticket(run)),
@@ -928,20 +935,34 @@ async fn ship_new_head(
         ));
     };
     // Exactly what the user was shown. The next tick reads GitHub, and a head
-    // that moved past it since asks again.
+    // that moved past it since asks again. An app run's approval was given
+    // on what the PR was before, so it goes, and the PR leaves draft again
+    // before a merge.
+    let app = run.github_identity() == GithubIdentity::App;
     sqlx::query(
         "UPDATE factory_runs SET updated_at = now(), shipped_head_sha = $2, shipped_base_ref = $3,
-             pr_checked_at = NULL
+             pr_checked_at = NULL,
+             approval_review_id = CASE WHEN $4 THEN NULL ELSE approval_review_id END,
+             approval_sha = CASE WHEN $4 THEN NULL ELSE approval_sha END,
+             approved_at = CASE WHEN $4 THEN NULL ELSE approved_at END,
+             pr_ready_at = CASE WHEN $4 THEN NULL ELSE pr_ready_at END
          WHERE id = $1",
     )
     .bind(run.id)
     .bind(&head_sha)
     .bind(&base_ref)
+    .bind(app)
     .execute(&mut *tx)
     .await?;
     record_event(&mut *tx, run.id, "pr_change_shipped", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
+    if app {
+        super::app_identity::approve::dismiss_approval(state, &run).await;
+        if let Some(fresh) = super::store::get_run(db, run.id).await? {
+            super::app_identity::approve::request_approval(db, &fresh, None).await;
+        }
+    }
     Ok(Answered::Shipped)
 }
 
@@ -985,6 +1006,10 @@ async fn review_new_head(
     record_event(&mut *tx, run.id, "pr_review_again", None).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
+    // The approval Yarvis submitted for an app run was on the old head.
+    if run.github_identity() == GithubIdentity::App {
+        super::app_identity::approve::dismiss_approval(state, &run).await;
+    }
     tick_soon(state);
     Ok(Answered::ReviewingAgain)
 }
