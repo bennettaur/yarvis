@@ -65,6 +65,7 @@ const APP_REQUEST_LABEL: Partial<Record<FactoryRequestPurpose, string>> = {
   app_checks_failed: "CI failed",
   app_head_moved: "PR moved after your approval",
   app_merge_refused: "GitHub refused the merge",
+  app_merge_blocked: "Merge stuck",
 };
 
 /** An `app` run has no ship stream: Yarvis merges it once the user approves
@@ -138,6 +139,7 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   app_checks_failed: "CI failed",
   app_head_moved: "PR moved after your approval",
   app_merge_refused: "GitHub refused the merge",
+  app_merge_blocked: "Merge stuck",
 };
 
 /** What a run waits on, in one line: the user when it has an open request,

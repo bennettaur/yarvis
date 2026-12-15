@@ -114,10 +114,10 @@ fn review_from(node: &Value) -> Option<PrReviewState> {
 const FACTORY_PR_STATE_QUERY: &str = "query($owner:String!,$repo:String!,$number:Int!){
   repository(owner:$owner,name:$repo){ pullRequest(number:$number){
     state merged isDraft headRefOid baseRefName mergeStateStatus
-    commits(last:1){ nodes{ commit{ statusCheckRollup{ contexts(first:100){ nodes{
+    commits(last:1){ nodes{ commit{ oid statusCheckRollup{ contexts(first:100){ nodes{
       __typename
-      ... on CheckRun { status conclusion completedAt }
-      ... on StatusContext { state createdAt }
+      ... on CheckRun { status conclusion }
+      ... on StatusContext { state }
     }}}}}}
   }}
 }";
@@ -132,16 +132,9 @@ pub enum CheckOutcome {
     Success,
     Failure,
     Pending,
-    /// Skipped or neutral: it ran nothing, so it proves nothing.
+    /// Skipped, neutral, cancelled or stale: it didn't run to a verdict, so
+    /// it proves nothing either way.
     Skipped,
-}
-
-/// One check on a PR's head: a check run or a commit status.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FactoryCheck {
-    pub outcome: CheckOutcome,
-    /// When it finished: a check run's completion, a status's creation.
-    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// What the factory reads about a PR it published before it merges it.
@@ -156,41 +149,33 @@ pub struct FactoryPrState {
     /// GitHub's `mergeStateStatus`; `CLEAN` when the branch rules, required
     /// checks included, allow a merge.
     pub merge_state_status: Option<String>,
-    pub checks: Vec<FactoryCheck>,
+    /// The commit [`checks`](Self::checks) ran on: the PR's last commit.
+    pub checks_sha: Option<String>,
+    /// Every check run and commit status on that commit.
+    pub checks: Vec<CheckOutcome>,
 }
 
-fn check_from(node: &Value) -> Option<FactoryCheck> {
-    let time = |field: &str| {
-        node[field]
-            .as_str()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.with_timezone(&chrono::Utc))
-    };
-    let (outcome, finished_at) = match node["__typename"].as_str()? {
-        "CheckRun" if node["status"].as_str() != Some("COMPLETED") => (CheckOutcome::Pending, None),
-        "CheckRun" => {
-            let outcome = match node["conclusion"].as_str() {
-                Some("SUCCESS") => CheckOutcome::Success,
-                Some("SKIPPED" | "NEUTRAL") => CheckOutcome::Skipped,
-                _ => CheckOutcome::Failure,
-            };
-            (outcome, time("completedAt"))
-        }
+fn check_from(node: &Value) -> Option<CheckOutcome> {
+    Some(match node["__typename"].as_str()? {
+        "CheckRun" if node["status"].as_str() != Some("COMPLETED") => CheckOutcome::Pending,
+        "CheckRun" => match node["conclusion"].as_str() {
+            Some("SUCCESS") => CheckOutcome::Success,
+            Some("SKIPPED" | "NEUTRAL" | "CANCELLED" | "STALE") => CheckOutcome::Skipped,
+            // FAILURE, TIMED_OUT, STARTUP_FAILURE and ACTION_REQUIRED.
+            _ => CheckOutcome::Failure,
+        },
         "StatusContext" => match node["state"].as_str() {
-            Some("SUCCESS") => (CheckOutcome::Success, time("createdAt")),
-            Some("PENDING" | "EXPECTED") => (CheckOutcome::Pending, None),
-            _ => (CheckOutcome::Failure, time("createdAt")),
+            Some("SUCCESS") => CheckOutcome::Success,
+            Some("PENDING" | "EXPECTED") => CheckOutcome::Pending,
+            _ => CheckOutcome::Failure,
         },
         _ => return None,
-    };
-    Some(FactoryCheck {
-        outcome,
-        finished_at,
     })
 }
 
 fn factory_pr_state_from(pr: &Value) -> FactoryPrState {
-    let contexts = &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"];
+    let commit = &pr["commits"]["nodes"][0]["commit"];
+    let contexts = &commit["statusCheckRollup"]["contexts"]["nodes"];
     FactoryPrState {
         state: str_or(&pr["state"], ""),
         merged: pr["merged"].as_bool().unwrap_or(false),
@@ -198,6 +183,7 @@ fn factory_pr_state_from(pr: &Value) -> FactoryPrState {
         head_sha: opt_str(&pr["headRefOid"]),
         base_ref: opt_str(&pr["baseRefName"]),
         merge_state_status: opt_str(&pr["mergeStateStatus"]),
+        checks_sha: opt_str(&commit["oid"]),
         checks: arr(contexts).iter().filter_map(check_from).collect(),
     }
 }

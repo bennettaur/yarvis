@@ -80,8 +80,6 @@ struct Gh {
     /// Commits the app made through `createCommitOnBranch`; GitHub signs
     /// those and names the bot as their author.
     bot_commits: Vec<String>,
-    /// How long ago each check finished; `None` finishes it as it is read.
-    checks_finished_minutes_ago: Option<i64>,
     /// GitHub's `mergeStateStatus`.
     merge_state: &'static str,
     /// The branch the PR targets.
@@ -116,7 +114,6 @@ impl Default for Gh {
             merge_refusal: None,
             pr_author: "yarvis[bot]",
             bot_commits: Vec::new(),
-            checks_finished_minutes_ago: None,
             merge_state: "CLEAN",
             base: "main",
             outside_approval: false,
@@ -331,16 +328,11 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             Err(why) => json_reply(200, &json!({ "errors": [{ "message": why }] })),
         };
     }
-    let finished = (chrono::Utc::now()
-        - chrono::Duration::minutes(gh.checks_finished_minutes_ago.unwrap_or(0)))
-    .to_rfc3339();
-
     let contexts: Vec<Value> = gh
         .checks
         .iter()
         .map(|(status, conclusion)| {
-            json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion,
-                    "completedAt": finished })
+            json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion })
         })
         .collect();
     json_reply(
@@ -354,7 +346,7 @@ fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
             "isDraft": gh.draft,
             "baseRefName": gh.base,
             "headRefOid": gh.head,
-            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+            "commits": { "nodes": [{ "commit": { "oid": gh.head, "statusCheckRollup": { "contexts": {
                 "nodes": contexts
             } } } }] }
         } } } }),
@@ -557,12 +549,13 @@ impl AppBuild {
     }
 
     /// Records an approval of the published head, `minutes_ago`, as
-    /// `approve_pr` would, with the PR marked ready by the engine then too.
+    /// `approve_pr` would, with the PR marked ready by the engine a few
+    /// minutes before, past the settle time.
     async fn approved(&self, minutes_ago: i32) {
         sqlx::query(
             "UPDATE factory_runs SET approval_review_id = 9, approval_sha = $2,
                     approved_at = now() - make_interval(mins => $3),
-                    pr_ready_at = now() - make_interval(mins => $3)
+                    pr_ready_at = now() - make_interval(mins => $3 + 3)
              WHERE id = $1",
         )
         .bind(self.run_id)
@@ -572,6 +565,26 @@ impl AppBuild {
         .await
         .unwrap();
         self.gh().draft = false;
+    }
+
+    /// Moves the PR's ready time back past the settle time, as if minutes
+    /// had passed since the engine marked it ready.
+    async fn past_settle(&self) {
+        sqlx::query(
+            "UPDATE factory_runs SET pr_ready_at = pr_ready_at - interval '3 minutes'
+             WHERE id = $1",
+        )
+        .bind(self.run_id)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+
+    /// The options of the open `app_merge_blocked` request.
+    async fn blocked_request(&self) -> Vec<String> {
+        let (request, purpose) = self.open_request().await.expect("a blocked-merge request");
+        assert_eq!(purpose, "app_merge_blocked");
+        self.request_options(request).await
     }
 
     async fn open_request(&self) -> Option<(Uuid, String)> {
@@ -910,6 +923,7 @@ async fn approving_leaves_the_pr_to_the_tick_which_marks_it_ready_then_merges_th
         "nothing merges in the ready tick"
     );
     assert!(run(&build.api, build.run_id).await.pr_ready_at.is_some());
+    build.past_settle().await;
 
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
@@ -947,6 +961,7 @@ async fn a_draft_pr_is_marked_ready_in_one_tick_and_merged_in_the_next() {
     build.tick().await;
     assert_eq!(build.gh().log, ["ready"]);
     assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+    build.past_settle().await;
     build.tick().await;
     assert_eq!(build.gh().log, ["ready", "merge"]);
 }
@@ -1316,20 +1331,27 @@ async fn fail_on_the_approval_request_ends_the_run_and_closes_the_bot_pr() {
 }
 
 #[tokio::test]
-async fn a_check_that_finished_before_the_pr_was_ready_doesnt_count() {
+async fn ci_that_ran_only_on_the_draft_merges_once_the_settle_time_passes() {
     let build = AppBuild::start().await;
     build.publish().await;
-    build.approved(10).await;
-    build.gh().checks_finished_minutes_ago = Some(20);
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    let (status, body) = build.answer(request, "Approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
+    // CI finished on the draft; nothing runs again when it leaves draft.
     build.tick().await;
+    assert_eq!(build.gh().log, ["ready"]);
     build.tick().await;
-    assert!(build.gh().log.is_empty(), "{:?}", build.gh().log);
-    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+    assert_eq!(build.gh().log, ["ready"], "not within the settle time");
 
-    build.gh().checks_finished_minutes_ago = None;
+    sqlx::query("UPDATE factory_runs SET pr_ready_at = now() - interval '3 minutes' WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
     build.tick().await;
-    assert_eq!(build.gh().log, ["merge"]);
+    assert_eq!(build.gh().log, ["ready", "merge"]);
 }
 
 #[tokio::test]
@@ -1367,11 +1389,56 @@ async fn nothing_merges_until_github_calls_the_merge_state_clean() {
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 1, "{bells:?}");
     assert!(bells[0].contains("merge state BLOCKED"), "{bells:?}");
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
 
     build.gh().merge_state = "CLEAN";
     build.tick().await;
     assert_eq!(build.gh().log, ["merge"]);
     assert!(build.pending_bells().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_check_pending_past_its_grace_asks_instead_of_waiting_forever() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = vec![("COMPLETED", Some("SUCCESS")), ("QUEUED", None)];
+
+    build.tick().await;
+    assert!(build.open_request().await.is_none(), "within the grace");
+
+    build.approved(31).await;
+    build.tick().await;
+    assert!(
+        build.open_request().await.is_none(),
+        "pending has a longer grace"
+    );
+
+    build.approved(61).await;
+    build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 1, "{bells:?}");
+    assert!(
+        bells[0].contains("pending, expected or queued"),
+        "{bells:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_branch_behind_its_base_is_told_to_update_or_fix_again() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(31).await;
+    build.gh().merge_state = "BEHIND";
+
+    build.tick().await;
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
+    let (request, _) = build.open_request().await.unwrap();
+    let body = build.request_body(request).await;
+    assert!(body.contains("update the branch on GitHub"), "{body}");
 }
 
 #[tokio::test]
@@ -1465,7 +1532,7 @@ async fn cancelling_an_approved_run_dismisses_the_approval() {
 }
 
 #[tokio::test]
-async fn an_approved_pr_with_no_checks_waits_and_rings_once_after_the_grace() {
+async fn an_approved_pr_with_no_checks_waits_then_asks_once_after_the_grace() {
     let build = AppBuild::start().await;
     build.publish().await;
     build.approved(0).await;
@@ -1481,11 +1548,8 @@ async fn an_approved_pr_with_no_checks_waits_and_rings_once_after_the_grace() {
     assert!(build.gh().log.is_empty());
     let bells = build.pending_bells().await;
     assert_eq!(bells.len(), 1, "{bells:?}");
-    assert!(bells[0].contains("no CI check"), "{bells:?}");
-    assert_eq!(
-        build.events("merge_blocked").await,
-        [Some("no_checks".into())]
-    );
+    assert!(bells[0].contains("No CI check has passed"), "{bells:?}");
+    assert_eq!(build.blocked_request().await, ["Fix again", "Fail the run"]);
 }
 
 /// Ticks once, expecting the approval to lapse for `why` and be asked for
@@ -2464,6 +2528,7 @@ async fn an_app_run_is_reviewed_then_approved_on_the_reviewed_head_then_merged()
 
     build.tick().await;
     assert_eq!(build.gh().log, ["commit", "open_pr", "ready"]);
+    build.past_settle().await;
 
     build.tick().await;
     assert_eq!(build.gh().log, ["commit", "open_pr", "ready", "merge"]);

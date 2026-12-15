@@ -95,6 +95,7 @@ describe("waitingOn", () => {
     ["app_checks_failed", "CI failed"],
     ["app_head_moved", "PR moved after your approval"],
     ["app_merge_refused", "GitHub refused the merge"],
+    ["app_merge_blocked", "Merge stuck"],
   ];
   for (const [purpose, label] of purposes) {
     it(`names the user first for a ${purpose} request`, () => {
@@ -183,6 +184,11 @@ describe("an app run with an open PR", () => {
       "whose merge GitHub refused",
       { approvalReviewId: 9, openRequestPurpose: "app_merge_refused" },
       "GitHub refused the merge",
+    ],
+    [
+      "whose merge is stuck",
+      { approvalReviewId: 9, openRequestPurpose: "app_merge_blocked" },
+      "Merge stuck",
     ],
   ];
   for (const [name, over, label] of cases) {
