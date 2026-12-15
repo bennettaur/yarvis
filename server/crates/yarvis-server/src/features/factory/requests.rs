@@ -353,6 +353,17 @@ pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
     .await
 }
 
+/// Every request a run made, answered and cancelled ones included, oldest
+/// first.
+pub async fn run_requests(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<FactoryRequest>> {
+    sqlx::query_as(select_request!(
+        "WHERE q.run_id = $1 ORDER BY q.created_at, q.id"
+    ))
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+}
+
 /// The open request holding up a step, if any.
 pub async fn open_request_for_step(
     db: &PgPool,
@@ -606,6 +617,43 @@ pub enum Answered {
     ReviewingAgain,
     /// The user took the PR over; the run ended as handed off.
     HandedOff,
+}
+
+impl Answered {
+    /// What answering did, as the answer route and the assistant's tool
+    /// report it.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+            Self::Approved => json!({ "ok": true, "approved": true }),
+            Self::Restarted => json!({ "ok": true, "restarted": true }),
+            Self::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
+            Self::Failed => json!({ "ok": true, "failed": true }),
+            Self::Shipped => json!({ "ok": true, "shipped": true }),
+            Self::Ended => json!({ "ok": true, "ended": true }),
+            Self::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
+            Self::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
+            Self::RequeueRefused { reason } => {
+                json!({ "ok": true, "ended": true, "requeueRefused": reason })
+            }
+            Self::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
+        }
+    }
+}
+
+/// Marks an answer the user gave through the chat assistant, after
+/// [`answer_request`] recorded it as the page's. Only that call can have
+/// answered the request, since a second answer finds it closed.
+pub async fn record_answered_via_chat(db: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE factory_requests SET answered_via = 'chat'
+         WHERE id = $1 AND status = 'answered' AND answered_via = 'factory-page'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// The user's answer to a request: an option label, free text, or both.
