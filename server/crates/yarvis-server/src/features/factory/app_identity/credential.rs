@@ -99,14 +99,14 @@ struct Credential {
 }
 
 /// The connection details the core put in the terminal's environment.
-struct SessionEnv {
-    port: String,
-    attention_token: String,
-    session_key: String,
-    session_token: String,
+pub(crate) struct SessionEnv {
+    pub(crate) port: String,
+    pub(crate) attention_token: String,
+    pub(crate) session_key: String,
+    pub(crate) session_token: String,
 }
 
-fn session_env(var: impl Fn(&str) -> Option<String>) -> Option<SessionEnv> {
+pub(crate) fn session_env(var: impl Fn(&str) -> Option<String>) -> Option<SessionEnv> {
     let get = |name: &str| var(name).filter(|v| !v.is_empty());
     let port = get("YARVIS_SIDECAR_PORT")?;
     // Digits only: the port is spliced into the URL.

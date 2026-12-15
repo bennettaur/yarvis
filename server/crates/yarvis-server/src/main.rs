@@ -83,6 +83,9 @@ async fn main() {
             yarvis_server::features::factory::app_identity::credential::run_wrapper().await,
         );
     }
+    if std::env::args().nth(1).as_deref() == Some(yarvis_server::pty::GITHUB_READ_ARG) {
+        std::process::exit(yarvis_server::features::factory::gh_read::client::run().await);
+    }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {

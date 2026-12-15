@@ -475,6 +475,17 @@ works differently:
   help: the factory merges only commits it published. If Yarvis couldn't
   move the builder's branch onto the commit it published, the builder is
   told how to get back onto it and report done again.
+- Before anything goes to GitHub, Yarvis checks what it would publish for
+  credentials: every line the build adds to a file, the commit message, and
+  the PR's title and description. It looks for token shapes with a known
+  prefix (GitHub's `ghp_`, `ghs_` and the like, `github_pat_`, `sk-…` API
+  keys, `hf_…`, private key headers, a Postgres URL with a password), and for
+  any secret Yarvis itself holds, such as your saved GitHub token and your
+  provider keys, whatever it looks like. A line that was already in the file
+  before the build doesn't count, since it was public already. A match stops
+  the publish and waits on you with **Factory couldn't publish**, naming the
+  file and line but never the value. Choose **Continue** to send the builder
+  back to remove it.
 - The PR reviewer then reviews the bot's PR as it would any factory PR (see
   [The PR reviewer](#the-pr-reviewer)). On a fix, the builder commits its
   fixes without pushing and reports done; Yarvis publishes them as another

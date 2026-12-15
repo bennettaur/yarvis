@@ -73,6 +73,9 @@ const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
 
 /// The argument the `gh` wrapper runs the server binary with.
 pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
+/// The argument that makes this binary a factory builder's token-free `gh`:
+/// it sends the read to the session listener and prints the answer.
+pub const GITHUB_READ_ARG: &str = "github-read";
 
 /// The folder, under the settings folder's `bin`, holding the factory's `gh`
 /// wrapper. The wrapper drops it from `PATH` to find the real `gh`.

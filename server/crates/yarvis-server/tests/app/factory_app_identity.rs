@@ -702,15 +702,32 @@ impl AppBuild {
     /// Asks for a `gh` token as the terminal `session_key`, with a session
     /// token signed for `signed_for`.
     async fn credential_signed(&self, session_key: &str, signed_for: &str) -> (StatusCode, Value) {
+        self.session_post("/ingest/github-credential", session_key, signed_for, None)
+            .await
+    }
+
+    /// Posts to a session listener route as the terminal `session_key`,
+    /// with a session token signed for `signed_for`.
+    async fn session_post(
+        &self,
+        path: &str,
+        session_key: &str,
+        signed_for: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let token = session_token(&self.api.state.session_tokens.signing_key, signed_for);
-        let request = Request::post("/ingest/github-credential")
+        let request = Request::post(path)
             .header(
                 "authorization",
                 format!("Bearer {}", self.api.state.session_tokens.attention),
             )
             .header("x-yarvis-session-key", session_key)
             .header("x-yarvis-session-token", token)
-            .body(Body::empty())
+            .header("content-type", "application/json")
+            .body(match body {
+                Some(body) => Body::from(body.to_string()),
+                None => Body::empty(),
+            })
             .unwrap();
         let router = session_router(&self.api.state).with_state(self.api.state.clone());
         let response = router.oneshot(request).await.unwrap();
@@ -923,6 +940,111 @@ async fn with_no_app_key_saved_the_token_fails_and_a_publish_escalates() {
     assert_eq!(reply["status"], "waiting", "{reply}");
     let body = build.escalation_body().await;
     assert!(body.contains("Factory GitHub App private key"), "{body}");
+}
+
+// ---- gh reads through Yarvis ----
+
+/// Answers every `gh` call with `out`, recording the calls.
+fn fake_read_gh(build: &AppBuild, out: &'static str) -> Arc<FakeGitRunner> {
+    let gh = Arc::new(FakeGitRunner::new(move |_| stdout(out)));
+    build.api.state.forge.set_read_gh(gh.clone());
+    gh
+}
+
+async fn read(build: &AppBuild, session_key: &str, args: &[&str]) -> (StatusCode, Value) {
+    build
+        .session_post(
+            "/ingest/github-read",
+            session_key,
+            session_key,
+            Some(json!({ "args": args })),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_allowed_read_runs_on_the_server_for_the_run_s_repo() {
+    let build = AppBuild::start().await;
+    let gh = fake_read_gh(&build, "all checks passed\n");
+    let (status, body) = read(&build, &build.builder_key(), &["pr", "checks", "12"]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["stdout"], "all checks passed\n");
+    assert_eq!(body["exitCode"], 0);
+    assert!(body.get("token").is_none());
+    assert_eq!(
+        gh.calls(),
+        vec![
+            ["pr", "checks", "12", "--repo", "acme/widget"]
+                .map(String::from)
+                .to_vec()
+        ]
+    );
+    let asked = build
+        .fake
+        .seen()
+        .into_iter()
+        .find(|s| s.path == "/app/installations/42/access_tokens")
+        .expect("a token request");
+    let permissions = asked.body["permissions"].as_object().unwrap();
+    assert!(permissions.values().all(|v| v == "read"), "{permissions:?}");
+}
+
+#[tokio::test]
+async fn a_read_off_the_list_or_outside_the_repo_runs_nothing() {
+    let build = AppBuild::start().await;
+    let gh = fake_read_gh(&build, "");
+    for args in [
+        &["pr", "create", "--fill"][..],
+        &["auth", "token"],
+        &["api", "-X", "POST", "repos/acme/widget/issues"],
+        &["api", "repos/acme/other/pulls"],
+        &["pr", "view", "1", "--repo", "acme/other"],
+    ] {
+        let (status, body) = read(&build, &build.builder_key(), args).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{args:?}: {body}");
+    }
+    let (_, body) = read(&build, &build.builder_key(), &["pr", "list"]).await;
+    assert!(
+        body["error"].as_str().unwrap().contains("gh pr view"),
+        "{body}"
+    );
+    assert!(gh.calls().is_empty());
+    assert_eq!(
+        build.calls("POST", "/app/installations/42/access_tokens"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn only_the_build_terminal_with_its_own_token_can_read() {
+    let build = AppBuild::start().await;
+    let gh = fake_read_gh(&build, "");
+    let args = json!({ "args": ["pr", "checks", "1"] });
+    let key = build.builder_key();
+    let (status, _) = build
+        .session_post(
+            "/ingest/github-read",
+            &key,
+            "ws-claude:other",
+            Some(args.clone()),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a token signed for another key"
+    );
+    let (status, _) = read(
+        &build,
+        &format!("ws-claude:{}", Uuid::new_v4()),
+        &["pr", "checks", "1"],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another workspace");
+    build.publish().await;
+    let (status, _) = read(&build, &key, &["pr", "checks", "1"]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the build is over");
+    assert!(gh.calls().is_empty());
 }
 
 // ---- approving and merging ----
@@ -1924,13 +2046,18 @@ fn commit_file(clone: &Path, path: &str, contents: &str, message: &str) {
 /// top of it, holding `change`'s commits. Returns the clone and the fork
 /// point. The bare origin beside it is the fake GitHub's copy of the repo.
 fn builder_clone(dir: &Path, change: impl FnOnce(&Path)) -> (PathBuf, String) {
+    builder_clone_on(dir, "old\n", change)
+}
+
+/// [`builder_clone`] with `old` as `old.txt` on the base.
+fn builder_clone_on(dir: &Path, old: &str, change: impl FnOnce(&Path)) -> (PathBuf, String) {
     let origin = dir.join("origin.git");
     std::fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "--bare", "-q"]);
     let clone = dir.join("clone");
     git(dir, &["clone", "-q", origin.to_str().unwrap(), "clone"]);
     std::fs::write(clone.join("README.md"), "hello\n").unwrap();
-    std::fs::write(clone.join("old.txt"), "old\n").unwrap();
+    std::fs::write(clone.join("old.txt"), old).unwrap();
     git(&clone, &["add", "."]);
     git(&clone, &["commit", "-q", "-m", "Initial"]);
     git(&clone, &["push", "-q", "origin", "HEAD:main"]);
@@ -2042,6 +2169,107 @@ impl AppBuild {
 
 fn is_refused(result: &Result<Published, PublishError>, words: &str) -> bool {
     matches!(result, Err(PublishError::Refused(why)) if why.contains(words))
+}
+
+/// A token shape no real credential has: the scan matches on its prefix.
+const FAKE_GITHUB_TOKEN: &str = "ghp_FAKEFAKEFAKEFAKEFAKE0000";
+
+impl AppBuild {
+    /// Whether anything reached GitHub that writes: a branch, a commit or a PR.
+    fn wrote_to_github(&self) -> bool {
+        self.fake.seen().iter().any(|s| {
+            s.path == "/repos/acme/widget/git/refs"
+                || s.path == "/repos/acme/widget/pulls" && s.method == "POST"
+                || s.body["query"]
+                    .as_str()
+                    .is_some_and(|q| q.contains("createCommitOnBranch"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_credential_in_a_built_file_holds_the_run_and_publishes_nothing() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(
+            clone,
+            "a.txt",
+            &format!("first\nkey = {FAKE_GITHUB_TOKEN}\n"),
+            "Add a.txt",
+        );
+    });
+    build.point_at(&clone).await;
+    let reply = build.report_done().await;
+    assert_eq!(reply["status"], "waiting", "{reply}");
+    let body = build.escalation_body().await;
+    assert!(body.contains("a GitHub token on line 2 of a.txt"), "{body}");
+    assert!(!body.contains(FAKE_GITHUB_TOKEN), "{body}");
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_secret_yarvis_holds_is_caught_whatever_it_looks_like() {
+    let held = "plain-looking-user-token-0001";
+    let build = AppBuild::start_with(Some(held), true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", &format!("{held}\n"), "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let result = build.publish_now().await;
+    assert!(
+        is_refused(&result, "a secret Yarvis holds on line 1 of a.txt"),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_credential_in_the_pr_text_or_commit_message_publishes_nothing() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(
+            clone,
+            "a.txt",
+            "fine\n",
+            &format!("Use {FAKE_GITHUB_TOKEN}"),
+        );
+    });
+    build.point_at(&clone).await;
+    let run = get_run(build.db(), build.run_id).await.unwrap().unwrap();
+    let result = publish_build(
+        &build.api.state,
+        &run,
+        &format!("Summary with {FAKE_GITHUB_TOKEN}"),
+    )
+    .await;
+    assert!(is_refused(&result, "of the PR body"), "{result:?}");
+    let result = build.publish_now().await;
+    assert!(is_refused(&result, "of the commit message"), "{result:?}");
+    assert!(!build.wrote_to_github());
+}
+
+#[tokio::test]
+async fn a_token_shaped_line_already_on_the_base_is_published() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let base = format!("old\nexample = {FAKE_GITHUB_TOKEN}\n");
+    let (clone, _) = builder_clone_on(dir.path(), &base, |clone| {
+        commit_file(clone, "old.txt", &format!("{base}more\n"), "Extend old.txt");
+    });
+    build.point_at(&clone).await;
+    let result = build.publish_now().await;
+    assert!(result.is_ok(), "{result:?}");
+
+    // A new copy of the same line elsewhere is still caught.
+    builder_commits(&clone, "b.txt", &base, "Add b.txt");
+    let result = build.publish_now().await;
+    assert!(
+        is_refused(&result, "a GitHub token on line 2 of b.txt"),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
