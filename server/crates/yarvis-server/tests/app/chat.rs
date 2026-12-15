@@ -81,6 +81,9 @@ mod destructive_tools {
             "update_artifact",
             "update_diagram",
             "read_web_page",
+            // Ask before a chat call on a repo some line's feeder reads.
+            "create_repo_issue",
+            "update_repo_issue",
         ];
 
         pub const SCHEDULED_TASK: &[&str] = &[

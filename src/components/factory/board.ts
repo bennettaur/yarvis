@@ -126,7 +126,8 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
   const round = fixRound(run);
   switch (columnOf(run)) {
     case "queued":
-      return "Waiting for a slot";
+      // Read off the run, so it shows even before its Start request is filed.
+      return run.awaitingConfirm ? "Waiting for you to start" : "Waiting for a slot";
     case "refine":
       return "Planner writing criteria";
     case "criteria_review":

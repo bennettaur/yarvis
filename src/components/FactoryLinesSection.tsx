@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { FACTORY_CACHE_KEYS, lookupGithubUserId } from "../lib/factory";
 import { listRepos, type Repo } from "../lib/repos";
 import { invalidate } from "../lib/resourceCache";
@@ -320,14 +320,20 @@ function FeederEditor({
   // Kept as typed, so a half-written list isn't rewritten under the cursor.
   const [authorsText, setAuthorsText] = useState(feeder?.authorIds.join(", ") ?? "");
   const [labelsText, setLabelsText] = useState(feeder?.labels.join(", ") ?? "");
+  const [keepText, setKeepText] = useState(String(feeder?.keepQueued ?? 1));
   const [login, setLogin] = useState("");
   const [lookupError, setLookupError] = useState<string | null>(null);
+  // A lookup answers later: it adds to what is there then, not to what was
+  // there when it was asked.
+  const latest = useRef({ line, authorsText });
+  latest.current = { line, authorsText };
   const lineRepos = repos.filter((r) => line.repos.includes(r.id));
   const setFeeder = (next: FactoryLineFeeder | null) => onChange({ ...line, feeder: next });
 
   const turnOn = () => {
     setAuthorsText("");
     setLabelsText("");
+    setKeepText("1");
     setFeeder({
       kind: "github-issues",
       repo: line.repos[0] ?? "",
@@ -341,11 +347,14 @@ function FeederEditor({
     setLookupError(null);
     try {
       const id = await lookupGithubUserId(login.trim());
-      if (!feeder || feeder.authorIds.includes(id)) return;
-      const authorIds = [...feeder.authorIds, id];
-      setAuthorsText(authorIds.join(", "));
-      setFeeder({ ...feeder, authorIds });
+      const { line: now, authorsText: typed } = latest.current;
+      if (!now.feeder) return;
       setLogin("");
+      if (parseIds(typed).includes(id)) return;
+      const kept = typed.replace(/[\s,]+$/, "");
+      const text = kept === "" ? String(id) : `${kept}, ${id}`;
+      setAuthorsText(text);
+      onChange({ ...now, feeder: { ...now.feeder, authorIds: parseIds(text) } });
     } catch (e) {
       setLookupError(errorText(e));
     }
@@ -359,10 +368,16 @@ function FeederEditor({
           type="checkbox"
           aria-label="Feed from GitHub issues"
           checked={feeder !== null}
+          disabled={feeder === null && line.repos.length === 0}
           onChange={() => (feeder ? setFeeder(null) : turnOn())}
         />
         Keep this line queued from a repo's open issues, oldest first
       </label>
+      {feeder === null && line.repos.length === 0 && (
+        <p className="mt-1 text-amber-400">
+          Add a repo to this line first: the feeder reads one of the line's repos.
+        </p>
+      )}
       {feeder ? (
         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Field label="Issues from">
@@ -388,8 +403,15 @@ function FeederEditor({
               type="number"
               min={1}
               max={MAX_KEEP_QUEUED}
-              value={feeder.keepQueued}
-              onChange={(e) => setFeeder({ ...feeder, keepQueued: Number(e.target.value) })}
+              value={keepText}
+              onChange={(e) => {
+                setKeepText(e.target.value);
+                // A cleared field keeps the last number until a new one is typed.
+                const n = Number(e.target.value);
+                if (e.target.value.trim() !== "" && Number.isInteger(n)) {
+                  setFeeder({ ...feeder, keepQueued: n });
+                }
+              }}
               className={inputClass}
             />
           </Field>
@@ -444,12 +466,23 @@ function FeederEditor({
             />
             Ask me before building each fed ticket
           </label>
+          {line.confirmFed === false && (
+            <p
+              role="alert"
+              className="col-span-full rounded-md border border-red-800 bg-red-950/40 p-2 text-red-300"
+            >
+              Fed tickets will be built without you reading them. A builder or any session using
+              your GitHub login can open an issue the feeder can't tell from yours, and it would be
+              built unattended. The labels above are the only thing choosing what gets built.
+              Tickets already waiting for Start keep waiting.
+            </p>
+          )}
           <p className="col-span-full text-zinc-500">
-            The feeder skips an issue anyone else opened, edited or renamed, and one a heads-down
-            pass, specialist or scheduled task opened or edited through Yarvis. It can't tell an
-            issue you filed from one a builder session filed with your GitHub login, which is why it
-            asks first unless you turn that off. It never feeds an issue that already had a run on
-            this line.
+            The feeder skips an issue anyone else opened, edited, renamed or labelled, one moved
+            here from another repo, and one a heads-down pass, specialist, scheduled task or
+            unconfirmed chat turn opened or edited through Yarvis. It can't tell an issue you filed
+            from one a builder session filed with your GitHub login, which is why it asks first
+            unless you turn that off. It never feeds an issue that already had a run on this line.
           </p>
         </div>
       ) : null}

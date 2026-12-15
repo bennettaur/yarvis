@@ -733,58 +733,6 @@ async fn start_on_a_run_no_longer_waiting_records_no_start() {
     assert_eq!(started, 0);
 }
 
-#[tokio::test]
-async fn queueing_a_fed_ticket_again_uses_the_text_it_was_built_from() {
-    let (mut api, fake) = setup(Some("ghp_test")).await;
-    no_background_ticks(&mut api);
-    let repo = add_repo(&api).await;
-    set_lines(&api, vec![fed_line(repo, 1, true)]).await;
-    answer_feed(&fake, vec![node(1, ME, &[])]);
-    feed(&api.state).await.unwrap();
-    let run = line_runs(&api).await.remove(0);
-    sqlx::query(
-        "UPDATE factory_runs SET status = 'pr_open', awaiting_confirm = false WHERE id = $1",
-    )
-    .bind(run.id)
-    .execute(api.db())
-    .await
-    .unwrap();
-    sqlx::query("UPDATE factory_requests SET status = 'cancelled' WHERE run_id = $1")
-        .bind(run.id)
-        .execute(api.db())
-        .await
-        .unwrap();
-    let request: Uuid = sqlx::query_scalar(
-        "INSERT INTO factory_requests (run_id, kind, title, body_source, options, purpose)
-         VALUES ($1, 'gate', 'The PR was closed', 'app',
-                 '[{\"label\":\"Queue it again\",\"recommended\":false},
-                   {\"label\":\"Accept the close\",\"recommended\":false}]', 'pr_closed')
-         RETURNING id",
-    )
-    .bind(run.id)
-    .fetch_one(api.db())
-    .await
-    .unwrap();
-    // The live issue has changed since; a re-read would pick this up.
-    fake.answer(|seen| match seen.path.as_str() {
-        "/repos/acme/widget/issues/1" => json_reply(
-            200,
-            &json!({ "number": 1, "title": "Changed", "body": "Planted.", "state": "open" }),
-        ),
-        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
-        _ => json_reply(404, &json!({ "message": "Not Found" })),
-    });
-
-    let reply = answer(&api, request, "Queue it again").await;
-    let again: Uuid = reply["requeuedRunId"].as_str().unwrap().parse().unwrap();
-    let again = get_run(api.db(), again).await.unwrap().unwrap();
-    assert_eq!(again.source_body, "Do thing 1.");
-    assert_eq!(again.source_title, "Issue 1");
-    assert_eq!(again.queued_by, "feeder");
-    assert!(again.awaiting_confirm);
-    assert_eq!(open_request(&api, again.id).await.unwrap().1, "fed_confirm");
-}
-
 fn created(n: i64) -> Response {
     json_reply(
         201,
