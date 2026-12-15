@@ -1,13 +1,16 @@
 //! Tests for factory builds on a repo that uses the GitHub App: the identity
-//! a build takes, the read-only token its `gh` gets, and approving and
-//! merging the bot's PR. GitHub is the fake from `github.rs`; the app's JWTs
-//! are signed by a fake signer, so no key is involved.
+//! a build takes, the read-only token its `gh` gets, publishing the builder's
+//! commits, and approving and merging the bot's PR. GitHub is the fake from
+//! `github.rs`, answering from [`Gh`]; for publishing it keeps the PR branch
+//! in a real bare repo, so the commits the engine "makes" exist and can be
+//! fetched. The app's JWTs are signed by a fake signer, so no key is involved.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use base64::Engine;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -15,12 +18,18 @@ use sha2::Sha256;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_forge::github::app::AppJwtSigner;
-use yarvis_server::features::factory::app_identity::builder_uses_app;
+use yarvis_server::features::factory::app_identity::publish::{
+    PublishError, Published, publish_build,
+};
+use yarvis_server::features::factory::app_identity::{BUILDER_DENIED_READS, builder_uses_app};
 use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::protocol::APP_BRIEF_REPORTING;
 use yarvis_server::features::factory::report::{CompleteInput, complete_step};
 use yarvis_server::features::factory::steps::{StepOutcome, bound_step};
+use yarvis_server::features::factory::store::get_run;
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
+use yarvis_server::features::workspaces::poller::seed_workspace_pr;
 use yarvis_server::settings::TextField;
 
 use crate::common::features::Api;
@@ -36,54 +45,372 @@ impl AppJwtSigner for FakeSigner {
     }
 }
 
-/// The published commit the fake PR's head is at.
+/// The published commit the fake PR's head is at, in the tick tests.
 const PUBLISHED: &str = "1111111111111111111111111111111111111111";
+const OTHER: &str = "2222222222222222222222222222222222222222";
+
+/// What the fake GitHub has, changed by the test and by the calls it gets.
+struct Gh {
+    /// Serves `origin` to the server's git, which refuses local paths.
+    daemon: Option<GitDaemon>,
+    /// The bare repo holding the PR branch, for the publish tests.
+    origin: Option<PathBuf>,
+    head: String,
+    draft: bool,
+    /// `OPEN`, `CLOSED` or `MERGED`.
+    pr_state: &'static str,
+    /// The state of the recorded review; `None` answers 404.
+    review: Option<&'static str>,
+    /// The commit GitHub records the user's approval on, when not the one
+    /// asked for.
+    approval_lands_on: Option<&'static str>,
+    /// Each check as (status, conclusion).
+    checks: Vec<(&'static str, Option<&'static str>)>,
+    merge_refusal: Option<&'static str>,
+    /// An approval on the head that Yarvis didn't submit.
+    outside_approval: bool,
+    token_fails: bool,
+    open_pr_conflicts: bool,
+    base_rewritten: bool,
+    /// Runs while GitHub records the approval, to change the run meanwhile.
+    during_approval: Option<Box<dyn Fn() + Send>>,
+    /// The mutating calls, in order: `ready`, `merge`, `commit`, `open_pr`.
+    log: Vec<&'static str>,
+}
+
+impl Default for Gh {
+    fn default() -> Self {
+        Self {
+            daemon: None,
+            origin: None,
+            head: PUBLISHED.into(),
+            draft: true,
+            pr_state: "OPEN",
+            review: Some("APPROVED"),
+            approval_lands_on: None,
+            checks: vec![("COMPLETED", Some("SUCCESS"))],
+            merge_refusal: None,
+            outside_approval: false,
+            token_fails: false,
+            open_pr_conflicts: false,
+            base_rewritten: false,
+            during_approval: None,
+            log: Vec::new(),
+        }
+    }
+}
+
+type Shared = Arc<Mutex<Gh>>;
+
+fn serve(fake: &Fake, gh: Shared) {
+    fake.answer(move |seen: &Seen| {
+        let mut gh = gh.lock().unwrap();
+        answer(&mut gh, seen)
+    });
+}
+
+fn answer(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
+    let path = seen.path.as_str();
+    match (seen.method.as_str(), path) {
+        ("GET", "/repos/acme/widget/installation") => json_reply(200, &json!({ "id": 42 })),
+        ("POST", "/app/installations/42/access_tokens") if gh.token_fails => {
+            json_reply(500, &json!({ "message": "boom" }))
+        }
+        ("POST", "/app/installations/42/access_tokens") => json_reply(
+            201,
+            &json!({ "token": "ghs_installation", "expires_at": "2099-01-01T00:00:00Z" }),
+        ),
+        ("POST", "/repos/acme/widget/pulls/5/reviews") => {
+            if let Some(hook) = &gh.during_approval {
+                hook();
+            }
+            let commit = gh
+                .approval_lands_on
+                .map(Value::from)
+                .unwrap_or_else(|| seen.body["commit_id"].clone());
+            json_reply(
+                200,
+                &json!({ "id": 9, "state": "APPROVED", "commit_id": commit }),
+            )
+        }
+        ("GET", "/repos/acme/widget/pulls/5/reviews/9") => match gh.review {
+            Some(state) => json_reply(
+                200,
+                &json!({ "id": 9, "state": state, "commit_id": PUBLISHED, "user": { "login": "me" } }),
+            ),
+            None => json_reply(404, &json!({ "message": "Not Found" })),
+        },
+        ("GET", "/repos/acme/widget/pulls/5/reviews") => {
+            let reviews = if gh.outside_approval {
+                json!([{ "id": 3, "state": "APPROVED", "commit_id": gh.head, "user": { "login": "me" } }])
+            } else {
+                json!([])
+            };
+            json_reply(200, &reviews)
+        }
+        ("GET", "/repos/acme/widget/pulls/5") => json_reply(200, &json!({ "draft": gh.draft })),
+        ("POST", "/graphql") => graphql(gh, seen),
+        ("GET", p) if p.starts_with("/repos/acme/widget/compare/") => {
+            let status = if gh.base_rewritten {
+                "diverged"
+            } else {
+                "ahead"
+            };
+            json_reply(200, &json!({ "status": status, "ahead_by": 0 }))
+        }
+        ("GET", "/repos/acme/widget/git/ref/heads/factory-7") => {
+            match origin_ref(gh.origin.as_deref().unwrap()) {
+                Some(sha) => json_reply(200, &json!({ "object": { "sha": sha } })),
+                None => json_reply(404, &json!({ "message": "Not Found" })),
+            }
+        }
+        ("POST", "/repos/acme/widget/git/refs") => {
+            let origin = gh.origin.as_deref().unwrap();
+            let sha = seen.body["sha"].as_str().unwrap();
+            git(origin, &["update-ref", "refs/heads/factory-7", sha]);
+            json_reply(201, &json!({ "ref": "refs/heads/factory-7" }))
+        }
+        ("GET", p) if p.starts_with("/repos/acme/widget/git/commits/") => {
+            let sha = p.rsplit('/').next().unwrap();
+            let shown = git(
+                gh.origin.as_deref().unwrap(),
+                &["show", "-s", "--format=%T %P", sha],
+            );
+            let mut parts = shown.split(' ');
+            let tree = parts.next().unwrap();
+            let parents: Vec<Value> = parts.map(|p| json!({ "sha": p })).collect();
+            json_reply(200, &json!({ "tree": { "sha": tree }, "parents": parents }))
+        }
+        ("POST", "/repos/acme/widget/pulls") if gh.open_pr_conflicts => json_reply(
+            422,
+            &json!({ "message": "Validation Failed", "errors": [{ "message": "A pull request already exists" }] }),
+        ),
+        ("POST", "/repos/acme/widget/pulls") => {
+            gh.log.push("open_pr");
+            json_reply(
+                201,
+                &json!({ "number": 5, "html_url": "https://github.com/acme/widget/pull/5" }),
+            )
+        }
+        ("GET", "/repos/acme/widget/pulls") => json_reply(
+            200,
+            &json!([{
+                "number": 5,
+                "html_url": "https://github.com/acme/widget/pull/5",
+                "user": { "type": "Bot" },
+                "head": { "ref": "factory-7" },
+                "base": { "ref": "main" },
+            }]),
+        ),
+        _ => json_reply(404, &json!({ "message": "Not Found" })),
+    }
+}
+
+fn graphql(gh: &mut Gh, seen: &Seen) -> axum::response::Response {
+    let query = seen.body["query"].as_str().unwrap_or_default();
+    if query.contains("markPullRequestReadyForReview") {
+        gh.draft = false;
+        gh.log.push("ready");
+        return json_reply(
+            200,
+            &json!({ "data": { "markPullRequestReadyForReview": { "clientMutationId": null } } }),
+        );
+    }
+    if query.contains("mergePullRequest") {
+        if let Some(why) = gh.merge_refusal {
+            return json_reply(200, &json!({ "errors": [{ "message": why }] }));
+        }
+        gh.log.push("merge");
+        gh.pr_state = "MERGED";
+        return json_reply(
+            200,
+            &json!({ "data": { "mergePullRequest": { "clientMutationId": null } } }),
+        );
+    }
+    if query.contains("createCommitOnBranch") {
+        let input = &seen.body["variables"]["input"];
+        return match commit_on_origin(gh.origin.as_deref().unwrap(), input) {
+            Ok(oid) => {
+                gh.log.push("commit");
+                json_reply(
+                    200,
+                    &json!({ "data": { "createCommitOnBranch": { "commit": { "oid": oid } } } }),
+                )
+            }
+            Err(why) => json_reply(200, &json!({ "errors": [{ "message": why }] })),
+        };
+    }
+    let contexts: Vec<Value> = gh
+        .checks
+        .iter()
+        .map(|(status, conclusion)| {
+            json!({ "__typename": "CheckRun", "status": status, "conclusion": conclusion })
+        })
+        .collect();
+    json_reply(
+        200,
+        &json!({ "data": { "repository": { "pullRequest": {
+            "id": "PR_node",
+            "state": gh.pr_state,
+            "merged": gh.pr_state == "MERGED",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "headRefOid": gh.head,
+            "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
+                "nodes": contexts
+            } } } }] }
+        } } } }),
+    )
+}
+
+/// What `createCommitOnBranch` does: one commit on the PR branch with the
+/// given file changes, refused when the branch isn't at `expectedHeadOid`.
+fn commit_on_origin(origin: &Path, input: &Value) -> Result<String, String> {
+    let expected = input["expectedHeadOid"].as_str().unwrap();
+    if origin_ref(origin).as_deref() != Some(expected) {
+        return Err("Expected branch to point to another commit".into());
+    }
+    let index = origin.join("fake-index");
+    let _ = std::fs::remove_file(&index);
+    let env = [("GIT_INDEX_FILE", index.to_str().unwrap())];
+    git_with(origin, &["read-tree", expected], &env, None);
+    for addition in input["fileChanges"]["additions"].as_array().unwrap() {
+        let contents = base64::engine::general_purpose::STANDARD
+            .decode(addition["contents"].as_str().unwrap())
+            .unwrap();
+        let blob = git_with(
+            origin,
+            &["hash-object", "-w", "--stdin"],
+            &env,
+            Some(contents),
+        );
+        let info = format!("100644,{blob},{}", addition["path"].as_str().unwrap());
+        git_with(
+            origin,
+            &["update-index", "--add", "--cacheinfo", &info],
+            &env,
+            None,
+        );
+    }
+    let removals: String = input["fileChanges"]["deletions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| format!("0 {}\t{}\n", "0".repeat(40), d["path"].as_str().unwrap()))
+        .collect();
+    git_with(
+        origin,
+        &["update-index", "--index-info"],
+        &env,
+        Some(removals.into_bytes()),
+    );
+    let tree = git_with(origin, &["write-tree"], &env, None);
+    let headline = input["message"]["headline"].as_str().unwrap();
+    let commit = git_with(
+        origin,
+        &["commit-tree", &tree, "-p", expected, "-m", headline],
+        // GitHub's committer, so the commit never matches the builder's own.
+        &[
+            ("GIT_COMMITTER_NAME", "GitHub"),
+            ("GIT_COMMITTER_EMAIL", "noreply@github.com"),
+        ],
+        None,
+    );
+    git(
+        origin,
+        &["update-ref", "refs/heads/factory-7", &commit, expected],
+    );
+    Ok(commit)
+}
+
+fn origin_ref(origin: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", "refs/heads/factory-7"])
+        .current_dir(origin)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).unwrap().trim().to_string())
+}
+
+/// The session token the core gives a terminal: an HMAC of its key.
+/// `pty::env::session_token` makes the real one, but isn't public.
+fn session_token(signing_key: &str, session_key: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(signing_key.as_bytes()).unwrap();
+    mac.update(format!("session:{session_key}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
 
 struct AppBuild {
     api: Api,
     fake: Fake,
+    gh: Shared,
     run_id: Uuid,
     workspace_id: Uuid,
+    repo_id: Uuid,
     _root: tempfile::TempDir,
 }
 
 impl AppBuild {
-    /// A run building on a repo set to the app identity, through the repo
-    /// route the Settings page uses.
     async fn start() -> Self {
-        let (mut api, fake) = setup_with(Some("ghp_user"), |endpoints| {
-            Forge::with_app_signer(endpoints, Arc::new(FakeSigner))
+        Self::start_with(Some("ghp_user"), true).await
+    }
+
+    /// A run building on a repo set to the app identity, through the repo
+    /// route the Settings page uses. `user_token` is the user's saved GitHub
+    /// token; without `signer` no app key is saved.
+    async fn start_with(user_token: Option<&str>, signer: bool) -> Self {
+        let (mut api, fake) = setup_with(user_token, |endpoints| {
+            if signer {
+                Forge::with_app_signer(endpoints, Arc::new(FakeSigner))
+            } else {
+                Forge::new(endpoints)
+            }
         })
         .await;
+        let gh: Shared = Arc::default();
+        serve(&fake, gh.clone());
         let root = offline_workspaces(&mut api);
         no_background_ticks(&mut api);
         api.state
             .settings
             .set_text_field(TextField::FactoryGithubAppClientId, Some("Iv1.test".into()))
             .unwrap();
-        let repo = add_repo(&api).await;
+        let repo_id = add_repo(&api).await;
         let (status, body) = api
             .call(
                 "PATCH",
-                &format!("/api/repos/{repo}"),
+                &format!("/api/repos/{repo_id}"),
                 Some(json!({ "githubIdentity": "app" })),
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["githubIdentity"], "app");
-        let queued = queue(&api, repo, 7).await;
+        let queued = queue(&api, repo_id, 7).await;
         let workspace_id = tick_to_build(&api, queued.id).await;
         Self {
             api,
             fake,
+            gh,
             run_id: queued.id,
             workspace_id,
+            repo_id,
             _root: root,
         }
     }
 
     fn db(&self) -> &sqlx::PgPool {
         self.api.db()
+    }
+
+    fn gh(&self) -> std::sync::MutexGuard<'_, Gh> {
+        self.gh.lock().unwrap()
     }
 
     /// Puts the run where a publish leaves it: its PR open as the bot, at
@@ -107,6 +434,23 @@ impl AppBuild {
             .unwrap();
     }
 
+    /// Records an approval of the published head, `minutes_ago`, as
+    /// `approve_pr` would, with the PR out of draft.
+    async fn approved(&self, minutes_ago: i32) {
+        sqlx::query(
+            "UPDATE factory_runs SET approval_review_id = 9, approval_sha = $2,
+                    approved_at = now() - make_interval(mins => $3)
+             WHERE id = $1",
+        )
+        .bind(self.run_id)
+        .bind(PUBLISHED)
+        .bind(minutes_ago)
+        .execute(self.db())
+        .await
+        .unwrap();
+        self.gh().draft = false;
+    }
+
     async fn open_request(&self) -> Option<(Uuid, String)> {
         sqlx::query_as(
             "SELECT id, purpose FROM factory_requests WHERE run_id = $1 AND status = 'open'",
@@ -117,17 +461,63 @@ impl AppBuild {
         .unwrap()
     }
 
-    async fn credential(&self, session_key: &str) -> (StatusCode, Value) {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(self.api.state.session_tokens.signing_key.as_bytes())
-                .unwrap();
-        mac.update(format!("session:{session_key}").as_bytes());
-        let token: String = mac
-            .finalize()
-            .into_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+    async fn request_body(&self, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT body FROM factory_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn request_status(&self, id: Uuid) -> String {
+        sqlx::query_scalar("SELECT status FROM factory_requests WHERE id = $1")
+            .bind(id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn pending_bells(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            // Ending a run archives its workspace, which can't work offline
+            // and rings a bell of its own.
+            "SELECT COALESCE(body, title) FROM attention_items
+             WHERE status = 'pending' AND COALESCE(body, title) NOT LIKE 'Archive stopped%'",
+        )
+        .fetch_all(self.db())
+        .await
+        .unwrap()
+    }
+
+    async fn events(&self, kind: &str) -> Vec<Option<String>> {
+        sqlx::query_scalar(
+            "SELECT detail FROM factory_events WHERE run_id = $1 AND kind = $2 ORDER BY id",
+        )
+        .bind(self.run_id)
+        .bind(kind)
+        .fetch_all(self.db())
+        .await
+        .unwrap()
+    }
+
+    async fn answer(&self, request: Uuid, choice: &str) -> (StatusCode, Value) {
+        self.api
+            .call(
+                "POST",
+                &format!("/api/factory/requests/{request}/answer"),
+                Some(json!({ "choice": choice })),
+            )
+            .await
+    }
+
+    async fn tick(&self) {
+        tick(&self.api.state).await.unwrap();
+    }
+
+    /// Asks for a `gh` token as the terminal `session_key`, with a session
+    /// token signed for `signed_for`.
+    async fn credential_signed(&self, session_key: &str, signed_for: &str) -> (StatusCode, Value) {
+        let token = session_token(&self.api.state.session_tokens.signing_key, signed_for);
         let request = Request::post("/ingest/github-credential")
             .header(
                 "authorization",
@@ -146,57 +536,28 @@ impl AppBuild {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
     }
+
+    async fn credential(&self, session_key: &str) -> (StatusCode, Value) {
+        self.credential_signed(session_key, session_key).await
+    }
+
+    fn builder_key(&self) -> String {
+        format!("ws-claude:{}", self.workspace_id)
+    }
+
+    fn calls(&self, method: &str, path: &str) -> usize {
+        self.fake
+            .seen()
+            .iter()
+            .filter(|s| s.method == method && s.path == path)
+            .count()
+    }
 }
 
-/// The fake GitHub as the app and the user see it. `head` is the PR's head;
-/// `review` is the state GitHub gives the user's recorded review.
-fn github(fake: &Fake, head: &'static str, review: &'static str) {
-    fake.answer(move |seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
-        ("GET", "/repos/acme/widget/installation") => json_reply(200, &json!({ "id": 42 })),
-        ("POST", "/app/installations/42/access_tokens") => json_reply(
-            201,
-            &json!({ "token": "ghs_installation", "expires_at": "2026-12-14T13:00:00Z" }),
-        ),
-        ("POST", "/repos/acme/widget/pulls/5/reviews") => json_reply(
-            200,
-            &json!({ "id": 9, "state": "APPROVED", "commit_id": seen.body["commit_id"] }),
-        ),
-        ("GET", "/repos/acme/widget/pulls/5/reviews/9") => json_reply(
-            200,
-            &json!({ "id": 9, "state": review, "commit_id": PUBLISHED, "user": { "login": "me" } }),
-        ),
-        ("GET", "/repos/acme/widget/pulls/5/reviews") => json_reply(200, &json!([])),
-        ("GET", "/repos/acme/widget/pulls/5") => json_reply(200, &json!({ "draft": true })),
-        ("POST", "/graphql") => json_reply(
-            200,
-            &json!({ "data": { "repository": { "pullRequest": {
-                "id": "PR_node",
-                "state": "OPEN",
-                "merged": false,
-                "mergeable": "MERGEABLE",
-                "mergeStateStatus": "CLEAN",
-                "headRefOid": head,
-                "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": {
-                    "nodes": [{ "__typename": "CheckRun", "status": "COMPLETED",
-                                "conclusion": "SUCCESS" }]
-                } } } }] }
-            } } } }),
-        ),
-        _ => json_reply(404, &json!({ "message": "Not Found" })),
-    });
-}
-
-fn merged(fake: &Fake) -> bool {
-    fake.seen().iter().any(|s| {
-        s.path == "/graphql"
-            && s.body["query"]
-                .as_str()
-                .is_some_and(|q| q.contains("mergePullRequest"))
-    })
-}
+// ---- identity ----
 
 #[tokio::test]
-async fn a_build_on_an_app_repo_takes_the_app_identity_and_its_brief() {
+async fn a_build_on_an_app_repo_takes_the_app_identity_its_brief_and_settings() {
     let build = AppBuild::start().await;
     let started = run(&build.api, build.run_id).await;
     assert_eq!(started.github_identity.as_deref(), Some("app"));
@@ -205,14 +566,16 @@ async fn a_build_on_an_app_repo_takes_the_app_identity_and_its_brief() {
             .await
             .unwrap()
     );
-    let brief: String =
-        sqlx::query_scalar("SELECT pending_issue_prompt FROM workspaces WHERE id = $1")
+    let (brief, denied): (String, Vec<String>) =
+        sqlx::query_as("SELECT pending_issue_prompt, denied_tools FROM workspaces WHERE id = $1")
             .bind(build.workspace_id)
             .fetch_one(build.db())
             .await
             .unwrap();
-    assert!(brief.contains("Don't push and don't open a\n   pull request"));
+    assert!(brief.contains(APP_BRIEF_REPORTING), "{brief}");
     assert!(!brief.contains("link_pull_request"));
+    // What the settings file makes of these is the settings writer's test.
+    assert_eq!(denied, BUILDER_DENIED_READS.map(String::from));
 }
 
 #[tokio::test]
@@ -231,12 +594,43 @@ async fn a_build_on_a_user_repo_keeps_the_users_identity() {
 }
 
 #[tokio::test]
-async fn the_build_terminal_gets_a_read_only_token_for_its_repo_only() {
+async fn a_builder_still_counts_as_the_app_once_its_pr_is_open() {
     let build = AppBuild::start().await;
-    github(&build.fake, PUBLISHED, "APPROVED");
-    let (status, body) = build
-        .credential(&format!("ws-claude:{}", build.workspace_id))
+    build.publish().await;
+    assert!(
+        builder_uses_app(&build.api.state, build.workspace_id)
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn the_repo_identity_takes_only_user_or_app() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    let repo = add_repo(&api).await;
+    let (status, _) = api
+        .call(
+            "PATCH",
+            &format!("/api/repos/{repo}"),
+            Some(json!({ "githubIdentity": "robot" })),
+        )
         .await;
+    assert!(status.is_client_error(), "{status}");
+    let identity: String = sqlx::query_scalar("SELECT github_identity FROM repos WHERE id = $1")
+        .bind(repo)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    assert_eq!(identity, "user");
+}
+
+// ---- the builder's read-only token ----
+
+#[tokio::test]
+async fn the_build_terminal_gets_a_read_only_token_for_its_repo_reused_across_calls() {
+    let build = AppBuild::start().await;
+    let (status, body) = build.credential(&build.builder_key()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["token"], "ghs_installation");
     let asked = build
@@ -250,35 +644,115 @@ async fn the_build_terminal_gets_a_read_only_token_for_its_repo_only() {
     assert!(!permissions.is_empty());
     assert!(permissions.values().all(|v| v == "read"), "{permissions:?}");
 
-    // Another terminal, even with its own valid session token, gets nothing.
+    let (status, _) = build.credential(&build.builder_key()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        build.calls("POST", "/app/installations/42/access_tokens"),
+        1,
+        "the token is reused"
+    );
+}
+
+#[tokio::test]
+async fn only_the_build_terminal_with_its_own_token_gets_one() {
+    let build = AppBuild::start().await;
+    let key = build.builder_key();
+
     let (status, _) = build
         .credential(&format!("ws-claude:{}", Uuid::new_v4()))
         .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another workspace");
+    let (status, _) = build.credential_signed(&key, "ws-claude:other").await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a token signed for another key"
+    );
+    let (status, _) = build
+        .credential(&format!("review-claude:{}", build.workspace_id))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "not an agent terminal");
+    assert_eq!(
+        build.calls("POST", "/app/installations/42/access_tokens"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_build_on_the_users_identity_in_another_workspace_gets_no_token() {
+    let build = AppBuild::start().await;
+    sqlx::query("UPDATE factory_runs SET status = 'failed', finished_at = now() WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build
+        .api
+        .call(
+            "PATCH",
+            &format!("/api/repos/{}", build.repo_id),
+            Some(json!({ "githubIdentity": "user" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second = queue(&build.api, build.repo_id, 8).await;
+    let workspace = tick_to_build(&build.api, second.id).await;
+    assert_ne!(workspace, build.workspace_id);
+
+    let (status, _) = build.credential(&format!("ws-claude:{workspace}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = build.credential(&build.builder_key()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "the failed app run");
+}
+
+#[tokio::test]
+async fn a_builder_whose_pr_is_open_gets_no_token() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    let (status, _) = build.credential(&build.builder_key()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
-async fn approving_submits_the_users_review_on_the_published_head_and_the_tick_merges() {
+async fn a_token_github_wont_mint_is_a_bad_gateway_with_no_token() {
     let build = AppBuild::start().await;
-    github(&build.fake, PUBLISHED, "APPROVED");
+    build.gh().token_fails = true;
+    let (status, body) = build.credential(&build.builder_key()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.get("token").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn with_no_app_key_saved_the_token_fails_and_a_publish_escalates() {
+    let build = AppBuild::start_with(Some("ghp_user"), false).await;
+    let (status, body) = build.credential(&build.builder_key()).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(body.get("token").is_none(), "{body}");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let reply = build.report_done().await;
+    assert_eq!(reply["status"], "waiting", "{reply}");
+    let body = build.escalation_body().await;
+    assert!(body.contains("Factory GitHub App private key"), "{body}");
+}
+
+// ---- approving and merging ----
+
+#[tokio::test]
+async fn approving_marks_the_pr_ready_and_a_later_tick_merges_the_approved_head() {
+    let build = AppBuild::start().await;
     build.publish().await;
 
-    tick(&build.api.state).await.unwrap();
+    build.tick().await;
     let (request, purpose) = build.open_request().await.expect("an approval request");
     assert_eq!(purpose, "approve_pr");
-    assert!(
-        !merged(&build.fake),
-        "nothing merges before the user approves"
-    );
+    assert!(build.gh().log.is_empty(), "nothing moves before approval");
 
-    let (status, body) = build
-        .api
-        .call(
-            "POST",
-            &format!("/api/factory/requests/{request}/answer"),
-            Some(json!({ "choice": "Approve" })),
-        )
-        .await;
+    let (status, body) = build.answer(request, "Approve").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let review = build
         .fake
@@ -291,9 +765,11 @@ async fn approving_submits_the_users_review_on_the_published_head_and_the_tick_m
     let approved = run(&build.api, build.run_id).await;
     assert_eq!(approved.approval_review_id, Some(9));
     assert_eq!(approved.approval_sha.as_deref(), Some(PUBLISHED));
+    assert_eq!(build.gh().log, ["ready"]);
+    assert_eq!(build.request_status(request).await, "answered");
 
-    tick(&build.api.state).await.unwrap();
-    assert!(merged(&build.fake));
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "merge"]);
     let merge = build
         .fake
         .seen()
@@ -305,69 +781,349 @@ async fn approving_submits_the_users_review_on_the_published_head_and_the_tick_m
         })
         .unwrap();
     assert_eq!(merge.body["variables"]["head"], PUBLISHED);
-    assert_eq!(run(&build.api, build.run_id).await.status, "merged");
+    assert_eq!(merge.body["variables"]["method"], "SQUASH");
+    let merged = run(&build.api, build.run_id).await;
+    assert_eq!(merged.status, "merged");
+    assert!(merged.finished_at.is_some());
+    assert!(build.pending_bells().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_pr_is_marked_ready_in_one_tick_and_merged_in_the_next() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().draft = true;
+
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready"]);
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+    build.tick().await;
+    assert_eq!(build.gh().log, ["ready", "merge"]);
 }
 
 #[tokio::test]
 async fn a_pr_whose_head_moved_past_the_published_commit_cant_be_approved() {
     let build = AppBuild::start().await;
-    github(
-        &build.fake,
-        "2222222222222222222222222222222222222222",
-        "APPROVED",
-    );
+    build.gh().head = OTHER.into();
     build.publish().await;
-    tick(&build.api.state).await.unwrap();
+    build.tick().await;
     let (request, _) = build.open_request().await.expect("an approval request");
 
-    let (status, body) = build
-        .api
-        .call(
-            "POST",
-            &format!("/api/factory/requests/{request}/answer"),
-            Some(json!({ "choice": "Approve" })),
-        )
-        .await;
+    let (status, body) = build.answer(request, "Approve").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(
-        !build
-            .fake
-            .seen()
-            .iter()
-            .any(|s| s.path == "/repos/acme/widget/pulls/5/reviews" && s.method == "POST")
-    );
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
     assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
+}
+
+/// Answers the approval request with `choice`, expecting a refusal that
+/// leaves the request open. Returns the refusal.
+async fn refused_approval(build: &AppBuild, choice: &str) -> String {
+    let (request, _) = build.open_request().await.expect("an approval request");
+    let (status, body) = build.answer(request, choice).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(build.open_request().await.map(|r| r.0), Some(request));
+    let refused = run(&build.api, build.run_id).await;
+    assert_eq!(refused.approval_review_id, None);
+    assert!(build.gh().log.is_empty());
+    body.to_string()
+}
+
+async fn awaiting_approval() -> AppBuild {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.tick().await;
+    build
+}
+
+#[tokio::test]
+async fn an_approval_without_a_saved_user_token_is_refused() {
+    let build = AppBuild::start_with(None, true).await;
+    build.publish().await;
+    build.tick().await;
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("sign in to GitHub"), "{why}");
+}
+
+#[tokio::test]
+async fn an_approval_of_a_pr_that_closed_is_refused() {
+    let build = awaiting_approval().await;
+    build.gh().pr_state = "CLOSED";
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("no longer open"), "{why}");
+}
+
+#[tokio::test]
+async fn an_approval_github_records_on_another_commit_is_refused() {
+    let build = awaiting_approval().await;
+    build.gh().approval_lands_on = Some(OTHER);
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("another commit"), "{why}");
+}
+
+#[tokio::test]
+async fn an_approval_is_refused_when_the_run_changes_while_github_records_it() {
+    let build = awaiting_approval().await;
+    // Its own connection: the test's pool runs on the test's runtime, which
+    // is blocked inside the fake's handler while this runs.
+    let schema: String = sqlx::query_scalar("SELECT current_schema()")
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+    let options = (*build.db().connect_options())
+        .clone()
+        .options([("search_path", schema)]);
+    let run_id = build.run_id;
+    build.gh().during_approval = Some(Box::new(move || {
+        let options = options.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                use sqlx::Connection;
+                let mut db = sqlx::PgConnection::connect_with(&options).await.unwrap();
+                sqlx::query("UPDATE factory_runs SET published_head_sha = $2 WHERE id = $1")
+                    .bind(run_id)
+                    .bind(OTHER)
+                    .execute(&mut db)
+                    .await
+                    .unwrap();
+            });
+        })
+        .join()
+        .unwrap();
+    }));
+    let why = refused_approval(&build, "Approve").await;
+    assert!(why.contains("run changed"), "{why}");
+}
+
+#[tokio::test]
+async fn an_answer_that_isnt_approve_is_refused() {
+    let build = awaiting_approval().await;
+    refused_approval(&build, "Merge it").await;
+    assert_eq!(build.calls("POST", "/repos/acme/widget/pulls/5/reviews"), 0);
+}
+
+// ---- the tick ----
+
+#[tokio::test]
+async fn a_pr_closed_on_github_ends_the_run_and_its_request() {
+    let build = awaiting_approval().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    assert!(!build.pending_bells().await.is_empty());
+    sqlx::query("UPDATE factory_runs SET approval_review_id = 9 WHERE id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.gh().pr_state = "CLOSED";
+
+    build.tick().await;
+    let ended = run(&build.api, build.run_id).await;
+    assert_eq!(ended.status, "closed");
+    assert!(ended.finished_at.is_some());
+    assert_eq!(build.request_status(request).await, "cancelled");
+    assert!(build.pending_bells().await.is_empty());
+    assert_eq!(
+        build.calls("GET", "/repos/acme/widget/pulls/5/reviews/9"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_pr_merged_on_github_ends_the_run_as_merged() {
+    let build = awaiting_approval().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    build.gh().pr_state = "MERGED";
+
+    build.tick().await;
+    let ended = run(&build.api, build.run_id).await;
+    assert_eq!(ended.status, "merged");
+    assert!(ended.finished_at.is_some());
+    assert_eq!(build.request_status(request).await, "cancelled");
+    assert!(build.pending_bells().await.is_empty());
+    assert!(!build.gh().log.contains(&"merge"));
+}
+
+#[tokio::test]
+async fn failed_ci_rings_once_however_many_ticks_see_it() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = vec![("COMPLETED", Some("FAILURE"))];
+
+    build.tick().await;
+    build.tick().await;
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 1, "{bells:?}");
+    assert!(bells[0].contains("CI failed"), "{bells:?}");
+    sqlx::query("UPDATE attention_items SET status = 'resolved'")
+        .execute(build.db())
+        .await
+        .unwrap();
+    build.tick().await;
+    assert!(
+        build.pending_bells().await.is_empty(),
+        "a dismissed bell stays dismissed"
+    );
+    assert_eq!(build.events("merge_blocked").await.len(), 1);
+    assert!(build.gh().log.is_empty());
+}
+
+#[tokio::test]
+async fn a_merge_github_refuses_rings_and_names_squash() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().merge_refusal = Some("Squash merges are not allowed on this repository.");
+
+    build.tick().await;
+    assert_eq!(run(&build.api, build.run_id).await.status, "pr_open");
+    assert_eq!(build.events("merge_failed").await.len(), 1);
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 1, "{bells:?}");
+    assert!(bells[0].contains("allow squash merging"), "{bells:?}");
+}
+
+#[tokio::test]
+async fn an_approved_pr_with_no_checks_waits_and_rings_once_after_the_grace() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().checks = Vec::new();
+
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    assert!(build.pending_bells().await.is_empty());
+
+    build.approved(31).await;
+    build.tick().await;
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    let bells = build.pending_bells().await;
+    assert_eq!(bells.len(), 1, "{bells:?}");
+    assert!(bells[0].contains("no CI check"), "{bells:?}");
+    assert_eq!(
+        build.events("merge_blocked").await,
+        [Some("no_checks".into())]
+    );
+}
+
+/// Ticks once, expecting the approval to lapse for `why` and be asked for
+/// again.
+async fn lapses(build: &AppBuild, why: &str) {
+    build.tick().await;
+    assert!(build.gh().log.is_empty());
+    let lapsed = run(&build.api, build.run_id).await;
+    assert_eq!(lapsed.approval_review_id, None);
+    assert_eq!(lapsed.status, "pr_open");
+    assert_eq!(
+        build.events("approval_lapsed").await,
+        [Some(why.to_string())]
+    );
+    let (request, purpose) = build
+        .open_request()
+        .await
+        .expect("a fresh approval request");
+    assert_eq!(purpose, "approve_pr");
+    let body = build.request_body(request).await;
+    assert!(body.contains(&format!("Approve again: {why}.")), "{body}");
 }
 
 #[tokio::test]
 async fn a_dismissed_approval_is_asked_for_again_instead_of_merging() {
     let build = AppBuild::start().await;
-    github(&build.fake, PUBLISHED, "DISMISSED");
     build.publish().await;
-    sqlx::query("UPDATE factory_runs SET approval_review_id = 9, approval_sha = $2 WHERE id = $1")
-        .bind(build.run_id)
-        .bind(PUBLISHED)
-        .execute(build.db())
+    build.approved(0).await;
+    build.gh().review = Some("DISMISSED");
+    lapses(&build, "your approval was dismissed or changed on GitHub").await;
+}
+
+#[tokio::test]
+async fn an_approval_gone_from_github_is_asked_for_again() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().review = None;
+    lapses(
+        &build,
+        "the approval you made from Yarvis is gone from GitHub",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_pr_that_moved_after_the_approval_is_asked_for_again() {
+    let build = AppBuild::start().await;
+    build.publish().await;
+    build.approved(0).await;
+    build.gh().head = OTHER.into();
+    lapses(&build, "the PR changed after you approved it").await;
+}
+
+#[tokio::test]
+async fn no_approval_request_is_filed_while_another_request_is_open() {
+    let build = AppBuild::start().await;
+    sqlx::query(
+        "INSERT INTO factory_requests (run_id, kind, title, body, purpose)
+         VALUES ($1, 'escalation', 'Blocked', 'b', 'blocked')",
+    )
+    .bind(build.run_id)
+    .execute(build.db())
+    .await
+    .unwrap();
+    build.publish().await;
+    build.tick().await;
+    build.tick().await;
+    let approval_requests: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM factory_requests WHERE run_id = $1 AND purpose = 'approve_pr'",
+    )
+    .bind(build.run_id)
+    .fetch_one(build.db())
+    .await
+    .unwrap();
+    assert_eq!(approval_requests, 0);
+}
+
+#[tokio::test]
+async fn an_approval_made_on_github_is_noted_once_and_never_merges() {
+    let build = AppBuild::start().await;
+    build.gh().outside_approval = true;
+    build.publish().await;
+    build.tick().await;
+    build.tick().await;
+    let (request, _) = build.open_request().await.expect("an approval request");
+    let body = build.request_body(request).await;
+    assert_eq!(body.matches("wasn't made from Yarvis").count(), 1, "{body}");
+    assert!(build.gh().log.is_empty());
+}
+
+#[tokio::test]
+async fn a_pr_the_builder_linked_doesnt_finish_an_app_build() {
+    let build = AppBuild::start().await;
+    let workspace_repo: Uuid =
+        sqlx::query_scalar("SELECT id FROM workspace_repos WHERE workspace_id = $1")
+            .bind(build.workspace_id)
+            .fetch_one(build.db())
+            .await
+            .unwrap();
+    seed_workspace_pr(build.db(), workspace_repo, 12, "factory-7")
         .await
         .unwrap();
-
-    tick(&build.api.state).await.unwrap();
-    assert!(!merged(&build.fake));
-    let lapsed = run(&build.api, build.run_id).await;
-    assert_eq!(lapsed.approval_review_id, None);
-    assert_eq!(lapsed.status, "pr_open");
-    let (_, purpose) = build
-        .open_request()
-        .await
-        .expect("a fresh approval request");
-    assert_eq!(purpose, "approve_pr");
+    build.tick().await;
+    let still = run(&build.api, build.run_id).await;
+    assert_eq!(still.status, "building");
+    assert_eq!(still.pr_number, None);
 }
 
 // ---- publishing the builder's commits ----
 
 /// Runs git in `dir` with a throwaway identity and no signing.
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = std::process::Command::new("git")
+    git_with(dir, args, &[], None)
+}
+
+fn git_with(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<Vec<u8>>) -> String {
+    use std::io::Write;
+    let mut child = std::process::Command::new("git")
         .args([
             "-c",
             "user.name=Builder",
@@ -382,8 +1138,18 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    if let Some(bytes) = stdin {
+        input.write_all(&bytes).unwrap();
+    }
+    drop(input);
+    let out = child.wait_with_output().unwrap();
     assert!(
         out.status.success(),
         "git {args:?}: {}",
@@ -392,10 +1158,16 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+fn commit_file(clone: &Path, path: &str, contents: &str, message: &str) {
+    std::fs::write(clone.join(path), contents).unwrap();
+    git(clone, &["add", "-A"]);
+    git(clone, &["commit", "-q", "-m", message]);
+}
+
 /// A clone of a one-commit `main` with the builder's branch `factory-7` on
 /// top of it, holding `change`'s commits. Returns the clone and the fork
-/// point.
-fn builder_clone(dir: &Path, change: impl FnOnce(&Path)) -> (std::path::PathBuf, String) {
+/// point. The bare origin beside it is the fake GitHub's copy of the repo.
+fn builder_clone(dir: &Path, change: impl FnOnce(&Path)) -> (PathBuf, String) {
     let origin = dir.join("origin.git");
     std::fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "--bare", "-q"]);
@@ -414,8 +1186,30 @@ fn builder_clone(dir: &Path, change: impl FnOnce(&Path)) -> (std::path::PathBuf,
     (clone, fork)
 }
 
+/// Makes a commit on the builder's branch, which isn't checked out.
+fn builder_commits(clone: &Path, path: &str, contents: &str, message: &str) {
+    git(clone, &["checkout", "-q", "factory-7"]);
+    commit_file(clone, path, contents, message);
+    git(clone, &["checkout", "-q", "main"]);
+}
+
+fn local_branch(clone: &Path) -> String {
+    git(clone, &["rev-parse", "refs/heads/factory-7"])
+}
+
 impl AppBuild {
     async fn point_at(&self, clone: &Path) {
+        let dir = clone.parent().unwrap();
+        let daemon = GitDaemon::serve(dir).await;
+        git(
+            clone,
+            &["remote", "set-url", "origin", &daemon.url("origin.git")],
+        );
+        {
+            let mut gh = self.gh();
+            gh.origin = Some(dir.join("origin.git"));
+            gh.daemon = Some(daemon);
+        }
         sqlx::query(
             "UPDATE repos SET primary_clone_path = $2
              WHERE id = (SELECT repo_id FROM factory_runs WHERE id = $1)",
@@ -436,7 +1230,7 @@ impl AppBuild {
     }
 
     async fn report_done(&self) -> Value {
-        let key = format!("ws-claude:{}", self.workspace_id);
+        let key = self.builder_key();
         let step = bound_step(self.db(), &key)
             .await
             .unwrap()
@@ -457,39 +1251,27 @@ impl AppBuild {
             Err(e) => panic!("the report was refused: {e:?}"),
         }
     }
+
+    /// Publishes without finishing the step, as a done report would.
+    async fn publish_now(&self) -> Result<Published, PublishError> {
+        let run = get_run(self.db(), self.run_id).await.unwrap().unwrap();
+        publish_build(&self.api.state, &run, "Summary").await
+    }
+
+    async fn escalation_body(&self) -> String {
+        let (request, purpose) = self.open_request().await.expect("an escalation");
+        assert_eq!(purpose, "publish_failed");
+        self.request_body(request).await
+    }
 }
 
-/// The fake GitHub for a first publish: no PR branch yet, `main` holding the
-/// fork point, and the commit and PR made as asked.
-fn github_for_publish(fake: &Fake) {
-    fake.answer(
-        move |seen: &Seen| match (seen.method.as_str(), seen.path.as_str()) {
-            ("GET", "/repos/acme/widget/installation") => json_reply(200, &json!({ "id": 42 })),
-            ("POST", "/app/installations/42/access_tokens") => json_reply(
-                201,
-                &json!({ "token": "ghs_installation", "expires_at": "2026-12-14T13:00:00Z" }),
-            ),
-            ("GET", p) if p.starts_with("/repos/acme/widget/compare/") => {
-                json_reply(200, &json!({ "status": "ahead", "ahead_by": 0 }))
-            }
-            ("POST", "/repos/acme/widget/git/refs") => json_reply(201, &json!({ "ref": "x" })),
-            ("POST", "/graphql") => json_reply(
-                200,
-                &json!({ "data": { "createCommitOnBranch": { "commit": { "oid": PUBLISHED } } } }),
-            ),
-            ("POST", "/repos/acme/widget/pulls") => json_reply(
-                201,
-                &json!({ "number": 5, "html_url": "https://github.com/acme/widget/pull/5" }),
-            ),
-            _ => json_reply(404, &json!({ "message": "Not Found" })),
-        },
-    );
+fn is_refused(result: &Result<Published, PublishError>, words: &str) -> bool {
+    matches!(result, Err(PublishError::Refused(why)) if why.contains(words))
 }
 
 #[tokio::test]
 async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr() {
     let build = AppBuild::start().await;
-    github_for_publish(&build.fake);
     let dir = tempfile::tempdir().unwrap();
     let (clone, fork) = builder_clone(dir.path(), |clone| {
         std::fs::write(clone.join("a.txt"), "new file\n").unwrap();
@@ -502,13 +1284,14 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
                 "commit",
                 "-q",
                 "-m",
-                "Add a.txt",
+                "Add a.txt [skip ci]",
                 "-m",
                 "Co-authored-by: Someone <x@example.com>",
             ],
         );
     });
     build.point_at(&clone).await;
+    let built_tree = git(&clone, &["rev-parse", "factory-7^{tree}"]);
 
     let reply = build.report_done().await;
     assert_eq!(reply["status"], "done", "{reply}");
@@ -523,7 +1306,11 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
     assert_eq!(branch.body["sha"], fork);
     let commit = seen
         .iter()
-        .find(|s| s.path == "/graphql")
+        .find(|s| {
+            s.body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("createCommitOnBranch"))
+        })
         .expect("the commit is made through GraphQL");
     let input = &commit.body["variables"]["input"];
     assert_eq!(input["expectedHeadOid"], fork);
@@ -541,7 +1328,7 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
     );
     let pr = seen
         .iter()
-        .find(|s| s.path == "/repos/acme/widget/pulls")
+        .find(|s| s.method == "POST" && s.path == "/repos/acme/widget/pulls")
         .expect("the PR is opened");
     assert_eq!(pr.body["draft"], true);
     assert_eq!(pr.body["head"], "factory-7");
@@ -549,11 +1336,19 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
     assert!(body.starts_with("Closes #7"));
     assert!(body.contains("```text\nAdded a.txt. @someone\n```"));
 
+    let published = origin_ref(&dir.path().join("origin.git")).unwrap();
     let done = run(&build.api, build.run_id).await;
     assert_eq!(done.status, "pr_open");
     assert_eq!(done.pr_number, Some(5));
-    assert_eq!(done.published_head_sha.as_deref(), Some(PUBLISHED));
+    assert_eq!(done.published_head_sha.as_deref(), Some(published.as_str()));
     assert_eq!(done.pr_branch.as_deref(), Some("factory-7"));
+    assert_eq!(
+        local_branch(&clone),
+        published,
+        "the builder's branch follows"
+    );
+    assert_eq!(git(&clone, &["rev-parse", "factory-7^{tree}"]), built_tree);
+    assert!(build.events("local_sync_failed").await.is_empty());
     let (_, purpose) = build.open_request().await.expect("an approval request");
     assert_eq!(purpose, "approve_pr");
 }
@@ -561,7 +1356,6 @@ async fn done_publishes_the_builders_commits_as_one_bot_commit_and_opens_the_pr(
 #[tokio::test]
 async fn a_change_the_api_cant_carry_holds_the_step_for_the_user() {
     let build = AppBuild::start().await;
-    github_for_publish(&build.fake);
     let dir = tempfile::tempdir().unwrap();
     let (clone, _) = builder_clone(dir.path(), |clone| {
         let script = clone.join("run.sh");
@@ -575,21 +1369,258 @@ async fn a_change_the_api_cant_carry_holds_the_step_for_the_user() {
 
     let reply = build.report_done().await;
     assert_eq!(reply["status"], "waiting", "{reply}");
-    assert!(
-        !build.fake.seen().iter().any(|s| s.path == "/graphql"),
-        "nothing is published"
-    );
+    assert!(!build.gh().log.contains(&"commit"), "nothing is published");
     let held = run(&build.api, build.run_id).await;
     assert_eq!(held.status, "building");
     assert_eq!(held.published_head_sha, None);
-    let (_, purpose) = build.open_request().await.expect("an escalation");
-    assert_eq!(purpose, "publish_failed");
-    let body: String = sqlx::query_scalar(
-        "SELECT body FROM factory_requests WHERE run_id = $1 AND status = 'open'",
+    let body = build.escalation_body().await;
+    assert!(body.contains("run.sh has the executable bit set"), "{body}");
+    assert!(body.contains("come from the build"), "{body}");
+    assert!(body.contains("Choose Continue"), "{body}");
+}
+
+#[tokio::test]
+async fn a_branch_on_github_with_someone_elses_commits_is_refused() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    git(&clone, &["checkout", "-q", "-b", "theirs", "main"]);
+    commit_file(&clone, "b.txt", "theirs\n", "Theirs");
+    let origin = dir.path().join("origin.git");
+    git(
+        &clone,
+        &["push", "-q", origin.to_str().unwrap(), "theirs:factory-7"],
+    );
+    git(&clone, &["checkout", "-q", "main"]);
+
+    let refused = build.publish_now().await;
+    assert!(
+        matches!(refused, Err(PublishError::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(build.gh().log.is_empty());
+}
+
+#[tokio::test]
+async fn a_base_branch_rewritten_on_github_is_refused() {
+    let build = AppBuild::start().await;
+    build.gh().base_rewritten = true;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let refused = build.publish_now().await;
+    assert!(
+        matches!(refused, Err(PublishError::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(build.gh().log.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_over_the_size_cap_is_refused() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        let big = "a".repeat(1024 * 1024 + 1);
+        commit_file(clone, "big.txt", &big, "Add a big file");
+    });
+    build.point_at(&clone).await;
+    let refused = build.publish_now().await;
+    assert!(is_refused(&refused, "big.txt"), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_hand_off_over_the_total_cap_is_refused() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        for i in 0..9 {
+            let file = format!("{i}{}", "b".repeat(1024 * 1024 - 1));
+            std::fs::write(clone.join(format!("f{i}.txt")), file).unwrap();
+        }
+        git(clone, &["add", "-A"]);
+        git(clone, &["commit", "-q", "-m", "Add nine files"]);
+    });
+    build.point_at(&clone).await;
+    let refused = build.publish_now().await;
+    assert!(
+        matches!(refused, Err(PublishError::Refused(_))),
+        "{refused:?}"
+    );
+    assert!(build.gh().log.is_empty());
+}
+
+#[tokio::test]
+async fn a_second_hand_off_builds_on_the_published_head_without_a_new_branch_or_pr() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "one\n", "First");
+    });
+    build.point_at(&clone).await;
+    let first = build.publish_now().await.unwrap();
+    assert_eq!(local_branch(&clone), first.head);
+
+    builder_commits(&clone, "a.txt", "two\n", "Second");
+    let second = build.publish_now().await.unwrap();
+    assert_ne!(second.head, first.head);
+    assert_eq!(second.pr_number, first.pr_number);
+    assert_eq!(build.calls("POST", "/repos/acme/widget/git/refs"), 1);
+    assert_eq!(build.gh().log, ["commit", "open_pr", "commit"]);
+    let expected: Vec<Value> = build
+        .fake
+        .seen()
+        .into_iter()
+        .filter(|s| {
+            s.body["query"]
+                .as_str()
+                .is_some_and(|q| q.contains("createCommitOnBranch"))
+        })
+        .map(|s| s.body["variables"]["input"]["expectedHeadOid"].clone())
+        .collect();
+    assert_eq!(expected[1], json!(first.head));
+    let after = run(&build.api, build.run_id).await;
+    assert_eq!(
+        after.published_head_sha.as_deref(),
+        Some(second.head.as_str())
+    );
+    assert_eq!(local_branch(&clone), second.head);
+}
+
+#[tokio::test]
+async fn a_retry_adopts_a_commit_an_earlier_publish_made_but_never_recorded() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let built = local_branch(&clone);
+    let first = build.publish_now().await.unwrap();
+    // As if the commit landed but nothing after it was recorded.
+    sqlx::query(
+        "UPDATE factory_runs SET published_head_sha = NULL, pr_branch = NULL, pr_number = NULL,
+                pr_url = NULL WHERE id = $1",
     )
     .bind(build.run_id)
-    .fetch_one(build.db())
+    .execute(build.db())
     .await
     .unwrap();
-    assert!(body.contains("run.sh has the executable bit set"), "{body}");
+    git(&clone, &["update-ref", "refs/heads/factory-7", &built]);
+
+    let retried = build.publish_now().await.unwrap();
+    assert_eq!(retried.head, first.head);
+    assert_eq!(build.gh().log, ["commit", "open_pr", "open_pr"]);
+    let after = run(&build.api, build.run_id).await;
+    assert_eq!(
+        after.published_head_sha.as_deref(),
+        Some(first.head.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_retry_after_the_pr_opened_reuses_it() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let first = build.publish_now().await.unwrap();
+    let recorded = run(&build.api, build.run_id).await;
+    assert_eq!(recorded.pr_number, Some(5), "recorded as soon as it opened");
+
+    let retried = build.publish_now().await.unwrap();
+    assert_eq!(retried, first);
+    assert_eq!(build.gh().log, ["commit", "open_pr"]);
+}
+
+#[tokio::test]
+async fn a_pr_already_open_from_the_branch_is_adopted() {
+    let build = AppBuild::start().await;
+    build.gh().open_pr_conflicts = true;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let published = build.publish_now().await.unwrap();
+    assert_eq!(published.pr_number, 5);
+    assert_eq!(run(&build.api, build.run_id).await.pr_number, Some(5));
+}
+
+#[tokio::test]
+async fn two_publishes_at_once_make_one_commit() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        commit_file(clone, "a.txt", "new\n", "Add a.txt");
+    });
+    build.point_at(&clone).await;
+    let (a, b) = tokio::join!(build.publish_now(), build.publish_now());
+    for result in [&a, &b] {
+        assert!(
+            matches!(result, Ok(_) | Err(PublishError::Busy)),
+            "{result:?}"
+        );
+    }
+    assert!(a.is_ok() || b.is_ok(), "{a:?} {b:?}");
+    assert_eq!(build.gh().log.iter().filter(|c| **c == "commit").count(), 1);
+}
+
+/// `git daemon` serving a folder's repos read-only on loopback. The server's
+/// git runs with `protocol.file.allow=never`, so it can't fetch the fake
+/// GitHub's repo by path.
+struct GitDaemon {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl GitDaemon {
+    async fn serve(base: &Path) -> Self {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let child = std::process::Command::new("git")
+            .args([
+                "daemon",
+                "--reuseaddr",
+                "--export-all",
+                "--listen=127.0.0.1",
+                &format!("--port={port}"),
+                &format!("--base-path={}", base.display()),
+            ])
+            .arg(base)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let daemon = Self { child, port };
+        crate::common::until("git daemon to listen", || async {
+            tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .ok()
+        })
+        .await;
+        daemon
+    }
+
+    fn url(&self, repo: &str) -> String {
+        format!("git://127.0.0.1:{}/{repo}", self.port)
+    }
+}
+
+impl Drop for GitDaemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }

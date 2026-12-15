@@ -28,6 +28,9 @@ pub struct Setup {
     pub ssh_agent: SshAgentConfig,
     /// What the secrets store holds at the start. Empty when unset.
     pub secrets: Option<Arc<MemoryBackend>>,
+    /// A folder inside the temp dir to hold the data dir and `settings.json`,
+    /// so a test can put a space in the settings file's path.
+    pub data_dir_name: Option<&'static str>,
 }
 
 pub async fn serve(options: PtyOptions) -> Server {
@@ -42,7 +45,14 @@ pub async fn serve_with(setup: Setup) -> Server {
     let options = setup.pty;
     let dir = tempfile::tempdir().unwrap();
     let mut config = Config::default();
-    config.server.data_dir = dir.path().to_path_buf();
+    config.server.data_dir = match setup.data_dir_name {
+        Some(name) => {
+            let data = dir.path().join(name);
+            std::fs::create_dir_all(&data).unwrap();
+            data
+        }
+        None => dir.path().to_path_buf(),
+    };
     config.ssh_agent = setup.ssh_agent;
     let secrets = setup.secrets.unwrap_or_else(MemoryBackend::empty);
     let mut state = yarvis_server::testing::state_with_secrets(
@@ -50,6 +60,11 @@ pub async fn serve_with(setup: Setup) -> Server {
         yarvis_server::store::testing::store().await,
         secrets.clone(),
     );
+    if setup.data_dir_name.is_some() {
+        state.settings = yarvis_server::settings::SettingsStore::new(
+            state.config.server.data_dir.join("settings.json"),
+        );
+    }
     let settings = state.settings.clone();
     let blob = state.secrets.clone();
     // As `main` does, so shells are given the session listener's port.
