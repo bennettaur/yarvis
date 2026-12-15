@@ -944,11 +944,14 @@ Builders hold no write credential. The engine does all writing.
   tool. The engine posts the reply as the bot on the bot's own PR.
 - **Reading CI.** Builders still need to read checks and logs. The session gets
   a `gh` wrapper on its `PATH` (the server binary, run as
-  `yarvis-server github-credential`, like the channel relay). Each call shows
-  the terminal's `YARVIS_SESSION_TOKEN` to the session listener and gets a
-  read-only installation token: `contents`, `pull_requests`, `checks`,
-  `statuses` and `actions`, all read. These tokens last an hour, so the wrapper
-  asks each time rather than holding one.
+  `yarvis-server github-read`, like the channel relay). It never holds a
+  token: each call sends its raw arguments, with the terminal's
+  `YARVIS_SESSION_TOKEN`, to `/ingest/github-read` on the session listener.
+  The server checks them against a read-only allowlist, pins `--repo` to the
+  run's repo, and runs `gh` itself with a read-only installation token
+  (`contents`, `pull_requests`, `checks`, `statuses` and `actions`, all read).
+  This replaced an earlier design that handed the builder an hour-long
+  read-only token.
 - **Merging.** The engine squash-merges through the app, passing the approved
   SHA. I believe GitHub signs squash and merge commits made through the API,
   and that rebase-merge isn't allowed when signed commits are required. I
