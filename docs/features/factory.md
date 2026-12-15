@@ -378,33 +378,38 @@ works differently:
   asks you to approve in Yarvis. **Fail the run** ends the run and closes
   the bot's PR with a comment.
 - After you approve, Yarvis takes the PR out of draft, and merges it through
-  the app by squash on a later minute, never the same one, pinned to the
-  commit you approved. It merges only once your approval stands, the PR
-  still targets the branch its review read, no check is failing or running,
-  at least one check finished successfully after the PR left draft (skipped
-  and neutral checks don't count), and GitHub reports the PR as mergeable
-  with every rule met (merge state `CLEAN`). The squash commit's title is
-  the ticket's title with the PR number, and its message says
-  `Closes #<n>` and lists the builder's commit subjects, cleaned as above.
-  The PR's title is the ticket's title, cleaned the same way.
+  the app by squash at least 2 minutes later, never in the same minute, so
+  CI that starts when a PR leaves draft shows up first. The merge is pinned
+  to the commit you approved, and goes ahead only once your approval stands,
+  the PR still targets the branch its review read, and the checks on the
+  commit you approved allow it: at least one passed, none failed and none
+  is still running or expected. Those checks count whenever they ran, so CI
+  that ran on the draft counts. Skipped, neutral, cancelled and stale checks
+  don't count as passing. GitHub must also report the PR as mergeable with
+  every rule met (merge state `CLEAN`). The squash commit's title is the
+  ticket's title with the PR number, and its message says `Closes #<n>` and
+  lists the builder's commit subjects, cleaned as above. The PR's title is
+  the ticket's title, cleaned the same way.
 - If CI fails, the PR moves past the commit you approved, or GitHub refuses
   the merge (the repo must allow squash merging), Yarvis asks you: **Fix
   again** sends the builder back to fix it, after which the PR is reviewed
-  and needs your approval again, and **Fail the run** closes the PR. If your
-  approval is dismissed, it asks you to approve again. The bell says so
-  once if no check has passed 30 minutes after the PR left draft, or if
-  GitHub still doesn't call the merge clean by then. A PR merged on GitHub
-  ends the run as **Merged**. A PR closed without merging cancels the
-  approval request and asks you, as for a shipping run. When your approval
-  stops counting (it lapsed, the PR closed, or you cancel the run), Yarvis
-  dismisses it on GitHub.
+  and needs your approval again, and **Fail the run** closes the PR. It
+  asks the same when a check stays pending, expected or queued for an hour,
+  when no check has passed 30 minutes after you approved, or when GitHub
+  still doesn't call the merge clean by then. A branch behind its base can
+  also be updated on GitHub. If your approval is dismissed, it asks you to
+  approve again. A PR merged on GitHub ends the run as **Merged**. A PR
+  closed without merging cancels the approval request and asks you, as for
+  a shipping run. When your approval stops counting (it lapsed, the PR
+  closed, or you cancel the run), Yarvis dismisses it on GitHub.
 - Yarvis's own **Merge** and **Auto-merge** buttons refuse a factory PR
   while its run is building or in review, and refuse a PR the app opened
   unless you approved its published commit in Yarvis. Merging any factory
   PR from Yarvis needs a device with the approve permission.
 
 Set up the repo's branch protection or ruleset for this: require status
-checks (so the merge waits for the checks you name, not just any one),
+checks (the factory merges on the checks for the commit you approved, and
+required checks make sure the ones you care about ran there),
 dismiss stale approvals when new commits are pushed, and require approval
 of the most recent push. Yarvis checks the same things itself, but the
 repo's rules also hold for anything else that merges.

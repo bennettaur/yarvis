@@ -120,6 +120,9 @@ pub enum RequestPurpose {
     AppHeadMoved,
     /// GitHub refused the engine's merge of an approved app-identity PR.
     AppMergeRefused,
+    /// An approved app-identity PR waited past its grace on checks that
+    /// don't finish, no passed check, or a merge state that isn't clean.
+    AppMergeBlocked,
 }
 
 impl RequestPurpose {
@@ -143,6 +146,7 @@ impl RequestPurpose {
             Self::AppChecksFailed => "app_checks_failed",
             Self::AppHeadMoved => "app_head_moved",
             Self::AppMergeRefused => "app_merge_refused",
+            Self::AppMergeBlocked => "app_merge_blocked",
         }
     }
 
@@ -166,6 +170,7 @@ impl RequestPurpose {
             "app_checks_failed" => Self::AppChecksFailed,
             "app_head_moved" => Self::AppHeadMoved,
             "app_merge_refused" => Self::AppMergeRefused,
+            "app_merge_blocked" => Self::AppMergeBlocked,
             _ => return None,
         })
     }
@@ -188,7 +193,8 @@ impl RequestPurpose {
             | Self::AppPrUnpublished
             | Self::AppChecksFailed
             | Self::AppHeadMoved
-            | Self::AppMergeRefused => None,
+            | Self::AppMergeRefused
+            | Self::AppMergeBlocked => None,
         }
     }
 }
@@ -803,7 +809,8 @@ pub async fn answer_request(
             RequestPurpose::AppPrUnpublished
             | RequestPurpose::AppChecksFailed
             | RequestPurpose::AppHeadMoved
-            | RequestPurpose::AppMergeRefused,
+            | RequestPurpose::AppMergeRefused
+            | RequestPurpose::AppMergeBlocked,
         ) if escalation && request.body_source() == BodySource::App => {
             return super::app_identity::approve::answer_app_pr(
                 state, &request, choice, text, answer.via,

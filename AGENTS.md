@@ -520,8 +520,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   every object is hashed again), the same reviewer reads them, and a
   pass asks the user to approve the commit the review passed, which must be
   the one the engine published. Only that approval, submitted from Yarvis,
-  lets the engine merge through the app, and only once a check passed after
-  the PR left draft and GitHub reports the merge clean.
+  lets the engine merge through the app, and only once a check passed on the
+  approved commit, none failed or is pending, and GitHub reports the merge
+  clean.
   The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
   built-in family, not MCP tools. Queueing, answering, abandoning, notes and
   pausing are `Confirm::Always`, since a gate is the user's decision, and

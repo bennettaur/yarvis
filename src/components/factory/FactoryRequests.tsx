@@ -42,6 +42,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   app_checks_failed: null,
   app_head_moved: null,
   app_merge_refused: null,
+  app_merge_blocked: null,
 };
 
 /** Who wrote a request's body, as its label says. The title is the app's. */

@@ -163,7 +163,8 @@ export type FactoryRequestPurpose =
   | "app_pr_unpublished"
   | "app_checks_failed"
   | "app_head_moved"
-  | "app_merge_refused";
+  | "app_merge_refused"
+  | "app_merge_blocked";
 
 export interface FactoryRequestOption {
   label: string;
