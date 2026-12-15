@@ -17,7 +17,7 @@
 
 use std::future::Future;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
@@ -83,7 +83,7 @@ pub async fn add_note_with<F, Fut>(
     send: F,
 ) -> Result<NoteOutcome, NoteError>
 where
-    F: FnOnce(Uuid, String) -> Fut,
+    F: FnMut(Uuid, String) -> Fut,
     Fut: Future<Output = bool>,
 {
     let text = text.trim();
@@ -96,8 +96,8 @@ where
         )));
     }
     let db = pool(state)?;
-    // Held through the send, so the step can't end or ask a question
-    // between choosing its session and typing into it.
+    // The note is committed before any send, so a failure recording the
+    // delivery can't lose a note the session already has.
     let mut tx = db.begin().await?;
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
         return Err(NoteError::Refused("no such run".into()));
@@ -105,7 +105,13 @@ where
     if !matches!(run.status.as_str(), "queued" | "building" | "pr_open") {
         return Err(NoteError::Refused("the run has ended".into()));
     }
-    record_event(&mut *tx, run_id, NOTE_EVENT, Some(text)).await?;
+    insert_note(&mut tx, run_id, text).await?;
+    tx.commit().await?;
+
+    // Held through the send, so the step can't end or ask a question
+    // between choosing its session and typing into it.
+    let mut tx = db.begin().await?;
+    lock_run(&mut tx, run_id).await?;
     let delivered = match live_session(&mut tx, run_id).await? {
         Some(workspace) => deliver_unread(&mut tx, run_id, workspace, None, send).await?,
         None => false,
@@ -118,14 +124,31 @@ where
     })
 }
 
+/// Keeps a note as a `user_note` event. The caller holds the run lock.
+/// Stamped with the clock rather than the transaction's start, so a note
+/// can't sort before a read mark a send set while this waited for the lock.
+async fn insert_note(conn: &mut PgConnection, run_id: Uuid, text: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO factory_events (run_id, kind, detail, created_at)
+         VALUES ($1, $2, $3, clock_timestamp())",
+    )
+    .bind(run_id)
+    .bind(NOTE_EVENT)
+    .bind(text)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// The workspace of a step whose own session is working with no question
 /// open: a refine or a build, never a review, which runs apart from the
 /// session it shares a workspace with. A step with an open question could
-/// take the note for its answer.
+/// take the note for its answer, and one still waiting for its opening
+/// message would get the note ahead of it.
 async fn live_session(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT s.workspace_id FROM factory_steps s
-         WHERE s.run_id = $1 AND s.status = 'running'
+         WHERE s.run_id = $1 AND s.status = 'running' AND NOT s.awaiting_message
            AND s.session_key IS NOT NULL AND s.workspace_id IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM factory_requests q
                            WHERE q.step_id = s.id AND q.status = 'open')",
@@ -136,9 +159,23 @@ async fn live_session(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Opt
     .map(Option::flatten)
 }
 
+/// Lets live notes reach the running step in `workspace` again, once its
+/// opening message has gone, delivered or not.
+async fn message_sent(conn: &mut PgConnection, run_id: Uuid, workspace: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE factory_steps SET awaiting_message = false
+         WHERE run_id = $1 AND workspace_id = $2 AND status = 'running' AND awaiting_message",
+    )
+    .bind(run_id)
+    .bind(workspace)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Types `message` into the session that starts another step, with the
-/// notes it hasn't had. True when it was delivered; only then do the notes
-/// count as read.
+/// notes it hasn't had. True when the message was delivered; notes count as
+/// read only once a send carrying them was.
 pub async fn send_step_message(
     state: &AppState,
     run_id: Uuid,
@@ -161,10 +198,10 @@ pub async fn send_step_message_with<F, Fut>(
     run_id: Uuid,
     workspace: Uuid,
     message: &str,
-    send: F,
+    mut send: F,
 ) -> bool
 where
-    F: FnOnce(Uuid, String) -> Fut,
+    F: FnMut(Uuid, String) -> Fut,
     Fut: Future<Output = bool>,
 {
     let begun = async {
@@ -183,8 +220,13 @@ where
         }
     };
     let delivered = send_notes(&mut tx, run_id, workspace, Some(message), notes, send).await;
-    if let Err(e) = tx.commit().await {
-        tracing::warn!("[factory] couldn't record run {run_id}'s notes as read: {e}");
+    let finished = async {
+        message_sent(&mut tx, run_id, workspace).await?;
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = finished {
+        tracing::warn!("[factory] couldn't record run {run_id}'s step message: {e}");
     }
     delivered
 }
@@ -207,12 +249,13 @@ pub async fn brief_with_notes(
             notes_block(&notes.texts)
         )
     };
-    Ok((format!("{brief}{section}"), notes.through))
+    Ok((format!("{brief}{section}"), notes.through()))
 }
 
-/// Marks the notes a started step's brief carried as read, then types in any
-/// left since the brief was written. A session still starting up can't take
-/// them yet; they wait for the next step.
+/// Marks the notes a started step's brief carried as read, lets live notes
+/// reach the step, then types in any left since the brief was written. A
+/// session still starting up can't take them yet; they wait for the next
+/// step.
 pub async fn notes_started(
     state: &AppState,
     run_id: Uuid,
@@ -225,6 +268,7 @@ pub async fn notes_started(
         if let Some(through) = through {
             mark_read(&mut tx, run_id, through).await?;
         }
+        message_sent(&mut tx, run_id, workspace).await?;
         let send = |workspace, message: String| async move {
             send_to_session(state, workspace, &message).await
         };
@@ -264,10 +308,17 @@ pub async fn unread_notes(db: &PgPool, run_id: Uuid) -> sqlx::Result<String> {
     })
 }
 
-/// Notes, oldest first, and when the newest was left.
+/// Notes, oldest first, each with when it was left.
 struct Notes {
     texts: Vec<String>,
-    through: Option<Timestamp>,
+    times: Vec<Timestamp>,
+}
+
+impl Notes {
+    /// When the newest note was left.
+    fn through(&self) -> Option<Timestamp> {
+        self.times.last().copied()
+    }
 }
 
 async fn unread(conn: &mut PgConnection, run_id: Uuid) -> sqlx::Result<Notes> {
@@ -296,10 +347,8 @@ async fn notes_after(
     .bind(after)
     .fetch_all(conn)
     .await?;
-    Ok(Notes {
-        through: rows.last().map(|(_, at)| *at),
-        texts: rows.into_iter().map(|(text, _)| text).collect(),
-    })
+    let (texts, times) = rows.into_iter().unzip();
+    Ok(Notes { texts, times })
 }
 
 /// Types the unread notes into `workspace`, after `message` when there is
@@ -312,48 +361,91 @@ async fn deliver_unread<F, Fut>(
     send: F,
 ) -> sqlx::Result<bool>
 where
-    F: FnOnce(Uuid, String) -> Fut,
+    F: FnMut(Uuid, String) -> Fut,
     Fut: Future<Output = bool>,
 {
     let notes = unread(conn, run_id).await?;
     Ok(send_notes(conn, run_id, workspace, message, notes, send).await)
 }
 
+/// The most note text one send carries. Ten full notes typed as one
+/// instruction is more than a prompt line should take, so more goes in
+/// several sends.
+const MAX_SEND_NOTE_CHARS: usize = 3 * MAX_NOTE_CHARS;
+
+/// Splits notes, oldest first, into runs of at most [`MAX_SEND_NOTE_CHARS`]
+/// characters, as `(start, end)` ranges. A note is never split.
+fn chunks(texts: &[String]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (i, text) in texts.iter().enumerate() {
+        let chars = text.chars().count();
+        if i > start && size + chars > MAX_SEND_NOTE_CHARS {
+            ranges.push((start, i));
+            (start, size) = (i, 0);
+        }
+        size += chars;
+    }
+    if start < texts.len() {
+        ranges.push((start, texts.len()));
+    }
+    ranges
+}
+
 /// Sends `message` with `notes`, or the notes alone after the app's
-/// "From the user:" lead-in, and marks them read once delivered. Nothing to
-/// send is not a delivery.
+/// "From the user:" lead-in, and marks each send's notes read once it is
+/// delivered. Notes past [`MAX_SEND_NOTE_CHARS`] go in later sends, and a
+/// send that fails leaves the rest unread. True when `message` was
+/// delivered, or with no message, when every note was. Nothing to send is
+/// not a delivery.
 async fn send_notes<F, Fut>(
     conn: &mut PgConnection,
     run_id: Uuid,
     workspace: Uuid,
     message: Option<&str>,
     notes: Notes,
-    send: F,
+    mut send: F,
 ) -> bool
 where
-    F: FnOnce(Uuid, String) -> Fut,
+    F: FnMut(Uuid, String) -> Fut,
     Fut: Future<Output = bool>,
 {
-    let text = match (message, notes.texts.is_empty()) {
-        (Some(message), true) => message.to_string(),
-        (Some(message), false) => format!("{message}\n\n{}", notes_block(&notes.texts)),
-        (None, false) => format!("From the user: {}", notes_block(&notes.texts)),
-        (None, true) => return false,
-    };
-    if !send(workspace, text).await {
-        return false;
+    let ranges = chunks(&notes.texts);
+    if ranges.is_empty() {
+        return match message {
+            Some(message) => send(workspace, message.to_string()).await,
+            None => false,
+        };
     }
-    if let Some(through) = notes.through {
-        let recorded = async {
-            mark_read(&mut *conn, run_id, through).await?;
-            record_event(&mut *conn, run_id, "note_delivered", None).await
+    for (n, &(start, end)) in ranges.iter().enumerate() {
+        let block = notes_block(&notes.texts[start..end]);
+        let text = match message {
+            Some(message) if n == 0 => format!("{message}\n\n{block}"),
+            _ => format!("From the user: {block}"),
+        };
+        if !send(workspace, text).await {
+            // A message that went with the first notes was still delivered.
+            return message.is_some() && n > 0;
         }
-        .await;
-        if let Err(e) = recorded {
-            tracing::warn!("[factory] couldn't record run {run_id}'s notes as read: {e}");
-        }
+        record_delivered(conn, run_id, notes.times[end - 1]).await;
     }
     true
+}
+
+/// Records notes up to `through` as read, in a savepoint: a failure here
+/// leaves the caller's transaction, and the note it may have inserted,
+/// intact. The notes went, so a failure only means they may go again.
+async fn record_delivered(conn: &mut PgConnection, run_id: Uuid, through: Timestamp) {
+    let recorded = async {
+        let mut savepoint = conn.begin().await?;
+        mark_read(&mut savepoint, run_id, through).await?;
+        record_event(&mut *savepoint, run_id, "note_delivered", None).await?;
+        savepoint.commit().await
+    }
+    .await;
+    if let Err(e) = recorded {
+        tracing::warn!("[factory] couldn't record run {run_id}'s notes as read: {e}");
+    }
 }
 
 /// Moves how far the run's sessions have read the notes, never back.
@@ -391,5 +483,14 @@ mod tests {
         assert!(block.contains("the ticket's scope or the factory's reporting rules"));
         assert_eq!(block.matches("Use the v2 API").count(), 1);
         assert_eq!(block.matches("</user-note-").count(), 2);
+    }
+
+    #[test]
+    fn notes_split_into_sends_without_splitting_a_note() {
+        let full = "x".repeat(MAX_NOTE_CHARS);
+        let notes = vec![full.clone(), full.clone(), full.clone(), full, "y".into()];
+        assert_eq!(chunks(&notes), [(0, 3), (3, 5)]);
+        assert_eq!(chunks(&["a".into()]), [(0, 1)]);
+        assert!(chunks(&[]).is_empty());
     }
 }
