@@ -585,6 +585,21 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
+  Each run built that way gets its own container (`containers/builder.rs`),
+  started with `--network none`, and every command in it runs as the
+  builder's numeric id. Git crosses only as bundles. A container run's
+  publish reads nothing from the clone: the base and the published head
+  come from the snapshot repo, and the builder's work from a bundle it
+  writes. The server checks that bundle before git opens it
+  (`containers/bundle.rs`): one ref, the run's branch, and no prerequisite
+  outside the quarantine repo's base or published history. Then come
+  `git bundle verify` and a fetch with `fsckObjects` on. Treat everything a
+  container prints, its exit status included, as the builder's word. The
+  factory's tick removes a container once its run ends or its workspace is
+  archived (`containers/reconcile.rs`), after copying its transcripts out
+  into a capped archive that is never unpacked. It touches only containers
+  labelled with this database's id, and another instance's in-flight
+  containers only once that instance hasn't ticked for a day.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

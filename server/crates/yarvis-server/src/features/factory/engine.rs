@@ -8,6 +8,7 @@ use super::app_identity::approve::{follow_app_prs, retire_failed_app_prs};
 use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
+use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
 use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
@@ -84,6 +85,9 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     // The first tick after startup sweeps what a crash left too.
     if let Err(e) = sweep_quarantine(state, db).await {
         tracing::warn!("[factory] couldn't sweep the quarantine repos: {e}");
+    }
+    if let Err(e) = reconcile_containers(state, db).await {
+        tracing::warn!("[factory] couldn't reconcile the build containers: {e}");
     }
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");

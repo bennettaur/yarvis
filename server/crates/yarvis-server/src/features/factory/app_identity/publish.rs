@@ -27,8 +27,10 @@ use yarvis_git::{
 
 use crate::features::workspaces::integrity::{check_before_write, describe_findings};
 
+use super::container_build::{self, ContainerSource};
 use super::{app_bot_login, claim_run, engine_client, release_run};
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::publish_scan::{HeldSecrets, scan, scan_changed};
 use crate::features::factory::store::{FactoryRun, get_run, record_event};
 
@@ -108,7 +110,7 @@ impl PublishError {
     }
 }
 
-fn failed(e: impl std::fmt::Display) -> PublishError {
+pub(super) fn failed(e: impl std::fmt::Display) -> PublishError {
     PublishError::Failed(e.to_string())
 }
 
@@ -142,32 +144,37 @@ pub struct Published {
 }
 
 /// Where a run's build lives and where it goes.
-struct Target {
+pub(super) struct Target {
     clone: PathBuf,
     /// The builder's worktree, which the integrity check looks at with the
     /// clone.
     worktree: PathBuf,
     owner: String,
-    repo: String,
+    pub(super) repo: String,
     /// The builder's local branch, and the PR branch on GitHub.
-    branch: String,
-    base_branch: String,
+    pub(super) branch: String,
+    pub(super) base_branch: String,
     /// The run's quarantine repo, which every read of the build goes to
     /// ([`quarantine_repo`]).
-    quarantine: PathBuf,
+    pub(super) quarantine: PathBuf,
     /// The private ref the PR branch is fetched into.
     fetched_ref: String,
     /// The app's bot account, `<slug>[bot]`, which authors the engine's
     /// commits and PRs.
     bot_login: String,
+    /// Set for a run built in a container, whose work is read from there
+    /// rather than from the clone and worktree.
+    container: Option<ContainerSource>,
 }
 
 async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishError> {
     let workspace_id = run
         .workspace_id
         .ok_or_else(|| failed("the run has no build workspace"))?;
-    let row: Option<(String, String, String, String, String, String)> = sqlx::query_as(
-        "SELECT r.primary_clone_path, wr.worktree_path, r.owner, r.repo, wr.branch, wr.base_branch
+    type Row = (String, String, String, String, String, String, String);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT r.primary_clone_path, wr.worktree_path, r.owner, r.repo, wr.branch, wr.base_branch,
+                r.clone_url
          FROM workspace_repos wr JOIN repos r ON r.id = wr.repo_id
          WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
     )
@@ -176,8 +183,14 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
     .fetch_optional(db)
     .await
     .map_err(failed)?;
-    let (clone, worktree, owner, repo, branch, base_branch) =
+    let (clone, worktree, owner, repo, branch, base_branch, remote_url) =
         row.ok_or_else(|| failed("the build workspace has no checkout of the run's repo"))?;
+    let container = (run.builder_isolation.as_deref()
+        == Some(BuilderIsolation::Container.as_str()))
+    .then_some(ContainerSource {
+        repo_id: run.repo_id,
+        remote_url,
+    });
     Ok(Target {
         clone: PathBuf::from(clone),
         worktree: PathBuf::from(worktree),
@@ -188,6 +201,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
         quarantine: PathBuf::new(),
         fetched_ref: format!("refs/yarvis/factory-published/{}", run.id),
         bot_login: String::new(),
+        container,
     })
 }
 
@@ -441,7 +455,7 @@ pub fn pr_body(run: &FactoryRun, summary: &str) -> String {
     body
 }
 
-async fn rev_parse(clone: &Path, rev: &str) -> Result<String, PublishError> {
+pub(super) async fn rev_parse(clone: &Path, rev: &str) -> Result<String, PublishError> {
     let out = git_pinned(clone, &["rev-parse", "--verify", "--end-of-options", rev])
         .await
         .map_err(failed)?;
@@ -560,16 +574,7 @@ pub async fn sweep_quarantine(state: &AppState, db: &PgPool) -> Result<(), Strin
 /// the builder's head.
 async fn fill_quarantine(target: &Target, published: bool) -> Result<String, PublishError> {
     let dir = &target.quarantine;
-    match std::fs::remove_dir_all(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(failed(format!("couldn't clear the quarantine repo: {e}"))),
-    }
-    std::fs::create_dir_all(dir)
-        .map_err(|e| failed(format!("couldn't make the quarantine repo: {e}")))?;
-    git_pinned(dir, &["init", "--bare", "--quiet", "--template="])
-        .await
-        .map_err(failed)?;
+    fresh_quarantine(dir).await?;
     let clone = target
         .clone
         .to_str()
@@ -604,6 +609,22 @@ async fn fill_quarantine(target: &Target, published: bool) -> Result<String, Pub
             ))
         })?;
     rev_parse(dir, "refs/factory/build^{commit}").await
+}
+
+/// Makes the quarantine repo at `dir` afresh: empty, bare and with no
+/// template.
+pub(super) async fn fresh_quarantine(dir: &Path) -> Result<(), PublishError> {
+    match std::fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(format!("couldn't clear the quarantine repo: {e}"))),
+    }
+    std::fs::create_dir_all(dir)
+        .map_err(|e| failed(format!("couldn't make the quarantine repo: {e}")))?;
+    git_pinned(dir, &["init", "--bare", "--quiet", "--template="])
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 /// The commit the change goes on: the head the engine last published, or,
@@ -1140,25 +1161,32 @@ async fn publish_claimed(
         .await
         .map_err(PublishError::Failed)?;
     target.quarantine = quarantine_repo(state, run.id);
-    // Every git below reads the clone outside the sandbox, so a clone whose
-    // git data holds a link, or the traces a tampering session leaves, stops
-    // the publish before the first one.
-    if let Some(why) = symlink_refusal(Some(&target.clone)) {
-        return Err(failed(why));
-    }
-    let findings = check_before_write(default_git_runner(), &target.clone, &target.worktree).await;
-    if !findings.is_empty() {
-        return Err(failed(format!(
-            "the build's checkout shows signs of tampering: {}",
-            describe_findings(&findings)
-        )));
-    }
-    // GitHub made the published commit, so the clone has it only once it
-    // fetched the PR branch, and the quarantine repo only from there.
-    if run.published_head_sha.is_some() {
-        fetch_pr_branch(&target).await.map_err(failed)?;
-    }
-    let head = fill_quarantine(&target, run.published_head_sha.is_some()).await?;
+    let head = match &target.container {
+        // A container build never touches the clone.
+        Some(source) => container_build::fill_quarantine(state, &target, source, run).await?,
+        None => {
+            // Every git below reads the clone outside the sandbox, so a clone
+            // whose git data holds a link, or the traces a tampering session
+            // leaves, stops the publish before the first one.
+            if let Some(why) = symlink_refusal(Some(&target.clone)) {
+                return Err(failed(why));
+            }
+            let findings =
+                check_before_write(default_git_runner(), &target.clone, &target.worktree).await;
+            if !findings.is_empty() {
+                return Err(failed(format!(
+                    "the build's checkout shows signs of tampering: {}",
+                    describe_findings(&findings)
+                )));
+            }
+            // GitHub made the published commit, so the clone has it only once
+            // it fetched the PR branch, and the quarantine repo only from there.
+            if run.published_head_sha.is_some() {
+                fetch_pr_branch(&target).await.map_err(failed)?;
+            }
+            fill_quarantine(&target, run.published_head_sha.is_some()).await?
+        }
+    };
     let parent = parent_of(&github, &target, run, &head).await?;
     if parent == head {
         // Everything is on GitHub already. A retry after the commit landed
@@ -1259,7 +1287,11 @@ async fn publish_claimed(
                     shown(&target.branch)
                 )));
             }
-            return finish_publish(db, &github, &target, run, summary, &head, remote).await;
+            let built = Built {
+                head: &head,
+                parent: &parent,
+            };
+            return finish_publish(state, &github, &target, run, summary, built, remote).await;
         }
         Some(_) => {}
     }
@@ -1288,26 +1320,58 @@ async fn publish_claimed(
             )));
         }
     };
-    finish_publish(db, &github, &target, run, summary, &head, &published).await
+    let built = Built {
+        head: &head,
+        parent: &parent,
+    };
+    finish_publish(state, &github, &target, run, summary, built, &published).await
+}
+
+/// The builder's head a publish read, and the commit its change went on.
+#[derive(Clone, Copy)]
+struct Built<'a> {
+    head: &'a str,
+    parent: &'a str,
 }
 
 /// Records `published`, moves the builder's branch onto it, and opens the PR
 /// if the run has none.
 async fn finish_publish(
-    db: &PgPool,
+    state: &AppState,
     github: &GithubClient,
     target: &Target,
     run: &FactoryRun,
     summary: &str,
-    head: &str,
+    built: Built<'_>,
     published: &str,
 ) -> Result<Published, PublishError> {
+    let db = state.db.pool().map_err(failed)?;
     if !record_published(db, run, target, published).await? {
         return published_meanwhile(db, github, target, run, summary)
             .await?
             .ok_or_else(|| failed("another publish for this run landed first"));
     }
-    follow_published(target, run.id, db, head, published).await;
+    match &target.container {
+        Some(source) => {
+            let followed = container_build::follow_published(
+                state,
+                target,
+                source,
+                run.id,
+                built.head,
+                published,
+                built.parent,
+            )
+            .await;
+            if let Err(e) = followed {
+                tracing::warn!(
+                    "[factory] couldn't move the builder's branch in its container to the published commit: {e}"
+                );
+                let _ = record_event(db, run.id, "local_sync_failed", Some(&e)).await;
+            }
+        }
+        None => follow_published(target, run.id, db, built.head, published).await,
+    }
     let (pr_number, pr_url) = ensure_pr(db, github, target, run, summary).await?;
     Ok(Published {
         head: published.to_string(),
