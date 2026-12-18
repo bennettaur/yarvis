@@ -7,7 +7,7 @@
 //! host ends one, what the old one left is killed inside the container
 //! ([`builder::kill_user`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ use crate::features::workspaces::service::{ProvisionOptions, provision_and_wait}
 
 /// How long a build waits for its repo's layer image to finish building.
 const LAYER_WAIT: Duration = Duration::from_secs(90 * 60);
-/// How often it looks.
+/// How often a build checks whether that image is ready.
 const LAYER_POLL: Duration = Duration::from_secs(5);
 /// How many times the tick may restart a run's bridge or session, or
 /// recreate its container, within [`RESTART_WINDOW`], before it fails the
@@ -45,14 +45,44 @@ const RESTART_WINDOW: Duration = Duration::from_secs(60 * 60);
 /// For `container start` on a stopped container.
 const START_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The bridges this server runs, and when each run was last restarted.
+/// The bridges this server runs, when each run was last restarted, and
+/// which runs are being brought back right now.
 #[derive(Clone, Default)]
 pub struct Live {
     bridges: Arc<Mutex<HashMap<Uuid, BridgeHandle>>>,
     restarts: Arc<std::sync::Mutex<HashMap<Uuid, Vec<Instant>>>>,
+    recovering: Arc<std::sync::Mutex<HashSet<Uuid>>>,
+}
+
+/// Takes a run out of [`Live::recovering`] when its recovery ends, however
+/// it ends.
+struct Recovering {
+    live: Live,
+    run_id: Uuid,
+}
+
+impl Drop for Recovering {
+    fn drop(&mut self) {
+        let mut set = self
+            .live
+            .recovering
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        set.remove(&self.run_id);
+    }
 }
 
 impl Live {
+    /// Marks `run_id` as recovering, or `None` when a recovery is already
+    /// under way.
+    fn start_recovery(&self, run_id: Uuid) -> Option<Recovering> {
+        let mut set = self.recovering.lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(run_id).then(|| Recovering {
+            live: self.clone(),
+            run_id,
+        })
+    }
+
     /// Counts a restart of `run_id`, or refuses one past the cap.
     fn allow_restart(&self, run_id: Uuid) -> bool {
         let mut restarts = self.restarts.lock().unwrap_or_else(|e| e.into_inner());
@@ -110,7 +140,12 @@ async fn load_checkout(db: &PgPool, run: &FactoryRun) -> Result<Checkout, String
 /// the run if it can't.
 pub fn start(state: &AppState, run_id: Uuid, workspace_id: Uuid, brief: String) {
     let state = state.clone();
+    // Held for the whole launch, so keep_alive leaves the run alone until
+    // it's up. A server that dies mid-launch drops it, and the tick then
+    // brings the run back.
+    let guard = state.factory_containers.live.start_recovery(run_id);
     tokio::spawn(async move {
+        let _guard = guard;
         if let Err(e) = launch(&state, run_id, workspace_id, &brief).await {
             tracing::warn!("[factory] run {run_id}'s build container didn't start: {e}");
             if let Ok(db) = state.db.pool() {
@@ -144,22 +179,20 @@ async fn launch(
     write_workspace_brief(Path::new(&root), brief)
         .await
         .map_err(|e| format!("couldn't write the brief: {e}"))?;
-    let run = get_run(db, run_id)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the run is gone")?;
-    bring_up(state, db, &run, Seed::Base, brief).await?;
-    start_bridge(state, db, &run).await?;
-    spawn_session(state, &run, false).await?;
-    // Only now, so the tick doesn't take a container still being made for a
-    // missing one and make a second.
+    // From here keep_alive can bring the run back from the host brief.
     sqlx::query("UPDATE factory_runs SET builder_instance = $2 WHERE id = $1")
         .bind(run_id)
         .bind(&state.instance.name)
         .execute(db)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(())
+    let run = get_run(db, run_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the run is gone")?;
+    bring_up(state, db, &run, Seed::Base, brief).await?;
+    start_bridge(state, db, &run).await?;
+    spawn_session(state, &run, false).await
 }
 
 /// Makes the run's container and gives the builder its checkout and home
@@ -339,13 +372,17 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
         .map_err(|e| e.to_string())?
         .ok_or("the run has no build step at work")?;
     let live = &state.factory_containers.live;
-    let mut bridges = live.bridges.lock().await;
-    if let Some(old) = bridges.remove(&run.id) {
+    // The lock is held only to swap handles, so other runs' checks don't
+    // wait on this one's container commands.
+    let old = live.bridges.lock().await.remove(&run.id);
+    if let Some(old) = old {
         old.stop().await;
     }
     builder::kill_user(state.factory_containers.runner(), run.id, BRIDGE_ID).await?;
     let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
-    bridges.insert(run.id, handle);
+    if let Some(stray) = live.bridges.lock().await.insert(run.id, handle) {
+        stray.stop().await;
+    }
     Ok(())
 }
 
@@ -364,7 +401,7 @@ async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Resu
         .map_err(|e| e.to_string())
 }
 
-/// What the reconcile saw of a run's container.
+/// What the tick's container listing showed of a run's container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Seen {
     Running,
@@ -384,6 +421,10 @@ struct Owned {
 /// published commit, a stopped one started, and a dead bridge or session
 /// started again. Past [`MAX_RESTARTS`] in an hour the run fails instead.
 /// `containers` maps run ids to what the reconcile listed.
+///
+/// Each recovery runs as its own task, one per run at a time: bringing a
+/// container back can wait on a layer image or a fetch for longer than
+/// the tick's deadline, which would cancel it and still spend a restart.
 pub async fn keep_alive(
     state: &AppState,
     db: &PgPool,
@@ -402,24 +443,40 @@ pub async fn keep_alive(
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
+    let live = &state.factory_containers.live;
     for run in owned {
         let seen = containers.get(&run.id).copied().unwrap_or(Seen::Missing);
-        if let Err(e) = keep_run_alive(state, db, &run, seen).await {
-            tracing::warn!("[factory] couldn't keep run {}'s build going: {e}", run.id);
-            let _ = fail_run(db, run.id, &e).await;
+        let Some(guard) = live.start_recovery(run.id) else {
+            continue;
+        };
+        let (bridge_alive, session_alive) = liveness(state, &run).await;
+        if seen == Seen::Running && bridge_alive && session_alive {
+            continue;
         }
+        let (state, db) = (state.clone(), db.clone());
+        tokio::spawn(async move {
+            let _guard = guard;
+            let result = if state.factory_containers.live.allow_restart(run.id) {
+                keep_run_alive(&state, &db, &run, seen, bridge_alive, session_alive).await
+            } else {
+                Err(format!(
+                    "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour"
+                ))
+            };
+            if let Err(e) = result {
+                tracing::warn!("[factory] couldn't keep run {}'s build going: {e}", run.id);
+                let _ = fail_run(&db, run.id, &e).await;
+            }
+        });
     }
     Ok(())
 }
 
-async fn keep_run_alive(
-    state: &AppState,
-    db: &PgPool,
-    owned: &Owned,
-    seen: Seen,
-) -> Result<(), String> {
-    let live = &state.factory_containers.live;
-    let bridge_alive = live
+/// Whether the run's bridge and session are still going.
+async fn liveness(state: &AppState, owned: &Owned) -> (bool, bool) {
+    let bridge_alive = state
+        .factory_containers
+        .live
         .bridges
         .lock()
         .await
@@ -428,14 +485,17 @@ async fn keep_run_alive(
     let session_alive = state
         .pty
         .exists(&format!("ws-claude:{}", owned.workspace_id));
-    if seen == Seen::Running && bridge_alive && session_alive {
-        return Ok(());
-    }
-    if !live.allow_restart(owned.id) {
-        return Err(format!(
-            "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour"
-        ));
-    }
+    (bridge_alive, session_alive)
+}
+
+async fn keep_run_alive(
+    state: &AppState,
+    db: &PgPool,
+    owned: &Owned,
+    seen: Seen,
+    bridge_alive: bool,
+    session_alive: bool,
+) -> Result<(), String> {
     let run = get_run(db, owned.id)
         .await
         .map_err(|e| e.to_string())?
@@ -527,5 +587,16 @@ mod tests {
         }
         assert!(!live.allow_restart(run));
         assert!(live.allow_restart(Uuid::new_v4()));
+    }
+
+    #[test]
+    fn a_run_has_one_recovery_at_a_time() {
+        let live = Live::default();
+        let run = Uuid::new_v4();
+        let first = live.start_recovery(run).expect("nothing is recovering yet");
+        assert!(live.start_recovery(run).is_none());
+        assert!(live.start_recovery(Uuid::new_v4()).is_some());
+        drop(first);
+        assert!(live.start_recovery(run).is_some());
     }
 }

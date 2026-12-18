@@ -463,7 +463,10 @@ Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A repo can have several: one per layer of a stack, an earlier PR on the
+to it. A factory build that runs in a container shows **In container**: its
+code is in the container, not on this Mac, so the workspace has no files,
+changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
 an approved PR still reads as failing. Hover a badge to see the repo, PR number
 and state.

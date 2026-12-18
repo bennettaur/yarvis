@@ -186,6 +186,11 @@ pub async fn sync_workspace_with_base(
             detail.status.as_str()
         )));
     }
+    if detail.workspace.code_in_container {
+        return Err(WorkspaceError::invalid(
+            "this build's code lives in its container, not on this Mac",
+        ));
+    }
 
     let mut outcomes = Vec::with_capacity(detail.repos.len());
     // Sequential: repos often share a primary clone lock, and a bulk run's

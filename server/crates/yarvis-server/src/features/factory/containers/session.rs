@@ -30,7 +30,7 @@ pub const BRIEF_PATH: &str = "/work/.yarvis/brief.md";
 /// from the host's. `program` is the `container` CLI's absolute path.
 ///
 /// `resume` continues the last conversation in `/work`, for a session the
-/// reconcile restarts in a container that still holds its transcript.
+/// tick restarts in a container that still holds its transcript.
 /// Otherwise `instruction` is the session's first prompt.
 pub fn claude_argv(
     program: &Path,
@@ -80,8 +80,8 @@ pub fn claude_argv(
 
 /// `~/.claude/settings.json`: Yarvis's session hooks, which post to the
 /// bridge's session port, and Claude Code's own sandbox off, since the
-/// container is the sandbox. Nothing of the user's: their skills, agents
-/// and settings wait for a sanitizer that keeps credentials and hooks out.
+/// container is the sandbox. Nothing of the user's is copied in, since their
+/// skills, agents and settings can carry credentials and hooks.
 pub fn claude_settings(workspace_id: Uuid) -> Result<String, String> {
     let mut settings = build_claude_settings(&workspace_id.to_string(), &Map::new(), &[])
         .map_err(|e| e.to_string())?;

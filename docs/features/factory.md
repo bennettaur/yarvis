@@ -32,7 +32,8 @@ Every ticket is queued on a line. A line is a named profile that says:
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
-  see [Builder isolation](#builder-isolation)). Only **Host** exists for now.
+  see [Builder isolation](#builder-isolation)). **Host** and **Container** build;
+  **Locked** is listed but refused.
 - whether it feeds itself from a repo's open issues (see
   [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
@@ -132,7 +133,7 @@ Those rules can't catch everything that runs with your GitHub login. An issue
 a builder session opens or edits with its own `gh issue create` or `gh issue
 edit` on a host-mode workspace is filed as you, and isn't one of Yarvis's
 tools, so it passes. A session using your GitHub login could have written any
-fed ticket. Builders in the planned locked and container modes, and on repos
+fed ticket. Builders in container mode (and the planned locked mode), and on repos
 that use the factory's own GitHub App, can't open issues as you, which narrows
 this.
 
@@ -593,9 +594,9 @@ sets out to act as you can still get there:
   SSH agent, still reaches your keys. Turning on 1Password's **approve each
   use** setting for SSH keys makes each use of a key ask you.
 
-A builder that can't be trusted needs to run as another OS user, in a
-container or in a VM, which Yarvis doesn't do yet (see
-[Builder isolation](#builder-isolation)).
+A builder that can't be trusted needs to run somewhere your credentials
+aren't. [Container builders](#container-builders) do that. Yarvis
+doesn't run builders as another OS user.
 
 This needs, in **Settings → Credentials**, the app's client ID (**Factory
 GitHub App client ID**) and its private key (the secret **Factory GitHub App
@@ -815,7 +816,8 @@ your Mac but its workspace:
   an **In container** badge, on the web and in the Mac app. It has no
   checkout: the files and changes column, the worktree list, the branch's
   sync and stack, and **Start workspace** for its PR don't offer its code,
-  and no session of yours can start in it. Its folder holds only the brief.
+  and no session of yours can start in it. The routes behind those refuse
+  it too. Its folder holds only the brief.
   Archiving it removes the rows and the folder; there is no worktree or
   local branch to remove.
 - **The container.** The repo's layer image is built first if it isn't ready.
@@ -828,7 +830,8 @@ your Mac but its workspace:
   `~/.claude/settings.json`, with Yarvis's session hooks and Claude Code's
   sandbox off (the container is the sandbox), and `~/.claude.json`, with
   `/work` trusted and Yarvis's MCP server reached through the bridge. Your
-  own skills, agents and settings aren't copied in yet.
+  own skills, agents and settings aren't copied in, since they can carry
+  credentials and hooks.
 - **The session.** The agent tab runs `container exec` straight into Claude
   Code in the container, with no shell on your Mac, in permission mode
   `auto`. Only placeholders for Yarvis's tokens and the model credential are

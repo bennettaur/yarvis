@@ -4,12 +4,19 @@
 //! refuses.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
 use serde_json::json;
 use uuid::Uuid;
-use yarvis_server::features::core::{Core, SpawnAgentSession};
+use yarvis_server::features::core::{Core, SpawnAgentSession, SpawnContainerSession};
+use yarvis_server::features::factory::containers::State as ContainerState;
+use yarvis_server::features::factory::containers::builder::container_name;
+use yarvis_server::features::factory::containers::runner::{
+    ContainerRunner, Invocation, Output, RunFuture,
+};
 use yarvis_server::features::workspaces::State as Workspaces;
+use yarvis_server::features::workspaces::agent_sessions::find_resumable_with;
 use yarvis_server::features::workspaces::service::{
     self, ArchiveWorkspaceInput, CreateWorkspaceInput, ProvisionOptions, WorkspaceStatus,
     provision_and_wait,
@@ -186,6 +193,179 @@ async fn archiving_a_container_workspace_touches_no_clone() {
             .await
             .unwrap();
     assert_eq!(repo_status, "removed");
+}
+
+#[tokio::test]
+async fn a_container_workspace_is_never_resumed_found_for_a_pr_or_synced() {
+    let (api, _root) = api().await;
+    let repo = add_repo(&api).await;
+    let workspace = container_workspace(&api, repo).await;
+    provision_and_wait(&api.state, workspace.id, ProvisionOptions::default()).await;
+
+    // A session row the host resume sweep would otherwise pick up.
+    sqlx::query(
+        "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
+         VALUES ($1, 'ws-claude:' || $1::text, $2, $3)",
+    )
+    .bind(workspace.id)
+    .bind(Uuid::new_v4().to_string())
+    .bind(std::process::id() as i32)
+    .execute(api.db())
+    .await
+    .unwrap();
+    let grants = find_resumable_with(api.db(), |_| true).await.unwrap();
+    assert!(
+        grants
+            .iter()
+            .all(|g| g.workspace_id() != workspace.id.to_string()),
+        "a container build's session must come back through the factory"
+    );
+
+    let branch: String =
+        sqlx::query_scalar("SELECT branch FROM workspace_repos WHERE workspace_id = $1")
+            .bind(workspace.id)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
+    let found = service::find_workspace_on_branch(api.db(), repo, &branch)
+        .await
+        .unwrap();
+    assert!(
+        found.is_none(),
+        "Start workspace would open a missing checkout"
+    );
+
+    let refused = service::sync_workspace_with_base(
+        &api.state,
+        workspace.id,
+        service::SyncWorkspaceOptions::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("container"), "{refused}");
+}
+
+/// Records the `container` calls Core makes, and answers each with `success`.
+struct Recorder {
+    success: bool,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl ContainerRunner for Recorder {
+    fn run(&self, call: Invocation) -> RunFuture<'_> {
+        self.calls.lock().unwrap().push(call.args);
+        let success = self.success;
+        Box::pin(async move {
+            Ok(Output {
+                success,
+                stdout: String::new(),
+                stderr: if success { "" } else { "no such container" }.into(),
+            })
+        })
+    }
+}
+
+/// A run building in `workspace`'s container.
+async fn container_run(api: &Api, repo: Uuid, workspace: Uuid) -> Uuid {
+    let run = crate::factory::queue(api, repo, 7).await;
+    sqlx::query(
+        "UPDATE factory_runs SET status = 'building', builder_isolation = 'container',
+                workspace_id = $2
+         WHERE id = $1",
+    )
+    .bind(run.id)
+    .bind(workspace)
+    .execute(api.db())
+    .await
+    .unwrap();
+    run.id
+}
+
+#[tokio::test]
+async fn ending_a_container_session_ends_the_builders_processes_in_it() {
+    for success in [true, false] {
+        let (mut api, _root) = api().await;
+        let recorder = Arc::new(Recorder {
+            success,
+            calls: Mutex::new(Vec::new()),
+        });
+        api.state.factory_containers = ContainerState::with_runner(recorder.clone());
+        let repo = add_repo(&api).await;
+        let workspace = container_workspace(&api, repo).await;
+        let run = container_run(&api, repo, workspace.id).await;
+
+        // A container that's already gone doesn't fail the kill.
+        Core::new(&api.state)
+            .kill_agent_session(&workspace.id.to_string())
+            .await
+            .unwrap();
+        let calls = recorder.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let call = calls[0].join(" ");
+        assert!(
+            call.starts_with(&format!("exec --user 0:0 {}", container_name(run))),
+            "{call}"
+        );
+        assert!(call.contains("--reuid=1000"), "{call}");
+        assert!(call.contains("kill -s KILL -- -1"), "{call}");
+    }
+
+    // A host workspace's session is only the PTY.
+    let (mut api, _root) = api().await;
+    let recorder = Arc::new(Recorder {
+        success: true,
+        calls: Mutex::new(Vec::new()),
+    });
+    api.state.factory_containers = ContainerState::with_runner(recorder.clone());
+    let (_, created) = api
+        .call(
+            "POST",
+            "/api/workspaces",
+            Some(json!({ "name": "Mine", "repoIds": [] })),
+        )
+        .await;
+    Core::new(&api.state)
+        .kill_agent_session(created["id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert!(recorder.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_container_session_starts_only_for_its_runs_container_build() {
+    let (api, _root) = api().await;
+    let repo = add_repo(&api).await;
+    let workspace = container_workspace(&api, repo).await;
+    let run = container_run(&api, repo, workspace.id).await;
+    let other = container_workspace(&api, repo).await;
+    let host_run = crate::factory::queue(&api, repo, 8).await;
+    sqlx::query("UPDATE factory_runs SET workspace_id = $2 WHERE id = $1")
+        .bind(host_run.id)
+        .bind(workspace.id)
+        .execute(api.db())
+        .await
+        .unwrap();
+
+    for (workspace_id, run_id) in [
+        (other.id, run),
+        (workspace.id, host_run.id),
+        (workspace.id, Uuid::new_v4()),
+    ] {
+        let refused = Core::new(&api.state)
+            .spawn_container_agent_session(SpawnContainerSession {
+                workspace_id,
+                run_id,
+                resume: false,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("isn't that run's container build"),
+            "{refused}"
+        );
+    }
 }
 
 /// Runs `container` with `args` and returns its stdout. For the real tests.
