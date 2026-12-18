@@ -564,7 +564,7 @@ function NewWorkspaceForm({
 }) {
   const [name, setName] = useState(prefill?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  // repo id -> chosen existing branch ("" means cut a fresh branch).
+  // repo id -> existing branch, picked or typed ("" means cut a fresh branch).
   const [selectedBranchByRepo, setSelectedBranchByRepo] = useState<Record<string, string>>({});
   // repo id -> its fetched remote branches, or a loading/error sentinel.
   const [remoteBranchesByRepo, setRemoteBranchesByRepo] = useState<
@@ -601,7 +601,7 @@ function NewWorkspaceForm({
   }, [log]);
 
   // Fetch a repo's remote branches once, when it's first selected, so the
-  // existing-branch dropdown can be populated without an upfront fetch per repo.
+  // branch field can suggest them without an upfront fetch per repo.
   const loadBranches = (id: string) => {
     setRemoteBranchesByRepo((prev) => (prev[id] ? prev : { ...prev, [id]: "loading" }));
     listRepoBranches(id)
@@ -630,7 +630,8 @@ function NewWorkspaceForm({
     // branch" default so the map carries just the existing-branch picks.
     const existingBranches: Record<string, string> = {};
     for (const id of selected) {
-      if (selectedBranchByRepo[id]) existingBranches[id] = selectedBranchByRepo[id]!;
+      const branch = selectedBranchByRepo[id]?.trim();
+      if (branch) existingBranches[id] = branch;
     }
     try {
       const ws = await createWorkspace({
@@ -743,13 +744,16 @@ function NewWorkspaceForm({
                         />
                         {branches === "loading" && <span className="text-zinc-500">loading…</span>}
                         {branches === "error" && (
-                          <button
-                            type="button"
-                            onClick={() => loadBranches(repo.id)}
-                            className="text-indigo-400 hover:text-indigo-300"
-                          >
-                            retry
-                          </button>
+                          <>
+                            <span className="text-zinc-500">couldn't list branches</span>
+                            <button
+                              type="button"
+                              onClick={() => loadBranches(repo.id)}
+                              className="text-indigo-400 hover:text-indigo-300"
+                            >
+                              retry
+                            </button>
+                          </>
                         )}
                       </div>
                     )}

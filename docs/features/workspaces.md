@@ -222,8 +222,13 @@ There are four ways to start one.
 
 1. Open **Workspaces** (Cmd+4) and press **New**.
 2. Enter a name.
-3. Tick the repos the work needs, and pick a branch for each. Leave all repos
-   unticked for a scratch workspace: a plain folder to run an agent in.
+3. Tick the repos the work needs. Leave all repos unticked for a scratch
+   workspace: a plain folder to run an agent in.
+
+   Each repo gets a new branch unless you fill in its branch field. Pick a
+   suggestion, or type or paste any branch on the remote. You don't have to
+   wait for the suggestions to load. A branch that can't be fetched shows up
+   as a setup error on that repo.
 4. Optionally link a task.
 5. With more than one harness configured, pick the **agent** the workspace's
    session runs. It starts on your default until you choose another.
