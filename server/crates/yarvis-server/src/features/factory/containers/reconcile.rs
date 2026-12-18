@@ -10,6 +10,9 @@
 //! is older than [`ORPHAN_AFTER`]: its containers are taken as orphaned and
 //! removed the same way, so a server that's gone for good doesn't leave
 //! them running. Containers from another database are never touched.
+//!
+//! A known run's published ref in the snapshot repo goes with its
+//! container. Transcript archives are kept.
 
 use std::collections::HashMap;
 
@@ -24,6 +27,9 @@ use super::builder::{
 };
 use super::runner::{Invocation, Program};
 use crate::AppState;
+use crate::features::factory::pr_review::snapshot::{
+    published_ref, run_git, snapshot_lock, snapshot_repo,
+};
 use crate::features::factory::store::record_event;
 
 /// How long an instance may go unseen before its in-flight containers count
@@ -79,6 +85,7 @@ fn parse_list(json: &str) -> Result<Vec<ListedContainer>, String> {
 /// What the reconcile knows of a container's run.
 #[derive(Debug, Clone)]
 struct RunState {
+    repo_id: Uuid,
     status: String,
     /// Whether the run's build workspace is archived or being archived.
     archived: bool,
@@ -187,8 +194,8 @@ async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContain
 }
 
 async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunState>, String> {
-    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT r.id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
+    let rows: Vec<(Uuid, Uuid, String, bool)> = sqlx::query_as(
+        "SELECT r.id, r.repo_id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
          FROM factory_runs r LEFT JOIN workspaces w ON w.id = r.workspace_id
          WHERE r.id = ANY($1)",
     )
@@ -198,7 +205,16 @@ async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunSta
     .map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
-        .map(|(id, status, archived)| (id, RunState { status, archived }))
+        .map(|(id, repo_id, status, archived)| {
+            (
+                id,
+                RunState {
+                    repo_id,
+                    status,
+                    archived,
+                },
+            )
+        })
         .collect())
 }
 
@@ -211,6 +227,28 @@ async fn load_heartbeats(db: &PgPool) -> Result<HashMap<String, DateTime<Utc>>, 
     .await
     .map_err(|e| e.to_string())?;
     Ok(rows.into_iter().collect())
+}
+
+/// Deletes run `run_id`'s published ref from the snapshot repo. A publish
+/// fetches it again before reading it, so dropping it early costs a fetch.
+async fn forget_published(state: &AppState, repo_id: Uuid, run_id: Uuid) -> Result<(), String> {
+    let snapshot = snapshot_repo(state, repo_id);
+    if !snapshot.join(".git").is_dir() {
+        return Ok(());
+    }
+    let _lock = state
+        .workspaces
+        .repo_locks()
+        .lock(&snapshot_lock(repo_id))
+        .await;
+    run_git(
+        state.workspaces.git(),
+        &snapshot,
+        &["update-ref", "-d", &published_ref(run_id)],
+        None,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Brings the machine's build containers in step with their runs. Returns
@@ -280,6 +318,11 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
             Ok(()) => removed += 1,
             Err(e) => tracing::warn!("[factory] {e}"),
         }
+        if let (Some(run_id), Some(run)) = (run_id, run)
+            && let Err(e) = forget_published(state, run.repo_id, run_id).await
+        {
+            tracing::warn!("[factory] couldn't drop run {run_id}'s published ref: {e}");
+        }
     }
     Ok(removed)
 }
@@ -290,6 +333,7 @@ mod tests {
 
     fn running(status: &str) -> RunState {
         RunState {
+            repo_id: Uuid::nil(),
             status: status.into(),
             archived: false,
         }
@@ -321,6 +365,7 @@ mod tests {
             );
         }
         let archived = RunState {
+            repo_id: Uuid::nil(),
             status: "building".into(),
             archived: true,
         };

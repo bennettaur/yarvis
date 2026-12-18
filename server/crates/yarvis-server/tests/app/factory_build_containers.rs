@@ -4,10 +4,12 @@
 //! removed.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
+use yarvis_git::HardenedGitRunner;
 use yarvis_server::features::factory::containers::State;
 use yarvis_server::features::factory::containers::builder::{
     container_name, database_id, transcript_archive,
@@ -16,6 +18,7 @@ use yarvis_server::features::factory::containers::reconcile::{reconcile, record_
 use yarvis_server::features::factory::containers::runner::{
     ContainerRunner, Invocation, Output, OutputFile, Pipes, Program, RunFuture,
 };
+use yarvis_server::features::workspaces::State as Workspaces;
 
 use crate::common::features::Api;
 use crate::factory::{add_repo, queue};
@@ -334,4 +337,76 @@ async fn a_database_that_never_built_in_a_container_asks_container_nothing() {
 
     assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 0);
     assert_eq!(*fake.lists.lock().unwrap(), 0);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=Tester",
+            "-c",
+            "user.email=tester@example.com",
+            "-c",
+            "commit.gpgsign=false",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+#[tokio::test]
+async fn an_ended_runs_published_ref_goes_with_its_container() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let own = api.state.instance.name.clone();
+    let merged = container_run(&api, repo, 1, "merged").await;
+    let building = container_run(&api, repo, 2, "building").await;
+    let root = tempfile::tempdir().unwrap();
+    api.state.workspaces = Workspaces::with_root(root.path())
+        .with_git(Arc::new(HardenedGitRunner::with_env(Default::default())));
+    let snapshot = api
+        .state
+        .settings
+        .path()
+        .parent()
+        .unwrap()
+        .join("factory/snapshots")
+        .join(repo.to_string());
+    std::fs::create_dir_all(&snapshot).unwrap();
+    git(&snapshot, &["init", "-q"]);
+    git(&snapshot, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    for run in [merged, building] {
+        git(
+            &snapshot,
+            &[
+                "update-ref",
+                &format!("refs/factory/published/{run}"),
+                "HEAD",
+            ],
+        );
+    }
+    let db_id = database_id(api.db()).await.unwrap();
+    let ours = |run: Uuid| (container_name(run), labels(&run.to_string(), &own, &db_id));
+    let fake = Arc::new(Fake {
+        listed: vec![ours(merged), ours(building)],
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 1);
+
+    let refs = git(
+        &snapshot,
+        &["for-each-ref", "--format=%(refname)", "refs/factory/"],
+    );
+    assert_eq!(refs, format!("refs/factory/published/{building}"));
+    // The archive stays: how long to keep transcripts is the user's call.
+    assert!(transcript_archive(&api.state, merged).exists());
 }

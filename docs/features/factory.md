@@ -799,6 +799,12 @@ What the bridge doesn't stop:
   doesn't make the builder's code right. The PR review and your own review
   still decide what merges.
 
+Each container run gets a container of its own. Once the run ends or its
+workspace is archived, Yarvis copies the builder's Claude Code transcripts
+out to `factory/transcripts/<run id>.tar` beside `settings.json` and then
+removes the container. The archives are kept: nothing deletes them yet, so
+remove old ones by hand if they take up room (each is at most 64 MB).
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine

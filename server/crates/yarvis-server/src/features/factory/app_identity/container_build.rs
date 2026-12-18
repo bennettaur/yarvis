@@ -15,7 +15,8 @@ use crate::AppState;
 use crate::features::factory::containers::builder::{self, Incoming, ReadError};
 use crate::features::factory::containers::bundle;
 use crate::features::factory::pr_review::snapshot::{
-    FETCH_TIMEOUT, checked_branch, ensure_repo, run_git, snapshot_lock, snapshot_repo,
+    FETCH_TIMEOUT, checked_branch, ensure_repo, published_ref, run_git, snapshot_lock,
+    snapshot_repo,
 };
 use crate::features::factory::store::{FactoryRun, record_event};
 
@@ -29,11 +30,6 @@ pub struct ContainerSource {
 /// Where the snapshot repo keeps the base branch, as the PR reviewer does.
 fn base_ref(base_branch: &str) -> String {
     format!("refs/factory/base/{base_branch}")
-}
-
-/// Where the snapshot repo keeps run `run_id`'s PR branch.
-fn published_ref(run_id: Uuid) -> String {
-    format!("refs/factory/published/{run_id}")
 }
 
 /// Fetches `refspecs` from the remote into the snapshot repo, under the
