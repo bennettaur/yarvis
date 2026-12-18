@@ -396,6 +396,7 @@ async fn a_build_past_its_time_limit_fails() {
     tick(&api.state).await.unwrap();
     let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
     // Held active, so only the clock can end the build.
+    provisioned(&api, workspace_id).await;
     sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
         .bind(workspace_id)
         .execute(api.db())
