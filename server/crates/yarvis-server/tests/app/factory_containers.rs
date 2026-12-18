@@ -497,9 +497,19 @@ async fn a_repo_layer_builds_from_the_default_branch_with_links_left_out() {
     );
     assert!(!layer.args.iter().any(|a| a == "--build-arg"));
     let containerfile = &layer.files["Containerfile"];
-    assert!(containerfile.starts_with(&format!("FROM {}\n", base_tag(CLAUDE))));
+    assert!(containerfile.starts_with(&format!("FROM {} AS base\nFROM base\n", base_tag(CLAUDE))));
     assert!(containerfile.contains("bash -euo pipefail /opt/yarvis/layer/setup.sh"));
-    assert!(!containerfile.contains("COPY"), "{containerfile}");
+    // The repo comes in through a bind mount; the one copy puts the base's
+    // own /opt/yarvis back after the setup ran.
+    let copies: Vec<&str> = containerfile
+        .lines()
+        .filter(|l| l.starts_with("COPY"))
+        .collect();
+    assert_eq!(
+        copies,
+        ["COPY --from=base --chown=root:root --chmod=755 /opt/yarvis /opt/yarvis"],
+        "{containerfile}"
+    );
     assert_eq!(layer.files["layer/setup.sh"], "apt-get install -y jq");
     assert_eq!(layer.files["layer/cargo-dirs"], "\nserver\n");
     assert_eq!(layer.files["layer/bun-dirs"], "\n");
