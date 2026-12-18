@@ -191,10 +191,7 @@ function DiffEditor({
       const at = where.get(zone.id);
       if (!at) return [];
       const editor = at.editor === "LEFT" ? diff.getOriginalEditor() : diff.getModifiedEditor();
-      // A left-side zone moved into the inline view has to stay below the
-      // removed lines, which are zones too and have Monaco's default ordinal.
-      const ordinal = at.editor === zone.side ? undefined : 10000;
-      return [{ zone, editor, afterLine: at.afterLine, ordinal }];
+      return [{ zone, editor, afterLine: at.afterLine, ordinal: at.ordinal }];
     });
   }, [diff, zones, sideBySide, changes]);
   const portals = useZonePortals(placed);

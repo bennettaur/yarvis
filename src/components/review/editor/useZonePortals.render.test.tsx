@@ -12,7 +12,11 @@ function fakeEditor() {
   const editor = {
     getModel: () => ({
       getLineCount: () => 10,
-      getLineMaxColumn: (line: number) => (line === BLANK_LINE ? 1 : 20),
+      // Monaco throws for a line that doesn't exist.
+      getLineMaxColumn: (line: number) => {
+        if (line < 1) throw new Error("Illegal value for lineNumber");
+        return line === BLANK_LINE ? 1 : 20;
+      },
     }),
     changeViewZones: (change: (accessor: unknown) => void) =>
       change({
@@ -62,6 +66,10 @@ describe("useZonePortals", () => {
 
   it("always shows a zone on a blank line", async () => {
     expect(await addZone(BLANK_LINE)).toMatchObject({ showInHiddenAreas: true });
+  });
+
+  it("leaves a zone above the first line unanchored", async () => {
+    expect((await addZone(0)).afterColumn).toBeUndefined();
   });
 
   it("takes the caller's ordinal", async () => {
