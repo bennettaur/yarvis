@@ -68,7 +68,7 @@ pub const CAPTURE_TAIL_BYTES: usize = 64 * 1024;
 /// The only variables a program gets: `container` keeps its state under
 /// `HOME`, and none of them needs the server's own environment, which can
 /// hold provider keys and the database URL.
-const PASSED_ENV: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
+pub(crate) const PASSED_ENV: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
 
 /// Runs the real programs.
 pub struct SystemRunner;

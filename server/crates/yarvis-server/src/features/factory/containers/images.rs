@@ -12,6 +12,55 @@ pub const BASE_CONTAINERFILE: &str = include_str!("base.Containerfile");
 /// Run in a repo layer after the user's setup script.
 pub const FETCH_DEPS_SCRIPT: &str = include_str!("fetch-deps.sh");
 
+/// The bridge's container side, built inside the base image from these
+/// sources, so the binary always matches the server that talks to it. The
+/// lockfile is the workspace's, cut down to the bridge's own dependencies,
+/// since `--locked` refuses a lockfile with packages the build doesn't use.
+pub const BRIDGE_SOURCES: [(&str, &str); 8] = [
+    (
+        "Cargo.toml",
+        include_str!("../../../../../yarvis-bridge/Cargo.toml"),
+    ),
+    (
+        "Cargo.lock",
+        include_str!("../../../../../yarvis-bridge/Cargo.image.lock"),
+    ),
+    (
+        "src/lib.rs",
+        include_str!("../../../../../yarvis-bridge/src/lib.rs"),
+    ),
+    (
+        "src/main.rs",
+        include_str!("../../../../../yarvis-bridge/src/main.rs"),
+    ),
+    (
+        "src/frame.rs",
+        include_str!("../../../../../yarvis-bridge/src/frame.rs"),
+    ),
+    (
+        "src/mux.rs",
+        include_str!("../../../../../yarvis-bridge/src/mux.rs"),
+    ),
+    (
+        "src/container.rs",
+        include_str!("../../../../../yarvis-bridge/src/container.rs"),
+    ),
+    (
+        "src/gh.rs",
+        include_str!("../../../../../yarvis-bridge/src/gh.rs"),
+    ),
+];
+
+/// The bridge's manifest as the image builds it: a workspace of its own, so
+/// cargo doesn't look for the server's.
+pub fn bridge_file(path: &str, text: &str) -> String {
+    if path == "Cargo.toml" {
+        format!("{text}\n[workspace]\n")
+    } else {
+        text.to_string()
+    }
+}
+
 /// Files whose contents decide what a repo layer fetches, or what runs
 /// while it does: a `.cargo` config can name a credential provider, a
 /// toolchain file a path, and `bunfig.toml` or `.npmrc` a registry. A layer
@@ -60,10 +109,12 @@ fn short_hash(parts: &[&str]) -> String {
 }
 
 pub fn base_tag(claude_version: &str) -> String {
-    format!(
-        "yarvis-factory-base:{}",
-        short_hash(&[BASE_CONTAINERFILE, claude_version])
-    )
+    let mut parts = vec![BASE_CONTAINERFILE, claude_version];
+    for (path, text) in &BRIDGE_SOURCES {
+        parts.push(path);
+        parts.push(text);
+    }
+    format!("yarvis-factory-base:{}", short_hash(&parts))
 }
 
 /// What a repo layer is built from at one commit of the repo, read from
@@ -237,6 +288,54 @@ mod tests {
     fn the_base_tag_follows_the_claude_version() {
         assert_ne!(base_tag("2.1.3"), base_tag("2.1.4"));
         assert!(base_tag("2.1.3").starts_with("yarvis-factory-base:"));
+    }
+
+    /// Each package's (name, version) and what it depends on, by name and
+    /// version as the lockfile writes them.
+    fn lock_packages(text: &str) -> Vec<(String, String, Vec<String>)> {
+        let lock: toml::Value = toml::from_str(text).unwrap();
+        lock["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let deps = p
+                    .get("dependencies")
+                    .and_then(|d| d.as_array())
+                    .map(|d| d.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+                    .unwrap_or_default();
+                (
+                    p["name"].as_str().unwrap().to_string(),
+                    p["version"].as_str().unwrap().to_string(),
+                    deps,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_bridge_image_lock_is_the_workspace_lock_cut_to_the_bridge() {
+        let workspace = lock_packages(include_str!("../../../../../../Cargo.lock"));
+        let image = lock_packages(BRIDGE_SOURCES[1].1);
+        let fix = "server/crates/yarvis-bridge/Cargo.image.lock is out of date: copy the \
+             crate to a folder of its own with the workspace Cargo.lock, add `[workspace]` \
+             to its Cargo.toml, run `cargo build --offline` there and copy its Cargo.lock back";
+        // Its packages are the workspace's, at the workspace's versions. The
+        // workspace lists more dependencies under each one, since it locks
+        // the features every crate turns on, so the sets themselves differ.
+        for (name, version, _) in &image {
+            assert!(
+                workspace.iter().any(|(n, v, _)| n == name && v == version),
+                "{name} {version} isn't in the workspace lock. {fix}"
+            );
+        }
+        let bridge = |lock: &[(String, String, Vec<String>)]| {
+            lock.iter()
+                .find(|(n, _, _)| n == "yarvis-bridge")
+                .map(|(_, _, deps)| deps.clone())
+                .unwrap()
+        };
+        assert_eq!(bridge(&image), bridge(&workspace), "{fix}");
     }
 
     #[test]

@@ -142,7 +142,21 @@ export interface FactoryLine {
   /** How the line's builders are kept from the user's credentials. The
    *  server treats a missing value as `host`. */
   builderIsolation?: BuilderIsolation;
+  /** What a container builder's model calls are sent with. The server
+   *  treats a missing value as `apiKey`. */
+  containerCredential?: ContainerCredential;
+  /** The model server a `local` credential sends to, on loopback. */
+  localModelUrl?: string | null;
 }
+
+/** Mirrors the server's `ContainerCredential`. */
+export type ContainerCredential = "apiKey" | "oauthToken" | "local";
+
+export const CONTAINER_CREDENTIAL_LABEL: Record<ContainerCredential, string> = {
+  apiKey: "API key (factory_anthropic_api_key)",
+  oauthToken: "Claude subscription (factory_claude_oauth_token, not yet verified)",
+  local: "A model server on this Mac",
+};
 
 /** Mirrors the server's `BuilderIsolation`, least isolated first. */
 export type BuilderIsolation = "host" | "locked" | "container";

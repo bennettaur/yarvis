@@ -1,0 +1,40 @@
+[package]
+name = "yarvis-bridge"
+version = "0.1.0"
+# Not inherited from the workspace: the base image builds this crate on its
+# own, from a copy of this folder.
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[features]
+# The host side, which yarvis-server runs. The container side needs none of
+# it, so the image builds without it.
+host = [
+    "dep:bytes",
+    "dep:futures-util",
+    "dep:http",
+    "dep:http-body-util",
+    "dep:hyper",
+    "dep:hyper-util",
+    "dep:reqwest",
+]
+
+[dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "io-std", "sync", "time"] }
+bytes = { version = "1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[[bin]]
+name = "yarvis-bridge"
+path = "src/main.rs"

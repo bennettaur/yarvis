@@ -2,12 +2,36 @@
 # `container build` and tags it by a hash of this file and its build
 # arguments, so any change here builds a new image. Versions are pinned;
 # Debian's packages still come from its mirrors at build time.
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_INIT_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+
+# The Yarvis bridge (server/crates/yarvis-bridge), built from the sources
+# Yarvis puts in the build folder, with the toolchain pinned and the
+# lockfile enforced.
 # debian:bookworm-slim, the multi-arch index as of 2026-11-24.
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS bridge
+ARG RUSTUP_VERSION
+ARG RUSTUP_INIT_SHA256
+ARG BRIDGE_RUST_VERSION=1.96.1
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --profile minimal --default-toolchain "${BRIDGE_RUST_VERSION}"
+COPY bridge /src/bridge
+RUN cd /src/bridge \
+    && /root/.cargo/bin/cargo build --release --locked --bin yarvis-bridge \
+    && cp target/release/yarvis-bridge /yarvis-bridge
+
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG CLAUDE_CODE_VERSION
-ARG RUSTUP_VERSION=1.29.3
-ARG RUSTUP_INIT_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+ARG RUSTUP_VERSION
+ARG RUSTUP_INIT_SHA256
 ARG BUN_VERSION=1.4.5
 ARG UV_VERSION=0.13.15
 LABEL yarvis.factory="1" yarvis.image="base"
@@ -23,6 +47,11 @@ RUN apt-get update \
 # behaves like the one on the Mac.
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
+
+# The container end of the bridge, and the gh shim that reads GitHub
+# through Yarvis.
+COPY --from=bridge /yarvis-bridge /opt/yarvis/bridge
+RUN ln -s /opt/yarvis/bridge /usr/local/bin/gh
 
 RUN useradd --create-home --shell /bin/bash builder
 # Debian's /etc/profile resets PATH, so a login shell would lose the

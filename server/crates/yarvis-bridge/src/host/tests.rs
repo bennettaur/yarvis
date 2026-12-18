@@ -1,0 +1,402 @@
+//! Both ends of the bridge over an in-memory pipe, the container side on
+//! ephemeral ports, and stub upstreams on loopback.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ::http::{HeaderMap, Method, Response};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+use crate::container::{self, Ports};
+
+struct Seen {
+    method: Method,
+    path: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+type Log = Arc<Mutex<Vec<Seen>>>;
+
+/// An HTTP server that records each request and answers `reply`.
+async fn stub(reply: &'static str) -> (u16, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let log: Log = Arc::default();
+    let seen = log.clone();
+    tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let service = service_fn(move |request: ::http::Request<hyper::body::Incoming>| {
+                    let seen = seen.clone();
+                    async move {
+                        let (parts, body) = request.into_parts();
+                        let body = body.collect().await.unwrap().to_bytes();
+                        seen.lock().unwrap().push(Seen {
+                            method: parts.method,
+                            path: parts
+                                .uri
+                                .path_and_query()
+                                .map(|p| p.to_string())
+                                .unwrap_or_default(),
+                            headers: parts.headers,
+                            body,
+                        });
+                        let mut response = Response::new(Full::new(Bytes::from(reply)));
+                        response
+                            .headers_mut()
+                            .insert("set-cookie", "planted=1".parse().unwrap());
+                        Ok::<_, Infallible>(response)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(socket), service)
+                    .await;
+            });
+        }
+    });
+    (port, log)
+}
+
+struct Bridge {
+    session: u16,
+    model: u16,
+    proxy: u16,
+}
+
+async fn bridge(config: HostConfig) -> Bridge {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (container_io, host_io) = tokio::io::duplex(64 * 1024);
+    let (container_read, container_write) = tokio::io::split(container_io);
+    let (host_read, host_write) = tokio::io::split(host_io);
+    let listeners = container::bind(Ports {
+        session: 0,
+        model: 0,
+        proxy: 0,
+    })
+    .await
+    .unwrap();
+    let ports: Vec<u16> = listeners
+        .iter()
+        .map(|(_, l)| l.local_addr().unwrap().port())
+        .collect();
+    tokio::spawn(container::serve(container_read, container_write, listeners));
+    let running = start(host_read, host_write, config).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), running.ready)
+        .await
+        .unwrap()
+        .unwrap();
+    Bridge {
+        session: ports[0],
+        model: ports[1],
+        proxy: ports[2],
+    }
+}
+
+fn config(session_port: u16, model: ModelUpstream, egress: EgressPolicy) -> HostConfig {
+    HostConfig {
+        session: SessionUpstream {
+            port: session_port,
+            session_key: "ws-claude:mine".into(),
+            mcp_headers: vec![
+                ("authorization".into(), "Bearer mcp-token".into()),
+                ("x-yarvis-session-key".into(), "ws-claude:mine".into()),
+                ("x-yarvis-session-token".into(), "signed".into()),
+                ("x-yarvis-workspace".into(), "workspace-1".into()),
+            ],
+            ingest_headers: vec![
+                ("authorization".into(), "Bearer ingest-token".into()),
+                ("x-yarvis-session-key".into(), "ws-claude:mine".into()),
+                ("x-yarvis-session-token".into(), "signed".into()),
+            ],
+        },
+        model,
+        egress,
+    }
+}
+
+fn no_model() -> ModelUpstream {
+    ModelUpstream {
+        base_url: "http://127.0.0.1:9".into(),
+        credential: ModelCredential::None,
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+#[tokio::test]
+async fn a_hook_reaches_the_session_listener_as_the_build_terminal() {
+    let (upstream, log) = stub(r#"{"ok":true}"#).await;
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let response = client()
+        .post(format!(
+            "http://127.0.0.1:{}/ingest/activity?workspaceId=w",
+            bridge.session
+        ))
+        .header("authorization", "Bearer forged")
+        .header("x-yarvis-session-key", "ws-claude:someone-else")
+        .header("x-yarvis-session-token", "forged")
+        .header("host", "evil.example")
+        .body(r#"{"kind":"stop"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().get("set-cookie").is_none());
+    assert_eq!(response.text().await.unwrap(), r#"{"ok":true}"#);
+    let seen = log.lock().unwrap();
+    let request = &seen[0];
+    assert_eq!(request.method, Method::POST);
+    assert_eq!(request.path, "/ingest/activity?workspaceId=w");
+    assert_eq!(request.headers["authorization"], "Bearer ingest-token");
+    assert_eq!(request.headers["x-yarvis-session-key"], "ws-claude:mine");
+    assert_eq!(request.headers["x-yarvis-session-token"], "signed");
+    assert_eq!(
+        request.headers["host"],
+        format!("127.0.0.1:{upstream}").as_str()
+    );
+    assert_eq!(request.body, r#"{"kind":"stop"}"#);
+}
+
+#[tokio::test]
+async fn mcp_gets_the_mcp_credentials_and_the_runs_workspace() {
+    let (upstream, log) = stub("{}").await;
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let response = client()
+        .post(format!("http://127.0.0.1:{}/mcp", bridge.session))
+        .header("x-yarvis-workspace", "another-workspace")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].headers["authorization"], "Bearer mcp-token");
+    assert_eq!(seen[0].headers["x-yarvis-workspace"], "workspace-1");
+}
+
+#[tokio::test]
+async fn routes_off_the_list_and_bodies_for_other_terminals_never_arrive() {
+    let (upstream, log) = stub("{}").await;
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let client = client();
+    for path in [
+        "/browser/next",
+        "/ingest/channel/next",
+        "/api/sidecar/api/memory",
+    ] {
+        let response = client
+            .post(format!("http://127.0.0.1:{}{path}", bridge.session))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{path}");
+    }
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{}/ingest/attention",
+            bridge.session
+        ))
+        .body(r#"{"sessionKey":"ws-claude:another","kind":"stop"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    // Only the head: the bridge answers without reading a body this large.
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.session))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 2097152\r\n\r\n")
+        .await
+        .unwrap();
+    let mut status = [0u8; 12];
+    socket.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 413");
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_body_past_the_limit_with_no_length_is_refused_too() {
+    let (upstream, log) = stub("{}").await;
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.session))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /mcp HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+    let chunk = vec![b'x'; 64 * 1024];
+    let mut status = Vec::new();
+    // Chunks until the bridge stops reading and answers.
+    for _ in 0..64 {
+        let mut framed = format!("{:x}\r\n", chunk.len()).into_bytes();
+        framed.extend_from_slice(&chunk);
+        framed.extend_from_slice(b"\r\n");
+        if socket.write_all(&framed).await.is_err() {
+            break;
+        }
+    }
+    let _ = socket.read_to_end(&mut status).await;
+    assert!(status.starts_with(b"HTTP/1.1 413"), "{status:?}");
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_gh_shim_prints_what_the_server_answered() {
+    let (upstream, log) = stub(r#"{"stdout":"","stderr":"","exitCode":3}"#).await;
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let code = crate::gh::run(vec!["pr".into(), "view".into(), "7".into()], bridge.session).await;
+    assert_eq!(code, 3);
+    let seen = log.lock().unwrap();
+    assert_eq!(seen[0].path, "/ingest/github-read");
+    assert_eq!(seen[0].headers["authorization"], "Bearer ingest-token");
+    assert_eq!(seen[0].body, r#"{"args":["pr","view","7"]}"#);
+}
+
+#[tokio::test]
+async fn model_requests_carry_the_lines_key_and_nothing_of_the_containers() {
+    let (upstream, log) = stub(r#"{"type":"message"}"#).await;
+    let model = ModelUpstream {
+        base_url: format!("http://127.0.0.1:{upstream}/"),
+        credential: ModelCredential::ApiKey("sk-real".into()),
+    };
+    let bridge = bridge(config(1, model, EgressPolicy::registries())).await;
+    let client = client();
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{}/v1/messages?beta=true",
+            bridge.model
+        ))
+        .header("x-api-key", "placeholder")
+        .header("anthropic-version", "2023-06-01")
+        .body(r#"{"model":"m"}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.text().await.unwrap(), r#"{"type":"message"}"#);
+    let refused = client
+        .get(format!("http://127.0.0.1:{}/v1/files", bridge.model))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    let seen = log.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/messages?beta=true");
+    assert_eq!(seen[0].headers["x-api-key"], "sk-real");
+    assert_eq!(seen[0].headers["anthropic-version"], "2023-06-01");
+}
+
+/// Resolves every allowed host to one loopback address, standing in for a
+/// registry.
+struct To(SocketAddr);
+
+impl Resolve for To {
+    fn resolve<'a>(&'a self, _: &'a str, _: u16) -> ResolveFuture<'a> {
+        let address = self.0;
+        Box::pin(async move { Ok(vec![address]) })
+    }
+}
+
+/// A TCP server that collects what one connection sends and answers `pong`.
+async fn registry() -> (SocketAddr, tokio::sync::oneshot::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut got = vec![0u8; 64 * 1024];
+        let n = socket.read(&mut got).await.unwrap_or(0);
+        got.truncate(n);
+        let _ = socket.write_all(b"pong").await;
+        let _ = tx.send(got);
+    });
+    (address, rx)
+}
+
+async fn connect_through(proxy: u16, authority: &str) -> (TcpStream, String) {
+    let mut socket = TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
+    socket
+        .write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if socket.read(&mut byte).await.unwrap() == 0 {
+            break;
+        }
+        head.push(byte[0]);
+    }
+    (socket, String::from_utf8(head).unwrap())
+}
+
+#[tokio::test]
+async fn a_registry_tunnel_carries_tls_for_that_registry() {
+    let (address, received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["static.crates.io".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let (mut socket, head) = connect_through(bridge.proxy, "static.crates.io:443").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let hello = super::sni::tests::client_hello("static.crates.io");
+    socket.write_all(&hello).await.unwrap();
+    let mut pong = [0u8; 4];
+    socket.read_exact(&mut pong).await.unwrap();
+    assert_eq!(&pong, b"pong");
+    assert_eq!(received.await.unwrap(), hello);
+}
+
+#[tokio::test]
+async fn a_tunnel_whose_tls_names_another_host_is_cut() {
+    let (address, received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["static.crates.io".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let (mut socket, head) = connect_through(bridge.proxy, "static.crates.io:443").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    socket
+        .write_all(&super::sni::tests::client_hello("github.com"))
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    let _ = socket.read_to_end(&mut rest).await;
+    assert!(rest.is_empty());
+    // The registry got the connection but never a byte.
+    assert_eq!(received.await.unwrap(), Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn the_proxy_refuses_hosts_off_the_list_and_the_model_api() {
+    let bridge = bridge(config(1, no_model(), EgressPolicy::registries())).await;
+    for (authority, why) in [
+        ("github.com:443", "isn't reachable"),
+        ("api.anthropic.com:443", "ANTHROPIC_BASE_URL"),
+        ("static.crates.io:22", "port"),
+    ] {
+        let (mut socket, head) = connect_through(bridge.proxy, authority).await;
+        assert!(head.starts_with("HTTP/1.1 403"), "{authority}: {head}");
+        let mut body = String::new();
+        socket.read_to_string(&mut body).await.unwrap();
+        assert!(body.contains(why), "{authority}: {body}");
+    }
+}
