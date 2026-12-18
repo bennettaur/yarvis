@@ -99,6 +99,9 @@ loading, or a push landed as it loaded, merging is refused until it reloads.
 GitHub lists at most 3,000 changed files. A bigger PR shows those and says
 the rest aren't shown, and you merge it on GitHub instead.
 
+Yarvis's own assistant and agent runs see the whole file list too, and are
+told when a provider cut it short.
+
 ### Comment on a PR
 
 Review comments are posted to the PR straight away, on GitHub and Azure DevOps

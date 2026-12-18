@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use yarvis_forge::types::pr::AllPrFiles;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -1735,8 +1736,11 @@ impl PrCodeSource for EvidenceSource {
         detail.checks = vec![failing_check()];
         stubbed(detail)
     }
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
-        stubbed(Vec::new())
+    fn files(&self) -> SourceResult<'_, AllPrFiles> {
+        stubbed(AllPrFiles {
+            files: Vec::new(),
+            incomplete: false,
+        })
     }
     fn file_diff<'a>(&'a self, _path: &'a str) -> SourceResult<'a, PrFile> {
         Box::pin(async { Err(PrSourceError::Failed("not stubbed".into())) })

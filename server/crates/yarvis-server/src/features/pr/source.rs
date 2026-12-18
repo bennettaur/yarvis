@@ -9,6 +9,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 use yarvis_forge::azure::{AzureDevOpsClient, AzureRef};
 use yarvis_forge::github::{ClientError, GithubClient};
+use yarvis_forge::types::pr::AllPrFiles;
 
 use super::types::{
     CheckAnnotation, CheckItem, CheckRunOutput, EvidenceUnavailable, NO_PULL_REQUEST, PrDetail,
@@ -36,8 +37,9 @@ pub enum PrSourceError {
 pub trait PrCodeSource: Send + Sync {
     fn pr_ref(&self) -> &PrRef;
     fn detail(&self) -> SourceResult<'_, PrDetail>;
+    /// Every changed file, flagged when the provider cut the list short.
     /// Patches may be absent until `file_diff`.
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>>;
+    fn files(&self) -> SourceResult<'_, AllPrFiles>;
     fn file_diff<'a>(&'a self, path: &'a str) -> SourceResult<'a, PrFile>;
     /// The file at the PR head, or "" when it isn't there.
     fn read_file<'a>(&'a self, path: &'a str) -> SourceResult<'a, String>;
@@ -170,7 +172,7 @@ pub struct GithubPrSource {
     detail: Memo<PrDetail>,
     // The listing carries every changed file's full patch, so re-fetching it
     // per `read_diff` would pull the whole PR diff once per tool call.
-    files: Memo<Vec<PrFile>>,
+    files: Memo<AllPrFiles>,
 }
 
 impl GithubPrSource {
@@ -204,9 +206,20 @@ impl GithubPrSource {
             .await
     }
 
-    async fn load_files(&self) -> Result<Vec<PrFile>, PrSourceError> {
+    async fn load_files(&self) -> Result<AllPrFiles, PrSourceError> {
         self.files
-            .get(self.client.pr_files(&self.owner, &self.repo, self.number))
+            .get(async {
+                // Checks the list against the PR's own file count, since a PR
+                // of exactly 3,000 files looks like a cut-off list otherwise.
+                let listed = self
+                    .client
+                    .pr_files_at_head(&self.owner, &self.repo, self.number)
+                    .await?;
+                Ok::<_, ClientError>(AllPrFiles {
+                    files: listed.files,
+                    incomplete: listed.incomplete,
+                })
+            })
             .await
     }
 }
@@ -220,7 +233,7 @@ impl PrCodeSource for GithubPrSource {
         Box::pin(self.load_detail())
     }
 
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
+    fn files(&self) -> SourceResult<'_, AllPrFiles> {
         Box::pin(self.load_files())
     }
 
@@ -228,11 +241,17 @@ impl PrCodeSource for GithubPrSource {
     /// lookup rather than a request.
     fn file_diff<'a>(&'a self, path: &'a str) -> SourceResult<'a, PrFile> {
         Box::pin(async move {
-            self.load_files()
-                .await?
+            let listed = self.load_files().await?;
+            let missing = if listed.incomplete {
+                "is not in the file list, which GitHub cut short, so its diff can't be read"
+            } else {
+                "is not changed by this pull request"
+            };
+            listed
+                .files
                 .into_iter()
                 .find(|f| f.filename == path)
-                .ok_or_else(|| failed(format!("{path} is not changed by this pull request")))
+                .ok_or_else(|| failed(format!("{path} {missing}")))
         })
     }
 
@@ -455,7 +474,7 @@ impl PrCodeSource for AzurePrSource {
         Box::pin(self.load_detail())
     }
 
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
+    fn files(&self) -> SourceResult<'_, AllPrFiles> {
         Box::pin(async move { self.client.pr_files(&self.az_ref).await.map_err(failed) })
     }
 
