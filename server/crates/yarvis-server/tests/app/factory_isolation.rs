@@ -379,3 +379,61 @@ async fn a_run_that_ended_over_a_week_ago_skips_its_transcripts() {
     assert!(metrics["inputTokens"].is_null());
     assert!(metrics["sandboxDenials"].is_null());
 }
+
+#[tokio::test]
+async fn a_line_snapshot_this_build_cant_read_fails_the_run_before_its_build() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 3).await;
+    tick(&api.state).await.unwrap();
+    report_refine(
+        &api,
+        queued.id,
+        json!({ "verdict": "complete", "criteria": ["It works"] }),
+    )
+    .await;
+    // As a newer build could write: a mode this build doesn't know.
+    sqlx::query(
+        "UPDATE factory_runs
+         SET line_config = jsonb_set(line_config, '{builderIsolation}', '\"sealed\"')
+         WHERE id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    tick(&api.state).await.unwrap();
+    let failed = until("the run to fail", || async {
+        let r = run(&api, queued.id).await;
+        (r.status == "failed").then_some(r)
+    })
+    .await;
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("line settings can't be read"), "{error}");
+    assert_eq!(failed.workspace_id, None);
+    assert_eq!(recorded_isolation(&api, queued.id).await, None);
+}
+
+#[tokio::test]
+async fn a_line_snapshot_this_build_cant_read_fails_the_run_before_planning() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 3).await;
+    sqlx::query(
+        "UPDATE factory_runs SET line_config = jsonb_set(line_config, '{gateA}', '\"maybe\"')
+         WHERE id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    tick(&api.state).await.unwrap();
+    let failed = run(&api, queued.id).await;
+    assert_eq!(failed.status, "failed");
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("line settings can't be read"), "{error}");
+}

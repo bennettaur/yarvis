@@ -329,6 +329,11 @@ async fn settle(
 /// cancelled the run while the workspace was being created.
 async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
+    // Before anything is recorded or created: a snapshot this build can't
+    // read must not build on the defaults, the host mode among them.
+    if let Some(reason) = run.unreadable_line() {
+        return Ok(Started::Refused(reason));
+    }
     let source_key = format!("{}/{}", run.repo_owner, run.repo_name);
     let notes = repo_notes(db, run.repo_id)
         .await

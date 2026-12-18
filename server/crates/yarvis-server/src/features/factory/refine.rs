@@ -126,6 +126,9 @@ pub async fn question_rounds_asked<'e>(db: impl PgExecutor<'e>, run_id: Uuid) ->
 /// the workspace was being created.
 pub(super) async fn start_refine(state: &AppState, run: &FactoryRun) -> Result<Started, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
+    if let Some(reason) = run.unreadable_line() {
+        return Ok(Started::Refused(reason));
+    }
     let settings = RefineSettings::of(run);
     let (brief, notes_through) =
         brief_with_notes(db, run.id, planner_brief(run, settings.max_question_rounds))
