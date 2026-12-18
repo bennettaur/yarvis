@@ -195,6 +195,16 @@ pub fn check_path(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
             "is a file git, an MCP client or a version manager acts on",
         ));
     }
+    // A second hard link may be a file outside the workspace: writing here
+    // would change it too.
+    if let Ok(meta) = std::fs::symlink_metadata(&real) {
+        use std::os::unix::fs::MetadataExt;
+        if meta.is_file() && meta.nlink() > 1 {
+            return Err(refused(
+                "has another hard link, which may be outside this workspace",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -400,5 +410,17 @@ mod tests {
         ] {
             assert!(read(tool, input.clone()).is_err(), "{tool} {input}");
         }
+    }
+
+    #[test]
+    fn a_file_with_a_second_hard_link_is_refused() {
+        let (_dir, ws, outside) = setup();
+        let roots = [ws.clone()];
+        std::fs::write(outside.join("decoy"), "x").unwrap();
+        std::fs::hard_link(outside.join("decoy"), ws.join("repo/linked")).unwrap();
+        let err = check_path(&ws.join("repo/linked"), &roots).unwrap_err();
+        assert!(err.contains("hard link"), "{err}");
+        std::fs::write(ws.join("repo/plain"), "x").unwrap();
+        assert_eq!(check_path(&ws.join("repo/plain"), &roots), Ok(()));
     }
 }
