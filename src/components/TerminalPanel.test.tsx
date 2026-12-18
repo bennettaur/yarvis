@@ -23,6 +23,7 @@ const writes: string[] = [];
 const sessionCalls: string[] = [];
 let resizeCalls = 0;
 let ptyOutput: ((chunk: PtyOutput) => void) | null = null;
+let ptyExit: (() => void) | null = null;
 /** Runs inside the attachPty stub, standing in for output the reader thread
  * captured after the snapshot was cloned but before the frontend flushed. */
 let emitDuringAttach: (() => void) | null = null;
@@ -49,7 +50,10 @@ stubPtyApi({
     ptyOutput = cb;
     return () => {};
   },
-  onPtyExit: async () => () => {},
+  onPtyExit: async (_id: string, cb: () => void) => {
+    ptyExit = cb;
+    return () => {};
+  },
 });
 afterAll(resetPtyApi);
 
@@ -86,6 +90,7 @@ beforeEach(() => {
   sessionCalls.length = 0;
   resizeCalls = 0;
   ptyOutput = null;
+  ptyExit = null;
   emitDuringAttach = null;
 });
 
@@ -157,6 +162,27 @@ describe("TerminalPanel restart", () => {
       expect(sessionCalls).toEqual(["attach", "kill", "attach"]);
       expect(writes.filter((w) => w === "echo hello\r")).toHaveLength(2);
       expect(host.querySelectorAll(".xterm")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it("clears the exited label when restarting a shell that has exited", async () => {
+    const { host, unmount } = await mountSettled(
+      createElement(TerminalPanel, { sessionId: "tab:exited" }),
+    );
+    try {
+      const exitedLabel = () =>
+        Array.from(host.querySelectorAll("span")).find((s) => s.textContent === "exited");
+      ptyExit?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(exitedLabel()).toBeDefined();
+
+      host.querySelector<HTMLButtonElement>('button[title^="Kill the shell"]')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      expect(exitedLabel()).toBeUndefined();
+      expect(sessionCalls).toEqual(["attach", "kill", "attach"]);
     } finally {
       unmount();
     }
