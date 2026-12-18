@@ -947,6 +947,8 @@ Builders hold no write credential. The engine does all writing.
   `yarvis-server github-read`, like the channel relay). It never holds a
   token: each call sends its raw arguments, with the terminal's
   `YARVIS_SESSION_TOKEN`, to `/ingest/github-read` on the session listener.
+  A locked builder, whose sandbox blocks loopback, reaches that route through
+  a Unix socket of its own (see Mode A).
   The server checks them against a read-only allowlist, pins `--repo` to the
   run's repo, and runs `gh` itself with a read-only installation token
   (`contents`, `pull_requests`, `checks`, `statuses` and `actions`, all read).
@@ -1099,7 +1101,20 @@ changes is what its Claude Code loads and what its sandbox lets through.
     (crates.io and `static.crates.io`, `registry.npmjs.org`, PyPI and
     `files.pythonhosted.org`, the Bun and rustup download hosts), and no GitHub
     host;
-  - no `allowUnixSockets`, so every Unix socket is blocked;
+  - `allowUnixSockets` holding one path: the builder's own `gh` socket. The
+    sandbox blocks loopback, so the `gh` wrapper can't reach
+    `/ingest/github-read` on the session listener's `127.0.0.1` port. Each
+    locked builder session gets a Unix socket of its own instead,
+    `<settings folder>/gh/<random>.sock` (the folder `0700`, the socket
+    `0600`), removed when the session's shell exits. It serves only
+    `POST /ingest/github-read`, only for that session's key, and passes each
+    request to the session listener, where the attention-token, session-token
+    and build checks run as for any other caller. Claude Code admits only the
+    listed path, so every other socket (the 1Password and Yarvis SSH agents,
+    the login session's agent, Docker, a local Postgres) stays blocked; the
+    canary checks both. The other options were `allowLocalBinding: true`,
+    which opens every loopback port to every command, and an MCP tool in
+    place of `gh`, which a builder's scripts and habits don't call;
   - `permissions.deny`: `WebFetch`, `WebSearch`, and `Read(…)` on
     `SECRET_HOME_PATHS`, with the same paths in `sandbox.filesystem.denyRead`
     (as `locked_down_settings` does);
