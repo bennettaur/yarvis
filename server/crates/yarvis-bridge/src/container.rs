@@ -20,6 +20,9 @@ pub struct Ports {
     pub proxy: u16,
 }
 
+/// Large enough that a bulk transfer fills each frame.
+pub const COPY_BUFFER: usize = 64 * 1024;
+
 pub const PORTS: Ports = Ports {
     session: 7480,
     model: 7481,
@@ -102,7 +105,14 @@ where
                     let Ok(mut stream) = opener.open(channel).await else {
                         return;
                     };
-                    let _ = tokio::io::copy_bidirectional(&mut socket, &mut stream).await;
+                    let _ = socket.set_nodelay(true);
+                    let _ = tokio::io::copy_bidirectional_with_sizes(
+                        &mut socket,
+                        &mut stream,
+                        COPY_BUFFER,
+                        COPY_BUFFER,
+                    )
+                    .await;
                 });
             }
         }));

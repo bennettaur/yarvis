@@ -3,10 +3,11 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -210,6 +211,31 @@ fn too_large(limit: usize) -> Response<Body> {
     )
 }
 
+/// A model request is sent on as it arrives, since prompts can be large and
+/// nothing here reads them. The stream fails once it passes `limit` bytes,
+/// which ends the upstream request, and `over` says why.
+fn capped_stream(body: Incoming, limit: usize, over: Arc<AtomicBool>) -> reqwest::Body {
+    let mut seen = 0usize;
+    let stream = body.into_data_stream().map(move |chunk| {
+        let chunk = chunk.map_err(|e| Box::new(e) as BoxError)?;
+        seen = seen.saturating_add(chunk.len());
+        if seen > limit {
+            over.store(true, Ordering::SeqCst);
+            return Err(BoxError::from("the request is over the bridge's limit"));
+        }
+        Ok(chunk)
+    });
+    reqwest::Body::wrap_stream(stream)
+}
+
+fn declares_more_than(headers: &HeaderMap, limit: usize) -> bool {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|len| len > limit as u64)
+}
+
 /// The body, or the response that refuses it. A declared length over the
 /// limit is refused before any of the body is read.
 async fn read_body(
@@ -217,11 +243,7 @@ async fn read_body(
     body: Incoming,
     limit: usize,
 ) -> Result<Bytes, Box<Response<Body>>> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|len| len > limit as u64) {
+    if declares_more_than(headers, limit) {
         return Err(Box::new(too_large(limit)));
     }
     match Limited::new(body, limit).collect().await {
@@ -350,10 +372,11 @@ async fn model(
     }
     let upstream = &config.model;
     let (parts, body) = request.into_parts();
-    let body = match read_body(&parts.headers, body, MAX_MODEL_BODY).await {
-        Ok(body) => body,
-        Err(response) => return *response,
-    };
+    if declares_more_than(&parts.headers, MAX_MODEL_BODY) {
+        return too_large(MAX_MODEL_BODY);
+    }
+    let over = Arc::new(AtomicBool::new(false));
+    let body = capped_stream(body, MAX_MODEL_BODY, over.clone());
     let headers = match model_headers(&parts.headers, &upstream.credential) {
         Ok(headers) => headers,
         Err(e) => return text(StatusCode::BAD_REQUEST, e),
@@ -370,6 +393,9 @@ async fn model(
         .body(body)
         .send()
         .await;
+    if over.load(Ordering::SeqCst) {
+        return too_large(MAX_MODEL_BODY);
+    }
     relay(sent)
 }
 

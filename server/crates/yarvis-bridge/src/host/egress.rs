@@ -223,6 +223,7 @@ pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
         )
         .await;
     };
+    let _ = upstream.set_nodelay(true);
     if stream
         .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
         .await
@@ -241,7 +242,13 @@ pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
     if upstream.write_all(&hello.raw).await.is_err() {
         return;
     }
-    let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+    let _ = tokio::io::copy_bidirectional_with_sizes(
+        &mut stream,
+        &mut upstream,
+        crate::container::COPY_BUFFER,
+        crate::container::COPY_BUFFER,
+    )
+    .await;
 }
 
 #[cfg(test)]

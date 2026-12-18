@@ -41,7 +41,10 @@ async fn stub(reply: &'static str) -> (u16, Log) {
                     let seen = seen.clone();
                     async move {
                         let (parts, body) = request.into_parts();
-                        let body = body.collect().await.unwrap().to_bytes();
+                        // A request the bridge cut off mid-body is never recorded.
+                        let Ok(body) = body.collect().await.map(|b| b.to_bytes()) else {
+                            return Ok::<_, Infallible>(Response::new(Full::new(Bytes::new())));
+                        };
                         seen.lock().unwrap().push(Seen {
                             method: parts.method,
                             path: parts
@@ -399,4 +402,93 @@ async fn the_proxy_refuses_hosts_off_the_list_and_the_model_api() {
         socket.read_to_string(&mut body).await.unwrap();
         assert!(body.contains(why), "{authority}: {body}");
     }
+}
+
+async fn model_bridge() -> (Bridge, Log) {
+    let (upstream, log) = stub("{}").await;
+    let model = ModelUpstream {
+        base_url: format!("http://127.0.0.1:{upstream}"),
+        credential: ModelCredential::None,
+    };
+    (
+        bridge(config(1, model, EgressPolicy::registries())).await,
+        log,
+    )
+}
+
+/// Reads until the response's status line is in.
+async fn status_line(socket: &mut TcpStream) -> String {
+    let mut got = Vec::new();
+    let mut byte = [0u8; 1];
+    while !got.ends_with(b"\r\n") {
+        if socket.read(&mut byte).await.unwrap_or(0) == 0 {
+            break;
+        }
+        got.push(byte[0]);
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[tokio::test]
+async fn a_model_body_with_no_length_is_cut_off_past_the_cap() {
+    let (bridge, log) = model_bridge().await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.model))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+    let chunk = vec![b'x'; 1024 * 1024];
+    // 33 MiB, one past the cap, sent while the answer is read.
+    let writer = tokio::spawn(async move {
+        for _ in 0..33 {
+            let mut framed = format!("{:x}\r\n", chunk.len()).into_bytes();
+            framed.extend_from_slice(&chunk);
+            framed.extend_from_slice(b"\r\n");
+            if socket.write_all(&framed).await.is_err() {
+                return None;
+            }
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+        Some(socket)
+    });
+    let mut socket = match writer.await.unwrap() {
+        Some(socket) => socket,
+        None => return assert!(log.lock().unwrap().is_empty()),
+    };
+    assert!(status_line(&mut socket).await.starts_with("HTTP/1.1 413"));
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_model_body_longer_than_its_length_is_sent_only_as_declared() {
+    let (bridge, log) = model_bridge().await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.model))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 16\r\n\r\n")
+        .await
+        .unwrap();
+    socket.write_all(&[b'a'; 16]).await.unwrap();
+    socket.write_all(&[b'b'; 4096]).await.unwrap();
+    assert!(status_line(&mut socket).await.starts_with("HTTP/1.1 200"));
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].body, Bytes::from(vec![b'a'; 16]));
+}
+
+#[tokio::test]
+async fn a_model_body_declared_past_the_cap_is_refused_unread() {
+    let (bridge, log) = model_bridge().await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.model))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 33554433\r\n\r\n")
+        .await
+        .unwrap();
+    assert!(status_line(&mut socket).await.starts_with("HTTP/1.1 413"));
+    assert!(log.lock().unwrap().is_empty());
 }

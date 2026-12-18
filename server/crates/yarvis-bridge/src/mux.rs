@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -29,6 +29,11 @@ const MAX_CREDIT: usize = 2 * WINDOW;
 const DUPLEX_BUFFER: usize = 64 * 1024;
 /// Frames queued for the writer. Senders wait when it's full.
 const QUEUED_FRAMES: usize = 256;
+/// Credit and resets, which the writer sends ahead of queued data so a
+/// stream's credit never waits behind another stream's bulk transfer.
+const QUEUED_CONTROL: usize = 1024;
+/// The read buffer on the pipe, so a small frame costs no syscall of its own.
+const READ_BUFFER: usize = 64 * 1024;
 /// Opened streams waiting for the host to pick them up.
 const QUEUED_OPENS: usize = 16;
 /// What the writer gathers into one write.
@@ -62,7 +67,11 @@ struct StreamState {
 }
 
 struct Shared {
+    /// Hello, open, data and fin, in order: a fin must follow its stream's
+    /// last data.
     out: mpsc::Sender<Frame>,
+    /// Window and reset frames, which may overtake data.
+    control: mpsc::Sender<Frame>,
     streams: Mutex<HashMap<u32, StreamState>>,
 }
 
@@ -207,7 +216,7 @@ async fn receive_pump(
                 stream: id,
                 credit: data.len() as u32,
             };
-            if shared.out.send(credit).await.is_err() {
+            if shared.control.send(credit).await.is_err() {
                 break;
             }
         }
@@ -265,8 +274,10 @@ impl Mux {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let (out, out_rx) = mpsc::channel(QUEUED_FRAMES);
+        let (control, control_rx) = mpsc::channel(QUEUED_CONTROL);
         let shared = Arc::new(Shared {
             out,
+            control,
             streams: Mutex::new(HashMap::new()),
         });
         let (incoming_tx, incoming) = mpsc::channel(QUEUED_OPENS);
@@ -280,7 +291,10 @@ impl Mux {
             role,
             reader,
             writer,
-            out_rx,
+            Outgoing {
+                frames: out_rx,
+                control: control_rx,
+            },
             incoming_tx,
             ready_tx,
         ));
@@ -296,12 +310,18 @@ impl Mux {
     }
 }
 
+/// The writer's two queues: see [`Shared`].
+struct Outgoing {
+    frames: mpsc::Receiver<Frame>,
+    control: mpsc::Receiver<Frame>,
+}
+
 async fn run<R, W>(
     shared: Arc<Shared>,
     role: Role,
     reader: R,
     writer: W,
-    out_rx: mpsc::Receiver<Frame>,
+    outgoing: Outgoing,
     incoming: mpsc::Sender<Incoming>,
     ready: oneshot::Sender<()>,
 ) -> Result<(), FrameError>
@@ -309,7 +329,8 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let writing = write_frames(writer, out_rx);
+    let writing = write_frames(writer, outgoing);
+    let reader = BufReader::with_capacity(READ_BUFFER, reader);
     let reading = read_frames(&shared, role, reader, incoming, ready);
     let result = tokio::select! {
         result = reading => result,
@@ -324,12 +345,27 @@ where
 
 async fn write_frames<W: AsyncWrite + Unpin>(
     mut writer: W,
-    mut frames: mpsc::Receiver<Frame>,
+    Outgoing {
+        mut frames,
+        mut control,
+    }: Outgoing,
 ) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(WRITE_BATCH + MAX_PAYLOAD);
-    while let Some(frame) = frames.recv().await {
+    loop {
+        // Both senders live in `Shared`, so one closing means both have.
+        let first = tokio::select! {
+            biased;
+            frame = control.recv() => frame,
+            frame = frames.recv() => frame,
+        };
+        let Some(first) = first else {
+            return Ok(());
+        };
         buf.clear();
-        frame.encode(&mut buf);
+        first.encode(&mut buf);
+        while let Ok(frame) = control.try_recv() {
+            frame.encode(&mut buf);
+        }
         while buf.len() < WRITE_BATCH {
             match frames.try_recv() {
                 Ok(frame) => frame.encode(&mut buf),
@@ -339,7 +375,6 @@ async fn write_frames<W: AsyncWrite + Unpin>(
         writer.write_all(&buf).await?;
         writer.flush().await?;
     }
-    Ok(())
 }
 
 async fn read_frames<R: AsyncRead + Unpin>(
@@ -379,7 +414,7 @@ async fn read_frames<R: AsyncRead + Unpin>(
                 }
                 last_opened = stream;
                 if lock(&shared.streams).len() >= MAX_STREAMS {
-                    let _ = shared.out.send(Frame::Reset { stream }).await;
+                    let _ = shared.control.send(Frame::Reset { stream }).await;
                     continue;
                 }
                 let user = shared.attach(stream);
@@ -391,7 +426,7 @@ async fn read_frames<R: AsyncRead + Unpin>(
                     .is_err()
                 {
                     shared.reset(stream);
-                    let _ = shared.out.send(Frame::Reset { stream }).await;
+                    let _ = shared.control.send(Frame::Reset { stream }).await;
                 }
             }
             Frame::Data { stream, data } => {
