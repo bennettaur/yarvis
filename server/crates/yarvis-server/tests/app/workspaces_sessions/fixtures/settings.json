@@ -179,7 +179,5 @@
       ]
     }
   },
-  "enabledMcpjsonServers": [
-    "yarvis"
-  ]
+  "enabledMcpjsonServers": ["yarvis"]
 }
