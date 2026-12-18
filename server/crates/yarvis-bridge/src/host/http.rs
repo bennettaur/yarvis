@@ -165,7 +165,8 @@ pub(super) struct Clients {
     model: reqwest::Client,
     /// One bridge's upload slots and unknown-beta log, shared by its streams.
     uploads: Arc<Semaphore>,
-    dropped_betas: Arc<DroppedBetas>,
+    dropped_betas: Arc<LogOnce>,
+    refused_fields: Arc<LogOnce>,
 }
 
 impl Clients {
@@ -199,7 +200,8 @@ impl Clients {
             permission,
             model,
             uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
-            dropped_betas: Arc::default(),
+            dropped_betas: Arc::new(LogOnce::new("dropped the anthropic-beta value")),
+            refused_fields: Arc::new(LogOnce::new("refused a model request field")),
         })
     }
 }
@@ -295,8 +297,8 @@ const fn seconds(n: u64) -> Duration {
         Duration::from_secs(n)
     }
 }
-/// Unknown betas logged per bridge.
-const MAX_LOGGED_BETAS: usize = 20;
+/// Distinct unknown betas, or refused fields, logged per bridge.
+const MAX_LOGGED: usize = 20;
 
 /// A model request body on its way upstream. It fails once it passes the
 /// cap, and, when `checked`, once the checker refuses it. The newest chunk
@@ -328,17 +330,18 @@ impl Gate {
     fn new(
         body: Incoming,
         limit: usize,
-        checked: bool,
+        checked: Option<Arc<LogOnce>>,
         permit: OwnedSemaphorePermit,
     ) -> (Self, Arc<Mutex<Option<Stopped>>>) {
         let stop = Arc::new(Mutex::new(None));
-        let (feed, verdict) = if checked {
+        let (feed, verdict) = if let Some(refused_fields) = checked {
             let (sender, receiver) = mpsc::channel(CHECK_QUEUE);
             let verdict = tokio::task::spawn_blocking(move || {
-                inspect::check(inspect::Chunks {
+                let chunks = inspect::Chunks {
                     receiver,
                     current: Bytes::new(),
-                })
+                };
+                inspect::check(chunks, &|field| refused_fields.log(field.as_bytes()))
             });
             (Some(sender), Some(verdict))
         } else {
@@ -637,19 +640,26 @@ fn allowed_betas(from: &HeaderMap, dropped: &mut dyn FnMut(&[u8])) -> Vec<&'stat
     kept
 }
 
-/// Logs each unknown beta once per bridge, and at most [`MAX_LOGGED_BETAS`]
+/// Logs each distinct value once per bridge, and at most [`MAX_LOGGED`]
 /// of them, so a container can't fill the log by inventing names.
 #[derive(Default)]
-pub(super) struct DroppedBetas(Mutex<HashSet<Vec<u8>>>);
+pub(super) struct LogOnce {
+    what: &'static str,
+    seen: Mutex<HashSet<Vec<u8>>>,
+}
 
-impl DroppedBetas {
-    fn log(&self, beta: &[u8]) {
-        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if seen.len() < MAX_LOGGED_BETAS && seen.insert(beta.to_vec()) {
-            tracing::warn!(
-                "[factory] bridge dropped the anthropic-beta value {}",
-                printable(beta)
-            );
+impl LogOnce {
+    fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            seen: Mutex::default(),
+        }
+    }
+
+    fn log(&self, value: &[u8]) {
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() < MAX_LOGGED && seen.insert(value.to_vec()) {
+            tracing::warn!("[factory] bridge {} {}", self.what, printable(value));
         }
     }
 }
@@ -694,7 +704,8 @@ async fn model(
         }
     };
     // A local server bills nobody and reaches nothing on its own.
-    let checked = !matches!(upstream.credential, ModelCredential::None);
+    let checked = (!matches!(upstream.credential, ModelCredential::None))
+        .then(|| clients.refused_fields.clone());
     let (gate, stop) = Gate::new(body, MAX_MODEL_BODY, checked, permit);
     let body = gate.into_body();
     let dropped = &clients.dropped_betas;
@@ -946,16 +957,16 @@ mod tests {
 
     #[test]
     fn each_unknown_beta_is_logged_once_and_only_so_many() {
-        let dropped = DroppedBetas::default();
+        let dropped = LogOnce::new("test");
         for _ in 0..3 {
             dropped.log(b"files-api-2025-04-14");
         }
-        let seen = |d: &DroppedBetas| d.0.lock().unwrap().len();
+        let seen = |d: &LogOnce| d.seen.lock().unwrap().len();
         assert_eq!(seen(&dropped), 1);
         for i in 0..100 {
             dropped.log(format!("invented-{i}").as_bytes());
         }
-        assert_eq!(seen(&dropped), MAX_LOGGED_BETAS);
+        assert_eq!(seen(&dropped), MAX_LOGGED);
     }
 
     #[test]

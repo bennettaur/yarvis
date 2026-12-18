@@ -20,7 +20,7 @@ pub use http::{ALLOWED_BETAS, ModelCredential, ModelUpstream, SessionUpstream};
 /// Whether the bridge would pass this Messages API body on a line with a
 /// credential.
 pub fn check_model_request(body: &[u8]) -> Result<(), String> {
-    inspect::check(body)
+    inspect::check(body, &|_| {})
 }
 
 use crate::frame::{Channel, FrameError};
