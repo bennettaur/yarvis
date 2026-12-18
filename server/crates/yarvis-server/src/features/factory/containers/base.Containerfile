@@ -54,6 +54,9 @@ COPY --from=bridge /yarvis-bridge /opt/yarvis/bridge
 RUN ln -s /opt/yarvis/bridge /usr/local/bin/gh
 
 RUN useradd --create-home --shell /bin/bash builder
+# The bridge runs as its own user, so the builder can't reach into it
+# (its pipe to the host through /proc, or a signal).
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin yarvis-bridge
 # Debian's /etc/profile resets PATH, so a login shell would lose the
 # builder's toolchains without this.
 RUN printf '%s\n' 'export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"' \

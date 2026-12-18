@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -16,8 +16,9 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
+use tokio::sync::mpsc;
 
-use super::HostConfig;
+use super::{HostConfig, inspect};
 use crate::frame::Channel;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -46,12 +47,13 @@ const MODEL_ROUTES: [&str; 2] = ["/v1/messages", "/v1/messages/count_tokens"];
 
 /// Dropped from every request before it goes on: what would say who is
 /// asking, and the hop-by-hop headers.
-const DROPPED_REQUEST_HEADERS: [&str; 17] = [
+const DROPPED_REQUEST_HEADERS: [&str; 18] = [
     "authorization",
     "x-api-key",
     "x-yarvis-session-key",
     "x-yarvis-session-token",
     "x-yarvis-workspace",
+    "x-yarvis-workspace-id",
     "cookie",
     "proxy-authorization",
     "host",
@@ -82,6 +84,33 @@ const DROPPED_RESPONSE_HEADERS: [&str; 9] = [
 /// The beta that lets a subscription OAuth token call the Messages API.
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
+/// The `anthropic-beta` values the container may send: what Claude Code
+/// 2.1.347 sends. An unknown one is dropped and logged, so a Claude
+/// Code update that adds one shows up in the server log instead of breaking
+/// builds, and nothing turns on a beta that reaches out (web fetch, MCP
+/// servers, code execution) without passing here.
+pub const ALLOWED_BETAS: [&str; 8] = [
+    "advanced-tool-use-2025-11-20",
+    "claude-code-20250219",
+    "context-management-2025-06-27",
+    "effort-2025-11-24",
+    "interleaved-thinking-2025-05-14",
+    "mid-conversation-tool-changes-2026-07-01",
+    "per-turn-control-2026-07-01",
+    "thinking-token-count-2026-05-13",
+];
+
+/// The model response headers Claude Code reads, plus the rate-limit family.
+/// The rest, the organization id among them, stays on the host.
+const MODEL_RESPONSE_HEADERS: [&str; 5] = [
+    "content-type",
+    "request-id",
+    "retry-after",
+    "retry-after-ms",
+    "x-should-retry",
+];
+const RATE_LIMIT_HEADERS: &str = "anthropic-ratelimit-";
+
 /// Where the session channel goes: the session listener, as the run's build
 /// terminal.
 pub struct SessionUpstream {
@@ -90,6 +119,9 @@ pub struct SessionUpstream {
     /// The build terminal's session key. An ingest body naming another is
     /// refused.
     pub session_key: String,
+    /// The run's workspace. An attention body naming another, or none, is
+    /// refused.
+    pub workspace_id: String,
     /// Added to `/mcp` requests.
     pub mcp_headers: Vec<(String, String)>,
     /// Added to the allowed `/ingest/*` requests.
@@ -115,9 +147,20 @@ pub struct ModelUpstream {
     pub credential: ModelCredential,
 }
 
+/// A session route that stays quiet longer than this has stalled. MCP tool
+/// calls send progress every 30 seconds, since Claude Code drops a silent one
+/// after five minutes.
+const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+/// `/ingest/permission` holds a request open for up to a day, waiting for the
+/// user (`PERMISSION_HOLD` in the server). A little past that is a stall.
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(86_400 + 60);
+/// The container has this long to send a request's head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Clone)]
 pub(super) struct Clients {
     session: reqwest::Client,
+    permission: reqwest::Client,
     model: reqwest::Client,
 }
 
@@ -125,11 +168,19 @@ impl Clients {
     pub(super) fn new() -> Result<Self, String> {
         // Never a proxy from the server's environment, and never a redirect,
         // which would replay the credentials to wherever it pointed.
-        let session = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .http1_only()
-            .connect_timeout(Duration::from_secs(5))
+        let session_client = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .http1_only()
+                .connect_timeout(Duration::from_secs(5))
+        };
+        let session = session_client()
+            .read_timeout(SESSION_READ_TIMEOUT)
+            .build()
+            .map_err(|e| format!("couldn't build the session client: {e}"))?;
+        let permission = session_client()
+            .timeout(PERMISSION_TIMEOUT)
             .build()
             .map_err(|e| format!("couldn't build the session client: {e}"))?;
         let model = reqwest::Client::builder()
@@ -139,7 +190,11 @@ impl Clients {
             .read_timeout(Duration::from_secs(600))
             .build()
             .map_err(|e| format!("couldn't build the model client: {e}"))?;
-        Ok(Self { session, model })
+        Ok(Self {
+            session,
+            permission,
+            model,
+        })
     }
 }
 
@@ -162,6 +217,8 @@ pub(super) async fn serve(
     });
     let _ = hyper::server::conn::http1::Builder::new()
         .max_buf_size(MAX_HEAD)
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HEAD_TIMEOUT)
         .serve_connection(TokioIo::new(stream), service)
         .await;
 }
@@ -211,21 +268,144 @@ fn too_large(limit: usize) -> Response<Body> {
     )
 }
 
-/// A model request is sent on as it arrives, since prompts can be large and
-/// nothing here reads them. The stream fails once it passes `limit` bytes,
-/// which ends the upstream request, and `over` says why.
-fn capped_stream(body: Incoming, limit: usize, over: Arc<AtomicBool>) -> reqwest::Body {
-    let mut seen = 0usize;
-    let stream = body.into_data_stream().map(move |chunk| {
-        let chunk = chunk.map_err(|e| Box::new(e) as BoxError)?;
-        seen = seen.saturating_add(chunk.len());
-        if seen > limit {
-            over.store(true, Ordering::SeqCst);
-            return Err(BoxError::from("the request is over the bridge's limit"));
+/// How many chunks the checker may fall behind the upload.
+const CHECK_QUEUE: usize = 8;
+
+/// A model request body on its way upstream. It fails once it passes the
+/// cap, and, when `checked`, once the checker refuses it. The newest chunk
+/// is always held back, and the last one goes only after the checker passed
+/// the whole body, so a refused request never reaches the API whole.
+struct Gate {
+    body: http_body_util::BodyDataStream<Incoming>,
+    held: Option<Bytes>,
+    feed: Option<mpsc::Sender<Bytes>>,
+    verdict: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    seen: usize,
+    limit: usize,
+    stop: Arc<Mutex<Option<Stopped>>>,
+    finished: bool,
+}
+
+/// Why the bridge cut a model request off.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Stopped {
+    TooLarge,
+    Refused(String),
+}
+
+impl Gate {
+    fn new(body: Incoming, limit: usize, checked: bool) -> (Self, Arc<Mutex<Option<Stopped>>>) {
+        let stop = Arc::new(Mutex::new(None));
+        let (feed, verdict) = if checked {
+            let (sender, receiver) = mpsc::channel(CHECK_QUEUE);
+            let verdict = tokio::task::spawn_blocking(move || {
+                inspect::check(inspect::Chunks {
+                    receiver,
+                    current: Bytes::new(),
+                })
+            });
+            (Some(sender), Some(verdict))
+        } else {
+            (None, None)
+        };
+        let gate = Self {
+            body: body.into_data_stream(),
+            held: None,
+            feed,
+            verdict,
+            seen: 0,
+            limit,
+            stop: stop.clone(),
+            finished: false,
+        };
+        (gate, stop)
+    }
+
+    fn cut(&mut self, why: Stopped) -> BoxError {
+        self.finished = true;
+        let message = match &why {
+            Stopped::TooLarge => "the request is over the bridge's limit".to_string(),
+            Stopped::Refused(why) => why.clone(),
+        };
+        *self.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        BoxError::from(message)
+    }
+
+    /// The checker's answer, once it has stopped reading.
+    async fn verdict(&mut self) -> Result<(), String> {
+        match self.verdict.take() {
+            Some(verdict) => verdict
+                .await
+                .unwrap_or_else(|_| Err("the bridge couldn't check this request".into())),
+            None => Ok(()),
         }
-        Ok(chunk)
-    });
-    reqwest::Body::wrap_stream(stream)
+    }
+
+    async fn next(mut self) -> Option<(Result<Bytes, BoxError>, Self)> {
+        if self.finished {
+            return None;
+        }
+        loop {
+            // The checker can refuse before the container sends more, so its
+            // answer is waited on beside the next chunk.
+            let next = match self.verdict.as_mut() {
+                Some(verdict) => tokio::select! {
+                    next = self.body.next() => next,
+                    checked = verdict => {
+                        self.verdict = None;
+                        let why = match checked {
+                            Ok(Err(why)) => why,
+                            // It can't pass before the body ends.
+                            Ok(Ok(())) => "the request ended early".into(),
+                            Err(_) => "the bridge couldn't check this request".into(),
+                        };
+                        let error = self.cut(Stopped::Refused(why));
+                        return Some((Err(error), self));
+                    }
+                },
+                None => self.body.next().await,
+            };
+            match next {
+                Some(Ok(chunk)) => {
+                    self.seen = self.seen.saturating_add(chunk.len());
+                    if self.seen > self.limit {
+                        let error = self.cut(Stopped::TooLarge);
+                        return Some((Err(error), self));
+                    }
+                    let fed = match &self.feed {
+                        Some(feed) => feed.send(chunk.clone()).await.is_ok(),
+                        None => true,
+                    };
+                    if !fed {
+                        // The checker stopped reading early: it refused.
+                        let why = self.verdict().await.err().unwrap_or_default();
+                        let error = self.cut(Stopped::Refused(why));
+                        return Some((Err(error), self));
+                    }
+                    if let Some(previous) = self.held.replace(chunk) {
+                        return Some((Ok(previous), self));
+                    }
+                }
+                Some(Err(e)) => {
+                    self.finished = true;
+                    return Some((Err(Box::new(e)), self));
+                }
+                None => {
+                    self.feed = None;
+                    if let Err(why) = self.verdict().await {
+                        let error = self.cut(Stopped::Refused(why));
+                        return Some((Err(error), self));
+                    }
+                    self.finished = true;
+                    return self.held.take().map(|last| (Ok(last), self));
+                }
+            }
+        }
+    }
+
+    fn into_body(self) -> reqwest::Body {
+        reqwest::Body::wrap_stream(futures_util::stream::unfold(self, Gate::next))
+    }
 }
 
 fn declares_more_than(headers: &HeaderMap, limit: usize) -> bool {
@@ -279,13 +459,17 @@ fn forwarded_headers(from: &HeaderMap, added: &[(String, String)]) -> Result<Hea
     Ok(headers)
 }
 
-/// Whether an ingest body names a session other than the build terminal's.
-/// Only a top-level `sessionKey` is read: that is where the hooks put it.
-fn names_another_session(body: &[u8], session_key: &str) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("sessionKey").cloned())
-        .is_some_and(|key| key.as_str() != Some(session_key))
+/// Whether an ingest body speaks for anyone but the build terminal: another
+/// session key, or, on `/ingest/attention`, any workspace but the run's.
+/// Only top-level fields are read: that is where the hooks put them.
+fn names_someone_else(path: &str, body: &[u8], upstream: &SessionUpstream) -> bool {
+    let parsed = serde_json::from_slice::<serde_json::Value>(body).ok();
+    let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
+    let other_session =
+        field("sessionKey").is_some_and(|key| key.as_str() != Some(upstream.session_key.as_str()));
+    let other_workspace = path == "/ingest/attention"
+        && field("workspaceId").and_then(|w| w.as_str()) != Some(upstream.workspace_id.as_str());
+    other_session || other_workspace
 }
 
 async fn session(
@@ -306,7 +490,7 @@ async fn session(
         Ok(body) => body,
         Err(response) => return *response,
     };
-    if route == SessionRoute::Ingest && names_another_session(&body, &upstream.session_key) {
+    if route == SessionRoute::Ingest && names_someone_else(parts.uri.path(), &body, upstream) {
         return text(
             StatusCode::FORBIDDEN,
             "this bridge speaks only for its own build terminal",
@@ -327,14 +511,26 @@ async fn session(
         upstream.port,
         parts.uri.path_and_query().map_or("/", |p| p.as_str())
     );
-    let sent = clients
-        .session
+    let client = if parts.uri.path() == "/ingest/permission" {
+        &clients.permission
+    } else {
+        &clients.session
+    };
+    let sent = client
         .request(parts.method, url)
         .headers(headers)
         .body(body)
         .send()
         .await;
-    relay(sent)
+    relay(sent, session_response_header)
+}
+
+fn session_response_header(name: &str) -> bool {
+    !DROPPED_RESPONSE_HEADERS.contains(&name)
+}
+
+fn model_response_header(name: &str) -> bool {
+    MODEL_RESPONSE_HEADERS.contains(&name) || name.starts_with(RATE_LIMIT_HEADERS)
 }
 
 fn model_headers(from: &HeaderMap, credential: &ModelCredential) -> Result<HeaderMap, String> {
@@ -349,26 +545,54 @@ fn model_headers(from: &HeaderMap, credential: &ModelCredential) -> Result<Heade
             let value = HeaderValue::try_from(format!("Bearer {token}"))
                 .map_err(|_| "the factory OAuth token has a character a header can't hold")?;
             headers.insert(header::AUTHORIZATION, value);
-            let betas = headers
-                .get_all("anthropic-beta")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .map(str::trim)
-                .filter(|b| !b.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            let mut joined = betas.clone();
-            if !betas.iter().any(|b| b == OAUTH_BETA) {
-                joined.push(OAUTH_BETA.to_string());
-            }
-            let value = HeaderValue::try_from(joined.join(","))
-                .map_err(|_| "the container's anthropic-beta header isn't text")?;
-            headers.insert("anthropic-beta", value);
         }
         ModelCredential::None => {}
     }
+    let mut betas = allowed_betas(from);
+    if matches!(credential, ModelCredential::OAuthToken(_)) && !betas.contains(&OAUTH_BETA) {
+        betas.push(OAUTH_BETA);
+    }
+    headers.remove("anthropic-beta");
+    if !betas.is_empty() {
+        // Every value is one of ours, so this is always a valid header.
+        let value = HeaderValue::try_from(betas.join(","))
+            .map_err(|_| "an allowed beta isn't a header value")?;
+        headers.insert("anthropic-beta", value);
+    }
     Ok(headers)
+}
+
+/// The container's betas that are on the list, as the list spells them.
+fn allowed_betas(from: &HeaderMap) -> Vec<&'static str> {
+    let mut kept = Vec::new();
+    let sent = from
+        .get_all("anthropic-beta")
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b','))
+        .map(<[u8]>::trim_ascii)
+        .filter(|b| !b.is_empty());
+    for beta in sent {
+        match ALLOWED_BETAS
+            .iter()
+            .chain([&OAUTH_BETA])
+            .find(|allowed| allowed.as_bytes() == beta)
+        {
+            Some(allowed) if !kept.contains(allowed) => kept.push(*allowed),
+            Some(_) => {}
+            None => tracing::warn!(
+                "[factory] bridge dropped the anthropic-beta value {}",
+                printable(beta)
+            ),
+        }
+    }
+    kept
+}
+
+/// Container-written bytes made safe for one log line.
+pub(super) fn printable(bytes: &[u8]) -> String {
+    const MAX: usize = 200;
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX)]);
+    text.escape_default().to_string()
 }
 
 async fn model(
@@ -384,8 +608,10 @@ async fn model(
     if declares_more_than(&parts.headers, MAX_MODEL_BODY) {
         return too_large(MAX_MODEL_BODY);
     }
-    let over = Arc::new(AtomicBool::new(false));
-    let body = capped_stream(body, MAX_MODEL_BODY, over.clone());
+    // A local server bills nobody and reaches nothing on its own.
+    let checked = !matches!(upstream.credential, ModelCredential::None);
+    let (gate, stop) = Gate::new(body, MAX_MODEL_BODY, checked);
+    let body = gate.into_body();
     let headers = match model_headers(&parts.headers, &upstream.credential) {
         Ok(headers) => headers,
         Err(e) => return text(StatusCode::BAD_REQUEST, e),
@@ -402,14 +628,16 @@ async fn model(
         .body(body)
         .send()
         .await;
-    if over.load(Ordering::SeqCst) {
-        return too_large(MAX_MODEL_BODY);
+    let stopped = stop.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match stopped {
+        Some(Stopped::TooLarge) => too_large(MAX_MODEL_BODY),
+        Some(Stopped::Refused(why)) => text(StatusCode::BAD_REQUEST, why),
+        None => relay(sent, model_response_header),
     }
-    relay(sent)
 }
 
-/// The upstream response, streamed back.
-fn relay(sent: reqwest::Result<reqwest::Response>) -> Response<Body> {
+/// The upstream response, streamed back with the headers `keep` passes.
+fn relay(sent: reqwest::Result<reqwest::Response>, keep: fn(&str) -> bool) -> Response<Body> {
     let upstream = match sent {
         Ok(upstream) => upstream,
         // The error can name the URL, which is ours, not a secret, but it
@@ -417,9 +645,11 @@ fn relay(sent: reqwest::Result<reqwest::Response>) -> Response<Body> {
         Err(_) => return text(StatusCode::BAD_GATEWAY, "the bridge couldn't reach it"),
     };
     let status = upstream.status();
-    let mut headers = upstream.headers().clone();
-    for name in DROPPED_RESPONSE_HEADERS {
-        headers.remove(name);
+    let mut headers = HeaderMap::new();
+    for (name, value) in upstream.headers() {
+        if keep(name.as_str()) {
+            headers.append(name.clone(), value.clone());
+        }
     }
     let body = StreamBody::new(
         upstream
@@ -503,18 +733,54 @@ mod tests {
 
     #[test]
     fn an_ingest_body_may_name_only_the_build_terminal() {
-        let mine = "ws-claude:1";
-        assert!(!names_another_session(
+        let mine = SessionUpstream {
+            port: 1,
+            session_key: "ws-claude:1".into(),
+            workspace_id: "1".into(),
+            mcp_headers: Vec::new(),
+            ingest_headers: Vec::new(),
+        };
+        let activity = "/ingest/activity";
+        assert!(!names_someone_else(
+            activity,
             br#"{"sessionKey":"ws-claude:1"}"#,
-            mine
+            &mine
         ));
-        assert!(!names_another_session(br#"{"kind":"stop"}"#, mine));
-        assert!(!names_another_session(b"not json", mine));
-        assert!(names_another_session(
+        assert!(!names_someone_else(activity, br#"{"kind":"stop"}"#, &mine));
+        assert!(!names_someone_else(activity, b"not json", &mine));
+        assert!(names_someone_else(
+            activity,
             br#"{"sessionKey":"ws-claude:2"}"#,
-            mine
+            &mine
         ));
-        assert!(names_another_session(br#"{"sessionKey":7}"#, mine));
+        assert!(names_someone_else(activity, br#"{"sessionKey":7}"#, &mine));
+    }
+
+    #[test]
+    fn an_attention_body_must_name_the_runs_workspace() {
+        let mine = SessionUpstream {
+            port: 1,
+            session_key: "ws-claude:1".into(),
+            workspace_id: "1".into(),
+            mcp_headers: Vec::new(),
+            ingest_headers: Vec::new(),
+        };
+        let attention = "/ingest/attention";
+        let body = |workspace: &str| {
+            format!(r#"{{"sessionKey":"ws-claude:1","kind":"stop"{workspace}}}"#).into_bytes()
+        };
+        assert!(!names_someone_else(
+            attention,
+            &body(r#","workspaceId":"1""#),
+            &mine
+        ));
+        assert!(names_someone_else(
+            attention,
+            &body(r#","workspaceId":"2""#),
+            &mine
+        ));
+        assert!(names_someone_else(attention, &body(""), &mine));
+        assert!(names_someone_else(attention, b"not json", &mine));
     }
 
     #[test]
@@ -540,14 +806,65 @@ mod tests {
         assert_eq!(headers["authorization"], "Bearer tok");
         assert_eq!(
             headers["anthropic-beta"],
-            "interleaved-thinking-2025-05-14,fine-grained,oauth-2025-04-20"
+            "interleaved-thinking-2025-05-14,oauth-2025-04-20"
         );
         // Not added twice.
         let again = model_headers(&headers, &ModelCredential::OAuthToken("tok".into())).unwrap();
         assert_eq!(
             again["anthropic-beta"],
-            "interleaved-thinking-2025-05-14,fine-grained,oauth-2025-04-20"
+            "interleaved-thinking-2025-05-14,oauth-2025-04-20"
         );
+    }
+
+    #[test]
+    fn only_listed_betas_go_on() {
+        let mut from = HeaderMap::new();
+        from.append(
+            "anthropic-beta",
+            HeaderValue::from_static("web-fetch-2025-09-10, claude-code-20250219"),
+        );
+        from.append(
+            "anthropic-beta",
+            HeaderValue::from_static("mcp-client-2025-11-20,claude-code-20250219,,"),
+        );
+        for credential in [ModelCredential::ApiKey("k".into()), ModelCredential::None] {
+            let headers = model_headers(&from, &credential).unwrap();
+            assert_eq!(headers["anthropic-beta"], "claude-code-20250219");
+        }
+        let mut unknown = HeaderMap::new();
+        unknown.insert(
+            "anthropic-beta",
+            HeaderValue::from_static("files-api-2025-04-14"),
+        );
+        let headers = model_headers(&unknown, &ModelCredential::ApiKey("k".into())).unwrap();
+        assert!(headers.get("anthropic-beta").is_none());
+    }
+
+    #[test]
+    fn model_responses_keep_only_what_claude_code_reads() {
+        for name in [
+            "content-type",
+            "request-id",
+            "retry-after",
+            "anthropic-ratelimit-unified-status",
+            "anthropic-ratelimit-input-tokens-remaining",
+        ] {
+            assert!(model_response_header(name), "{name}");
+        }
+        for name in [
+            "anthropic-organization-id",
+            "set-cookie",
+            "cf-ray",
+            "via",
+            "content-length",
+        ] {
+            assert!(!model_response_header(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn container_text_is_logged_on_one_line() {
+        assert_eq!(printable(b"a\nb\x1b[2J"), "a\\nb\\u{1b}[2J");
     }
 
     #[test]

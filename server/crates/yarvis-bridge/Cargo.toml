@@ -18,6 +18,8 @@ host = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:reqwest",
+    "dep:serde",
+    "dep:tracing",
 ]
 
 [dependencies]
@@ -30,9 +32,11 @@ http-body-util = { version = "0.1", optional = true }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "stream"], optional = true }
+serde = { version = "1", optional = true }
+tracing = { version = "0.1", optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "test-util"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [[bin]]

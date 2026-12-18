@@ -8,19 +8,22 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 
 use super::HostConfig;
 use super::sni;
 
 /// Where a container builder may fetch dependencies from: crates, npm and
-/// Bun packages, PyPI, rustup's toolchains and Bun's installer. No GitHub.
-pub const REGISTRY_HOSTS: [&str; 8] = [
-    "crates.io",
+/// Bun packages, PyPI, rustup's toolchains and Bun's installer. No GitHub,
+/// and not `crates.io` itself, the API `cargo publish` uses: the index and
+/// downloads have hosts of their own.
+pub const REGISTRY_HOSTS: [&str; 7] = [
     "static.crates.io",
     "index.crates.io",
     "registry.npmjs.org",
@@ -35,6 +38,9 @@ const MODEL_API_HOST: &str = "api.anthropic.com";
 const HTTPS_PORT: u16 = 443;
 const MAX_CONNECT_HEAD: usize = 8 * 1024;
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A tunnel with nothing moving either way this long is closed. Package
+/// managers open a new one when they need it.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub type ResolveFuture<'a> =
     Pin<Box<dyn Future<Output = std::io::Result<Vec<SocketAddr>>> + Send + 'a>>;
@@ -66,7 +72,7 @@ impl Resolve for PublicDns {
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
+            let [a, b, c, _] = v4.octets();
             !(v4.is_private()
                 || v4.is_loopback()
                 || v4.is_link_local()
@@ -78,20 +84,33 @@ fn is_public(ip: IpAddr) -> bool {
                 || a >= 240
                 // Shared address space (carrier NAT) and benchmarking.
                 || (a == 100 && (64..128).contains(&b))
-                || (a == 198 && (18..20).contains(&b)))
+                || (a == 198 && (18..20).contains(&b))
+                // IETF protocol assignments.
+                || (a == 192 && b == 0 && c == 0))
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = v6.segments()[0];
+            let [first, second, ..] = v6.segments();
+            // IPv4-compatible (::a.b.c.d), deprecated but still routed by
+            // some stacks to the address it embeds.
+            let v4_compatible = v6.segments()[..6].iter().all(|s| *s == 0);
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                // Unique local, link-local and documentation.
+                || v4_compatible
+                // Unique local, link-local, site-local and documentation.
                 || (first & 0xfe00) == 0xfc00
                 || (first & 0xffc0) == 0xfe80
-                || first == 0x2001 && v6.segments()[1] == 0x0db8)
+                || (first & 0xffc0) == 0xfec0
+                || first == 0x2001 && second == 0x0db8
+                // Prefixes that carry an IPv4 address to a gateway: NAT64
+                // (well-known and local-use), 6to4 and Teredo. The address
+                // they reach can be anything.
+                || first == 0x0064 && second == 0xff9b
+                || first == 0x2002
+                || first == 0x2001 && second == 0)
         }
     }
 }
@@ -245,13 +264,87 @@ pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
     if upstream.write_all(&hello.raw).await.is_err() {
         return;
     }
-    let _ = tokio::io::copy_bidirectional_with_sizes(
-        &mut stream,
-        &mut upstream,
+    copy_until_idle(&mut stream, &mut upstream, IDLE_TIMEOUT).await;
+}
+
+/// Copies both ways until either side closes or nothing has moved for `idle`.
+async fn copy_until_idle(
+    a: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    b: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    idle: Duration,
+) {
+    let moved = Arc::new(Mutex::new(Instant::now()));
+    let mut a = Watched {
+        inner: a,
+        moved: moved.clone(),
+    };
+    let copying = tokio::io::copy_bidirectional_with_sizes(
+        &mut a,
+        b,
         crate::container::COPY_BUFFER,
         crate::container::COPY_BUFFER,
-    )
-    .await;
+    );
+    let watching = async {
+        loop {
+            let deadline = *moved.lock().unwrap_or_else(|e| e.into_inner()) + idle;
+            if Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep_until(deadline).await;
+        }
+    };
+    tokio::select! {
+        _ = copying => {}
+        _ = watching => {}
+    }
+}
+
+/// A stream that records when bytes last moved through it. Every byte of a
+/// tunnel passes through the container's side, so watching it is enough.
+struct Watched<'a, S> {
+    inner: &'a mut S,
+    moved: Arc<Mutex<Instant>>,
+}
+
+impl<S> Watched<'_, S> {
+    fn touch(&self, moved: bool) {
+        if moved {
+            *self.moved.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut *self.inner).poll_read(cx, buf);
+        self.touch(buf.filled().len() > before);
+        polled
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let polled = Pin::new(&mut *self.inner).poll_write(cx, data);
+        self.touch(matches!(polled, Poll::Ready(Ok(n)) if n > 0));
+        polled
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
 }
 
 #[cfg(test)]
@@ -273,6 +366,8 @@ mod tests {
             ("api.github.com:443", "isn't reachable"),
             ("api.anthropic.com:443", "ANTHROPIC_BASE_URL"),
             ("crates.io.evil.example:443", "isn't reachable"),
+            // The API host, which takes `cargo publish`.
+            ("crates.io:443", "isn't reachable"),
             ("1.2.3.4:443", "isn't reachable"),
             ("[::1]:443", "isn't reachable"),
         ] {
@@ -312,11 +407,40 @@ mod tests {
             "fe80::1",
             "::ffff:127.0.0.1",
             "::ffff:192.168.1.1",
+            "192.0.0.170",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a00:1",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378::1",
+            "::127.0.0.1",
+            "::8.8.8.8",
+            "fec0::1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["151.101.0.1", "2a04:4e42::1", "::ffff:151.101.0.1"] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_with_nothing_moving_is_closed() {
+        let (mut container, mut ours) = tokio::io::duplex(1024);
+        let (mut theirs, mut upstream) = tokio::io::duplex(1024);
+        let copying = tokio::spawn(async move {
+            copy_until_idle(&mut ours, &mut upstream, IDLE_TIMEOUT).await;
+        });
+        // Traffic keeps it open past the timeout.
+        for _ in 0..3 {
+            tokio::time::advance(IDLE_TIMEOUT / 2).await;
+            container.write_all(b"x").await.unwrap();
+            let mut byte = [0u8; 1];
+            theirs.read_exact(&mut byte).await.unwrap();
+        }
+        assert!(!copying.is_finished());
+        tokio::time::advance(IDLE_TIMEOUT).await;
+        copying.await.unwrap();
+        let mut rest = Vec::new();
+        container.read_to_end(&mut rest).await.unwrap();
     }
 }

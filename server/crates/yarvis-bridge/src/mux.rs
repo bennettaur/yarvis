@@ -38,6 +38,10 @@ const READ_BUFFER: usize = 64 * 1024;
 const QUEUED_OPENS: usize = 16;
 /// What the writer gathers into one write.
 const WRITE_BATCH: usize = 64 * 1024;
+/// Bytes a stream may keep sending after its user stopped reading, before
+/// it is reset. Enough for the rest of a request the host answered early
+/// (a 413, say) to drain so the answer can be read.
+const DISCARD_LIMIT: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -196,6 +200,7 @@ async fn receive_pump(
     halves: Arc<AtomicU8>,
 ) {
     let mut discarding = false;
+    let mut discarded = 0usize;
     loop {
         let (data, fin) = {
             let mut state = lock(&inbound.0);
@@ -214,6 +219,14 @@ async fn receive_pump(
                     _ = reset.changed() => break,
                 };
                 discarding = written.is_err();
+            }
+            if discarding {
+                discarded = discarded.saturating_add(data.len());
+                if discarded > DISCARD_LIMIT {
+                    let _ = shared.control.send(Frame::Reset { stream: id }).await;
+                    shared.reset(id);
+                    break;
+                }
             }
             lock(&inbound.0).outstanding -= data.len();
             let credit = Frame::Window {
@@ -692,6 +705,25 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(10), reopened)
             .await
             .expect("a slot should free up once the held streams close");
+    }
+
+    #[tokio::test]
+    async fn a_stream_nobody_reads_is_reset_past_the_discard_limit() {
+        let (container, mut host) = pair();
+        let mut ours = container.opener.open(Channel::Session).await.unwrap();
+        drop(host.incoming.recv().await.unwrap());
+        let chunk = vec![0u8; 1024 * 1024];
+        let mut sent = 0usize;
+        let writing = async {
+            while ours.write_all(&chunk).await.is_ok() {
+                sent += chunk.len();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), writing)
+            .await
+            .expect("the stream should be reset");
+        assert!(sent >= DISCARD_LIMIT, "{sent}");
+        assert!(sent <= DISCARD_LIMIT + 2 * MAX_CREDIT + 2 * DUPLEX_BUFFER + chunk.len());
     }
 
     #[tokio::test]

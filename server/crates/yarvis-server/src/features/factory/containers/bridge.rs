@@ -7,7 +7,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 use yarvis_bridge::frame::FrameError;
@@ -15,11 +15,13 @@ use yarvis_bridge::host::{
     self, EgressPolicy, HostConfig, ModelCredential, ModelUpstream, SessionUpstream,
 };
 
-use super::runner::PASSED_ENV;
+use super::runner::{PASSED_ENV, kill_group};
 use crate::AppState;
 use crate::factory_lines::ContainerCredential;
-use crate::features::attention::ingest::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
-use crate::features::factory::steps::{FactoryStep, session_key_workspace};
+use crate::features::attention::ingest::{
+    SESSION_KEY_HEADER, SESSION_TOKEN_HEADER, WORKSPACE_ID_HEADER,
+};
+use crate::features::factory::steps::{FactoryStep, StepStatus, session_key_workspace};
 use crate::features::factory::store::FactoryRun;
 use crate::features::mcp_server::WORKSPACE_HEADER;
 
@@ -32,8 +34,12 @@ const ANTHROPIC_API: &str = "https://api.anthropic.com";
 pub const API_KEY_SECRET: &str = "factory_anthropic_api_key";
 pub const OAUTH_TOKEN_SECRET: &str = "factory_claude_oauth_token";
 /// Lines of the container end's stderr logged per bridge, so a looping error
-/// can't fill the log.
+/// can't fill the log. Past it, stderr is read and dropped.
 const MAX_LOGGED_LINES: usize = 50;
+/// Bytes of one stderr line kept; the rest of a longer line is dropped.
+const MAX_LINE: usize = 4096;
+/// The image's user for the container end, which the builder isn't.
+const BRIDGE_USER: &str = "yarvis-bridge";
 
 /// A running bridge. Dropping it stops the container end.
 pub struct BridgeHandle {
@@ -66,7 +72,7 @@ impl BridgeHandle {
     pub async fn stop(mut self) {
         self.done.abort();
         if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
+            kill_group(child.id());
             let _ = child.wait().await;
         }
     }
@@ -74,7 +80,11 @@ impl BridgeHandle {
 
 impl Drop for BridgeHandle {
     fn drop(&mut self) {
+        // Aborting `done` stops the host end's tasks with it.
         self.done.abort();
+        if let Some(child) = &self.child {
+            kill_group(child.id());
+        }
     }
 }
 
@@ -100,7 +110,15 @@ pub async fn start(
     }
     let config = host_config(state, run, step).await?;
     let mut child = Command::new("container")
-        .args(["exec", "-i", container, BRIDGE_PATH, "serve"])
+        .args([
+            "exec",
+            "-i",
+            "--user",
+            BRIDGE_USER,
+            container,
+            BRIDGE_PATH,
+            "serve",
+        ])
         .env_clear()
         .envs(
             PASSED_ENV
@@ -129,13 +147,45 @@ pub async fn start(
 /// Logs what the container end prints: its protocol errors and the reason
 /// it exited.
 async fn log_stderr(stderr: impl AsyncRead + Unpin, run: uuid::Uuid) {
-    let mut lines = BufReader::new(stderr).lines();
+    read_stderr(stderr, |line| {
+        tracing::warn!("[factory] run {run}'s bridge: {line}")
+    })
+    .await;
+}
+
+/// Hands `log` up to [`MAX_LOGGED_LINES`] lines of `stderr`, each cut to
+/// [`MAX_LINE`] bytes and escaped, then reads the rest without keeping it.
+/// The container end is the container's program, so it gets no more of the
+/// host's memory or log than that.
+async fn read_stderr(mut stderr: impl AsyncRead + Unpin, mut log: impl FnMut(String)) {
+    let mut chunk = [0u8; 4096];
+    let mut line = Vec::new();
     let mut logged = 0;
-    while let Ok(Some(line)) = lines.next_line().await {
-        if logged < MAX_LOGGED_LINES {
-            tracing::warn!("[factory] run {run}'s bridge: {line}");
-            logged += 1;
+    let mut emit = |line: &mut Vec<u8>, logged: &mut usize| {
+        if *logged < MAX_LOGGED_LINES {
+            log(String::from_utf8_lossy(line).escape_debug().to_string());
+            *logged += 1;
         }
+        line.clear();
+    };
+    loop {
+        let n = match stderr.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if logged >= MAX_LOGGED_LINES {
+            continue;
+        }
+        for &byte in &chunk[..n] {
+            if byte == b'\n' {
+                emit(&mut line, &mut logged);
+            } else if line.len() < MAX_LINE {
+                line.push(byte);
+            }
+        }
+    }
+    if !line.is_empty() {
+        emit(&mut line, &mut logged);
     }
 }
 
@@ -182,7 +232,10 @@ pub(crate) async fn host_config(
         .ok_or("the step has no terminal yet")?;
     let workspace = step.workspace_id.ok_or("the step has no workspace")?;
     // The bridge speaks as this terminal, so it must be the run's own build
-    // terminal and nothing else.
+    // terminal, still at work, and nothing else.
+    if step.kind != "build" || !matches!(step.status, StepStatus::Running | StepStatus::Waiting) {
+        return Err("the step isn't a build step at work".into());
+    }
     if step.run_id != run.id
         || run.workspace_id != Some(workspace)
         || session_key_workspace(session_key) != Some(workspace)
@@ -227,12 +280,15 @@ pub(crate) async fn host_config(
     };
     let mut mcp_headers = identity(&tokens.mcp);
     mcp_headers.push((WORKSPACE_HEADER.to_string(), workspace.to_string()));
+    let mut ingest_headers = identity(&tokens.attention);
+    ingest_headers.push((WORKSPACE_ID_HEADER.to_string(), workspace.to_string()));
     Ok(HostConfig {
         session: SessionUpstream {
             port,
             session_key: session_key.to_string(),
+            workspace_id: workspace.to_string(),
             mcp_headers,
-            ingest_headers: identity(&tokens.attention),
+            ingest_headers,
         },
         model,
         egress: EgressPolicy::registries(),
@@ -476,6 +532,9 @@ mod tests {
             Box::new(|_, step| step.session_key = Some(format!("ws-claude:{}", Uuid::new_v4()))),
             Box::new(|run, _| run.workspace_id = Some(Uuid::new_v4())),
             Box::new(|_, step| step.run_id = Uuid::new_v4()),
+            Box::new(|_, step| step.kind = "refine".into()),
+            Box::new(|_, step| step.status = StepStatus::Done),
+            Box::new(|_, step| step.status = StepStatus::Cancelled),
             Box::new(|run, _| run.line_config = None),
             Box::new(|run, _| {
                 run.line_config = Some(line("local", Some("http://10.0.0.2".into())))
@@ -486,8 +545,47 @@ mod tests {
             edit(&mut run, &mut step);
             assert!(host_config(&state, &run, &step).await.is_err(), "case {i}");
         }
-        let (run, step) = run_and_step(local());
+        let (run, mut step) = run_and_step(local());
+        let config = host_config(&state, &run, &step).await.unwrap();
+        let workspace = run.workspace_id.unwrap().to_string();
+        assert_eq!(config.session.workspace_id, workspace);
+        assert!(
+            config
+                .session
+                .ingest_headers
+                .contains(&(WORKSPACE_ID_HEADER.to_string(), workspace))
+        );
+        // A step held for the user keeps its terminal, and its bridge.
+        step.status = StepStatus::Waiting;
         host_config(&state, &run, &step).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stderr_is_logged_capped_and_escaped_then_drained() {
+        use tokio::io::AsyncWriteExt;
+        let (mut container, host) = tokio::io::duplex(1024);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let seen = lines.clone();
+        let reading = tokio::spawn(read_stderr(host, move |line| {
+            seen.lock().unwrap().push(line)
+        }));
+        let mut first = vec![b'x'; 3 * MAX_LINE];
+        first.push(b'\n');
+        container.write_all(&first).await.unwrap();
+        container.write_all(b"\x1b[2Jforged\r\n").await.unwrap();
+        for _ in 0..2 * MAX_LOGGED_LINES {
+            container.write_all(b"again\n").await.unwrap();
+        }
+        // Far more than the pipe holds: the reader keeps draining.
+        for _ in 0..1024 {
+            container.write_all(&[b'y'; 1024]).await.unwrap();
+        }
+        drop(container);
+        reading.await.unwrap();
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), MAX_LOGGED_LINES);
+        assert_eq!(lines[0].len(), MAX_LINE);
+        assert_eq!(lines[1], "\\u{1b}[2Jforged\\r");
     }
 
     #[tokio::test]
@@ -525,9 +623,9 @@ mod real_container {
     use super::*;
     use crate::features::factory::steps::StepStatus;
 
-    type Seen = Arc<Mutex<Vec<(String, String, String)>>>;
+    type Seen = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
-    /// Records (path, authorization, body) and answers `reply`.
+    /// Records (path, authorization, body, anthropic-beta) and answers `reply`.
     async fn stub(reply: &'static str) -> (u16, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -537,17 +635,20 @@ mod real_container {
             let log = log.clone();
             async move {
                 let (parts, body) = request.into_parts();
-                let body = to_bytes(body, 1 << 20).await.unwrap_or_default();
-                let auth = parts
-                    .headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_string();
+                let body = to_bytes(body, 1 << 26).await.unwrap_or_default();
+                let header = |name: &str| {
+                    parts
+                        .headers
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string()
+                };
                 log.lock().unwrap().push((
                     parts.uri.path().to_string(),
-                    auth,
+                    header("authorization"),
                     String::from_utf8_lossy(&body).into_owned(),
+                    header("anthropic-beta"),
                 ));
                 reply
             }
@@ -619,6 +720,28 @@ mod real_container {
         };
         let handle = start(&state, &name, &run, &step).await.unwrap();
 
+        // The builder (exec's default user) can't reach into the bridge,
+        // which runs as its own user: not its pipe through /proc, not a
+        // signal.
+        let (_, user) = sh(&name, "id -un").await;
+        assert_eq!(user.trim(), "builder");
+        let find = "for p in /proc/[0-9]*; do \
+                    tr '\\0' ' ' < $p/cmdline 2>/dev/null | grep -q '^/opt/yarvis/bridge serve' \
+                    && echo ${p#/proc/}; done";
+        let (_, pid) = sh(&name, find).await;
+        let pid = pid.trim().to_string();
+        assert!(!pid.is_empty() && !pid.contains('\n'), "{pid}");
+        let (_, owner) = sh(&name, &format!("stat -c %U /proc/{pid}")).await;
+        assert_eq!(owner.trim(), BRIDGE_USER);
+        for probe in [
+            format!("cat /proc/{pid}/fd/0"),
+            format!("ls /proc/{pid}/fd"),
+            format!("kill -0 {pid}"),
+        ] {
+            let (ok, out) = sh(&name, &format!("{probe} </dev/null")).await;
+            assert!(!ok, "{probe}: {out}");
+        }
+
         let curl = "curl -sS -o /dev/null -w '%{http_code}' --max-time 20";
         let (_, code) = sh(
             &name,
@@ -671,7 +794,36 @@ mod real_container {
         .await;
         assert!(!ok, "{out}");
 
+        // Claude Code itself: every beta it sends is on the list, and its
+        // requests pass the check a line with a key applies. A Claude Code
+        // update that changes either fails here.
+        let (_, out) = sh(
+            &name,
+            "HOME=/tmp timeout 90 claude -p hi --max-turns 1 2>&1",
+        )
+        .await;
+        let requests: Vec<_> = model_seen.lock().unwrap()[1..].to_vec();
+        assert!(!requests.is_empty(), "{out}");
+        for (_, _, body, betas) in requests {
+            let mut sent: Vec<&str> = betas.split(',').collect();
+            sent.sort_unstable();
+            assert_eq!(sent, yarvis_bridge::host::ALLOWED_BETAS);
+            yarvis_bridge::host::check_model_request(body.as_bytes()).unwrap();
+        }
+
         assert!(!handle.is_finished());
         handle.stop().await;
+        // Stopping takes the container end down with the CLI.
+        let gone = async {
+            loop {
+                let (_, left) = sh(&name, find).await;
+                if left.trim().is_empty() {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), gone)
+            .await
+            .expect("the container end outlived stop");
     }
 }

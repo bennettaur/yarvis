@@ -721,8 +721,9 @@ from it as hostile and lets through only:
   GitHub through Yarvis the same way a locked builder's `gh` does. The
   container never holds a Yarvis token: it sends placeholders, and Yarvis
   drops them and adds the terminal's own. A hook that names another
-  terminal is refused, and so is every other route (the browser routes,
-  the channel). Request bodies are capped at 1 MB.
+  terminal, or an attention hook that names any workspace but the run's, is
+  refused, and so is every other route (the browser routes, the channel).
+  Request bodies are capped at 1 MB.
 - **The model API**, at `ANTHROPIC_BASE_URL`: only `POST /v1/messages` and
   `/v1/messages/count_tokens`, with the credential the line picks under
   **Container model credential**, added on the way out:
@@ -738,27 +739,44 @@ from it as hostile and lets through only:
   Request bodies are capped at 32 MB. A line set to a local server can't be
   saved without its URL, and a build whose line names a secret that isn't set
   fails to start its bridge, saying which secret to add.
-- **The package registries**, through `HTTPS_PROXY`: crates.io
-  (`crates.io`, `index.crates.io`, `static.crates.io`), npm
+
+  On a line with an API key or subscription, a request that would have
+  Anthropic's servers reach out for the builder is refused with a 400: an
+  image or document given by URL or file id, a server tool (web search and
+  fetch, code execution, Anthropic's bash, editor and computer tools, MCP
+  toolsets), or MCP servers, a code execution container or skills. Each
+  would let a builder send your code anywhere on your key. Only the
+  `anthropic-beta` values the pinned Claude Code sends go through; others
+  are dropped and logged as `[factory] bridge dropped the anthropic-beta
+  value …`, so a Claude Code update that needs a new one shows there. The
+  answer comes back with only the headers Claude Code reads. A local server
+  gets the body as sent. When builders run in containers, their Claude Code
+  settings will also deny WebSearch and WebFetch.
+- **The package registries**, through `HTTPS_PROXY`: crates.io's index and
+  downloads (`index.crates.io`, `static.crates.io`, not the `crates.io` API
+  that `cargo publish` uses), npm
   (`registry.npmjs.org`), PyPI (`pypi.org`, `files.pythonhosted.org`),
   rustup (`static.rust-lang.org`) and Bun (`bun.sh`), on port 443 only.
   Each name must resolve to a public address, and the TLS server name the
   builder sends must be the host it asked for, or the tunnel is cut. GitHub
   isn't on the list: a builder reads GitHub through `gh`, and Yarvis
   publishes its commits. `api.anthropic.com` is refused here, since model
-  calls go through the model channel.
+  calls go through the model channel. A tunnel with nothing moving for two
+  minutes is closed.
 
 What the bridge doesn't stop:
 
 - **Domain fronting.** Yarvis sees the host a tunnel names, not what is
   sent inside the TLS. A registry on a shared CDN may serve another site on
   the same edge to a request whose inner `Host` names it.
-- **Publishing.** A builder can publish a package to a registry it can
-  reach if it has that registry's token, and it can put anything in what
+- **Publishing.** A builder can publish to npm, whose uploads go to the
+  same host as its downloads, if it has an npm token, and it can put anything in what
   it publishes through its PR. Neither holds a credential Yarvis didn't
   give it, but its code and its PR text are still its own.
-- **The pipe and the VM.** The bridge's protocol, Yarvis's HTTP handling
-  and Apple's VM are code that could have bugs. A builder that broke out of
+- **The pipe and the VM.** The bridge runs as a user of its own in the
+  container, so the builder can't read or write its pipe through `/proc`
+  or signal it. The bridge's protocol, Yarvis's HTTP handling and Apple's
+  VM are code that could have bugs. A builder that broke out of
   the VM would be running as you.
 - **Spend.** A builder can make as many model calls as its time limit
   allows, so the API key's own spend limit is the cap.

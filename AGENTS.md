@@ -577,8 +577,14 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hostile, adds the build terminal's tokens and the line's model credential
   itself, so neither is in the container, and allows only a fixed list of
   session routes, the Messages API and `CONNECT` to the package registries
-  with the TLS server name held to the host. `Cargo.image.lock` is the
-  workspace lock cut to the bridge, and a test fails when they drift.
+  with the TLS server name held to the host. On a keyed line it parses each
+  Messages body as it streams (`host/inspect.rs`) and refuses anything that
+  makes Anthropic fetch for the builder (URL or file sources, server tools,
+  MCP servers), since that would carry the repo out on the user's key;
+  `anthropic-beta` is held to what the pinned Claude Code sends. The
+  container end runs as its own user, not the builder. `Cargo.image.lock`
+  is the workspace lock cut to the bridge, and a test fails when they
+  drift.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

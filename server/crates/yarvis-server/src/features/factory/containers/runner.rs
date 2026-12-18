@@ -96,7 +96,7 @@ async fn read_tail(stream: Option<impl AsyncRead + Unpin>) -> String {
 
 /// Kills the program and everything it started. On container 1.7.1, killing
 /// the `container build` CLI also stops the build in its builder VM.
-fn kill_group(pid: Option<u32>) {
+pub(super) fn kill_group(pid: Option<u32>) {
     let Some(pgid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
         return;
     };

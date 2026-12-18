@@ -3,6 +3,7 @@
 
 mod egress;
 mod http;
+mod inspect;
 mod sni;
 #[cfg(test)]
 mod tests;
@@ -14,7 +15,13 @@ use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinHandle};
 
 pub use egress::{EgressPolicy, PublicDns, REGISTRY_HOSTS, Resolve, ResolveFuture};
-pub use http::{ModelCredential, ModelUpstream, SessionUpstream};
+pub use http::{ALLOWED_BETAS, ModelCredential, ModelUpstream, SessionUpstream};
+
+/// Whether the bridge would pass this Messages API body on a line with a
+/// credential.
+pub fn check_model_request(body: &[u8]) -> Result<(), String> {
+    inspect::check(body)
+}
 
 use crate::frame::{Channel, FrameError};
 use crate::mux::{Mux, Role};
