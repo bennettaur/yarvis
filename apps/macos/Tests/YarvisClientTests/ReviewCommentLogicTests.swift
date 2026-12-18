@@ -35,6 +35,23 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         #expect(extendTarget(range, to: 12) == CommentTarget(side: .right, line: 12, startLine: 5))
     }
 
+    @Test func suggestsTheNewFileLinesOnGitHubOnly() {
+        let github = PrRef.github(owner: "o", repo: "r", number: 1)
+        let azure = PrRef.azure(org: "o", project: "p", repo: "r", prId: 1)
+        let lines = newLineTexts(parseUnifiedDiff("@@ -1,2 +1,2 @@\n a\n-b\n+c\n"))
+        let range = CommentTarget(side: .right, line: 2, startLine: 1)
+        #expect(suggestionText(ref: github, target: range, lineText: { lines[$0] }) == "a\nc")
+        #expect(suggestionText(ref: azure, target: range, lineText: { lines[$0] }) == nil)
+        #expect(suggestionText(ref: github, target: CommentTarget(side: .left, line: 2), lineText: { lines[$0] }) == nil)
+        // A line the diff isn't showing can't be suggested over.
+        #expect(suggestionText(ref: github, target: CommentTarget(side: .right, line: 3, startLine: 2), lineText: { lines[$0] }) == nil)
+    }
+
+    @Test func appendsASuggestionOnItsOwnLine() {
+        #expect(appendingSuggestion("", text: "x") == "```suggestion\nx\n```\n")
+        #expect(appendingSuggestion("try this:", text: "x") == "try this:\n```suggestion\nx\n```\n")
+    }
+
     @Test func providerLinksOnlyForProviderHosts() {
         #expect(threadProviderName("https://github.com/o/r/pull/1#x") == "GitHub")
         #expect(threadProviderName("https://api.github.com/x") == "GitHub")

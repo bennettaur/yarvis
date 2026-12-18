@@ -162,6 +162,32 @@ describe("SplitDiffBody", () => {
     expect(host.textContent).toContain("Commenting on line 1 (old)");
   });
 
+  // Each side's gutter is its own drag target, so a drag on the new file
+  // selects only new-file lines and shades their gutters.
+  it("selects a range by dragging down the new file's gutter", async () => {
+    const host = await mount(["@@ -1,1 +1,3 @@", " a", "+b", "+c"].join("\n"));
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    // Three rows, each with a left and right "+" except where a side is blank.
+    const pluses = Array.from(
+      host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Comment on this line"]'),
+    );
+    const right = pluses.filter((_, i) => i !== 0);
+    right[0]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    await settle();
+    for (const plus of right) {
+      plus.closest(".group\\/line")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+      await settle();
+    }
+    window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    await settle();
+
+    expect(host.textContent).toContain("Commenting on lines 1–3");
+    expect(host.querySelectorAll(".bg-sky-800\\/60\\!")).toHaveLength(3);
+    expect(
+      Array.from(host.querySelectorAll("button")).some((b) => b.textContent === "Suggest change"),
+    ).toBe(true);
+  });
+
   it("anchors an old-side thread below the deleted line", async () => {
     const thread = reviewThread({ path: file.filename, line: 1, side: "LEFT", bodies: ["gone?"] });
     const html = await render(["@@ -1,1 +1,1 @@", "-a", "+b"].join("\n"), [thread]);

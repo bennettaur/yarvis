@@ -258,13 +258,14 @@ private struct PrsDiffLines: View {
             + (store.movedToFile[path].map { [$0.anchor] } ?? [])
         let anchors = Set(commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor))
         let composer = store.composers[path]
+        let newLines = newLineTexts(lines)
         VStack(alignment: .leading, spacing: 0) {
             ForEach(lines) { line in
                 PrsDiffRow(line: line, selection: composer, extendable: composer != nil) { side, number, extend in
                     store.openComposer(path: path, side: side, line: number, extend: extend)
                 }
                 ForEach(blocks(for: line, anchors: anchors), id: \.self) { anchor in
-                    ReviewLineCommentBlock(pr: detail, path: path, anchor: anchor)
+                    ReviewLineCommentBlock(pr: detail, path: path, anchor: anchor, newLineText: { newLines[$0] })
                         .padding(.leading, 96)
                         .padding(.trailing, 12)
                         .padding(.vertical, 4)

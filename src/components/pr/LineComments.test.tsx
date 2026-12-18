@@ -474,6 +474,134 @@ describe("thread actions", () => {
     }
   });
 
+  describe("drag to select and suggested changes", () => {
+    const patch = [
+      "@@ -1,3 +1,4 @@",
+      " const a = 1;",
+      "-const b = 2;",
+      "+const b = 3;",
+      "+const c = 4;",
+      " end();",
+    ].join("\n");
+
+    async function mountDiff(ref: PrRef = prRef) {
+      return mountForInteraction(
+        createElement(DiffBody, {
+          prRef: ref,
+          file: { ...file, patch },
+          threads: [],
+          expansion: fakeExpansion(patch),
+        }),
+      );
+    }
+
+    /** The "+" on each row, in row order. */
+    const pluses = (host: HTMLElement) =>
+      Array.from(
+        host.querySelectorAll<HTMLButtonElement>('button[aria-label^="Comment on this line"]'),
+      );
+
+    /** The row element a "+" sits in, which takes the drag's mouseover. */
+    const rowOf = (plus: HTMLElement) => plus.closest(".group\\/line") as HTMLElement;
+
+    const buttonText = (host: HTMLElement, text: string) =>
+      Array.from(host.querySelectorAll("button")).find((b) => b.textContent === text);
+
+    /** Presses the "+" on `from` and lets go over `to`, the way a reader drags. */
+    async function drag(host: HTMLElement, from: number, to: number) {
+      const rows = pluses(host);
+      rows[from]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+      await settle();
+      for (let i = from; i <= to; i++) {
+        rowOf(rows[i]!).dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        await settle();
+      }
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      await settle();
+    }
+
+    it("selects every new-file line a drag passes over and posts the range", async () => {
+      const mounted = await mountDiff();
+      try {
+        // Rows: context (new 1), deleted (old 2), added (new 2), added (new 3), context (new 4).
+        // The deleted row is on the old side, so the drag over it leaves the range alone.
+        await drag(mounted.host, 0, 3);
+        expect(mounted.host.textContent).toContain("Commenting on lines 1–3");
+
+        // Moving on after the button is up does nothing.
+        rowOf(pluses(mounted.host)[4]!).dispatchEvent(
+          new MouseEvent("mouseover", { bubbles: true }),
+        );
+        await settle();
+        expect(mounted.host.textContent).toContain("Commenting on lines 1–3");
+
+        buttonText(mounted.host, "Suggest change")?.click();
+        await settle();
+        const box = mounted.host.querySelector("textarea");
+        expect(box?.value).toBe("```suggestion\nconst a = 1;\nconst b = 3;\nconst c = 4;\n```\n");
+
+        buttonText(mounted.host, "Comment")?.click();
+        await settle();
+        expect(sent).toEqual([
+          {
+            path: "foo.ts",
+            line: 3,
+            startLine: 1,
+            body: "```suggestion\nconst a = 1;\nconst b = 3;\nconst c = 4;\n```",
+          },
+        ]);
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("covers the range back to the start when the drag goes up", async () => {
+      const mounted = await mountDiff();
+      try {
+        const rows = pluses(mounted.host);
+        rows[4]!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        await settle();
+        rowOf(rows[2]!).dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        await settle();
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        await settle();
+        expect(mounted.host.textContent).toContain("Commenting on lines 2–4");
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("offers no suggestion on the old file", async () => {
+      const mounted = await mountDiff();
+      try {
+        pluses(mounted.host)[1]!.click();
+        await settle();
+        expect(mounted.host.querySelector("textarea")).not.toBeNull();
+        expect(buttonText(mounted.host, "Suggest change")).toBeUndefined();
+      } finally {
+        mounted.unmount();
+      }
+    });
+
+    it("offers no suggestion on Azure DevOps", async () => {
+      const mounted = await mountDiff({
+        provider: "azure",
+        org: "o",
+        project: "p",
+        repo: "r",
+        prId: 1,
+      });
+      try {
+        pluses(mounted.host)[0]!.click();
+        await settle();
+        expect(mounted.host.querySelector("textarea")).not.toBeNull();
+        expect(buttonText(mounted.host, "Suggest change")).toBeUndefined();
+      } finally {
+        mounted.unmount();
+      }
+    });
+  });
+
   it("links the thread on the provider's site", async () => {
     const open = thread(4, "nit");
     open.comments[0]!.url = "https://github.com/octo/repo/pull/1#discussion_r9";
