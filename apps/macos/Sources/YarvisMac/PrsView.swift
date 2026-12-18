@@ -1,9 +1,11 @@
+import AppKit
 import SwiftUI
 import YarvisClient
 
 /// The PRs page: a provider's lists, or one PR's detail.
 struct PrsView: View {
     @Bindable var model: PrsModel
+    @FocusState private var listFocused: Bool
 
     var body: some View {
         Group {
@@ -45,39 +47,83 @@ struct PrsView: View {
     }
 
     private var lists: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    if model.visibleProviders.count > 1 {
-                        Picker("Provider", selection: Binding(get: { model.provider }, set: { model.selectProvider($0) })) {
-                            ForEach(model.visibleProviders) { Text($0.label).tag($0) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        if model.visibleProviders.count > 1 {
+                            Picker("Provider", selection: Binding(get: { model.provider }, set: { model.selectProvider($0) })) {
+                                ForEach(model.visibleProviders) { Text($0.label).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
+                        Spacer()
+                        if model.refreshing > 0 || model.reviewingLoading { ProgressView().controlSize(.small) }
                     }
-                    Spacer()
-                    if model.refreshing > 0 || model.reviewingLoading { ProgressView().controlSize(.small) }
+                    problems
+                    if let review = model.review {
+                        PrLocatorField(model: review, actionLabel: "Open") { model.open($0) }
+                    }
+                    tabBar
+                    if model.tab != .filters || model.filterResults != nil {
+                        TextField("Filter by title, repo, author or #number", text: $model.listFilter)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 360)
+                            .help("Narrow the list. ↑ and ↓ pick a PR, Return opens it.")
+                            // Return hands the keys to the list, on the first match when none is picked.
+                            .onSubmit {
+                                if !model.visibleRows.contains(where: { $0.ref.key == model.selectedKey }) {
+                                    model.moveSelection(by: 1)
+                                }
+                                listFocused = true
+                            }
+                    }
+                    tabContent
+                    if let error = loadError {
+                        HStack(spacing: 8) {
+                            Text(error).foregroundStyle(.red).textSelection(.enabled)
+                            Button("Retry", action: retry).controlSize(.small)
+                        }
+                    }
+                    if let error = model.actionError {
+                        Text(error).foregroundStyle(.red).textSelection(.enabled)
+                    }
                 }
-                problems
-                if let review = model.review {
-                    PrLocatorField(model: review, actionLabel: "Open") { model.open($0) }
-                }
-                tabBar
-                tabContent
-                ForEach(errors, id: \.self) { error in
-                    Text(error).foregroundStyle(.red).textSelection(.enabled)
-                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($listFocused)
+            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: .down) { press in
+                guard !isEditingText() else { return .ignored }
+                switch press.key {
+                case .upArrow: model.moveSelection(by: -1)
+                case .downArrow: model.moveSelection(by: 1)
+                default: return model.openSelected() ? .handled : .ignored
+                }
+                return .handled
+            }
+            .onChange(of: model.selectedKey) { _, key in
+                guard let key else { return }
+                withAnimation(nil) { proxy.scrollTo(key) }
+            }
+            .onAppear {
+                listFocused = true
+                if let key = model.selectedKey { proxy.scrollTo(key, anchor: .center) }
+            }
         }
     }
 
     /// The Reviewing tab's own failure shows only on that tab.
-    private var errors: [String] {
-        let load = model.tab == .reviewing ? model.reviewingError : model.listsError
-        return [load, model.actionError].compactMap { $0 }
+    private var loadError: String? {
+        model.tab == .reviewing ? model.reviewingError : model.listsError
+    }
+
+    private func retry() {
+        if model.tab == .reviewing { model.loadReviewing() } else { model.reloadLists() }
     }
 
     private var tabBar: some View {
@@ -114,20 +160,29 @@ struct PrsView: View {
     private var tabContent: some View {
         switch model.tab {
         case .mine:
-            PrGroupedList(model: model, prs: model.currentLists.mine)
+            PrGroupedList(model: model, prs: model.filtered(model.currentLists.mine))
         case .review:
-            PrGroupedList(model: model, prs: model.currentLists.review)
+            PrGroupedList(model: model, prs: model.filtered(model.currentLists.review))
         case .reviewing:
             if let list = model.reviewing {
-                PrReviewingHalf(model: model, title: "In progress", items: list.inProgress, startsOpen: true)
-                PrReviewingHalf(model: model, title: "Complete", items: list.complete, startsOpen: false)
-            } else {
+                PrReviewingHalf(model: model, title: "In progress", items: list.inProgress,
+                                open: $model.reviewingInProgressOpen)
+                PrReviewingHalf(model: model, title: "Complete", items: list.complete,
+                                open: $model.reviewingCompleteOpen)
+            } else if model.reviewingError == nil {
                 Text(model.reviewingLoading ? "Loading…" : "Nothing to show.").foregroundStyle(.secondary)
             }
         case .filters:
             PrFiltersTab(model: model)
         }
     }
+}
+
+/// True while a text box has the keyboard, so a page's single-key
+/// shortcuts leave the typing alone.
+@MainActor
+func isEditingText() -> Bool {
+    (NSApplication.shared.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
 }
 
 /// The Omni PullRequests widget: the PRs page with a model of its own, so
@@ -220,8 +275,8 @@ private struct PrListRow: View {
             .buttonStyle(.plain)
             .help(starred ? "Unstar" : "Star")
             VStack(alignment: .leading, spacing: 2) {
-                Text(pr.title).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(pr.title).lineLimit(1).help(pr.title)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(subtitle)
             }
             Spacer(minLength: 8)
             if layersAbove > 0 {
@@ -232,6 +287,8 @@ private struct PrListRow: View {
             }
             if let badge = prRowBadge(model.rowStatus[pr.ref.key]) {
                 Chip(text: badge.text, color: Self.color(badge.tone), help: badge.help)
+            } else if let error = model.rowStatusError[pr.ref.key] {
+                Chip(text: "CI unknown", help: "Couldn't read this PR's checks: \(error)")
             }
             Text(relativeTime(pr.updatedAt)).font(.caption).foregroundStyle(.tertiary)
                 .help("Updated \(pr.updatedAt)")
@@ -247,11 +304,27 @@ private struct PrListRow: View {
         .padding(.vertical, 9)
         .padding(.leading, isStackLayer ? 34 : 12)
         .padding(.trailing, 12)
-        .background(hovering ? Color.secondary.opacity(0.08) : .clear)
+        .background(rowBackground)
         .contentShape(Rectangle())
+        .id(pr.ref.key)
         .onHover { hovering = $0 }
         .onTapGesture { model.open(pr) }
         .onAppear { model.loadRowStatus(pr) }
+        .contextMenu {
+            Button("Open") { model.open(pr) }
+            Button("Open externally") { openExternal(pr.url) }
+            Button("Copy link") { copyToPasteboard(pr.url) }
+            Divider()
+            Button(model.isStarred(pr) ? "Unstar" : "Star") { model.toggleStarFromList(pr) }
+            if model.review != nil {
+                Button("Open in review workspace") { model.openInReviewWorkspaceFromList(pr) }
+            }
+        }
+    }
+
+    private var rowBackground: Color {
+        if model.selectedKey == pr.ref.key { return Color.accentColor.opacity(0.15) }
+        return hovering ? Color.secondary.opacity(0.08) : .clear
     }
 
     private var subtitle: String {
@@ -274,18 +347,11 @@ private struct PrReviewingHalf: View {
     let model: PrsModel
     let title: String
     let items: [PrInvolvement]
-    @State private var open: Bool
-
-    init(model: PrsModel, title: String, items: [PrInvolvement], startsOpen: Bool) {
-        self.model = model
-        self.title = title
-        self.items = items
-        _open = State(initialValue: startsOpen)
-    }
+    @Binding var open: Bool
 
     var body: some View {
         DisclosureGroup(isExpanded: $open) {
-            PrGroupedList(model: model, prs: items.map(\.summary), notes: involvementNotes(items))
+            PrGroupedList(model: model, prs: model.filtered(items.map(\.summary)), notes: involvementNotes(items))
                 .padding(.top, 8)
         } label: {
             HStack(spacing: 6) {
@@ -337,7 +403,7 @@ private struct PrFiltersTab: View {
                 .textFieldStyle(.roundedBorder)
             }
             if let results = model.filterResults {
-                PrGroupedList(model: model, prs: results)
+                PrGroupedList(model: model, prs: model.filtered(results))
             }
         }
     }

@@ -53,7 +53,20 @@ final class PrsModel {
 
     /// The cheap per-row status, GitHub only, keyed by `PrRef.key`.
     private(set) var rowStatus: [String: PrStatus] = [:]
+    /// Why a row's status couldn't be read, by the same key. Asked again on the next reload.
+    private(set) var rowStatusError: [String: String] = [:]
+    private var rowStatusFailed: [String: PrRef] = [:]
     private var rowStatusAsked: Set<String> = []
+
+    /// Narrows every list on the page; see `filterPrs`.
+    var listFilter = ""
+    /// The row the arrow keys move and Return opens, by `PrRef.key`. Set to
+    /// the PR last opened, so Back lands on it.
+    private(set) var selectedKey: String?
+    /// Reviewing's halves, here rather than in the view so the arrow keys
+    /// skip a folded one.
+    var reviewingInProgressOpen = true
+    var reviewingCompleteOpen = false
 
     /// Repo groups the user folded, shared by every list and kept across launches.
     private(set) var collapsedRepos: Set<String>
@@ -92,6 +105,8 @@ final class PrsModel {
     func resync() {
         guard started else { return }
         rowStatusAsked = []
+        rowStatusError = [:]
+        rowStatusFailed = [:]
         if !githubProbing { probeGithub() }
         if !azureProbing { probeAzure() }
         reloadLists()
@@ -188,6 +203,8 @@ final class PrsModel {
 
     func reloadLists() {
         guard available.contains(provider) else { return }
+        // A row whose status failed asks again with the lists.
+        for ref in rowStatusFailed.values { askRowStatus(ref) }
         let (provider, generation) = (provider, generation)
         refreshing += 1
         Task { [client] in
@@ -252,10 +269,51 @@ final class PrsModel {
     /// detail read per row, so its rows go without.
     func loadRowStatus(_ pr: PrSummary) {
         guard case .github = pr.ref, rowStatusAsked.insert(pr.ref.key).inserted else { return }
-        let ref = pr.ref
+        askRowStatus(pr.ref)
+    }
+
+    private func askRowStatus(_ ref: PrRef) {
         Task { [client] in
-            if let status = try? await client.prStatus(ref) { rowStatus[ref.key] = status }
+            do {
+                rowStatus[ref.key] = try await client.prStatus(ref)
+                rowStatusError[ref.key] = nil
+                rowStatusFailed[ref.key] = nil
+            } catch {
+                rowStatusError[ref.key] = error.localizedDescription
+                rowStatusFailed[ref.key] = ref
+            }
         }
+    }
+
+    // MARK: Keyboard and filter
+
+    /// A list as the page shows it, after the filter.
+    func filtered(_ prs: [PrSummary]) -> [PrSummary] { filterPrs(prs, query: listFilter) }
+
+    /// The rows on the showing tab, top to bottom, as the arrow keys walk them.
+    var visibleRows: [PrSummary] {
+        let lists: [[PrSummary]]
+        switch tab {
+        case .mine: lists = [currentLists.mine]
+        case .review: lists = [currentLists.review]
+        case .reviewing:
+            lists = [reviewingInProgressOpen ? reviewing?.inProgress.map(\.summary) : nil,
+                     reviewingCompleteOpen ? reviewing?.complete.map(\.summary) : nil].compactMap { $0 }
+        case .filters: lists = [filterResults ?? []]
+        }
+        return lists.flatMap { visiblePrOrder(filtered($0), collapsed: collapsedRepos) }
+    }
+
+    func moveSelection(by delta: Int) {
+        selectedKey = stepSelection(visibleRows.map(\.ref.key), from: selectedKey, by: delta)
+    }
+
+    /// Opens the selected row; false when none is showing.
+    @discardableResult
+    func openSelected() -> Bool {
+        guard let key = selectedKey, let pr = visibleRows.first(where: { $0.ref.key == key }) else { return false }
+        open(pr)
+        return true
     }
 
     func isCollapsed(_ repo: String) -> Bool { collapsedRepos.contains(repo) }
@@ -380,6 +438,7 @@ final class PrsModel {
             reloadLists()
         }
         restoredSelection = nil
+        selectedKey = pr.ref.key
         detail?.stop()
         detail = PrsDetailModel(client: client, server: client.baseURL, app: app, summary: pr, heldStack: heldStack)
         savePlace()
@@ -403,6 +462,18 @@ final class PrsModel {
     func openInReviewWorkspace(_ pr: PrSummary, title: String, tab: ReviewTabSpec.Kind? = nil) async throws {
         guard let review = app.review else { return }
         try await review.openPr(pr.ref, title: title, tab: tab)
+    }
+
+    /// Open in review workspace from a row's menu, whose failure shows under the lists.
+    func openInReviewWorkspaceFromList(_ pr: PrSummary) {
+        Task {
+            do {
+                try await openInReviewWorkspace(pr, title: pr.title)
+                actionError = nil
+            } catch {
+                actionError = error.localizedDescription
+            }
+        }
     }
 
     private func savePlace() {

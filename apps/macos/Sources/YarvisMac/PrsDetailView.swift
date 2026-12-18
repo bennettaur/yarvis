@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import YarvisClient
 
@@ -7,6 +8,9 @@ struct PrsDetailView: View {
     let model: PrsModel
     let detail: PrsDetailModel
     @AppStorage("prs.fileListCollapsed") private var fileListCollapsed = false
+    @FocusState private var keysFocused: Bool
+    /// How often the open PR is read again, for new checks and reviews.
+    private static let livePollInterval: Duration = .seconds(60)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,7 +27,42 @@ struct PrsDetailView: View {
                 .frame(minWidth: 420)
             }
         }
-        .onAppear { detail.start(recordView: model.detailRecordsView) }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($keysFocused)
+        .onKeyPress(phases: .down, action: handleKey)
+        .onAppear {
+            detail.start(recordView: model.detailRecordsView)
+            keysFocused = true
+        }
+        // A click in the file list leaves focus here, so the keys go on working.
+        .onChange(of: detail.selectedFile) { _, _ in keysFocused = true }
+        .task(id: detail.ref.key) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.livePollInterval)
+                // The provider's rate limit is shared, so a Mac in the background doesn't spend it.
+                if !Task.isCancelled && NSApplication.shared.isActive { detail.refreshLive() }
+            }
+        }
+    }
+
+    /// J/K walk the files, N jumps to the next unviewed one, V marks the
+    /// picked file viewed, Esc goes back. Never while a comment box has the
+    /// keyboard, where those keys are typing (and Esc cancels the comment).
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isEditingText(), press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        if press.key == .escape {
+            model.closeDetail()
+            return .handled
+        }
+        switch press.characters.lowercased() {
+        case "j": detail.stepFile(by: 1)
+        case "k": detail.stepFile(by: -1)
+        case "n": detail.jumpToNextUnviewed()
+        case "v": detail.toggleSelectedViewed()
+        default: return .ignored
+        }
+        return .handled
     }
 }
 
@@ -42,6 +81,8 @@ private struct PrsDetailHeader: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Button("← Back") { model.closeDetail() }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help("Back to the list (Esc or ⌘[). J/K: next or previous file, N: next unviewed, V: viewed.")
                 Button {
                     toggleStar()
                 } label: {
@@ -61,7 +102,10 @@ private struct PrsDetailHeader: View {
                     }
                     HStack(spacing: 6) {
                         Text("\(detail.ref.displayRepo) · \(authorLabel)").lineLimit(1)
-                        if detail.detail.loading { Text("Loading…").foregroundStyle(.indigo) }
+                        // The title says Loading… itself until there is one.
+                        if detail.detail.loading && !detail.title.isEmpty {
+                            Text("Loading…").foregroundStyle(.indigo)
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -80,6 +124,9 @@ private struct PrsDetailHeader: View {
             PrSinceReviewNote(model: model, detail: detail)
             if let error = starError ?? detail.bar.actionError {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if let error = detail.recordViewError {
+                Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
             }
         }
         .padding(.horizontal, 16)
@@ -169,7 +216,10 @@ private struct PrsDetailBody: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let error = detail.detail.error {
-                        Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        HStack(spacing: 8) {
+                            Text(error).foregroundStyle(.red).textSelection(.enabled)
+                            Button("Retry") { detail.refreshProvider() }.controlSize(.small)
+                        }
                     }
                     description
                     section("Reviewers", summary: detail.detail.value.map { reviewersSummary($0.reviewers) },
