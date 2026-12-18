@@ -54,6 +54,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     sourceNumber: 7,
     sourceTitle: "Fix the thing",
     sourceUrl: "https://github.com/acme/widget/issues/7",
+    sourceKey: null,
     lineId: "main",
     lineName: "Main",
     status: "queued",
@@ -402,6 +403,71 @@ describe("FactoryPanel", () => {
       body: { lineId: "gadgets", repoId: "r2", number: 12 },
     });
     await waitFor(() => runsReads > readsBefore, "the list re-read after queueing");
+    unmount();
+  });
+
+  it("queues a description when the ticket has no issue", async () => {
+    runs = [];
+    lines = [line({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    const selects = () => [...host.querySelectorAll("select")];
+    await waitFor(() => (selects()[1]?.options.length ?? 0) > 0, "the repo list");
+    const kindPicker = selects()[2];
+    if (!kindPicker) throw new Error("no ticket kind picker");
+    kindPicker.value = "description";
+    kindPicker.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => host.querySelector("textarea") !== null, "the description box");
+    const title = host.querySelector<HTMLInputElement>("input[placeholder='What to build']");
+    const text = host.querySelector("textarea");
+    if (!title || !text) throw new Error("no description fields");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      title,
+      "Add a dark theme",
+    );
+    title.dispatchEvent(new Event("input", { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      text,
+      "People read at night.",
+    );
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => title.value === "Add a dark theme", "the typed title");
+    host
+      .querySelector("form")
+      ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => posts.length === 1, "the queue request");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/runs",
+      body: {
+        lineId: "main",
+        repoId: "r1",
+        title: "Add a dark theme",
+        description: "People read at night.",
+      },
+    });
+    await waitFor(() => title.value === "", "the cleared form");
+    unmount();
+  });
+
+  it("names a description run by its repo and short id, with no issue number", async () => {
+    runs = [
+      run({
+        id: "1a2b3c4d-5e6f",
+        sourceKind: "description",
+        sourceNumber: null,
+        sourceUrl: null,
+      }),
+    ];
+    lines = [line({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("widget description 1a2b3c4d") ?? false,
+      "the card",
+    );
+    expect(host.textContent).not.toContain("#null");
     unmount();
   });
 

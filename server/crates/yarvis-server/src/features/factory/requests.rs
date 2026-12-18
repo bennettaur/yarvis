@@ -299,7 +299,7 @@ pub struct FactoryRequest {
     /// The run's repo and ticket, for display.
     pub repo_owner: String,
     pub repo_name: String,
-    pub source_number: i32,
+    pub source_number: Option<i32>,
     pub source_title: String,
 }
 
@@ -331,9 +331,18 @@ pub fn request_dedupe_key(id: Uuid) -> String {
     format!("factory-request:{id}")
 }
 
-/// The ticket a request is about, as titles name it.
-pub fn ticket_label(owner: &str, repo: &str, number: i32) -> String {
-    format!("{owner}/{repo}#{number}")
+/// The ticket a run builds, as titles name it: `owner/repo#7` for an issue,
+/// and the run's short id for a description, which has no number. Never the
+/// description's title, since a bell or request title carries the app's
+/// words only.
+pub fn ticket_label(owner: &str, repo: &str, number: Option<i32>, run_id: Uuid) -> String {
+    match number {
+        Some(number) => format!("{owner}/{repo}#{number}"),
+        None => {
+            let id = run_id.simple().to_string();
+            format!("{owner}/{repo} description {}", &id[..8])
+        }
+    }
 }
 
 pub fn escalation_options() -> Vec<RequestOption> {
@@ -927,6 +936,16 @@ pub async fn answer_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_label_names_an_issue_or_a_description_by_its_short_id() {
+        let id: Uuid = "1a2b3c4d-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(ticket_label("acme", "widget", Some(7), id), "acme/widget#7");
+        assert_eq!(
+            ticket_label("acme", "widget", None, id),
+            "acme/widget description 1a2b3c4d"
+        );
+    }
 
     fn option(label: &str, recommended: bool) -> RequestOption {
         RequestOption {

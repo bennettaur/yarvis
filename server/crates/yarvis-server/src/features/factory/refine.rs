@@ -187,13 +187,7 @@ Title: {title}
 {body}
 
 {steps}",
-        heading = ticket_heading(
-            &run.repo_owner,
-            &run.repo_name,
-            run.source_number,
-            &run.source_url,
-            run.queued_by == "feeder",
-        ),
+        heading = ticket_heading(run),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),

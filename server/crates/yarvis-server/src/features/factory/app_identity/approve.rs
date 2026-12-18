@@ -44,7 +44,7 @@ use crate::features::factory::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FIX_AGAIN_OPTION, FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind,
     RequestOption, RequestPurpose, SHIP_AS_IS_OPTION, answer_pool, choose_one_of,
-    insert_run_request, record_answer, ring_for, ticket_label,
+    insert_run_request, record_answer, ring_for,
 };
 use crate::features::factory::ship::{
     ask_about_changed_pr, ask_about_closed_pr, review_shipping_pr_again,
@@ -92,7 +92,7 @@ fn options(labels: &[&str]) -> Vec<RequestOption> {
 }
 
 fn ticket(run: &FactoryRun) -> String {
-    ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
+    run.ticket_label()
 }
 
 /// Whether `run` is waiting for the user's approval: shipping on the app

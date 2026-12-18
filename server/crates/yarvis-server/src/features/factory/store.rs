@@ -11,7 +11,7 @@ use yarvis_db::Timestamp;
 
 use super::criteria_review::{CriteriaReview, reviews_for_runs};
 use super::pr_review::{PrReview, pr_reviews_for_runs};
-use super::requests::{cancel_open_requests, request_dedupe_key};
+use super::requests::{cancel_open_requests, request_dedupe_key, ticket_label};
 use super::steps::{
     FactoryStep, RefineVerdict, StepKind, StepStatus, end_live_step, lock_run, start_step,
     steps_for_runs,
@@ -23,6 +23,10 @@ use crate::factory_lines::{
 use crate::features::attention::raise::resolve_raised_attention;
 use crate::features::attention::service::AttentionSource;
 
+pub const SOURCE_GITHUB_ISSUE: &str = "github_issue";
+/// A ticket written in Yarvis, with no tracker issue behind it.
+pub const SOURCE_DESCRIPTION: &str = "description";
+
 /// A run, with its repo's name for display.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,14 +35,20 @@ pub struct FactoryRun {
     pub repo_id: Uuid,
     pub repo_owner: String,
     pub repo_name: String,
-    /// Only `github_issue` today.
+    /// `github_issue` or `description` ([`SOURCE_GITHUB_ISSUE`],
+    /// [`SOURCE_DESCRIPTION`]).
     pub source_kind: String,
-    pub source_number: i32,
+    /// The issue's number; `None` for a description.
+    pub source_number: Option<i32>,
     pub source_title: String,
     /// Left out of the API: the list doesn't show it, and it can be long.
     #[serde(skip)]
     pub source_body: String,
-    pub source_url: String,
+    /// The issue's URL; `None` for a description.
+    pub source_url: Option<String>,
+    /// Where a description came from, when its writer said; one source has
+    /// at most one live run.
+    pub source_key: Option<String>,
     /// The line it was queued on. `None` only for runs queued before lines.
     pub line_id: Option<String>,
     /// The line as it was when the run was queued, which the build follows.
@@ -179,6 +189,28 @@ impl FactoryRun {
             .as_deref()
             .and_then(GateAPassedBy::parse)
     }
+
+    /// The ticket as titles and the assistant's tools name it
+    /// ([`ticket_label`]).
+    pub fn ticket_label(&self) -> String {
+        ticket_label(
+            &self.repo_owner,
+            &self.repo_name,
+            self.source_number,
+            self.id,
+        )
+    }
+
+    /// The ticket as a planner's, checker's or reviewer's prompt names it.
+    pub fn ticket_name(&self) -> String {
+        match self.source_number {
+            Some(number) => format!("{}/{} issue #{number}", self.repo_owner, self.repo_name),
+            None => format!(
+                "a description queued in Yarvis for {}/{}, with no tracker issue",
+                self.repo_owner, self.repo_name
+            ),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -190,11 +222,12 @@ impl FactoryRun {
             repo_id: Uuid::nil(),
             repo_owner: "o".into(),
             repo_name: "r".into(),
-            source_kind: "github_issue".into(),
-            source_number: 7,
+            source_kind: SOURCE_GITHUB_ISSUE.into(),
+            source_number: Some(7),
             source_title: "Fix the thing".into(),
             source_body: "It is broken.".into(),
-            source_url: "https://github.com/o/r/issues/7".into(),
+            source_url: Some("https://github.com/o/r/issues/7".into()),
+            source_key: None,
             line_id: None,
             line_config: None,
             line_name: None,
@@ -309,14 +342,19 @@ macro_rules! select_run {
     };
 }
 
-/// A ticket to queue, copied from the tracker at the moment it is queued.
+/// A ticket to queue, copied from the tracker at the moment it is queued,
+/// or a description written in Yarvis.
 pub struct NewRun<'a> {
     pub repo_id: Uuid,
     pub source_kind: &'a str,
-    pub source_number: i32,
+    /// Set for an issue, `None` for a description.
+    pub source_number: Option<i32>,
     pub source_title: &'a str,
     pub source_body: &'a str,
-    pub source_url: &'a str,
+    /// Set for an issue, `None` for a description.
+    pub source_url: Option<&'a str>,
+    /// A description's source, which keeps it to one live run.
+    pub source_key: Option<&'a str>,
     pub priority: i32,
     pub line: &'a FactoryLine,
     /// What GitHub said about the repo's visibility; `None` when unknown.
@@ -335,8 +373,9 @@ pub struct FedSource<'a> {
     pub edited_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// Queues a ticket at the back of the queue. `None` when the ticket already
-/// has a run that is queued, building or shipping its PR.
+/// Queues a ticket at the back of the queue. `None` when the ticket, or the
+/// description's source, already has a run that is queued, building or
+/// shipping its PR.
 pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<FactoryRun>> {
     let mut tx = db.begin().await?;
     let id = enqueue_in(&mut tx, run).await?;
@@ -354,12 +393,12 @@ pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Resu
             (repo_id, source_kind, source_number, source_title, source_body,
              source_url, priority, line_id, line_config, repo_private,
              queued_by, awaiting_confirm, source_author, source_opened_at,
-             source_edited_at, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+             source_edited_at, source_key, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
-         ON CONFLICT (repo_id, source_kind, source_number)
-            WHERE status IN ('queued', 'building', 'pr_open')
-         DO NOTHING
+         -- No target: an issue conflicts on factory_runs_live_source_idx and
+         -- a description on factory_runs_live_source_key_idx.
+         ON CONFLICT DO NOTHING
          RETURNING id",
     )
     .bind(run.repo_id)
@@ -377,6 +416,7 @@ pub async fn enqueue_in(conn: &mut PgConnection, run: &NewRun<'_>) -> sqlx::Resu
     .bind(run.fed.map(|f| f.author))
     .bind(run.fed.and_then(|f| f.opened_at))
     .bind(run.fed.and_then(|f| f.edited_at))
+    .bind(run.source_key)
     .fetch_optional(&mut *conn)
     .await?;
     if let Some(id) = id {
