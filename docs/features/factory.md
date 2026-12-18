@@ -609,17 +609,17 @@ branch protection and rulesets).
 
 A line's **Builder isolation** says how far its builders are kept from your
 credentials. **Host**, the default, is the builder described above: your own
-Claude Code on your Mac. Two more modes are planned. **Locked** will run
-Claude Code's sandbox locked down, without your user settings. **Container**
-will run the builder in a Linux VM with nothing of yours inside it. Settings
-lists both, but refuses them until they can build.
+Claude Code on your Mac. **Container** runs the builder in a Linux VM with
+nothing of yours inside it ([Container builders](#container-builders)).
+**Locked**, planned, will run Claude Code's sandbox locked down, without your
+user settings. Settings lists it, but refuses it until it can build.
 
 A repo can set a floor, **Least builder isolation**, so it never builds less
 isolated than that, whatever line its ticket is on. A run uses the stricter of
 its line's mode and its repo's floor. **Builds on Linux** says the repo builds
-and tests in a Linux container; the factory will refuse container builds on a
-repo without it. Both new modes will need the repo to build as the GitHub App,
-since a locked or container builder can't push.
+and tests in a Linux container; the factory refuses container builds on a
+repo without it. Container builds, and locked ones once they exist, need the
+repo to build as the GitHub App, since such a builder can't push.
 
 The mode is fixed when the build starts, and the run's page shows it. A run
 whose mode can't build fails before its workspace is made, saying why.
@@ -647,8 +647,9 @@ counts show as **not recorded** rather than zero.
 ## Container builders
 
 A builder can run in a Linux VM through Apple's open-source `container` CLI,
-with none of your credentials inside it. Builders don't run there yet: this
-part sets up the runtime and the images they will run from.
+with none of your credentials inside it. This part covers the runtime and
+the images builders run from, the [bridge](#the-bridge) they reach Yarvis
+through, and [how a build runs there](#running-a-build-in-a-container).
 
 **Settings → Repositories → Container builders** shows whether this Mac can
 run them:
@@ -804,6 +805,54 @@ workspace is archived, Yarvis copies the builder's Claude Code transcripts
 out to `factory/transcripts/<run id>.tar` beside `settings.json` and then
 removes the container. The archives are kept: nothing deletes them yet, so
 remove old ones by hand if they take up room (each is at most 64 MB).
+
+### Running a build in a container
+
+A run on a **Container** line starts like any build, but nothing of it is on
+your Mac but its workspace:
+
+- **The workspace.** It records the repo, the branch and the PRs, and shows
+  an **In container** badge, on the web and in the Mac app. It has no
+  checkout: the files and changes column, the worktree list, the branch's
+  sync and stack, and **Start workspace** for its PR don't offer its code,
+  and no session of yours can start in it. Its folder holds only the brief.
+  Archiving it removes the rows and the folder; there is no worktree or
+  local branch to remove.
+- **The container.** The repo's layer image is built first if it isn't ready.
+  Each run gets a container with 4 CPUs and 8 GB of memory, which a Rust
+  build needs (the runtime's own default of 1 GB runs out). It has no
+  network. The builder's checkout is at `/work/<repo>`, fetched from the
+  remote into Yarvis's own copy and handed in as a bundle, and the brief is
+  at `/work/.yarvis/brief.md`.
+- **Its home folder.** Yarvis writes the builder's
+  `~/.claude/settings.json`, with Yarvis's session hooks and Claude Code's
+  sandbox off (the container is the sandbox), and `~/.claude.json`, with
+  `/work` trusted and Yarvis's MCP server reached through the bridge. Your
+  own skills, agents and settings aren't copied in yet.
+- **The session.** The agent tab runs `container exec` straight into Claude
+  Code in the container, with no shell on your Mac, in permission mode
+  `auto`. Only placeholders for Yarvis's tokens and the model credential are
+  in its environment; the bridge adds the real ones.
+
+Sending the session a note or an answer is checked more loosely than on the
+host. Yarvis can see only the `container exec` on your Mac, so it types when
+that holds the terminal, even if Claude Code has handed the terminal to
+something else inside the container. The channel is never used for these
+sessions, so every send is typed.
+
+The factory keeps the build going while its build step is at work. If the
+container stopped, it is started again; if the bridge or the session ended,
+what the old one left in the container is ended and a new one started, and
+the session carries on its conversation. A container that's gone is made
+again from the last commit the factory published (or the base branch), and
+the session starts over on the brief, so work it hadn't published is lost.
+After three restarts in an hour the run fails instead. Only the app instance
+that started a build restarts it.
+
+Killing `container exec` on your Mac leaves what it ran going in the VM, so
+whenever a session or a bridge ends or is replaced, Yarvis ends that user's
+processes in the container too. Each command Yarvis runs there has its own
+deadline inside the container.
 
 ## Steps and reports
 

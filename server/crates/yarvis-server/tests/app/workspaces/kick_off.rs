@@ -79,6 +79,7 @@ async fn create_with(
             harness: harness.map(str::to_string),
             denied_tools: Vec::new(),
             factory_app_builder: false,
+            code_in_container: false,
         },
     )
     .await

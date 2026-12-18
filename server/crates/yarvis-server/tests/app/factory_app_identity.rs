@@ -2702,13 +2702,13 @@ async fn two_publishes_at_once_make_one_commit() {
 /// `git daemon` serving a folder's repos read-only on loopback. The server's
 /// git runs with `protocol.file.allow=never`, so it can't fetch the fake
 /// GitHub's repo by path.
-struct GitDaemon {
+pub(crate) struct GitDaemon {
     child: std::process::Child,
     port: u16,
 }
 
 impl GitDaemon {
-    async fn serve(base: &Path) -> Self {
+    pub(crate) async fn serve(base: &Path) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -2739,7 +2739,7 @@ impl GitDaemon {
         daemon
     }
 
-    fn url(&self, repo: &str) -> String {
+    pub(crate) fn url(&self, repo: &str) -> String {
         format!("git://127.0.0.1:{}/{repo}", self.port)
     }
 }

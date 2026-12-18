@@ -247,6 +247,10 @@ async fn run_provision(
         return Err(WorkspaceError::not_found("workspace not found"));
     };
 
+    if detail.code_in_container {
+        return provision_in_container(db, &detail).await;
+    }
+
     // A scratch workspace (no repos) has no worktree to create its root
     // folder as a side effect.
     if detail.repos.is_empty() {
@@ -654,6 +658,34 @@ pub async fn write_workspace_files(state: &AppState, detail: &WorkspaceDetail) {
 /// file under the workspace root, so one fixed instruction covers every
 /// producer and a body of any size stays off the command line.
 pub const AGENT_KICKOFF_INSTRUCTION: &str = "Read the work described in .yarvis/brief.md and make a first pass at it, following the conventions of whichever repository you are working in.";
+
+/// A container build's workspace: its code lives in the run's container, so
+/// there is no worktree, setup script, settings or session to make on the
+/// host. Only the root folder, which holds the brief and the run's
+/// transcripts, is made, and the repo rows are marked ready so the factory
+/// can track the branch and its PRs.
+async fn provision_in_container(
+    db: &sqlx::PgPool,
+    detail: &WorkspaceDetail,
+) -> WorkspaceResult<WorkspaceStatus> {
+    tokio::fs::create_dir_all(&detail.root_path)
+        .await
+        .map_err(|e| WorkspaceError::invalid(e.to_string()))?;
+    sqlx::query(
+        "UPDATE workspace_repos SET status = 'ready', error = NULL
+         WHERE workspace_id = $1 AND status <> 'removed'",
+    )
+    .bind(detail.id)
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "UPDATE workspaces SET status = 'active', error = NULL, updated_at = now() WHERE id = $1",
+    )
+    .bind(detail.id)
+    .execute(db)
+    .await?;
+    Ok(WorkspaceStatus::Active)
+}
 
 async fn start_session(state: &AppState, request: SpawnAgentSession) -> Result<(), String> {
     match state.workspaces.starter() {

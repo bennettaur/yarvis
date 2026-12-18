@@ -113,7 +113,8 @@ final class WorkspaceDetailModel {
         // The list row paints the header while the detail loads.
         if let row = page.workspaces.first(where: { $0.id == id }) {
             detail = WorkspaceDetail(id: row.id, name: row.name, status: row.status, rootPath: row.rootPath,
-                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error)
+                                     summary: row.summary, mergedPrUrl: row.mergedPrUrl, error: row.error,
+                                     codeInContainer: row.codeInContainer ?? false)
         }
         start()
     }

@@ -25,6 +25,7 @@ use super::builder::{
     LABEL_DATABASE, LABEL_FACTORY, LABEL_INSTANCE, LABEL_RUN, container_name, copy_transcripts,
     database_id, remove, shown_stderr, sweep_partial_archives, transcript_archive,
 };
+use super::launch::{Seen, forget, keep_alive};
 use super::runner::{Invocation, OutputFile, Pipes, Program};
 use crate::AppState;
 use crate::features::factory::pr_review::snapshot::{
@@ -50,6 +51,8 @@ struct ListedContainer {
     labels: HashMap<String, String>,
     /// When the runtime made it, by the Mac's clock.
     created: Option<DateTime<Utc>>,
+    /// Whether the runtime reports it running.
+    running: bool,
 }
 
 impl ListedContainer {
@@ -88,10 +91,16 @@ fn parse_list(json: &str) -> Result<Vec<ListedContainer>, String> {
                 .and_then(Value::as_str)
                 .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
                 .map(|date| date.with_timezone(&Utc));
+            let running = item
+                .get("status")
+                .and_then(|status| status.get("state"))
+                .and_then(Value::as_str)
+                == Some("running");
             Some(ListedContainer {
                 name,
                 labels,
                 created,
+                running,
             })
         })
         .collect())
@@ -320,6 +329,25 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
     sweep_partial_archives(state);
     let database = database_id(db).await?;
     let containers = list_ours(state, &database).await?;
+    // Only a container named for its run counts as that run's, so a label
+    // can't make another container stand in for it.
+    let seen: HashMap<Uuid, Seen> = containers
+        .iter()
+        .filter_map(|c| {
+            let run = c.run_id().filter(|id| c.name == container_name(*id))?;
+            Some((
+                run,
+                if c.running {
+                    Seen::Running
+                } else {
+                    Seen::Stopped
+                },
+            ))
+        })
+        .collect();
+    if let Err(e) = keep_alive(state, db, &seen).await {
+        tracing::warn!("[factory] couldn't check the container builds: {e}");
+    }
     if containers.is_empty() {
         return Ok(0);
     }
@@ -366,6 +394,9 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
         {
             tracing::warn!("[factory] {e}");
             let _ = record_event(db, run_id, "transcripts_not_kept", Some(&e)).await;
+        }
+        if let Some(run_id) = run_id {
+            forget(state, run_id).await;
         }
         match remove(runner, &container.name).await {
             Ok(()) => removed += 1,

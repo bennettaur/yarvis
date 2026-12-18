@@ -131,6 +131,10 @@ pub struct SessionAgent {
     /// The launch command's program; what the foreground check compares
     /// against when no registered pid matches.
     program: Option<String>,
+    /// A factory builder running in its build container: the PTY's own
+    /// child is the `container exec` that runs it (see
+    /// [`PtyManager::spawn_container_claude_session`]).
+    in_container: bool,
 }
 
 /// Parameters for spawning a session.
@@ -139,6 +143,9 @@ struct SpawnSpec {
     cwd: Option<String>,
     /// Typed into the fresh shell to run once on startup (e.g. launching `claude`).
     initial_command: Option<String>,
+    /// Run in place of the shell, as argv, with only `TERM`, `HOME` and
+    /// `PATH` in its environment.
+    program: Option<Vec<String>>,
     /// Drop `ANTHROPIC_API_KEY` from the inherited env so a Claude Code session
     /// uses the user's subscription login (Remote Control does not support
     /// API-key auth). A harness that sets the key itself still gets it: its
@@ -456,6 +463,11 @@ impl PtyManager {
         let pair = native_pty_system()
             .openpty(spec.size.pty())
             .map_err(|e| e.to_string())?;
+        if let Some(argv) = &spec.program {
+            let cmd = self.program_command(argv)?;
+            let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+            return self.start_session(id, spec, pair, child);
+        }
 
         let shell = self
             .inner
@@ -536,6 +548,41 @@ impl PtyManager {
         }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
+        self.start_session(id, spec, pair, child)
+    }
+
+    /// `argv` run directly, with no shell, the server's variables or the
+    /// session tokens: whatever it needs comes in its own arguments.
+    fn program_command(&self, argv: &[String]) -> Result<CommandBuilder, String> {
+        let (program, args) = argv.split_first().ok_or("no program to run")?;
+        let mut cmd = CommandBuilder::new(program);
+        cmd.args(args);
+        cmd.env_clear();
+        cmd.env("TERM", "xterm-256color");
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.env("HOME", home);
+        }
+        match &self.inner.options.path {
+            Some(path) => cmd.env("PATH", path),
+            None => {
+                if let Some(path) = std::env::var_os("PATH") {
+                    cmd.env("PATH", path);
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.cwd(home);
+        }
+        Ok(cmd)
+    }
+
+    fn start_session(
+        &self,
+        id: &str,
+        spec: &SpawnSpec,
+        pair: portable_pty::PtyPair,
+        child: Box<dyn portable_pty::Child + Send + Sync>,
+    ) -> Result<Arc<Session>, String> {
         let events = self.inner.events.clone();
         let manager = Arc::downgrade(&self.inner);
         let runtime = tokio::runtime::Handle::try_current().ok();
@@ -702,6 +749,7 @@ impl PtyManager {
                 size,
                 cwd,
                 initial_command: None,
+                program: None,
                 strip_provider_secrets: false,
                 no_ssh_agent: false,
                 agent: None,
@@ -876,6 +924,7 @@ impl PtyManager {
                 },
                 cwd: Some(cwd),
                 initial_command: Some(command),
+                program: None,
                 strip_provider_secrets: true,
                 no_ssh_agent: github_app,
                 agent: Some(SpawnAgent {
@@ -883,12 +932,61 @@ impl PtyManager {
                         program: harness.program(),
                         harness_id: harness.id,
                         harness_name: harness.name,
+                        in_container: false,
                     },
                     env,
                 }),
                 // Nothing to carry: `spawn_into_state` keeps a session already
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// Starts a factory builder's Claude Code inside its build container,
+    /// under `ws-claude:<workspace_id>`. `argv` is the `container exec` the
+    /// core built, run as the PTY's own child with no host shell, so nothing
+    /// in a login shell's rc files runs and nothing is typed. A session
+    /// already running there is left alone; an exited one is replaced, and
+    /// the new one's output carries on from the old one's offsets.
+    ///
+    /// The foreground check is weaker for these sessions: the host sees only
+    /// the `container exec`, so [`foreground_is_agent`] passes while that
+    /// process holds the PTY, whatever runs in the foreground inside the
+    /// container.
+    pub fn spawn_container_claude_session(
+        &self,
+        workspace_id: &str,
+        argv: Vec<String>,
+    ) -> Result<(), String> {
+        let id = format!("ws-claude:{workspace_id}");
+        let start_offset = match self.reap(&id) {
+            Ok(offset) => offset,
+            Err(_live) => return Ok(()),
+        };
+        self.spawn_into_state(
+            &id,
+            SpawnSpec {
+                size: Size {
+                    cols: 120,
+                    rows: 32,
+                },
+                cwd: None,
+                initial_command: None,
+                program: Some(argv),
+                strip_provider_secrets: true,
+                no_ssh_agent: true,
+                agent: Some(SpawnAgent {
+                    identity: SessionAgent {
+                        harness_id: "container".into(),
+                        harness_name: "Claude Code (container)".into(),
+                        program: None,
+                        in_container: true,
+                    },
+                    env: Vec::new(),
+                }),
+                start_offset,
             },
         )
         .map(|_| ())
@@ -952,6 +1050,7 @@ impl PtyManager {
                 },
                 cwd: Some(cwd),
                 initial_command: Some(launch),
+                program: None,
                 strip_provider_secrets: true,
                 no_ssh_agent: false,
                 start_offset,
@@ -1114,6 +1213,17 @@ fn too_many(cap: usize) -> String {
 /// interpreter (`node`, `bun`), which doesn't match the harness's program, so
 /// the send is refused rather than delivered to a process this can't identify.
 fn foreground_is_agent(session: &Session, agent_pids: &[u32]) -> bool {
+    // Pids registered from inside a container are the VM's, and mean nothing
+    // here.
+    if session.agent().is_some_and(|agent| agent.in_container) {
+        let leads = session.child_leads_foreground();
+        if !leads {
+            tracing::warn!(
+                "refused instruction: the container session's `container exec` doesn't hold its foreground"
+            );
+        }
+        return leads;
+    }
     let Some(pid) = session.foreground_pid() else {
         tracing::warn!(
             "refused instruction: no process other than the shell holds the session's foreground"

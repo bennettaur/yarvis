@@ -1,0 +1,531 @@
+//! Running a container run's build: the container, the builder's checkout
+//! and home folder, the bridge, and the session, started when the build
+//! starts and kept running by the factory's tick.
+//!
+//! Killing a `container exec` on the host leaves its command running in the
+//! VM, so before a bridge or a session is started again, and whenever the
+//! host ends one, what the old one left is killed inside the container
+//! ([`builder::kill_user`]).
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sqlx::PgPool;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+use yarvis_bridge::image::{BRIDGE_ID, BUILDER_ID};
+
+use super::bridge::{self, BridgeHandle};
+use super::builder::{self, Incoming, NewContainer, container_name, database_id};
+use super::runner::{Invocation, Program};
+use super::session::home_files;
+use super::store::{get_image, repo_key};
+use crate::AppState;
+use crate::features::core::{Core, SpawnContainerSession};
+use crate::features::factory::pr_review::snapshot::{
+    FETCH_TIMEOUT, checked_branch, ensure_repo, published_ref, run_git, snapshot_lock,
+    snapshot_repo,
+};
+use crate::features::factory::steps::live_step_for_session;
+use crate::features::factory::store::{FactoryRun, fail_run, get_run, record_event};
+use crate::features::workspaces::brief::write_workspace_brief;
+use crate::features::workspaces::service::{ProvisionOptions, provision_and_wait};
+
+/// How long a build waits for its repo's layer image to finish building.
+const LAYER_WAIT: Duration = Duration::from_secs(90 * 60);
+/// How often it looks.
+const LAYER_POLL: Duration = Duration::from_secs(5);
+/// How many times the tick may restart a run's bridge or session, or
+/// recreate its container, within [`RESTART_WINDOW`], before it fails the
+/// run instead: past that it is crashing, not recovering.
+const MAX_RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(60 * 60);
+/// For `container start` on a stopped container.
+const START_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The bridges this server runs, and when each run was last restarted.
+#[derive(Clone, Default)]
+pub struct Live {
+    bridges: Arc<Mutex<HashMap<Uuid, BridgeHandle>>>,
+    restarts: Arc<std::sync::Mutex<HashMap<Uuid, Vec<Instant>>>>,
+}
+
+impl Live {
+    /// Counts a restart of `run_id`, or refuses one past the cap.
+    fn allow_restart(&self, run_id: Uuid) -> bool {
+        let mut restarts = self.restarts.lock().unwrap_or_else(|e| e.into_inner());
+        let times = restarts.entry(run_id).or_default();
+        times.retain(|at| at.elapsed() < RESTART_WINDOW);
+        if times.len() >= MAX_RESTARTS {
+            return false;
+        }
+        times.push(Instant::now());
+        true
+    }
+}
+
+/// Where the builder's checkout comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seed {
+    /// The base branch, for a new build.
+    Base,
+    /// The commit the engine last published, for a container recreated
+    /// mid-run, or the base when nothing is published yet.
+    LastPublished,
+}
+
+/// The run's repo, as its build workspace records it.
+struct Checkout {
+    repo: String,
+    branch: String,
+    base_branch: String,
+    remote_url: String,
+}
+
+async fn load_checkout(db: &PgPool, run: &FactoryRun) -> Result<Checkout, String> {
+    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT r.repo, wr.branch, wr.base_branch, r.clone_url
+         FROM workspace_repos wr JOIN repos r ON r.id = wr.repo_id
+         WHERE wr.workspace_id = $1 AND wr.repo_id = $2",
+    )
+    .bind(workspace)
+    .bind(run.repo_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let (repo, branch, base_branch, remote_url) =
+        row.ok_or("the build workspace doesn't record the run's repo")?;
+    Ok(Checkout {
+        repo,
+        branch,
+        base_branch,
+        remote_url,
+    })
+}
+
+/// Starts run `run_id`'s build in its container in the background, failing
+/// the run if it can't.
+pub fn start(state: &AppState, run_id: Uuid, workspace_id: Uuid, brief: String) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = launch(&state, run_id, workspace_id, &brief).await {
+            tracing::warn!("[factory] run {run_id}'s build container didn't start: {e}");
+            if let Ok(db) = state.db.pool() {
+                let _ = fail_run(
+                    db,
+                    run_id,
+                    &format!("the build container didn't start: {e}"),
+                )
+                .await;
+            }
+        }
+    });
+}
+
+async fn launch(
+    state: &AppState,
+    run_id: Uuid,
+    workspace_id: Uuid,
+    brief: &str,
+) -> Result<(), String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    provision_and_wait(state, workspace_id, ProvisionOptions::default()).await;
+    let root: Option<String> =
+        sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1 AND code_in_container")
+            .bind(workspace_id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?;
+    let root = root.ok_or("the build workspace isn't a container build's")?;
+    // Kept on the host too, for a container recreated mid-run.
+    write_workspace_brief(Path::new(&root), brief)
+        .await
+        .map_err(|e| format!("couldn't write the brief: {e}"))?;
+    let run = get_run(db, run_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the run is gone")?;
+    bring_up(state, db, &run, Seed::Base, brief).await?;
+    start_bridge(state, db, &run).await?;
+    spawn_session(state, &run, false).await?;
+    // Only now, so the tick doesn't take a container still being made for a
+    // missing one and make a second.
+    sqlx::query("UPDATE factory_runs SET builder_instance = $2 WHERE id = $1")
+        .bind(run_id)
+        .bind(&state.instance.name)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Makes the run's container and gives the builder its checkout and home
+/// folder.
+async fn bring_up(
+    state: &AppState,
+    db: &PgPool,
+    run: &FactoryRun,
+    seed: Seed,
+    brief: &str,
+) -> Result<(), String> {
+    let checkout = load_checkout(db, run).await?;
+    let image = layer_image(state, db, run.repo_id).await?;
+    let database = database_id(db).await?;
+    let runner = state.factory_containers.runner();
+    builder::create(
+        runner,
+        &NewContainer {
+            run_id: run.id,
+            image: &image,
+            instance: &state.instance.name,
+            database: &database,
+        },
+    )
+    .await?;
+    seed_checkout(state, run, &checkout, seed).await?;
+    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+    for (index, (path, contents)) in home_files(workspace, brief)?.into_iter().enumerate() {
+        let file = folder.path().join(index.to_string());
+        std::fs::write(&file, contents).map_err(|e| e.to_string())?;
+        builder::write_file(runner, run.id, &path, &file).await?;
+    }
+    Ok(())
+}
+
+/// The repo's layer image once it's ready, building it first if it isn't.
+async fn layer_image(state: &AppState, db: &PgPool, repo_id: Uuid) -> Result<String, String> {
+    let key = repo_key(repo_id);
+    let deadline = Instant::now() + LAYER_WAIT;
+    let mut asked = false;
+    loop {
+        let row = get_image(db, &key).await.map_err(|e| e.to_string())?;
+        match row.as_ref().map(|r| (r.status.as_str(), r.tag.as_deref())) {
+            Some(("ready", Some(tag))) => return Ok(tag.to_string()),
+            Some(("building", _)) => {}
+            Some(("failed", _)) if asked => {
+                return Err("the repo's container image didn't build; see Settings".into());
+            }
+            _ if !asked => {
+                asked = true;
+                match super::build::start_repo_rebuild(state, repo_id).await {
+                    Ok(()) | Err(super::build::StartError::Busy) => {}
+                    Err(super::build::StartError::NotReady(problems)) => {
+                        return Err(format!(
+                            "the container runtime can't build here: {}",
+                            problems.join("; ")
+                        ));
+                    }
+                    Err(super::build::StartError::NoRepo) => return Err("the repo is gone".into()),
+                    Err(super::build::StartError::Failed(e)) => {
+                        return Err(format!("couldn't build the repo's image: {e}"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if Instant::now() > deadline {
+            return Err("the repo's container image took too long to build".into());
+        }
+        tokio::time::sleep(LAYER_POLL).await;
+    }
+}
+
+/// Fetches what the builder starts from into the snapshot repo, bundles it
+/// and seeds the container's checkout with it.
+async fn seed_checkout(
+    state: &AppState,
+    run: &FactoryRun,
+    checkout: &Checkout,
+    seed: Seed,
+) -> Result<(), String> {
+    let base_branch = checked_branch(&checkout.base_branch)?;
+    let branch = checked_branch(&checkout.branch)?;
+    if checkout.remote_url.is_empty() || checkout.remote_url.starts_with('-') {
+        return Err("the repo has no remote URL git can be given".into());
+    }
+    let published = match seed {
+        Seed::LastPublished => run.published_head_sha.clone(),
+        Seed::Base => None,
+    };
+    let local = match published {
+        Some(_) => published_ref(run.id),
+        None => format!("refs/factory/seed/{}", run.id),
+    };
+    let remote_branch = if published.is_some() {
+        branch
+    } else {
+        base_branch
+    };
+    let runner = state.workspaces.git();
+    let snapshot = snapshot_repo(state, run.repo_id);
+    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let bundle = folder.path().join("seed.bundle");
+    let bundle_path = bundle.to_str().ok_or("the temp folder's path isn't text")?;
+    let commit = {
+        let _lock = state
+            .workspaces
+            .repo_locks()
+            .lock(&snapshot_lock(run.repo_id))
+            .await;
+        ensure_repo(runner, &snapshot).await?;
+        let spec = format!("+refs/heads/{remote_branch}:{local}");
+        run_git(
+            runner,
+            &snapshot,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                &checkout.remote_url,
+                &spec,
+            ],
+            Some(FETCH_TIMEOUT),
+        )
+        .await
+        .map_err(|e| format!("couldn't fetch {remote_branch} from the remote: {e}"))?;
+        let commit = run_git(
+            runner,
+            &snapshot,
+            &["rev-parse", "--verify", &format!("{local}^{{commit}}")],
+            None,
+        )
+        .await?
+        .trim()
+        .to_string();
+        // The publish's prerequisite check trusts the seed to be the base or
+        // the published head, so the branch must still be what was published.
+        if let Some(published) = &published
+            && *published != commit
+        {
+            return Err("the PR branch isn't at the commit the factory published".into());
+        }
+        run_git(
+            runner,
+            &snapshot,
+            &["bundle", "create", "-q", bundle_path, &local],
+            None,
+        )
+        .await?;
+        if published.is_none() {
+            let _ = run_git(runner, &snapshot, &["update-ref", "-d", &local], None).await;
+        }
+        commit
+    };
+    builder::seed(
+        state.factory_containers.runner(),
+        run.id,
+        &checkout.repo,
+        Incoming {
+            bundle: &bundle,
+            bundle_ref: &local,
+        },
+        branch,
+        &commit,
+    )
+    .await
+}
+
+/// Starts the run's bridge, after ending whatever an earlier one left in
+/// the container. Needs the run's build step at work.
+async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result<(), String> {
+    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    let step = live_step_for_session(db, &format!("ws-claude:{workspace}"))
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the run has no build step at work")?;
+    let live = &state.factory_containers.live;
+    let mut bridges = live.bridges.lock().await;
+    if let Some(old) = bridges.remove(&run.id) {
+        old.stop().await;
+    }
+    builder::kill_user(state.factory_containers.runner(), run.id, BRIDGE_ID).await?;
+    let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
+    bridges.insert(run.id, handle);
+    Ok(())
+}
+
+/// Starts the run's session, after ending whatever an earlier one left in
+/// the container.
+async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Result<(), String> {
+    let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
+    builder::kill_user(state.factory_containers.runner(), run.id, BUILDER_ID).await?;
+    Core::new(state)
+        .spawn_container_agent_session(SpawnContainerSession {
+            workspace_id: workspace,
+            run_id: run.id,
+            resume,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// What the reconcile saw of a run's container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    Running,
+    Stopped,
+    Missing,
+}
+
+/// A container run this instance owns, still building.
+#[derive(sqlx::FromRow)]
+struct Owned {
+    id: Uuid,
+    workspace_id: Uuid,
+}
+
+/// Keeps this instance's container builds going: for each run whose build
+/// step is at work, a missing container is recreated from the last
+/// published commit, a stopped one started, and a dead bridge or session
+/// started again. Past [`MAX_RESTARTS`] in an hour the run fails instead.
+/// `containers` maps run ids to what the reconcile listed.
+pub async fn keep_alive(
+    state: &AppState,
+    db: &PgPool,
+    containers: &HashMap<Uuid, Seen>,
+) -> Result<(), String> {
+    let owned: Vec<Owned> = sqlx::query_as(
+        "SELECT f.id, f.workspace_id
+         FROM factory_runs f
+         JOIN workspaces w ON w.id = f.workspace_id
+         JOIN factory_steps s ON s.run_id = f.id
+         WHERE f.builder_isolation = 'container' AND f.builder_instance = $1
+           AND w.code_in_container AND w.status NOT IN ('archiving', 'archived')
+           AND s.kind = 'build' AND s.status IN ('running', 'waiting')",
+    )
+    .bind(&state.instance.name)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    for run in owned {
+        let seen = containers.get(&run.id).copied().unwrap_or(Seen::Missing);
+        if let Err(e) = keep_run_alive(state, db, &run, seen).await {
+            tracing::warn!("[factory] couldn't keep run {}'s build going: {e}", run.id);
+            let _ = fail_run(db, run.id, &e).await;
+        }
+    }
+    Ok(())
+}
+
+async fn keep_run_alive(
+    state: &AppState,
+    db: &PgPool,
+    owned: &Owned,
+    seen: Seen,
+) -> Result<(), String> {
+    let live = &state.factory_containers.live;
+    let bridge_alive = live
+        .bridges
+        .lock()
+        .await
+        .get(&owned.id)
+        .is_some_and(|b| !b.is_finished());
+    let session_alive = state
+        .pty
+        .exists(&format!("ws-claude:{}", owned.workspace_id));
+    if seen == Seen::Running && bridge_alive && session_alive {
+        return Ok(());
+    }
+    if !live.allow_restart(owned.id) {
+        return Err(format!(
+            "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour"
+        ));
+    }
+    let run = get_run(db, owned.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the run is gone")?;
+    let runner = state.factory_containers.runner();
+    match seen {
+        Seen::Missing => {
+            tracing::warn!(
+                "[factory] recreating run {}'s missing build container",
+                run.id
+            );
+            let root: String = sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1")
+                .bind(owned.workspace_id)
+                .fetch_one(db)
+                .await
+                .map_err(|e| e.to_string())?;
+            let brief = tokio::fs::read_to_string(Path::new(&root).join(".yarvis/brief.md"))
+                .await
+                .map_err(|e| format!("couldn't read the run's brief: {e}"))?;
+            Core::new(state)
+                .kill_agent_session(&owned.workspace_id.to_string())
+                .await
+                .map_err(|e| e.to_string())?;
+            bring_up(state, db, &run, Seed::LastPublished, &brief).await?;
+            let _ = record_event(db, run.id, "container_recreated", None).await;
+            start_bridge(state, db, &run).await?;
+            return spawn_session(state, &run, false).await;
+        }
+        Seen::Stopped => {
+            let out = runner
+                .run(Invocation {
+                    program: Program::Container,
+                    args: vec!["start".into(), "--".into(), container_name(run.id)],
+                    cwd: None,
+                    timeout: START_TIMEOUT,
+                })
+                .await?;
+            if !out.success {
+                return Err(format!(
+                    "the build container didn't start again: {}",
+                    builder::shown_stderr(&out.stderr)
+                ));
+            }
+            start_bridge(state, db, &run).await?;
+            return spawn_session(state, &run, true).await;
+        }
+        Seen::Running => {}
+    }
+    if !bridge_alive {
+        start_bridge(state, db, &run).await?;
+    }
+    if !session_alive {
+        spawn_session(state, &run, true).await?;
+    }
+    Ok(())
+}
+
+/// Stops run `run_id`'s bridge, when its container is about to go.
+pub async fn forget(state: &AppState, run_id: Uuid) {
+    let handle = state
+        .factory_containers
+        .live
+        .bridges
+        .lock()
+        .await
+        .remove(&run_id);
+    if let Some(handle) = handle {
+        handle.stop().await;
+    }
+    state
+        .factory_containers
+        .live
+        .restarts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&run_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restarts_stop_at_the_cap() {
+        let live = Live::default();
+        let run = Uuid::new_v4();
+        for _ in 0..MAX_RESTARTS {
+            assert!(live.allow_restart(run));
+        }
+        assert!(!live.allow_restart(run));
+        assert!(live.allow_restart(Uuid::new_v4()));
+    }
+}

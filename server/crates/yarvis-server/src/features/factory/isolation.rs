@@ -142,14 +142,20 @@ mod tests {
 
     #[test]
     fn the_stricter_of_line_and_floor_wins() {
-        // Both resolve above host, so they're refused as unavailable, naming
-        // the stricter mode.
+        // Locked isn't available yet, so a run that resolves to it is
+        // refused, naming it.
         let err = resolve(Host, repo(Some(Locked), GithubIdentity::App)).unwrap_err();
         assert!(err.contains("\"locked\""), "{err}");
-        let err = resolve(Container, repo(Some(Locked), GithubIdentity::App)).unwrap_err();
-        assert!(err.contains("\"container\""), "{err}");
         let err = resolve(Locked, repo(Some(Host), GithubIdentity::App)).unwrap_err();
         assert!(err.contains("\"locked\""), "{err}");
+        assert_eq!(
+            resolve(Container, repo(Some(Locked), GithubIdentity::App)),
+            Ok(Container)
+        );
+        assert_eq!(
+            resolve(Host, repo(Some(Container), GithubIdentity::App)),
+            Ok(Container)
+        );
     }
 
     #[test]
