@@ -6,3 +6,63 @@ import Foundation
 public func digitShortcutPageIds(_ topPageIds: [String]) -> [String] {
     Array(topPageIds.filter { $0 != "review" }.prefix(9))
 }
+
+/// One row of the keyboard shortcuts window: the chord as it reads on screen
+/// (such as "⌘⇧]") and what it does.
+public struct ShortcutRow: Sendable, Equatable {
+    public let keys: String
+    public let description: String
+
+    public init(_ keys: String, _ description: String) {
+        self.keys = keys
+        self.description = description
+    }
+}
+
+public struct ShortcutGroup: Sendable, Equatable {
+    public let title: String
+    public let shortcuts: [ShortcutRow]
+}
+
+/// Every shortcut the Mac app answers to, grouped and worded as the web's
+/// cheat sheet (`src/components/shell/shortcuts.ts`) and
+/// `docs/features/keyboard-shortcuts.md`. A shortcut added to a handler goes
+/// here too, or the Help menu's list leaves it out.
+public let macShortcutGroups: [ShortcutGroup] = [
+    ShortcutGroup(title: "Navigation", shortcuts: [
+        ShortcutRow("⌘1", "Jump to the first view in the rail (2…9 for the rest)"),
+        ShortcutRow("⌘⇧]", "Next view"),
+        ShortcutRow("⌘⇧[", "Previous view"),
+        ShortcutRow("⌘⇧A", "Open or close the attention panel"),
+        ShortcutRow("⌘,", "Open Settings"),
+        ShortcutRow("⌘⇧U", "Show the web UI"),
+        ShortcutRow("⌘/", "Show this cheat sheet"),
+    ]),
+    ShortcutGroup(title: "Terminal", shortcuts: [
+        ShortcutRow("⌘T", "New terminal tab"),
+        ShortcutRow("⌘W", "Close the terminal tab"),
+        ShortcutRow("⌘D", "Split the pane to the right"),
+        ShortcutRow("⌘⇧D", "Split the pane below"),
+        ShortcutRow("⌘=", "Larger terminal text"),
+        ShortcutRow("⌘-", "Smaller terminal text"),
+        ShortcutRow("⌘0", "Reset terminal text size"),
+        ShortcutRow("⇧Return", "New line in Claude Code, instead of submitting"),
+    ]),
+    ShortcutGroup(title: "Review", shortcuts: [
+        ShortcutRow("⌃Tab", "Next tab (⌃⇧Tab for the previous one)"),
+        ShortcutRow("⌘⌥→", "Next tab (← for the previous one)"),
+        ShortcutRow("⌘W", "Close the tab"),
+        ShortcutRow("⌘\\", "Move the tab to the other side"),
+        ShortcutRow("⌥J", "Next changed file (⌥K for the previous one)"),
+        ShortcutRow("⌘F", "Find in the diff or file tab"),
+    ]),
+    ShortcutGroup(title: "Chat and approvals", shortcuts: [
+        ShortcutRow("Return", "Send"),
+        ShortcutRow("⇧Return", "New line"),
+        ShortcutRow("⌘.", "Stop the reply"),
+        ShortcutRow("A / D", "Approve / deny the tool call in the approval bar"),
+    ]),
+    ShortcutGroup(title: "Editor", shortcuts: [
+        ShortcutRow("⌘S", "Save the file back to the worktree"),
+    ]),
+]

@@ -90,19 +90,25 @@ A server that isn't set up yet needs the web UI first: setup (the setup
 code, the passphrase, the authenticator, the backup codes) isn't built here.
 
 When a route needs a recent code check (`403 reauth_required`), the app asks
-for a code, sends it to `/api/auth/reverify`, and retries once. A `401`, or a
+for a code, sends it to `/api/auth/reverify`, and retries once. The prompt
+ignores clicks and Return for its first second, so a key meant for what was
+in front can't answer it. A `401`, or a
 socket closed with `4401`, signs the app out.
 
 ## What's native and what's web
 
-The sidebar lists the pages in the web UI's order, with Dashboard and
-Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
+There is one main window, holding the one connection; closing it leaves
+the app signed in, and Window › Yarvis brings it back. The sidebar lists
+the pages in the web UI's order, with Dashboard and Settings in their own
+group at the bottom; arrow keys move through all of them. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
 Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
 digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page.
+every page. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
+worded as the web's cheat sheet. The Dock icon's badge counts what the
+bell does: attention items plus ringing alarms.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that

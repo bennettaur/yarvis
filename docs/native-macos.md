@@ -19,6 +19,11 @@ web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
 bell as a panel.
+`AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
+returns nothing while a client exists, and `connect` stops the old
+connection's sockets and tasks before replacing its models. The shortcut
+list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
+Cmd-digit rule in `PageShortcuts.swift`.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names

@@ -15,7 +15,9 @@ struct YarvisMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Yarvis") {
+        // One main window, not a WindowGroup: every window shares the one
+        // connection, so a second one would only duplicate the first.
+        Window("Yarvis", id: "main") {
             RootView()
                 .environment(app)
                 .frame(minWidth: 820, minHeight: 520)
@@ -49,6 +51,7 @@ struct YarvisMacApp: App {
                         Button(page.title) { app.section = page }
                     }
                 }
+                Button(Section.dashboard.title) { app.section = .dashboard }
                 Divider()
                 Button("Next Page") { app.cycleSection(by: 1) }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
@@ -58,7 +61,13 @@ struct YarvisMacApp: App {
                 Button("Attention") { app.attentionOpen.toggle() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
             }
+            HelpCommands(app: app)
         }
+
+        Window("Keyboard Shortcuts", id: "shortcuts") {
+            KeyboardShortcutsView()
+        }
+        .windowResizability(.contentSize)
 
         Window("Yarvis Web", id: "web") {
             if let server = app.server {
@@ -102,9 +111,18 @@ struct MainView: View {
     var body: some View {
         @Bindable var app = app
         NavigationSplitView {
+            // Dashboard and Settings are rows of the same list, so arrow keys
+            // and the selection highlight reach them too.
             List(selection: Binding($app.section)) {
-                ForEach(Section.top, id: \.self) { page in
-                    Label(page.title, systemImage: page.symbol)
+                SwiftUI.Section {
+                    ForEach(Section.top, id: \.self) { page in
+                        Label(page.title, systemImage: page.symbol)
+                    }
+                }
+                SwiftUI.Section {
+                    ForEach(Section.pinned, id: \.self) { page in
+                        Label(page.title, systemImage: page.symbol)
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
@@ -152,32 +170,14 @@ struct MainView: View {
         }
     }
 
-    /// Dashboard and Settings sit at the bottom of the sidebar, as in the web
-    /// UI's rail, over who and where this device is signed in.
+    /// Who and where this device is signed in.
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            pinnedButton(.dashboard) { app.section = .dashboard }
-            pinnedButton(.settings) { app.openSettings() }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(app.device?.name ?? "").font(.caption)
-                Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(app.device?.name ?? "").font(.caption)
+            Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-    }
-
-    private func pinnedButton(_ page: Section, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(page.title, systemImage: page.symbol)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
-        .background(app.section == page ? Color.accentColor.opacity(0.2) : .clear,
-                    in: RoundedRectangle(cornerRadius: 5))
     }
 }
 
@@ -187,7 +187,7 @@ struct AttentionBell: View {
     @State private var bounce = 0
 
     var body: some View {
-        let count = (app.attention?.count ?? 0) + (app.alarms?.ringing.count ?? 0)
+        let count = app.waitingCount
         Button { app.attentionOpen.toggle() } label: {
             Label("Attention", systemImage: count > 0 ? "bell.badge.fill" : "bell")
                 .foregroundStyle(count > 0 ? .orange : .primary)
@@ -204,6 +204,8 @@ struct AttentionBell: View {
                 }
         }
         .help(count > 0 ? "\(count) waiting for you" : "Nothing is waiting")
+        // The web bell's aria-label; the badge text alone would read as a bare number.
+        .accessibilityLabel(count > 0 ? "Attention: \(count) pending" : "Attention")
         // Settings → Appearance can turn this off; the count shows either way.
         .task(id: count > 0 && AppearancePrefs.shared.attentionAnimation) {
             guard count > 0, AppearancePrefs.shared.attentionAnimation else { return }
@@ -222,6 +224,10 @@ struct AttentionBell: View {
 struct CodePromptView: View {
     @Environment(AppModel.self) private var app
     @State private var code = ""
+    @State private var appeared = ContinuousClock.now
+    /// Long enough that a click or Return meant for whatever was in front
+    /// when the prompt opened can't confirm or cancel it.
+    private static let armingDelay: Duration = .seconds(1)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -240,14 +246,17 @@ struct CodePromptView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            .armedAfterAppearing(id: "code-prompt", delay: Self.armingDelay)
         }
         .padding(20)
         .frame(width: 320)
+        .onAppear { appeared = .now }
     }
 
     private func submit() {
         let trimmed = code.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        // The field's Return isn't covered by the buttons being disabled.
+        guard !trimmed.isEmpty, ContinuousClock.now - appeared >= Self.armingDelay else { return }
         app.answerCode(trimmed)
     }
 }
