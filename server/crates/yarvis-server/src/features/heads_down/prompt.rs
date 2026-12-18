@@ -263,7 +263,7 @@ pub fn build_pass_prompt(ctx: &PassContext) -> String {
             )
         });
         sections.push(format!(
-            "The user answered these since the last pass. Each question, and the situation it gave, is between <{TAG}-{nonce}> tags; the answer after it is theirs. When the answer agrees to send something, send exactly what the situation shows, where it shows, and nothing else:\n{}",
+            "The user answered these since the last pass. Each question, and the situation it gave, is between <{TAG}-{nonce}> tags; the answer after it is theirs. When the answer agrees to send something, send exactly what the situation shows, where it shows, and nothing else. A denial the user added directions to reads deny (their words): do what those directions say instead, and don't make the denied call again:\n{}",
             lines.collect::<Vec<_>>().join("\n")
         ));
     }
@@ -552,6 +552,23 @@ mod tests {
             &prompt
         ));
         assert!(prompt.contains("Answer: #billing-reviews"));
+    }
+
+    #[test]
+    fn passes_on_the_directions_the_user_gave_with_a_denial() {
+        let prompt = build_pass_prompt(&PassContext {
+            answers: vec![HeadsDownQuestion {
+                kind: QuestionKind::Approval,
+                question: "Merge acme/billing#12? It has open review feedback.".into(),
+                action: Some("mcp:gh:merge_pull_request".into()),
+                choice: Some("deny".into()),
+                answer: Some("Ask the session to fix the null check first".into()),
+                ..question()
+            }],
+            ..base()
+        });
+        assert!(prompt.contains("Answer: deny (Ask the session to fix the null check first)"));
+        assert!(prompt.contains("do what those directions say instead"));
     }
 
     #[test]

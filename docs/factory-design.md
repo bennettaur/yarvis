@@ -794,61 +794,92 @@ Today `verify.yml` is also how your own PRs merge. The bot approves them on a
 that path away from PRs that you, or your ordinary workspace sessions, open as
 you.
 
-The plan for now is a command in the server binary, `yarvis-server
-approve-own-pr <number> <sha>`, that you run in your own terminal. It sits
-beside `browser-host` and `channel-relay`. It never reads the bot's key
-itself. It asks the running yarvis-server, which already holds the key for the
-factory, to do the approval:
+The replacement is an approval signed by a key that only one of your devices
+holds, unlocked by your fingerprint, face or security key for each approval.
+It works from any client you've registered, so approving doesn't need you at
+the machine running yarvis-server.
 
-1. You pass the PR number and the head SHA you reviewed.
-2. The server checks that you authored the PR and that its head is still that
-   SHA.
-3. The server asks for Touch ID through macOS LocalAuthentication. The prompt
-   names the PR number, its title and the short SHA.
-4. On approval, it mints an installation token limited to the yarvis repo,
-   with `contents: write` and `pull_requests: write`. It has the bot approve
-   that SHA and squash-merge with the same SHA.
+Each client keeps its key where its platform offers hardware-held keys:
+
+| Client | Where the key lives | What unlocks it |
+|---|---|---|
+| Android app | Android Keystore (StrongBox, or the TEE), with key attestation | `BiometricPrompt` with a `CryptoObject`, `BIOMETRIC_STRONG`; key invalidated on new enrollment |
+| Mac app | Secure Enclave (`kSecAccessControlBiometryCurrentSet`) | Touch ID |
+| Web, any browser | A WebAuthn credential | The authenticator's user verification |
+
+The native apps sign the challenge directly. The web UI uses WebAuthn, with
+the challenge set to a hash of the approval, so the assertion signs the
+approval. Both are P-256 ECDSA, so the server and the GitHub Action verify
+either with the same code plus a WebAuthn wrapper.
+
+1. **Registering a client.** The client creates the key and sends its public
+   key, with an attestation where the platform gives one. The private key
+   never leaves the chip.
+2. **Asking.** You tap Approve. The server makes a challenge: a single-use
+   nonce, the repo, the PR number, the head SHA, the action (approve or merge)
+   and an expiry about 2 minutes out. It stores the challenge.
+3. **Signing.** The client shows what it is about to sign, and a successful
+   biometric or security-key touch unlocks one signature over it.
+4. **Checking.** The server checks the signature against the registered key,
+   that the nonce is unused and unexpired, and that the PR's head is still the
+   signed SHA. It posts the signed approval to the PR and has the bot approve.
+5. **CI verifies it too.** A required GitHub Action checks the posted
+   signature against the public keys committed in the repo, and fails unless
+   the signed SHA is the PR's head. So a compromised yarvis-server, which
+   holds the app's key, still can't produce an approval that passes.
+
+The web is weaker in two ways:
+
+- **What you see.** The native apps render the payload from their own code.
+  On the web, the page that shows "approve #123 at abc1234" is served by
+  yarvis-server, and the browser's own WebAuthn prompt names only the site.
+  A compromised server could show one PR and ask you to sign another. The CI
+  check still binds the signature to a real PR and SHA, but not to the one
+  you thought you were approving.
+- **Which device.** Browsers keep passkeys in a synced password manager
+  (Google Password Manager, iCloud Keychain, 1Password), so the key isn't tied
+  to one device, and the user check can be a PIN or a password. A hardware
+  security key (a YubiKey, say) is device-bound, and its attestation proves
+  it. The server asks for attestation at registration and accepts only
+  authenticators known to be device-bound, so every client works the same
+  way as the phone: one key, held by one device. Synced passkeys are
+  refused. I haven't checked whether Chrome can be made to create a
+  non-synced platform passkey on a Mac or Windows machine; if it can't, the
+  web path means a security key.
 
 Why this shape:
 
-- **One prompt, one action.** The 1Password CLI was the first idea, but its
-  approval lasts for the whole terminal session, up to 10 minutes idle, and
-  covers child processes such as a Claude Code session in the same tab. It
-  would also hand over the app's long-lived key. With that key, a session
-  could have the bot approve any PR, which undoes "only your Yarvis approval
-  counts" for factory PRs. LocalAuthentication asks every time and the key
-  stays in the server.
-- **The prompt names the PR.** A 1Password prompt names only the app asking,
-  so it looks the same as a routine signing prompt. This one says which PR is
-  being merged.
-- **The SHA is yours.** Passing the SHA you reviewed means a push after your
-  review fails the check. The ruleset's "dismiss stale approvals" covers a
-  push after the approval.
+- **It proves the device and the person.** The signature shows the request
+  came from a device you registered, that someone passed its biometric just
+  now, and which commit they approved. A push after the approval changes the
+  head, so the approval no longer matches.
+- **Native keys where there's an app.** The apps could use passkeys too, but
+  a synced passkey proves the account rather than a device, and its user
+  check can be a PIN. A key the app makes in the chip proves both.
+- **Not the 1Password CLI.** Its approval lasts for the whole terminal
+  session, up to 10 minutes idle, and covers child processes such as a Claude
+  Code session in the same tab. It would also hand over the app's long-lived
+  key.
+- **The CI check, not only the server's.** A check only in the server stops
+  agents, a stolen device token and the factory's own sessions, but not a
+  compromised server. Verifying against keys in the repo does.
 
-A session can still run the command and trigger the prompt. The protection is
-that you read the prompt and decline one you didn't start. There is no y/N
-question, since a session could answer it.
+Registering a key is the root of trust, so a new client is approved by one
+already registered, or registered in person on the Mac with a TOTP code.
+Adding a public key to the repo is itself a PR that needs a signed approval.
+Register at least two, such as the phone and the Mac, so losing one doesn't
+leave you unable to merge.
 
-I haven't checked whether yarvis-server can show a LocalAuthentication prompt
-when it runs under launchd rather than from the app. If it can't, the prompt
-goes through the Tauri app over its bridge instead.
-
-The command reaches the server on its loopback port. A session could make
-the same call: the web UI's device token sits in browser localStorage, which a
-session can read off disk. So the connection isn't the gate; the Touch ID
-prompt is.
+I haven't checked how the Android app pairs today, or whether it already keeps
+a key in Keystore.
 
 Two options I didn't pick:
 
 - **A button in the Chrome extension.** The browser token sits in a discovery
-  file under `~/.yarvis/browser/instances/` that sessions can read, so this
-  would be weaker than any of the above. The extension also refuses page
-  controls that send or change things, and this would be one.
+  file under `~/.yarvis/browser/instances/` that sessions can read, and the
+  extension refuses page controls that send or change things.
 - **Being a bypass actor on main's ruleset.** Simplest, but then any session
   using your login can merge anything.
-
-If the app goes on more repos, the same server action can get a button in
-Yarvis, behind the same Touch ID prompt.
 
 #### What each identity offers
 
@@ -913,11 +944,14 @@ Builders hold no write credential. The engine does all writing.
   tool. The engine posts the reply as the bot on the bot's own PR.
 - **Reading CI.** Builders still need to read checks and logs. The session gets
   a `gh` wrapper on its `PATH` (the server binary, run as
-  `yarvis-server github-credential`, like the channel relay). Each call shows
-  the terminal's `YARVIS_SESSION_TOKEN` to the session listener and gets a
-  read-only installation token: `contents`, `pull_requests`, `checks`,
-  `statuses` and `actions`, all read. These tokens last an hour, so the wrapper
-  asks each time rather than holding one.
+  `yarvis-server github-read`, like the channel relay). It never holds a
+  token: each call sends its raw arguments, with the terminal's
+  `YARVIS_SESSION_TOKEN`, to `/ingest/github-read` on the session listener.
+  The server checks them against a read-only allowlist, pins `--repo` to the
+  run's repo, and runs `gh` itself with a read-only installation token
+  (`contents`, `pull_requests`, `checks`, `statuses` and `actions`, all read).
+  This replaced an earlier design that handed the builder an hour-long
+  read-only token.
 - **Merging.** The engine squash-merges through the app, passing the approved
   SHA. I believe GitHub signs squash and merge commits made through the API,
   and that rebase-merge isn't allowed when signed commits are required. I
@@ -977,8 +1011,574 @@ stops talking about auto-merge. `docs/verification.md`, `docs/development.md`
 and `docs/features/pr-review.md` describe the gate and need the same update.
 
 Retiring the gate is its own PR. It goes in after the factory can open, review
-and merge PRs on the yarvis repo, and after `yarvis-server approve-own-pr`
-exists for your own PRs, so there's no gap with neither.
+and merge PRs on the yarvis repo, and after signed device approvals
+work for your own PRs, so there's no gap with neither.
+
+### Builder isolation
+
+The app identity protects the merge. It doesn't protect you from the builder.
+A builder still runs as your Unix user, and a prompt-injected one can act as
+you on GitHub. Inside today's Claude Code sandbox, all of these were tested and
+worked:
+
+- `security find-internet-password -s github.com` and `git credential-osxkeychain
+  get` read your GitHub login from the login Keychain;
+- `gh auth token` prints your `gh` token, which `gh` keeps in the Keychain;
+- `git push` signs in through the 1Password SSH agent socket, which your own
+  Claude Code settings allow in every sandbox (`allowUnixSockets`).
+
+The plan is to build two isolation modes beside today's, and pick per line by
+measuring them:
+
+- **`host`** (the default): today's builder.
+- **`locked`**: Claude Code's own sandbox, locked down, with your user settings
+  left out.
+- **`container`**: the builder runs in a Linux VM through Apple's `container`
+  CLI, with no credentials of yours inside it.
+
+Both new modes need the repo set to `githubIdentity: app`. A locked or
+container builder has no way to push or open a PR, and on an `app` repo it
+doesn't need one: the engine publishes. See
+[Decisions](#decisions) for extending them to `user` repos.
+
+#### What both modes share
+
+**`gh` goes through Yarvis.** PR 6's wrapper hands the builder a read-only
+installation token and runs the real `gh` with it. That needs GitHub egress
+from the sandbox, and the token can be copied out and used for an hour. In
+both new modes the wrapper never holds a token:
+
+- The shim parses its arguments against a short allowlist: `pr view`, `pr
+  diff`, `pr checks`, `run view` (with `--log` and `--log-failed`), `run list`,
+  `issue view`, and `api` with `GET` only.
+- It sends a structured request (kind, PR or run number, `api` path) to a new
+  session listener route, `/ingest/github-read`, with the terminal's session
+  token, as the credential route does today.
+- The server makes the call itself with the run's read-only installation
+  token and returns the output. An `api` path must start with
+  `repos/<owner>/<repo>/` of the run's repo, with no `..` and no query
+  qualifiers the reviewer tools would refuse.
+- Anything else fails with a message naming the commands that work.
+
+The builder can't `git fetch` from GitHub either. The engine fetches the base
+for it (see the per-mode sections).
+
+**The engine scans what it publishes.** A builder that reads a secret it
+shouldn't have can still leak it through the one channel that always leaves:
+the commit and PR text the engine publishes, on a public repo. Before
+`createCommitOnBranch` and before any PR body or review reply, the engine
+checks the content for credential shapes (`redact_secrets`'s patterns) and for
+exact matches of the secrets it holds itself (your saved GitHub token, the
+provider keys in the secret blob). A match escalates to you with the file and
+line, and nothing is published. This applies in `host` mode too.
+
+**Every run records its mode**, on the run row from the line snapshot, so the
+comparison below can group by it.
+
+#### Mode A: `locked`
+
+The builder still runs on your Mac, in its ticket workspace, as today. What
+changes is what its Claude Code loads and what its sandbox lets through.
+
+**Launch.** The core types the agent command's program, minus its flags, under
+`exec`, like the review workspace's **Ask Claude** launch:
+
+- `--setting-sources project,local`, so `~/.claude/settings.json` doesn't
+  load: its hooks, allow rules, `env`, `enabledPlugins` and sandbox entries
+  (the 1Password and Yarvis SSH agent sockets in `allowUnixSockets`) are gone.
+  Project here is the workspace root's `.claude/settings.json`, which Yarvis
+  writes with its own hooks. The repo's own `.claude/settings.json` sits one
+  level down and doesn't load.
+- `--settings <file>`, a file Yarvis writes outside anything the sandbox can
+  write, like `.ask-claude/`. It holds:
+  - `sandbox.enabled: true`, `sandbox.failIfUnavailable: true` and
+    `sandbox.allowUnsandboxedCommands: false`, so `dangerouslyDisableSandbox`
+    is ignored and no command runs unsandboxed when the sandbox can't start;
+  - `sandbox.excludedCommands: []`;
+  - `sandbox.network.allowedDomains`: the package registries the repo needs
+    (crates.io and `static.crates.io`, `registry.npmjs.org`, PyPI and
+    `files.pythonhosted.org`, the Bun and rustup download hosts), and no GitHub
+    host;
+  - no `allowUnixSockets`, so every Unix socket is blocked;
+  - `permissions.deny`: `WebFetch`, `WebSearch`, and `Read(…)` on
+    `SECRET_HOME_PATHS`, with the same paths in `sandbox.filesystem.denyRead`
+    (as `locked_down_settings` does);
+  - `disableAllHooks` is **not** set, since Yarvis's own hooks in the project
+    settings report idle, permission and registration.
+- `--strict-mcp-config --mcp-config <file>` with the Yarvis endpoint only.
+- `--no-chrome`, since Claude in Chrome acts in your signed-in browser outside
+  the sandbox.
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, since auto memory is read whatever the
+  setting sources say.
+- `env -u` on `REVIEW_SESSION_UNSET_ENV` (`GH_TOKEN`, the AWS keys and the
+  rest) on top of PR 6's launch prefix (no SSH agent, empty `GH_CONFIG_DIR`, no
+  credential helper).
+
+**Permission mode.** Today's builders run in `auto`. Without the `user`
+source, Claude Code may show the "auto mode accepted" dialog again on every
+start, which would block an unattended launch. If that can't be pre-accepted
+from `--settings`, the locked builder runs in `acceptEdits` with
+`sandbox.autoAllowBashIfSandboxed: true` instead: file edits in the workspace
+and sandboxed commands go through without asking, and everything else asks,
+which raises a bell item. I haven't tested which of the two works.
+
+**Bringing your skills, agents and plugins back.** Leaving out the `user`
+source very likely drops `~/.claude/skills`, `~/.claude/agents`,
+`~/.claude/commands` and `~/.claude/CLAUDE.md` too. The docs tie them to that
+source for the SDK and don't say for the CLI, so this needs checking with
+`/skills` and `/memory` in a locked session. Assuming they drop, the core puts
+back what carries no credential and runs no code outside the sandbox:
+
+- **Your own skills, agents and commands** are copied into a fresh per-run
+  folder, `<workspacesRoot>/.factory-assets/<runId>/.claude/{skills,agents,commands}`,
+  and passed with `--add-dir`. Claude Code loads `.claude/skills`, `agents` and
+  `commands` from an added folder when the `project` source is on, under their
+  own names. A copy per run means a builder that edits one changes only its
+  own run. The folder also gets a sandbox `denyWrite` and `Edit(…)` deny,
+  since `--add-dir` makes it a working folder.
+- **Plugins** carry hooks, MCP servers, LSP servers and monitors, all of which
+  run outside the sandbox as you. The core copies each plugin you have enabled
+  into the per-run folder without `hooks/`, `.mcp.json`, LSP or monitor
+  entries, and loads it with `--plugin-dir`. Skills keep their plugin
+  namespace and `${CLAUDE_PLUGIN_ROOT}` still resolves. A plugin whose skills
+  only work through its MCP server stays broken, and that's accepted.
+- **Your `CLAUDE.md`** is copied in with its `@` imports resolved (yours
+  imports `RTK.md`), and loaded with
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`. It's your own text, so it
+  goes in unfenced. Some of it won't apply: yours says to open a draft PR with
+  `gh pr create`, and to log work in Notion. The factory brief already says it
+  wins over repo instructions, and it says the same about yours. A line can
+  turn this off (`userInstructions: omit`).
+- The copy follows `claude_assets.rs`' rules: symlinked entries are refused,
+  entries must have the expected shape, and names read back are plain entry
+  names.
+
+The repos' own skills keep coming in through `claude_assets.rs` as today.
+
+**What it closes.**
+
+- Your SSH agent: no socket reaches it.
+- Your `gh` login and git credential files: denied to Read and to Bash, and no
+  GitHub host is reachable, so a token found anywhere can't be used from a
+  sandboxed command.
+- Your MCP servers and hooks: not loaded.
+- Unsandboxed commands: refused.
+- WebFetch and WebSearch, which run outside the sandbox and could carry a
+  secret out in a URL: denied. Deny rules hold in every permission mode,
+  `auto` included, so this doesn't depend on the auto-mode classifier.
+
+**What's left.** Locked mode narrows what a builder can do with your
+credentials. It doesn't take them away.
+
+- **The Keychain stays readable from Bash.** Claude Code's sandbox allows a
+  default set of Mach services, and that set includes what `security` needs:
+  that's how the tests above worked. `sandbox.network.allowMachLookup` adds
+  services and nothing removes one, and the credentials preset doesn't cover
+  the Keychain. So a locked builder can still read your GitHub token. What it
+  can't do is use it from the sandbox, since GitHub isn't reachable.
+- **Leaks through allowed hosts.** The sandbox proxy checks host names only, so
+  domain fronting through a CDN that serves an allowed registry may reach
+  another site. I don't know which of the registries' CDNs still allow it.
+- **Leaks through what's published.** A secret written into the change or the
+  summary leaves with the commit. The publish scan catches known secrets and
+  credential shapes, not a token encoded to dodge it.
+- **Outside Seatbelt.** Claude Code's own process, Read, Edit and Write, hooks
+  and MCP servers run as you without the sandbox. In locked mode the hooks are
+  Yarvis's own, the only MCP server is Yarvis's endpoint over HTTP, and Read is
+  held back by a deny list. A deny list misses what it doesn't name: anything
+  readable in your home folder that isn't on `SECRET_HOME_PATHS` is readable.
+- **Settings files.** Claude Code's sandbox refuses writes to `.claude`
+  settings, `.mcp.json`, `.git/hooks` and `.git/config` by default, which is
+  what keeps a builder from adding a hook that runs unsandboxed next start. As
+  today, Yarvis relies on Claude Code for that.
+- **Not a boundary by Claude Code's own account.** Its docs say the sandbox
+  isn't a security boundary and point to a container or VM for limiting
+  Claude Code itself.
+
+A stronger variant would run the builder's whole Claude Code under a
+`sandbox-exec` profile of Yarvis's own that denies the Keychain's Mach
+services, like `test_sandbox.rs` does for tests. Claude Code would then need
+its login through `CLAUDE_CODE_OAUTH_TOKEN`, since its own credential is in
+the Keychain. I don't know whether Claude Code's sandbox can start inside
+another Seatbelt profile. It's worth a prototype, not a plan.
+
+**What a builder loses compared with `host`.**
+
+- Your hooks (RTK's command rewriting included), your MCP servers, and Claude
+  in Chrome.
+- Network beyond the registries: no docs lookups, no web pages, no git
+  dependencies from GitHub, no `gh` beyond the allowlist.
+- Unix sockets: a local Postgres reached by socket, Docker, the 1Password
+  agent for signing (not needed; the engine publishes).
+- Anything that only works unsandboxed. I haven't checked whether the yarvis
+  repo's `cargo test` reaches its Postgres on `localhost` through the sandbox
+  without an extra setting.
+- Your skills and plugins only as far as the copy above brings them back.
+
+#### Mode B: `container`
+
+The builder runs in a Linux VM. Nothing of yours is inside it: no Keychain, no
+home folder, no SSH agent, and no token that works anywhere but through
+Yarvis.
+
+**What `container` gives.** From the docs of the open-source `apple/container`
+CLI, at 1.7.1 (November 2026). I haven't run any of this.
+
+- Each container is its own lightweight VM on Virtualization.framework, on
+  Apple silicon. It's built for macOS 26. macOS 15 runs it, without
+  container networks and with fragile default networking.
+- Bind mounts are virtiofs, and can be read-only. The docs recommend named
+  volumes for I/O. File ownership inside the VM isn't documented.
+- `container exec` takes `-i`, `-t`, `-u`, `-w` and `-e`. A bug where
+  resizing the terminal failed to send `SIGWINCH` was fixed in October 2026,
+  in the `run` path. I don't know whether `exec -t` handles a full-screen TUI
+  well.
+- Networking is vmnet with an IP per container. There's no built-in host name
+  for the Mac. The documented way to reach the host's loopback is `sudo
+  container system dns create host.container.internal --localhost <ip>`,
+  which needs sudo, turns off iCloud Private Relay and is lost on restart.
+  `container network create --internal` makes a host-only network (macOS 26).
+  The docs list no egress allowlist. A third-party test says `--network none`
+  cuts all networking; the official reference doesn't document it.
+- `container build` takes a Dockerfile and runs BuildKit in a builder VM.
+  arm64 images run natively and amd64 under Rosetta.
+- `--cpus` and `--memory` (defaults 4 CPUs and 1 GB). The VM doesn't give
+  freed memory back until it restarts, and freed disk needs `container
+  clean`.
+- No published startup times.
+- Labels (`--label`, `container ls -l key=value`), `--rm`, `stop`, `rm`,
+  `copy` in and out of a running container, `--user`. No restart policy, and
+  what happens to containers after a reboot isn't documented.
+- `--ssh` forwards your real SSH agent into the container. Yarvis never
+  passes it.
+
+**The tunnel: how the container reaches Yarvis.** The session listener binds
+`127.0.0.1` and refuses any `Host` that isn't loopback (the DNS-rebinding
+check). A container can't reach it without sudo and the DNS trick, and the
+trick sends a `Host` the listener refuses. So the container gets no route to
+the Mac at all. Instead:
+
+- yarvis-server starts `container exec -i <c> /opt/yarvis/bridge` and keeps its
+  stdin and stdout as a pipe. The bridge is a small Linux binary (a Linux arm64
+  build of `yarvis-server bridge`, built and shipped with the app).
+- Inside, the bridge listens on `127.0.0.1:<port>` and forwards each
+  connection over the pipe, multiplexed. On the host, yarvis-server sends it
+  on to the session listener with a loopback `Host`.
+- **Credentials live on the host side of the pipe.** The host side drops any
+  `Authorization`, `X-Yarvis-Session-Key` and `X-Yarvis-Session-Token`
+  headers the container sent, and adds the right ones for that run's agent
+  terminal. So the container holds no `YARVIS_MCP_TOKEN`, no session token
+  and no ingest token. Its identity is the pipe it arrived on, which only the
+  server can open. The factory's step scoping and `HIDDEN_FROM_FACTORY_STEPS`
+  apply as for any build terminal.
+- Only the routes a build needs pass: `/mcp`, the hook routes under
+  `/ingest/*` and `/ingest/github-read`. The browser routes and the old
+  credential route don't.
+- The same pipe carries an egress proxy. The container runs with no network
+  (`--network none` if it works, otherwise an `--internal` network; see
+  below), and `HTTPS_PROXY` points at the bridge. The host side allows
+  `CONNECT` to the package registries and the Anthropic API only.
+
+If `--network none` doesn't work, an `--internal` network still reaches the
+Mac's vmnet address. Then any host service listening on all interfaces
+(Postgres set up that way, yarvis-server's main listener when it's exposed for
+the phone) is reachable from the builder. That's a reason to prefer no network
+and the pipe over the documented host-access route.
+
+**Claude Code's login.** Claude Code in the container needs a credential. The
+options:
+
+- `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`: a one-year token on your
+  subscription. Its scopes look wider than inference
+  (`user:profile user:inference user:sessions:claude_code`), the docs don't
+  say how to revoke one, and anyone who copies it can spend your plan's usage.
+- An API key from a Console workspace made for the factory, with a spend limit:
+  revocable, capped, billed per token rather than from your plan.
+- **Either, injected by the host side.** The container gets
+  `ANTHROPIC_BASE_URL` pointing at the bridge and a placeholder key. The host
+  side swaps in the real credential and forwards to the Anthropic API. The
+  container then holds nothing worth stealing. Claude Code supports a base URL
+  for LLM gateways with an API key. I don't know whether a subscription OAuth
+  token works through a gateway like this, or whether that's allowed.
+
+I'd start with a factory API key, injected. Which credential to use is your
+call (see below).
+
+**Git.** The container never sees the shared clone or its object store.
+
+- **In.** At build start the engine makes a git bundle of the base branch from
+  its own bare snapshot repo (`factory/snapshots/`, fetched from the remote,
+  which no session can write), copies it in with `container copy`, and the
+  container clones from it onto the ticket branch.
+- **Out.** When the builder reports done, the engine runs `container exec git
+  bundle create - <published>..HEAD` and reads the bundle from stdout. It
+  fetches that into a per-run quarantine bare repo beside the snapshot repo,
+  with `transfer.fsckObjects` on and `hardened_git_env`. Fetching a bundle
+  re-hashes every object, which closes the shared-object-store gap for these
+  builders. PR 6's publish path then reads the change from there with
+  `--git-dir`, plumbing only, as it does today.
+- **After publishing**, the engine bundles the published commit from the
+  snapshot repo, copies it in, and resets the container's branch to it, the
+  same reset PR 6 does in the worktree.
+- **Fix rounds** start from that reset. Review findings and CI failures reach
+  the builder as instructions, as today. When the base moves or the PR
+  conflicts, the engine fetches the new base into the snapshot repo and copies
+  in a bundle of it, and the builder merges it.
+
+**PTY.** The core spawns the builder's PTY with `container exec -it -u builder
+-w /work <c> claude …` as the program, under `exec`, instead of typing into a
+login shell on the Mac. That means changes in the core:
+
+- `foreground_is_agent` matches on registered pids, and pids inside the VM
+  mean nothing on the Mac. For a container session the agent is the `container
+  exec` process the core started, matched by pid and start time, and the
+  SessionStart hook's pid isn't used.
+- The channel relay checks its parent's command line. It's off for container
+  sessions, so every send is typed.
+- Hooks run inside the container and reach the session listener through the
+  bridge, as above.
+- You can still open the workspace's terminal, watch and type.
+
+**What goes into the container.** The image has a `builder` user with a home
+folder Yarvis fills at create time:
+
+- `~/.claude/settings.json`: a sanitized merge of yours. Kept: `permissions`
+  allow rules, `env` entries that aren't credential-shaped, `model`, output
+  style. Dropped: `hooks` (they call host tools), `sandbox`, `apiKeyHelper`,
+  `enabledPlugins` for anything not copied. Yarvis's own hooks are added.
+- Your skills, agents and commands, as they are.
+- Your enabled plugins without `hooks/`, `.mcp.json`, LSP and monitors, as in
+  locked mode.
+- Your `CLAUDE.md` with imports resolved, unless the line omits it.
+- Never: `~/.claude.json` (it holds your MCP servers and account), anything in
+  `SECRET_HOME_PATHS`, Claude Code's credentials, your shell rc files.
+
+This is the fidelity the container buys: inside the VM, the `user` source can
+stay on, because Yarvis wrote it. Copy, never bind-mount, so the builder can't
+write back to your `~/.claude`.
+
+Claude Code's own sandbox is off in the container. The VM is the boundary. The
+permission mode stays `auto`, as on the host. `bypassPermissions` would also
+be defensible inside a VM with nothing in it, but the doc's rule is that a
+factory session never runs in a mode that approves everything, and I've kept
+it.
+
+**Builds and tests.** Three options:
+
+- **Inside, with toolchains in the image.** The builder compiles and runs a
+  single test as often as it likes, as on the host. Costs image size and a
+  cold first build per run.
+- **Outside, through an MCP tool** (`run_checks`: run the repo's **Build and
+  test** command on the commit the engine last published, under
+  `test_sandbox.rs`, and return the output). The builder would have to publish
+  to test, every run would round-trip, and it can't run one test while
+  debugging. It does give macOS-only checks.
+- **CI only.** Simplest, slowest loop, and every failed attempt is a published
+  commit.
+
+I recommend inside, with CI as the final word as it is today. Builders that
+can't run their tests make more fix rounds, and fix rounds are what the
+comparison measures. `run_checks` can come later for repos that also need a
+macOS check.
+
+**Images.**
+
+- **Base image**, from a Containerfile embedded in the server binary: Debian
+  slim on arm64, git, ripgrep, Rust through rustup, Bun, Node, Python with
+  `uv`, a Claude Code version pinned to the host's, the bridge, and the `gh`
+  shim (no real `gh`). Built locally with `container build` the first time a
+  container line runs, and tagged by the Containerfile's hash.
+- **Per-repo layer**, from a new playbook key, `containerSetup`: a script you
+  write in Settings (toolchain versions, system packages, Postgres for the
+  yarvis repo's server tests). It's your text, so it runs as written, in a
+  `RUN` step. The layer also fetches dependencies from the lockfiles at the
+  base commit (`cargo fetch`, `bun install --frozen-lockfile`). Tagged by the
+  hash of the base image, the script and the lockfiles, and rebuilt when any
+  changes.
+- **No shared writable caches between runs.** A cargo or Bun cache volume
+  shared across runs would let one builder plant something the next one
+  runs. Dependencies come from the image, and the build output is per run.
+  The Rust cold build is slow on the yarvis repo. If it hurts, the layer can
+  build at the base commit too, so `target/` starts warm.
+
+**Lifecycle.**
+
+- **Create** at build start: `container run -d --name yarvis-run-<runId>
+  --label yarvis.factory=1 --label yarvis.run=<runId> --label
+  yarvis.instance=<instance> --cpus <n> --memory <m> <image> sleep infinity`,
+  then copy in the home folder and the bundle, then start the bridge and the
+  session.
+- **Keep** it across steps and fix rounds. A builder session that dies is
+  started again with another `exec` in the same container, through
+  `spawn_agent_session` as today.
+- **Remove** it when the run ends (merged, failed or cancelled) or its
+  workspace is archived, after copying out the Claude Code transcript for the
+  run's history and the comparison.
+- **Crash recovery.** The startup sweep, behind `instance.rs`, lists
+  `container ls -a -l yarvis.factory=1`. It removes containers whose run has
+  ended or that belong to no run, and leaves those whose run is in flight.
+  For those, the engine restarts the bridge and the session.
+- **A container that's gone** (after a reboot, if they don't survive one) is
+  recreated from the last published commit. Unpublished work is lost unless
+  the engine copied a bundle out at the last step end, which it does anyway
+  to publish. A builder mid-step loses that step's work and the step is
+  retried.
+- `container clean` runs after removals, since freed disk isn't returned
+  otherwise.
+
+**Linux only.** Lines whose repos build macOS things stay on `host` or
+`locked`: the Tauri app, `apps/macos` and anything Swift. On the yarvis repo,
+`server/` and the frontend build on Linux, which is what CI does. But
+`test_sandbox.rs`' tests skip off macOS, and a ticket that touches `src-tauri/`
+or `apps/macos/` can't be checked in the container. A repo says whether it can
+build in a container (`repos.containerBuilds: true`), and the factory refuses
+`container` for one that can't.
+
+**What it closes.** Everything in the opening list: the Keychain, the SSH
+agent, your `gh` and git logins and your home folder aren't in the VM.
+Yarvis's tokens and Claude Code's credential stay on the host side of the
+pipe. GitHub isn't reachable, and the gh shim never holds a token.
+
+**What's left.**
+
+- **Leaks through what's published**, as in locked mode, though there's much
+  less to leak: the repo's own code and whatever the builder was told.
+- **Leaks through the registries**, through domain fronting, if the egress
+  proxy only checks host names.
+- **The pipe** is new attack surface on the host. The host side has to treat
+  every byte as hostile: a route allowlist, size limits, and header rules it
+  enforces itself.
+- **A VM escape**, through Virtualization.framework or the `container`
+  runtime. Unlikely, but `container` is young (1.x, active development).
+- **Spend.** A builder can burn its Claude budget. A factory API key with a
+  spend limit caps that.
+- **Bad code.** A builder can still write something malicious into the PR.
+  Review and your approval are the defence, as now.
+
+**What a builder loses compared with `host`.**
+
+- macOS: no Swift, Xcode, Tauri app bundle, Keychain or `sandbox-exec`.
+- Host services: Postgres and anything else has to run in the container.
+- Your MCP servers. Most need your logins or the Mac. A stdio server with no
+  credentials could be added to the image later.
+- Network beyond the registries and the Anthropic API.
+- Speed, possibly: container start, image builds and a cold Rust build. I
+  have no numbers yet.
+
+#### Choosing a mode
+
+A line setting, `builderIsolation: host | locked | container`, default `host`,
+saved like the rest of the line (a core-owned setting no tool can write). A
+repo can set a floor, `repos.minBuilderIsolation`, so a repo you care about
+never builds less isolated than you chose, whichever line it's on. The run
+uses the stricter of the two. The engine refuses `container` for a repo
+without `containerBuilds`, and both new modes for a repo that isn't
+`githubIdentity: app`. The mode is copied into the run's snapshot, like the
+harness, so editing the line mid-run doesn't change it.
+
+Both new modes are Claude Code only at first. OpenCode and Pi load config
+their own way (see `opencode.rs` and `pi.rs`) and would need their own
+versions.
+
+#### Comparing them
+
+What to record per run (most of it already lands in `factory_events` and the
+step rows):
+
+- **Outcome**: merged, failed, cancelled, or escalated, and why.
+- **Fix rounds**: PR reviewer rounds and CI failure rounds, separately.
+- **Time**: build step wall time, time to first commit, time to merge;
+  container create and image build time on their own.
+- **Cost**: tokens and dollars per run, from the Claude Code transcript (on
+  the host from `~/.claude/projects/`, from the container from the copy taken
+  at removal).
+- **Friction**: sandbox denials and blocked hosts in the transcript, commands
+  that failed for lack of a tool, bell items the builder raised, and whether
+  you typed into the session.
+
+Two ways to run the comparison:
+
+- **A replay set.** Pick 3 closed issues on the yarvis repo whose fixes
+  merged. Queue each on a host, a locked and a container line, from the
+  commit before its fix, with publishing turned off (the engine stops after
+  the PR reviewer passes). The reviewer's verdict, fix rounds, time and cost
+  compare like for like. It costs three builds per issue, so run it once per
+  mode change, not continuously.
+- **Live alternation.** For real work, a line can alternate modes ticket by
+  ticket, so both get similar tickets over time. Noisier, but it's real work.
+
+The Factory page gets a small table: per mode, runs, success rate, median fix
+rounds, median build time and median cost.
+
+#### PRs, in order
+
+1. **The setting and the numbers.** `builderIsolation` on lines (only `host`
+   accepted yet), the repo floor and `containerBuilds`, the mode on the run
+   row, and the per-run metrics above. Host runs start building a baseline.
+2. **`gh` through Yarvis, and the publish scan.** `/ingest/github-read`, the
+   allowlist shim, and the secret scan before every publish (all modes).
+3. **Locked launch.** The settings file, flags, environment and permission
+   mode, plus a canary test against the real CLI, like `tests/canary.rs`:
+   from a locked session, the 1Password socket, `gh` and `git push` fail,
+   WebFetch is refused, and `security` succeeds (so the doc stays honest
+   about the Keychain).
+4. **Locked assets.** The per-run assets folder, plugin copies without hooks
+   or servers, and `CLAUDE.md` with `userInstructions`. Locked mode can be
+   compared from here.
+5. **Container runtime and images.** Detect `container` and its version,
+   check `container system` is running, the embedded base Containerfile,
+   `containerSetup` and the cached per-repo layer, and Settings to rebuild.
+6. **The bridge.** The Linux bridge build, the pipe, header injection, the
+   route allowlist, the egress proxy and the injected Claude credential.
+7. **Container builds.** Create, keep and remove; bundles in and out through
+   the quarantine repo into PR 6's publish path; the PTY over `container
+   exec` and the foreground check; the home folder copy; the startup sweep.
+   Container mode can be compared from here.
+8. **The comparison.** Publishing off for replay runs, and the table on the
+   Factory page.
+
+PRs 3–4 and 5–7 don't depend on each other, so they can be built side by side.
+
+#### What I'm unsure of
+
+- Whether leaving out the `user` source also drops `~/.claude/skills`,
+  `agents`, `commands` and `CLAUDE.md` in the CLI. The docs only say so for
+  the SDK.
+- Whether the auto-mode dialog blocks a locked start, and whether
+  `--settings` can pre-accept it.
+- Whether Claude Code's sandbox can start inside an outer `sandbox-exec`
+  profile, which the Keychain-blocking variant needs.
+- Whether `--network none` works in `container` (only a third-party test
+  says so), how `exec -t` handles a full-screen TUI, how fast a container
+  starts, and whether containers survive a reboot.
+- Whether a subscription OAuth token works through an injecting gateway, and
+  what a leaked setup-token can do beyond inference.
+- Which of the registries' CDNs allow domain fronting.
+- Whether the yarvis repo's server tests reach Postgres from a locked
+  sandbox without extra settings.
+- How many yarvis tickets touch `src-tauri/` or `apps/macos/`, which decides
+  how much of the self-improve line a container can take.
+
+#### Decisions
+
+Settled with you on 2026-12-15:
+
+- **Claude credential in the container.** Support all three: an Anthropic
+  API key, a subscription OAuth token, and a local provider that speaks the
+  Anthropic API (such as a qwen model behind a local server, or Ollama). The
+  line picks one. The host side of the bridge adds the credential or points
+  `ANTHROPIC_BASE_URL` at the local provider, so the container holds no key.
+- **Instructions.** Factory builds get a factory-specific `CLAUDE.md`, edited
+  in Settings, instead of your own. Your own is left out.
+- **`user` repos.** The engine may push the builder's commits with your login
+  from the server on repos where the app can't be installed. The builder
+  never holds the login.
+- **Build tooling.** Toolchains go in the image, and builders run builds and
+  tests inside the container. Swift builds and tests are skipped there, and CI
+  gives that feedback.
+- **macOS 26** is required for container lines.
+- **Comparison.** A replay set of 3 closed issues, built once per mode, as a
+  starting check. After that, feedback on live runs.
 
 ### Protected paths on the yarvis repo
 
@@ -1195,7 +1795,8 @@ Each phase is usable on its own.
    - **Approve** in Yarvis, submitting your GitHub approval, and merging
      through the app.
 2. **Retire the verify gate.**
-   - `yarvis-server approve-own-pr` for your own PRs, before anything is
+   - Signed device approvals for your own PRs (device registration, the
+     challenge and signature, and the GitHub Action that verifies it), before anything is
      removed.
    - Main's ruleset: dismiss stale approvals, require approval of the most
      recent push, no bypass actors.
