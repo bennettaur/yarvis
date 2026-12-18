@@ -35,17 +35,18 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         let rows = try JSONDecoder().decode([WorkspaceSummary].self, from: json(#"""
         [{"id":"a","name":"A","slug":"a","status":"active","rootPath":"/w/a","summary":null,"mergedPrUrl":null,
           "error":null,"createdAt":"2026-11-01T00:00:00.123Z","updatedAt":"x","archivedAt":null,
-          "repoNames":["api"],"lastActiveAt":"2026-11-20T10:00:00.000Z","pendingHarness":"x",
+          "repoNames":["api"],"mainPrNumber":12,"lastActiveAt":"2026-11-20T10:00:00.000Z","pendingHarness":"x",
           "prs":[{"repoName":"api","prNumber":12,"prState":null,"isDraft":null,"mergeable":"clean",
                   "checkRollup":"success","reviewDecision":"approved"}]}]
         """#))
         #expect(rows.first?.prs?.first?.prNumber == 12)
+        #expect(rows.first?.mainPrNumber == 12)
         #expect(rows.first?.lastActiveAt == "2026-11-20T10:00:00.000Z")
     }
 
     @Test func aDetailToleratesMissingOptionalFields() throws {
         let d = try JSONDecoder().decode(WorkspaceDetail.self, from: json(#"""
-        {"id":"w","name":"W","status":"active","rootPath":"/w","extra":1,
+        {"id":"w","name":"W","status":"active","rootPath":"/w","extra":1,"mainPrNumber":7,
          "repos":[{"id":"wr","workspaceId":"w","repoId":"r","status":"ready","branch":"b","worktreePath":"/w/r",
                    "extraWorktrees":[],"pr":null,
                    "repo":{"id":"r","name":"api","owner":"o","repo":"api","cloneUrl":"git@x:o/api.git",
@@ -55,6 +56,7 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(d.repos.first?.prs == nil)
         #expect(d.tasks.isEmpty && d.issues.isEmpty)
         #expect(d.summaryRow.repoNames == ["api"])
+        #expect(d.summaryRow.mainPrNumber == 7)
     }
 
     @Test func provisionEventsDecodeByType() throws {

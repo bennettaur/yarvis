@@ -124,12 +124,15 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     public var error: String?
     public var archivedAt: String?
     public var repos: [WorkspaceRepoDetail]
+    /// The PR number the title shows.
+    public var mainPrNumber: Int?
     public var tasks: [WorkspaceTask]
     public var issues: [IssueLink]
 
     public init(id: String, name: String, slug: String? = nil, status: String, rootPath: String,
                 summary: String? = nil, mergedPrUrl: String? = nil, error: String? = nil,
-                archivedAt: String? = nil, repos: [WorkspaceRepoDetail] = [], tasks: [WorkspaceTask] = [],
+                archivedAt: String? = nil, repos: [WorkspaceRepoDetail] = [], mainPrNumber: Int? = nil,
+                tasks: [WorkspaceTask] = [],
                 issues: [IssueLink] = []) {
         self.id = id
         self.name = name
@@ -141,6 +144,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         self.error = error
         self.archivedAt = archivedAt
         self.repos = repos
+        self.mainPrNumber = mainPrNumber
         self.tasks = tasks
         self.issues = issues
     }
@@ -158,6 +162,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         archivedAt = try c.decodeIfPresent(String.self, forKey: .archivedAt)
         repos = try c.decodeIfPresent([WorkspaceRepoDetail].self, forKey: .repos) ?? []
+        mainPrNumber = try c.decodeIfPresent(Int.self, forKey: .mainPrNumber)
         tasks = try c.decodeIfPresent([WorkspaceTask].self, forKey: .tasks) ?? []
         issues = try c.decodeIfPresent([IssueLink].self, forKey: .issues) ?? []
     }
@@ -165,7 +170,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     /// The same workspace as the list carries it, for calls that take one.
     public var summaryRow: WorkspaceSummary {
         WorkspaceSummary(id: id, name: name, status: status, rootPath: rootPath,
-                         repoNames: repos.map(\.repo.name))
+                         repoNames: repos.map(\.repo.name), mainPrNumber: mainPrNumber)
     }
 }
 
