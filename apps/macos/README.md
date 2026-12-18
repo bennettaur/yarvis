@@ -203,6 +203,9 @@ Native:
     more context, no "?" questions about lines, and no guided review or
     flow diagram. Those are in a review workspace (Open in review
     workspace).
+  - Mac only for now: the list filter, the arrow keys and row context
+    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
+    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all

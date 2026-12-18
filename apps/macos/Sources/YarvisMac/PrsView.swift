@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import YarvisClient
 
@@ -74,9 +73,7 @@ struct PrsView: View {
                             .help("Narrow the list. ↑ and ↓ pick a PR, Return opens it.")
                             // Return hands the keys to the list, on the first match when none is picked.
                             .onSubmit {
-                                if !model.visibleRows.contains(where: { $0.ref.key == model.selectedKey }) {
-                                    model.moveSelection(by: 1)
-                                }
+                                model.ensureSelection()
                                 listFocused = true
                             }
                     }
@@ -97,15 +94,7 @@ struct PrsView: View {
             .focusable()
             .focusEffectDisabled()
             .focused($listFocused)
-            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: .down) { press in
-                guard !isEditingText() else { return .ignored }
-                switch press.key {
-                case .upArrow: model.moveSelection(by: -1)
-                case .downArrow: model.moveSelection(by: 1)
-                default: return model.openSelected() ? .handled : .ignored
-                }
-                return .handled
-            }
+            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: .down, action: handleListKey)
             .onChange(of: model.selectedKey) { _, key in
                 guard let key else { return }
                 withAnimation(nil) { proxy.scrollTo(key) }
@@ -115,6 +104,17 @@ struct PrsView: View {
                 if let key = model.selectedKey { proxy.scrollTo(key, anchor: .center) }
             }
         }
+    }
+
+    /// ↑ and ↓ pick a row, Return opens it; left to a text box that has the keyboard.
+    private func handleListKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isEditingText() else { return .ignored }
+        switch press.key {
+        case .upArrow: model.moveSelection(by: -1)
+        case .downArrow: model.moveSelection(by: 1)
+        default: return model.openSelected() ? .handled : .ignored
+        }
+        return .handled
     }
 
     /// The Reviewing tab's own failure shows only on that tab.
@@ -176,13 +176,6 @@ struct PrsView: View {
             PrFiltersTab(model: model)
         }
     }
-}
-
-/// True while a text box has the keyboard, so a page's single-key
-/// shortcuts leave the typing alone.
-@MainActor
-func isEditingText() -> Bool {
-    (NSApplication.shared.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
 }
 
 /// The Omni PullRequests widget: the PRs page with a model of its own, so
@@ -287,8 +280,8 @@ private struct PrListRow: View {
             }
             if let badge = prRowBadge(model.rowStatus[pr.ref.key]) {
                 Chip(text: badge.text, color: Self.color(badge.tone), help: badge.help)
-            } else if let error = model.rowStatusError[pr.ref.key] {
-                Chip(text: "CI unknown", help: "Couldn't read this PR's checks: \(error)")
+            } else if let failure = model.rowStatusFailures[pr.ref.key] {
+                Chip(text: "CI unknown", help: "Couldn't read this PR's checks: \(failure.message)")
             }
             Text(relativeTime(pr.updatedAt)).font(.caption).foregroundStyle(.tertiary)
                 .help("Updated \(pr.updatedAt)")
@@ -306,6 +299,7 @@ private struct PrListRow: View {
         .padding(.trailing, 12)
         .background(rowBackground)
         .contentShape(Rectangle())
+        // The arrow keys scroll to the selection by this id.
         .id(pr.ref.key)
         .onHover { hovering = $0 }
         .onTapGesture { model.open(pr) }

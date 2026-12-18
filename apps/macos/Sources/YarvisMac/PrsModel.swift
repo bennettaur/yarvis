@@ -53,9 +53,12 @@ final class PrsModel {
 
     /// The cheap per-row status, GitHub only, keyed by `PrRef.key`.
     private(set) var rowStatus: [String: PrStatus] = [:]
-    /// Why a row's status couldn't be read, by the same key. Asked again on the next reload.
-    private(set) var rowStatusError: [String: String] = [:]
-    private var rowStatusFailed: [String: PrRef] = [:]
+    struct RowStatusFailure {
+        var ref: PrRef
+        var message: String
+    }
+    /// Rows whose status couldn't be read, by the same key. Asked again on the next reload.
+    private(set) var rowStatusFailures: [String: RowStatusFailure] = [:]
     private var rowStatusAsked: Set<String> = []
 
     /// Narrows every list on the page; see `filterPrs`.
@@ -105,8 +108,7 @@ final class PrsModel {
     func resync() {
         guard started else { return }
         rowStatusAsked = []
-        rowStatusError = [:]
-        rowStatusFailed = [:]
+        rowStatusFailures = [:]
         if !githubProbing { probeGithub() }
         if !azureProbing { probeAzure() }
         reloadLists()
@@ -204,7 +206,7 @@ final class PrsModel {
     func reloadLists() {
         guard available.contains(provider) else { return }
         // A row whose status failed asks again with the lists.
-        for ref in rowStatusFailed.values { askRowStatus(ref) }
+        for failure in rowStatusFailures.values { fetchRowStatus(failure.ref) }
         let (provider, generation) = (provider, generation)
         refreshing += 1
         Task { [client] in
@@ -269,18 +271,16 @@ final class PrsModel {
     /// detail read per row, so its rows go without.
     func loadRowStatus(_ pr: PrSummary) {
         guard case .github = pr.ref, rowStatusAsked.insert(pr.ref.key).inserted else { return }
-        askRowStatus(pr.ref)
+        fetchRowStatus(pr.ref)
     }
 
-    private func askRowStatus(_ ref: PrRef) {
+    private func fetchRowStatus(_ ref: PrRef) {
         Task { [client] in
             do {
                 rowStatus[ref.key] = try await client.prStatus(ref)
-                rowStatusError[ref.key] = nil
-                rowStatusFailed[ref.key] = nil
+                rowStatusFailures[ref.key] = nil
             } catch {
-                rowStatusError[ref.key] = error.localizedDescription
-                rowStatusFailed[ref.key] = ref
+                rowStatusFailures[ref.key] = RowStatusFailure(ref: ref, message: error.localizedDescription)
             }
         }
     }
@@ -296,12 +296,24 @@ final class PrsModel {
         switch tab {
         case .mine: lists = [currentLists.mine]
         case .review: lists = [currentLists.review]
-        case .reviewing:
-            lists = [reviewingInProgressOpen ? reviewing?.inProgress.map(\.summary) : nil,
-                     reviewingCompleteOpen ? reviewing?.complete.map(\.summary) : nil].compactMap { $0 }
+        case .reviewing: lists = openReviewingLists
         case .filters: lists = [filterResults ?? []]
         }
         return lists.flatMap { visiblePrOrder(filtered($0), collapsed: collapsedRepos) }
+    }
+
+    /// Reviewing's halves that aren't folded.
+    private var openReviewingLists: [[PrSummary]] {
+        guard let reviewing else { return [] }
+        var out: [[PrSummary]] = []
+        if reviewingInProgressOpen { out.append(reviewing.inProgress.map(\.summary)) }
+        if reviewingCompleteOpen { out.append(reviewing.complete.map(\.summary)) }
+        return out
+    }
+
+    /// Picks the first row when the pick isn't showing, such as after the filter hid it.
+    func ensureSelection() {
+        if !visibleRows.contains(where: { $0.ref.key == selectedKey }) { moveSelection(by: 1) }
     }
 
     func moveSelection(by delta: Int) {

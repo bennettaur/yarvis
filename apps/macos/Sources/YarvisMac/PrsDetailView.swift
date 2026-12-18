@@ -82,7 +82,7 @@ private struct PrsDetailHeader: View {
             HStack(spacing: 10) {
                 Button("← Back") { model.closeDetail() }
                     .keyboardShortcut("[", modifiers: .command)
-                    .help("Back to the list (Esc or ⌘[). J/K: next or previous file, N: next unviewed, V: viewed.")
+                    .help("Back to the list (Esc or ⌘[)")
                 Button {
                     toggleStar()
                 } label: {
@@ -102,7 +102,7 @@ private struct PrsDetailHeader: View {
                     }
                     HStack(spacing: 6) {
                         Text("\(detail.ref.displayRepo) · \(authorLabel)").lineLimit(1)
-                        // The title says Loading… itself until there is one.
+                        // With no title yet, the title's place already says Loading….
                         if detail.detail.loading && !detail.title.isEmpty {
                             Text("Loading…").foregroundStyle(.indigo)
                         }
@@ -244,6 +244,7 @@ private struct PrsDetailBody: View {
                         }
                         ReviewSectionTitle("Files")
                     }
+                    .help("J/K: next or previous file · N: next unviewed · V: mark viewed")
                     PrsFileDiffs(detail: detail)
                 }
                 .padding(20)

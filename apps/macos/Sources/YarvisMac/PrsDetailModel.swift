@@ -18,7 +18,8 @@ final class PrsDetailModel: PrProviderSource {
             bar.detailChanged()
             if detail.value?.headSha != oldValue.value?.headSha {
                 loadReviewMark()
-                // A push seen by the poll: the diff and GitHub's viewed set moved with it.
+                // A push seen by the poll: the diff and GitHub's viewed set
+                // moved with it. The first read has nothing to reload.
                 if oldValue.value != nil {
                     loadFiles(force: true)
                     loadViewed()
@@ -61,8 +62,16 @@ final class PrsDetailModel: PrProviderSource {
     private var viewRecorded = false
     /// Why logging this view to the activity feed failed.
     private(set) var recordViewError: String?
-    /// Reads this model started itself, cancelled when another PR opens.
-    private var readTasks: [Task<Void, Never>] = []
+    /// Reads this model started itself, by what they read, cancelled when
+    /// another PR opens. The detail, stack and files reads go through
+    /// `loadInto`, whose generation check drops a late answer instead.
+    private var readTasks: [String: Task<Void, Never>] = [:]
+
+    /// Starts a read under `key`, cancelling one still running there.
+    private func startRead(_ key: String, _ work: @escaping @MainActor () async -> Void) {
+        readTasks[key]?.cancel()
+        readTasks[key] = Task { await work() }
+    }
 
     init(client: YarvisClient, server: URL, app: AppModel, summary: PrSummary, heldStack: PrStack? = nil) {
         self.client = client
@@ -74,8 +83,8 @@ final class PrsDetailModel: PrProviderSource {
 
     func stop() {
         bar.stop()
-        for task in readTasks { task.cancel() }
-        readTasks = []
+        for task in readTasks.values { task.cancel() }
+        readTasks = [:]
     }
 
     var ref: PrRef { summary.ref }
@@ -134,8 +143,7 @@ final class PrsDetailModel: PrProviderSource {
     }
 
     func refreshProvider() {
-        loadDetail(force: true)
-        loadStack(force: true)
+        refreshLive()
         loadFiles(force: true)
         loadViewed()
     }
@@ -150,6 +158,7 @@ final class PrsDetailModel: PrProviderSource {
         guard recordView, !viewRecorded else { return }
         viewRecorded = true
         let summary = summary
+        // A write, so it isn't in `readTasks`: opening another PR doesn't undo the view.
         Task { [client] in
             do {
                 try await client.recordPrViewed(summary)
@@ -231,7 +240,8 @@ final class PrsDetailModel: PrProviderSource {
         fileDiffs[path] = pending
         let ref = ref
         let generation = diffGeneration
-        readTasks.append(Task { [client] in
+        let client = client
+        startRead("diff:\(path)") { [self] in
             var next = Loaded<PrFile>()
             do {
                 next.value = try await client.prFileDiff(ref, file: file)
@@ -241,7 +251,7 @@ final class PrsDetailModel: PrProviderSource {
             }
             guard diffGeneration == generation else { return }
             fileDiffs[path] = next
-        })
+        }
     }
 
     // MARK: Viewed files
@@ -256,7 +266,7 @@ final class PrsDetailModel: PrProviderSource {
             return
         }
         let ref = ref
-        readTasks.append(Task {
+        startRead("viewed") { [self] in
             do {
                 viewed = Set(try await client.viewedFiles(ref))
                 viewedError = nil
@@ -266,7 +276,7 @@ final class PrsDetailModel: PrProviderSource {
                 viewedError = error.localizedDescription
                 seedOpenFiles(fallback: [])
             }
-        })
+        }
     }
 
     /// Marking a file viewed folds its diff; unmarking opens it. A failure
