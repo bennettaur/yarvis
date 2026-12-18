@@ -9,6 +9,8 @@ export interface PlacedZone {
   zone: EditorZone;
   editor: Monaco.editor.ICodeEditor;
   afterLine: number;
+  /** Sorts zones on the same line; see `show` for the default. */
+  ordinal?: number;
 }
 
 interface Mounted {
@@ -102,9 +104,27 @@ function bindToEditor(mounted: Mounted): void {
   ];
 }
 
+/**
+ * Keeps a zone on screen when the lines after it are folded away.
+ *
+ * Monaco gives a zone no height if the position just past it is hidden. For a
+ * zone at the end of a line that position is on the next line, so a composer on
+ * the last line before a "hidden lines" bar would vanish. Anchoring at column 1
+ * keeps the position on the zone's own line. A blank line has nothing past
+ * column 1, so its zone has to show even when folded.
+ */
+function anchorToLine(viewZone: Monaco.editor.IViewZone, model: Monaco.editor.ITextModel): void {
+  if (viewZone.afterLineNumber < 1) return;
+  const line = Math.min(viewZone.afterLineNumber, model.getLineCount());
+  viewZone.afterColumn = 1;
+  viewZone.showInHiddenAreas = model.getLineMaxColumn(line) === 1;
+}
+
 function show(mounted: Mounted): void {
   mounted.wanted = true;
-  if (!mounted.editor.getModel()) return;
+  const model = mounted.editor.getModel();
+  if (!model) return;
+  anchorToLine(mounted.viewZone, model);
   mounted.editor.changeViewZones((accessor) => {
     mounted.monacoId = accessor.addZone(mounted.viewZone);
   });
@@ -166,6 +186,9 @@ export function useZonePortals(placed: readonly PlacedZone[]): ReactNode[] {
       }
       m.afterLine = p.afterLine;
       m.viewZone.afterLineNumber = p.afterLine;
+      // Just under Monaco's default of 10000, which the fold bar uses, so the
+      // zone sits between its line and the bar.
+      m.viewZone.ordinal = p.ordinal ?? 9999;
       show(m);
     }
 
