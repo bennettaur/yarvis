@@ -22,7 +22,7 @@ use uuid::Uuid;
 use yarvis_forge::github::{CommitOnBranch, GithubClient, NewPullRequest};
 use yarvis_git::{
     GitError, NETWORK_TIMEOUT, default_git_runner, git, git_pinned, git_pinned_bytes,
-    symlink_refusal,
+    git_pinned_capped, symlink_refusal,
 };
 
 use crate::features::workspaces::integrity::{check_before_write, describe_findings};
@@ -43,6 +43,10 @@ pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 /// The most builder commits whose subjects make up the published message.
 const MAX_SUBJECTS: usize = 50;
+/// The most a listing of the builder's history (its log, its new objects,
+/// its changed paths) may be. The builder decides their size, and one past
+/// this is far bigger than any change that fits [`MAX_FILES`].
+const MAX_LISTING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HEADLINE_CHARS: usize = 200;
 /// The longest file name a message to the user shows before cutting it.
 const MAX_SHOWN_PATH_CHARS: usize = 200;
@@ -734,7 +738,7 @@ fn split_batch(out: &[u8]) -> Result<Vec<BatchObject<'_>>, PublishError> {
 /// new in `parent..head`, and `parent` with its root tree. An object in the
 /// shared store that another workspace's session rewrote fails the publish.
 async fn verify_history(clone: &Path, parent: &str, head: &str) -> Result<(), PublishError> {
-    let listed = git_pinned(
+    let listed = git_pinned_capped(
         clone,
         &[
             "rev-list",
@@ -745,9 +749,12 @@ async fn verify_history(clone: &Path, parent: &str, head: &str) -> Result<(), Pu
             parent,
             "--",
         ],
+        MAX_LISTING_BYTES,
+        None,
     )
     .await
     .map_err(failed)?;
+    let listed = String::from_utf8_lossy(&listed);
     let parent_tree = rev_parse(clone, &format!("{parent}^{{tree}}")).await?;
     let mut ids: Vec<String> = listed.lines().map(str::to_string).collect();
     ids.push(parent.to_string());
@@ -1204,7 +1211,7 @@ async fn publish_claimed(
             None => Err(PublishError::NothingNew),
         };
     }
-    let raw = git_pinned_bytes(
+    let raw = git_pinned_capped(
         &target.quarantine,
         &[
             "diff-tree",
@@ -1217,7 +1224,7 @@ async fn publish_claimed(
             &parent,
             &head,
         ],
-        None,
+        MAX_LISTING_BYTES,
         None,
     )
     .await
@@ -1237,10 +1244,10 @@ async fn publish_claimed(
         .collect();
     let range = format!("{parent}..{head}");
     let max = format!("--max-count={MAX_SUBJECTS}");
-    let log = git_pinned_bytes(
+    let log = git_pinned_capped(
         &target.quarantine,
         &["log", "--format=%s%x00", "--reverse", &max, &range],
-        None,
+        MAX_LISTING_BYTES,
         None,
     )
     .await

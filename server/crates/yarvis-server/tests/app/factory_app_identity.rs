@@ -3566,3 +3566,24 @@ async fn a_remote_url_that_reads_as_an_option_is_never_given_to_git() {
     );
     assert!(!build.wrote_to_github());
 }
+
+#[tokio::test]
+async fn a_commit_subject_past_the_listing_cap_publishes_nothing() {
+    let build = AppBuild::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let message = dir.path().join("message");
+    std::fs::write(&message, "x".repeat(5 * 1024 * 1024)).unwrap();
+    let (clone, _) = builder_clone(dir.path(), |clone| {
+        std::fs::write(clone.join("a.txt"), "new\n").unwrap();
+        git(clone, &["add", "-A"]);
+        git(clone, &["commit", "-q", "-F", message.to_str().unwrap()]);
+    });
+    build.point_at(&clone).await;
+
+    let result = build.publish_now().await;
+    assert!(
+        matches!(&result, Err(PublishError::Failed(why)) if why.contains("more than")),
+        "{result:?}"
+    );
+    assert!(!build.wrote_to_github());
+}

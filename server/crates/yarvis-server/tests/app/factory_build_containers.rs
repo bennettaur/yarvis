@@ -31,6 +31,8 @@ struct Fake {
     tar_fails: HashSet<String>,
     /// Containers whose removal fails.
     delete_fails: HashSet<String>,
+    /// When some containers were made, as `container list` prints it.
+    created: HashMap<String, String>,
     lists: Mutex<usize>,
     removed: Mutex<Vec<String>>,
     /// Containers whose transcripts were copied out.
@@ -58,17 +60,6 @@ impl ContainerRunner for Fake {
         Box::pin(async move {
             let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
             match (&call.program, args.as_slice()) {
-                (Program::Container, ["list", "--all", "--format", "json"]) => {
-                    *self.lists.lock().unwrap() += 1;
-                    let items: Vec<Value> = self
-                        .listed
-                        .iter()
-                        .map(|(name, labels)| {
-                            json!({ "configuration": { "id": name, "labels": labels }, "status": {} })
-                        })
-                        .collect();
-                    ok(Value::Array(items).to_string())
-                }
                 (Program::Container, ["delete", "--force", "--", name]) => {
                     if self.delete_fails.contains(*name) {
                         return failed("the runtime is busy");
@@ -85,6 +76,28 @@ impl ContainerRunner for Fake {
         Box::pin(async move {
             let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
             match args.as_slice() {
+                ["list", "--all", "--format", "json"] => {
+                    *self.lists.lock().unwrap() += 1;
+                    let items: Vec<Value> = self
+                        .listed
+                        .iter()
+                        .map(|(name, labels)| {
+                            // Padded as the real list is, a few KB each.
+                            json!({
+                                "configuration": {
+                                    "id": name,
+                                    "labels": labels,
+                                    "creationDate": self.created.get(name),
+                                    "initProcess": { "environment": ["X".repeat(2000)] },
+                                },
+                                "status": {},
+                            })
+                        })
+                        .collect();
+                    let OutputFile { path, .. } = pipes.stdout.expect("the list goes to a file");
+                    std::fs::write(path, Value::Array(items).to_string()).unwrap();
+                    ok(String::new())
+                }
                 [
                     "exec",
                     "--user",
@@ -409,4 +422,90 @@ async fn an_ended_runs_published_ref_goes_with_its_container() {
     assert_eq!(refs, format!("refs/factory/published/{building}"));
     // The archive stays: how long to keep transcripts is the user's call.
     assert!(transcript_archive(&api.state, merged).exists());
+}
+
+#[tokio::test]
+async fn a_list_longer_than_any_capture_still_reads_whole() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    container_run(&api, repo, 1, "merged").await;
+    let own = api.state.instance.name.clone();
+    let db_id = database_id(api.db()).await.unwrap();
+    let listed: Vec<_> = (0..100)
+        .map(|_| {
+            let run = Uuid::new_v4();
+            (container_name(run), labels(&run.to_string(), &own, &db_id))
+        })
+        .collect();
+    let fake = Arc::new(Fake {
+        listed,
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 100);
+}
+
+#[tokio::test]
+async fn an_instance_never_seen_gets_a_day_from_when_its_container_was_made() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let young = container_run(&api, repo, 1, "building").await;
+    let old = container_run(&api, repo, 2, "building").await;
+    let undated = container_run(&api, repo, 3, "building").await;
+    let db_id = database_id(api.db()).await.unwrap();
+    let ours = |run: Uuid| {
+        (
+            container_name(run),
+            labels(&run.to_string(), "laptop", &db_id),
+        )
+    };
+    let made = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+    let fake = Arc::new(Fake {
+        listed: vec![ours(young), ours(old), ours(undated)],
+        created: HashMap::from([
+            (container_name(young), made(2)),
+            (container_name(old), made(30)),
+        ]),
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    reconcile(&api.state, api.db()).await.unwrap();
+
+    assert_eq!(*fake.removed.lock().unwrap(), [container_name(old)]);
+}
+
+#[tokio::test]
+async fn a_stray_partial_archive_is_swept_once_no_copy_can_own_it() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    container_run(&api, repo, 1, "merged").await;
+    let folder = transcript_archive(&api.state, Uuid::nil())
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    std::fs::create_dir_all(&folder).unwrap();
+    let stale = folder.join(".a.b.partial");
+    let fresh = folder.join(".c.d.partial");
+    let kept = folder.join("e.tar");
+    for path in [&stale, &fresh, &kept] {
+        std::fs::write(path, "x").unwrap();
+    }
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for path in [&stale, &kept] {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+    }
+    api.state.factory_containers = State::with_runner(Arc::new(Fake::default()));
+
+    reconcile(&api.state, api.db()).await.unwrap();
+
+    assert!(!stale.exists());
+    assert!(fresh.exists(), "a copy in progress keeps its file");
+    assert!(kept.exists(), "archives are kept");
 }

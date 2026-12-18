@@ -23,9 +23,9 @@ use uuid::Uuid;
 
 use super::builder::{
     LABEL_DATABASE, LABEL_FACTORY, LABEL_INSTANCE, LABEL_RUN, container_name, copy_transcripts,
-    database_id, remove, shown_stderr, transcript_archive,
+    database_id, remove, shown_stderr, sweep_partial_archives, transcript_archive,
 };
-use super::runner::{Invocation, Program};
+use super::runner::{Invocation, OutputFile, Pipes, Program};
 use crate::AppState;
 use crate::features::factory::pr_review::snapshot::{
     published_ref, run_git, snapshot_lock, snapshot_repo,
@@ -39,11 +39,17 @@ const ORPHAN_AFTER: chrono::Duration = chrono::Duration::hours(24);
 /// Listing is read-only and quick, so a runtime that takes longer is hung.
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// The most `container list` may print. Each container takes a few KB of
+/// JSON, so this is thousands of them.
+const MAX_LIST_BYTES: u64 = 16 * 1024 * 1024;
+
 /// A container `container list` showed.
 #[derive(Debug)]
 struct ListedContainer {
     name: String,
     labels: HashMap<String, String>,
+    /// When the runtime made it, by the Mac's clock.
+    created: Option<DateTime<Utc>>,
 }
 
 impl ListedContainer {
@@ -77,7 +83,16 @@ fn parse_list(json: &str) -> Result<Vec<ListedContainer>, String> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(ListedContainer { name, labels })
+            let created = config
+                .get("creationDate")
+                .and_then(Value::as_str)
+                .and_then(|date| DateTime::parse_from_rfc3339(date).ok())
+                .map(|date| date.with_timezone(&Utc));
+            Some(ListedContainer {
+                name,
+                labels,
+                created,
+            })
         })
         .collect())
 }
@@ -121,14 +136,14 @@ fn in_flight(status: &str) -> bool {
 }
 
 /// Why a container of `run`, labelled with `instance`, goes, as seen by
-/// `own_instance` at `now`; `None` keeps it. `last_seen` is each instance's
-/// heartbeat.
+/// `own_instance`; `None` keeps it. `unseen_for` is how long since each
+/// instance's heartbeat, and `age` the container's own.
 fn removal_for(
     run: Option<&RunState>,
     instance: Option<&str>,
     own_instance: &str,
-    last_seen: &HashMap<String, DateTime<Utc>>,
-    now: DateTime<Utc>,
+    unseen_for: &HashMap<String, chrono::Duration>,
+    age: Option<chrono::Duration>,
 ) -> Option<Removal> {
     let Some(run) = run else {
         return Some(Removal::NoRun);
@@ -139,14 +154,18 @@ fn removal_for(
     if run.archived {
         return Some(Removal::Archived);
     }
-    let alive = match instance {
-        Some(instance) if instance == own_instance => true,
-        Some(instance) => last_seen
-            .get(instance)
-            .is_some_and(|seen| now - *seen < ORPHAN_AFTER),
-        None => false,
+    if instance == Some(own_instance) {
+        return None;
+    }
+    // An instance that was seen counts as gone once it went quiet for a day.
+    // One never seen (its first heartbeat not written yet, or no instance
+    // label) gets a day from when its container was made; with no date
+    // either, the container stays.
+    let quiet = match instance.and_then(|i| unseen_for.get(i)) {
+        Some(unseen) => *unseen,
+        None => age?,
     };
-    (!alive).then_some(Removal::Orphaned)
+    (quiet > ORPHAN_AFTER).then_some(Removal::Orphaned)
 }
 
 /// Records that this instance is running, on this database. Every instance
@@ -167,17 +186,30 @@ pub async fn record_heartbeat(state: &AppState) -> Result<(), String> {
 
 /// The build containers on this machine that carry this database's id.
 async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContainer>, String> {
+    // To a file: the runner keeps only the tail of what it captures, and a
+    // cut list doesn't parse.
+    let folder = tempfile::tempdir().map_err(|e| format!("couldn't make a temp folder: {e}"))?;
+    let path = folder.path().join("list.json");
     let out = state
         .factory_containers
         .runner()
-        .run(Invocation {
-            program: Program::Container,
-            args: ["list", "--all", "--format", "json"]
-                .map(String::from)
-                .to_vec(),
-            cwd: None,
-            timeout: LIST_TIMEOUT,
-        })
+        .run_piped(
+            Invocation {
+                program: Program::Container,
+                args: ["list", "--all", "--format", "json"]
+                    .map(String::from)
+                    .to_vec(),
+                cwd: None,
+                timeout: LIST_TIMEOUT,
+            },
+            Pipes {
+                stdin: None,
+                stdout: Some(OutputFile {
+                    path: path.clone(),
+                    max_bytes: MAX_LIST_BYTES,
+                }),
+            },
+        )
         .await?;
     if !out.success {
         return Err(format!(
@@ -185,7 +217,9 @@ async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContain
             shown_stderr(&out.stderr)
         ));
     }
-    Ok(parse_list(&out.stdout)?
+    let json = std::fs::read_to_string(&path)
+        .map_err(|e| format!("couldn't read the container list: {e}"))?;
+    Ok(parse_list(&json)?
         .into_iter()
         .filter(|c| {
             c.label(LABEL_FACTORY) == Some("1") && c.label(LABEL_DATABASE) == Some(database)
@@ -218,15 +252,33 @@ async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunSta
         .collect())
 }
 
-async fn load_heartbeats(db: &PgPool) -> Result<HashMap<String, DateTime<Utc>>, String> {
-    let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT h.instance, h.last_seen FROM factory_instance_heartbeats h
+/// How long since each instance's heartbeat, and the time now, both by the
+/// database's clock, which every instance writes its heartbeat with.
+async fn load_heartbeats(
+    db: &PgPool,
+) -> Result<(HashMap<String, chrono::Duration>, DateTime<Utc>), String> {
+    let rows: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT h.instance, EXTRACT(EPOCH FROM now() - h.last_seen)::float8
+         FROM factory_instance_heartbeats h
          JOIN factory_database_id d ON d.id = h.database_id",
     )
     .fetch_all(db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().collect())
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let unseen = rows
+        .into_iter()
+        .map(|(instance, secs)| {
+            (
+                instance,
+                chrono::Duration::milliseconds((secs * 1000.0) as i64),
+            )
+        })
+        .collect();
+    Ok((unseen, now))
 }
 
 /// Deletes run `run_id`'s published ref from the snapshot repo. A publish
@@ -265,6 +317,7 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
     if !ever_built_in_container {
         return Ok(0);
     }
+    sweep_partial_archives(state);
     let database = database_id(db).await?;
     let containers = list_ours(state, &database).await?;
     if containers.is_empty() {
@@ -275,16 +328,16 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
         .filter_map(ListedContainer::run_id)
         .collect();
     let runs = load_runs(db, &run_ids).await?;
-    let last_seen = load_heartbeats(db).await?;
+    let (unseen_for, now) = load_heartbeats(db).await?;
     let own_instance = state.instance.name.as_str();
-    let now = Utc::now();
     let runner = state.factory_containers.runner();
     let mut removed = 0;
     for container in containers {
         let run_id = container.run_id();
         let run = run_id.and_then(|id| runs.get(&id));
         let instance = container.label(LABEL_INSTANCE);
-        let Some(removal) = removal_for(run, instance, own_instance, &last_seen, now) else {
+        let age = container.created.map(|created| now - created);
+        let Some(removal) = removal_for(run, instance, own_instance, &unseen_for, age) else {
             continue;
         };
         let reason = removal.reason();
@@ -352,7 +405,7 @@ mod tests {
     #[test]
     fn a_container_goes_with_its_run_or_its_workspace() {
         let seen = HashMap::new();
-        let now = Utc::now();
+        let now = None;
         assert_eq!(
             removal_for(None, Some("main"), "main", &seen, now),
             Some(Removal::NoRun)
@@ -385,26 +438,50 @@ mod tests {
 
     #[test]
     fn another_instances_container_goes_only_once_that_instance_is_gone_a_day() {
-        let now = Utc::now();
+        let hours = chrono::Duration::hours;
         let mut seen = HashMap::new();
-        seen.insert("dev".to_string(), now - chrono::Duration::hours(23));
-        seen.insert("old".to_string(), now - chrono::Duration::hours(25));
+        seen.insert("dev".to_string(), hours(23));
+        seen.insert("old".to_string(), hours(25));
         let run = running("building");
+        let young = Some(hours(1));
+        let old = Some(hours(30));
         assert_eq!(
-            removal_for(Some(&run), Some("dev"), "main", &seen, now),
+            removal_for(Some(&run), Some("dev"), "main", &seen, old),
             None
         );
         assert_eq!(
-            removal_for(Some(&run), Some("old"), "main", &seen, now),
+            removal_for(Some(&run), Some("old"), "main", &seen, young),
+            Some(Removal::Orphaned)
+        );
+        // Never seen: the container's own age decides, and with none it stays.
+        assert_eq!(
+            removal_for(Some(&run), Some("never"), "main", &seen, young),
+            None
+        );
+        assert_eq!(
+            removal_for(Some(&run), Some("never"), "main", &seen, old),
             Some(Removal::Orphaned)
         );
         assert_eq!(
-            removal_for(Some(&run), Some("never"), "main", &seen, now),
-            Some(Removal::Orphaned)
+            removal_for(Some(&run), Some("never"), "main", &seen, None),
+            None
         );
+        assert_eq!(removal_for(Some(&run), None, "main", &seen, young), None);
         assert_eq!(
-            removal_for(Some(&run), None, "main", &seen, now),
+            removal_for(Some(&run), None, "main", &seen, old),
             Some(Removal::Orphaned)
         );
+    }
+
+    #[test]
+    fn the_list_reads_when_each_container_was_made() {
+        let json = r#"[{"configuration":{"id":"a","creationDate":"2026-12-18T18:11:17Z"}},
+                       {"configuration":{"id":"b","creationDate":"yesterday"}}]"#;
+        let listed = parse_list(json).unwrap();
+        assert_eq!(
+            listed[0].created.map(|c| c.to_rfc3339()),
+            Some("2026-12-18T18:11:17+00:00".to_string())
+        );
+        assert_eq!(listed[1].created, None);
     }
 }

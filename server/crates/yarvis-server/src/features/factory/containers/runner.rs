@@ -4,10 +4,11 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -28,7 +29,8 @@ pub enum Program {
 }
 
 impl Program {
-    fn executable(&self) -> &str {
+    /// The name to show in messages.
+    fn name(&self) -> &str {
         match self {
             Self::Container => "container",
             Self::SwVers => "sw_vers",
@@ -36,6 +38,33 @@ impl Program {
             Self::Claude(program) => program,
         }
     }
+
+    /// What to start. `container` is always the file found first.
+    fn executable(&self) -> PathBuf {
+        match self {
+            Self::Container => container_program().unwrap_or_else(|| PathBuf::from("container")),
+            other => PathBuf::from(other.name()),
+        }
+    }
+}
+
+static CONTAINER_PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// The `container` CLI's absolute path, found on the server's `PATH` the
+/// first time and then kept, so a file put earlier on `PATH` later can't
+/// stand in for it. `None` (not installed yet) is looked up again next time.
+pub fn container_program() -> Option<PathBuf> {
+    if let Some(found) = CONTAINER_PROGRAM.get() {
+        return Some(found.clone());
+    }
+    let found = std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("container"))
+        .find(|path| {
+            std::fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })?;
+    Some(CONTAINER_PROGRAM.get_or_init(|| found).clone())
 }
 
 /// One invocation.
@@ -177,8 +206,8 @@ async fn write_capped(
 
 impl SystemRunner {
     async fn run_with_pipes(invocation: Invocation, pipes: Pipes) -> Result<Output, String> {
-        let name = invocation.program.executable().to_string();
-        let mut command = Command::new(&name);
+        let name = invocation.program.name().to_string();
+        let mut command = Command::new(invocation.program.executable());
         let stdin = match &pipes.stdin {
             Some(path) => Stdio::from(
                 std::fs::OpenOptions::new()

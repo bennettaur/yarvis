@@ -598,15 +598,18 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   writes. The server checks that bundle before git opens it
   (`containers/bundle.rs`): one ref, the run's branch, and no prerequisite
   outside the quarantine repo's base or published history. Then come
-  `git bundle verify` and a fetch with `fsckObjects` on. Treat everything a
-  container prints, its exit status included, as the builder's word. The
-  factory's tick removes a container once its run ends, its workspace is
-  archived or it belongs to no run (`containers/reconcile.rs`), after
-  copying its transcripts out of a running one into a capped archive that
-  is never unpacked. It touches only containers labelled with this
-  database's id (a database restored from another's dump shares it), and
-  another instance's in-flight containers only once that instance's
-  heartbeat, which every instance writes each minute, is a day old.
+  `git bundle verify`, a fetch with `fsckObjects` on and `.git`, `.` and
+  `..` tree entries as errors, and `git fsck --strict` after it.
+  Treat everything a container prints, its exit status included, as the
+  builder's word. The factory's tick removes a container once its run
+  ends, its workspace is archived or it belongs to no run
+  (`containers/reconcile.rs`), after copying its transcripts out of a
+  running one into a capped archive that is never unpacked. It touches
+  only containers labelled with this database's id (a database restored
+  from another's dump shares it), and another instance's in-flight
+  containers only once that instance's heartbeat, which every instance
+  writes each minute, is a day old (for an instance never seen, once the
+  container is a day old).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

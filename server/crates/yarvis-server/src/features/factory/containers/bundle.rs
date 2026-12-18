@@ -16,6 +16,20 @@ const MAX_HEADER_BYTES: usize = 1024 * 1024;
 /// The most prerequisites a bundle may name. Each costs a git run to check,
 /// and a builder's branch has one boundary commit, or a few after a merge.
 const MAX_PREREQUISITES: usize = 64;
+/// Tree entries git only warns about by default: a `.git` (in any case or
+/// spelling a filesystem folds to it), `.` and `..`. Each would put files
+/// where a checkout's git reads them.
+const FSCK_AS_ERRORS: [&str; 9] = [
+    "transfer.fsck.hasDotgit=error",
+    "transfer.fsck.hasDotdot=error",
+    "transfer.fsck.hasDot=error",
+    "fetch.fsck.hasDotgit=error",
+    "fetch.fsck.hasDotdot=error",
+    "fetch.fsck.hasDot=error",
+    "fsck.hasDotgit=error",
+    "fsck.hasDotdot=error",
+    "fsck.hasDot=error",
+];
 /// For the fetch: the first carries the whole of a builder's work.
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 
@@ -143,31 +157,38 @@ pub async fn fetch_build(
         .await
         .map_err(|e| format!("git refused the bundle: {e}"))?;
     let refspec = format!("+{wanted}:refs/factory/build");
-    git_pinned_bytes(
-        quarantine,
-        &[
-            // git counts a bundle path as the file transport. The path is
-            // the server's own file.
-            "-c",
-            "protocol.file.allow=always",
-            "-c",
-            "transfer.fsckObjects=true",
-            "-c",
-            "fetch.fsckObjects=true",
-            "fetch",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "--",
-            path,
-            &refspec,
-        ],
-        None,
-        Some(FETCH_TIMEOUT),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| format!("couldn't fetch the bundle: {e}"))
+    let mut args = vec![
+        // git counts a bundle path as the file transport. The path is the
+        // server's own file.
+        "-c",
+        "protocol.file.allow=always",
+        "-c",
+        "transfer.fsckObjects=true",
+        "-c",
+        "fetch.fsckObjects=true",
+    ];
+    args.extend(FSCK_AS_ERRORS.iter().flat_map(|c| ["-c", *c]));
+    args.extend([
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        path,
+        &refspec,
+    ]);
+    git_pinned_bytes(quarantine, &args, None, Some(FETCH_TIMEOUT))
+        .await
+        .map_err(|e| format!("couldn't fetch the bundle: {e}"))?;
+    // Checked again after the fetch, so the rule doesn't hang on which of
+    // these checks a git version's fetch runs.
+    let mut fsck: Vec<&str> = FSCK_AS_ERRORS.iter().flat_map(|c| ["-c", *c]).collect();
+    fsck.extend(["fsck", "--strict", "--no-dangling", "--no-progress"]);
+    if let Err(e) = git_pinned_bytes(quarantine, &fsck, None, Some(FETCH_TIMEOUT)).await {
+        let _ = git_pinned(quarantine, &["update-ref", "-d", "refs/factory/build"]).await;
+        return Err(format!("git found a bad object in the bundle: {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -212,6 +233,153 @@ mod tests {
             format!("# v9 git bundle\n{B} refs/heads/x\n\n"),
         ] {
             assert!(parse_header(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+    mod real_git {
+        use std::io::Write;
+        use std::path::Path;
+        use std::process::{Command, Stdio};
+
+        use super::super::fetch_build;
+
+        /// Runs host git in `dir`, with `stdin` if given.
+        fn git(dir: &Path, args: &[&str], stdin: Option<&str>) -> String {
+            let mut child = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Tester",
+                    "-c",
+                    "user.email=tester@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(stdin.unwrap_or("").as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        /// A quarantine repo holding `main` of a fresh repo as its base, and
+        /// that repo.
+        async fn quarantine_and_work(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+            let work = dir.join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            git(&work, &["init", "-q"], None);
+            std::fs::write(work.join("README.md"), "hello\n").unwrap();
+            git(&work, &["add", "."], None);
+            git(&work, &["commit", "-qm", "base"], None);
+            let quarantine = dir.join("quarantine");
+            std::fs::create_dir_all(&quarantine).unwrap();
+            yarvis_git::git_pinned(&quarantine, &["init", "--bare", "--quiet", "--template="])
+                .await
+                .unwrap();
+            let source = work.join(".git");
+            yarvis_git::git_pinned(
+                &quarantine,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "fetch",
+                    "--no-tags",
+                    "--",
+                    source.to_str().unwrap(),
+                    "+refs/heads/main:refs/factory/base",
+                ],
+            )
+            .await
+            .unwrap();
+            (quarantine, work)
+        }
+
+        /// Puts a commit on `factory-7` in `work` whose tree adds `file`
+        /// inside the folder `folder`, and bundles it past `main`.
+        fn bundle_with(dir: &Path, work: &Path, folder: &str, file: &str) -> std::path::PathBuf {
+            let blob = git(work, &["hash-object", "-w", "--stdin"], Some("[core]\n"));
+            let inner = git(
+                work,
+                &["mktree"],
+                Some(&format!("100644 blob {blob}\t{file}\n")),
+            );
+            let base = git(work, &["ls-tree", "main^{tree}"], None);
+            let top = git(
+                work,
+                &["mktree"],
+                Some(&format!("{base}\n040000 tree {inner}\t{folder}\n")),
+            );
+            let commit = git(
+                work,
+                &["commit-tree", &top, "-p", "main", "-m", "change"],
+                None,
+            );
+            git(work, &["update-ref", "refs/heads/factory-7", &commit], None);
+            let bundle = dir.join(format!("{}.bundle", folder.replace('.', "dot")));
+            git(
+                work,
+                &[
+                    "bundle",
+                    "create",
+                    "-q",
+                    bundle.to_str().unwrap(),
+                    "refs/heads/factory-7",
+                    "^main",
+                ],
+                None,
+            );
+            bundle
+        }
+
+        async fn has_build(quarantine: &Path) -> bool {
+            yarvis_git::git_pinned(
+                quarantine,
+                &["rev-parse", "--verify", "-q", "refs/factory/build"],
+            )
+            .await
+            .is_ok()
+        }
+
+        #[tokio::test]
+        async fn a_plain_change_is_fetched() {
+            let dir = tempfile::tempdir().unwrap();
+            let (quarantine, work) = quarantine_and_work(dir.path()).await;
+            let bundle = bundle_with(dir.path(), &work, "src", "lib.rs");
+            fetch_build(&quarantine, &bundle, "factory-7", &["refs/factory/base"])
+                .await
+                .unwrap();
+            assert!(has_build(&quarantine).await);
+        }
+
+        #[tokio::test]
+        async fn a_tree_holding_a_git_folder_is_refused_in_any_case() {
+            for (folder, file) in [(".git", "config"), (".GIT", "hooks"), ("git~1", "config")] {
+                let dir = tempfile::tempdir().unwrap();
+                let (quarantine, work) = quarantine_and_work(dir.path()).await;
+                let bundle = bundle_with(dir.path(), &work, folder, file);
+                let result =
+                    fetch_build(&quarantine, &bundle, "factory-7", &["refs/factory/base"]).await;
+                assert!(result.is_err(), "{folder}/{file} was fetched");
+                assert!(
+                    !has_build(&quarantine).await,
+                    "{folder}/{file} left a build ref"
+                );
+            }
         }
     }
 }

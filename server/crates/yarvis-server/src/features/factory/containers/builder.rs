@@ -370,6 +370,10 @@ pub async fn read_build(
 /// Where the builder's transcripts are kept once its container is gone, in
 /// a folder the server owns.
 pub fn transcript_archive(state: &AppState, run_id: Uuid) -> PathBuf {
+    transcripts_folder(state).join(format!("{run_id}.tar"))
+}
+
+fn transcripts_folder(state: &AppState) -> PathBuf {
     state
         .settings
         .path()
@@ -377,7 +381,6 @@ pub fn transcript_archive(state: &AppState, run_id: Uuid) -> PathBuf {
         .unwrap_or(Path::new("."))
         .join("factory")
         .join("transcripts")
-        .join(format!("{run_id}.tar"))
 }
 
 /// Copies the builder's Claude Code transcripts out as a tar archive to
@@ -393,6 +396,46 @@ pub async fn copy_transcripts(
     copy_transcripts_to(runner, run_id, &transcript_archive(state, run_id)).await
 }
 
+/// How a transcript archive being written is named, until it is complete.
+const PARTIAL_SUFFIX: &str = ".partial";
+
+/// A transcript archive being written, removed if it's dropped before it
+/// was renamed into place, whatever stopped the copy.
+struct Partial(PathBuf);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Removes half-written transcript archives a copy left when the server
+/// stopped mid-copy. Only ones older than any copy can run, so a copy in
+/// progress keeps its file.
+pub fn sweep_partial_archives(state: &AppState) {
+    let Ok(entries) = std::fs::read_dir(transcripts_folder(state)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let stale = entry.metadata().is_ok_and(|meta| {
+            meta.is_file()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > RUNTIME_TIMEOUT * 2)
+        });
+        if stale
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(PARTIAL_SUFFIX)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// [`copy_transcripts`] to `dest`. The archive is written under a name of
 /// its own and renamed into place, so two copies at once never leave a
 /// half-written one, or delete the other's.
@@ -404,7 +447,7 @@ async fn copy_transcripts_to(
     let folder = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)
         .map_err(|e| format!("couldn't make {}: {e}", folder.display()))?;
-    let partial = folder.join(format!(".{run_id}.{}.partial", Uuid::new_v4()));
+    let partial = Partial(folder.join(format!(".{run_id}.{}{PARTIAL_SUFFIX}", Uuid::new_v4())));
     let argv = ["tar", "-C", "/home/builder/.claude", "-cf", "-", "projects"];
     let copied = runner
         .run_piped(
@@ -412,7 +455,7 @@ async fn copy_transcripts_to(
             Pipes {
                 stdin: None,
                 stdout: Some(OutputFile {
-                    path: partial.clone(),
+                    path: partial.0.clone(),
                     max_bytes: MAX_TRANSCRIPT_BYTES,
                 }),
             },
@@ -420,13 +463,12 @@ async fn copy_transcripts_to(
         .await;
     let reason = match copied {
         Ok(out) if out.success => {
-            return std::fs::rename(&partial, dest)
+            return std::fs::rename(&partial.0, dest)
                 .map_err(|e| format!("couldn't keep the transcripts: {e}"));
         }
         Ok(out) => shown_stderr(&out.stderr),
         Err(e) => e,
     };
-    let _ = std::fs::remove_file(&partial);
     Err(format!("couldn't copy the transcripts out: {reason}"))
 }
 
