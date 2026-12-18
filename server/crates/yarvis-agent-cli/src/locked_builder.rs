@@ -149,6 +149,18 @@ const READABLE_HOME_PATHS: [&str; 10] = [
 /// has to let `git commit` run.
 pub const LOCKED_BUILDER_GITCONFIG: &str = "[user]\n\tname = Yarvis factory builder\n\temail = factory-builder@yarvis.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
 
+/// Command-scope git config for a locked builder (`GIT_CONFIG_COUNT` and the
+/// rest): unsigned commits, no credential helper, and no fsmonitor, a program
+/// a repo's config can name that `git status` runs, including the one
+/// Claude Code runs at startup outside the sandbox. Hooks stay on: they run
+/// only on a commit, inside the sandboxed Bash, and a builder's commits must
+/// pass the repo's own pre-commit checks.
+pub const LOCKED_BUILDER_GIT_CONFIG: [(&str, &str); 3] = [
+    ("commit.gpgsign", "false"),
+    ("credential.helper", ""),
+    ("core.fsmonitor", "false"),
+];
+
 /// How long Claude Code waits for a guard hook. A hook that times out lets
 /// the call through, as any non-2 exit does, so this is set well above what
 /// a guard takes (a few path lookups) rather than left to the default.
@@ -729,10 +741,15 @@ const MAX_ALL_INSTRUCTIONS_BYTES: usize = 1024 * 1024;
 /// source. Links, files past the size cap, and dot folders are skipped.
 /// `None` when there are none.
 pub fn workspace_instructions(workspace: &Path) -> Option<String> {
-    let mut folders = vec![(
-        workspace.to_path_buf(),
-        "the workspace's instructions".to_string(),
-    )];
+    // The workspace's `CLAUDE.md` loads by itself, with what it imports. Its
+    // `AGENTS.md` goes in only when that file doesn't import it.
+    let mut folders = Vec::new();
+    if !imports_agents_md(&workspace.join("CLAUDE.md")) {
+        folders.push((
+            workspace.to_path_buf(),
+            "the workspace's instructions".to_string(),
+        ));
+    }
     let mut repos: Vec<(PathBuf, String)> = std::fs::read_dir(workspace)
         .into_iter()
         .flatten()
@@ -750,8 +767,13 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
     let mut sections = Vec::new();
     let mut total = 0;
     for (folder, label) in folders {
-        let path = folder.join("AGENTS.md");
-        let Some(text) = read_instruction_file(&path) else {
+        // A repo with no `AGENTS.md` may keep its instructions in `CLAUDE.md`.
+        // Either is included as written: an `@` import in it isn't followed.
+        let found = ["AGENTS.md", "CLAUDE.md"].iter().find_map(|name| {
+            let path = folder.join(name);
+            read_instruction_file(&path).map(|text| (path, text))
+        });
+        let Some((path, text)) = found else {
             continue;
         };
         let section = format!("Contents of {} ({label}):\n\n{text}", path.display());
@@ -766,6 +788,13 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
         sections.push(section);
     }
     (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+/// Whether the instruction file at `path` imports the `AGENTS.md` beside it
+/// with a line of its own, as a Yarvis workspace's `CLAUDE.md` does.
+fn imports_agents_md(path: &Path) -> bool {
+    read_instruction_file(path)
+        .is_some_and(|text| text.lines().any(|line| line.trim() == "@AGENTS.md"))
 }
 
 /// A regular instruction file's text. `None` when it is missing, a link, or
@@ -1107,6 +1136,45 @@ mod tests {
         // A repo's file still loads when the workspace has none.
         std::fs::remove_file(ws.join("AGENTS.md")).unwrap();
         assert!(workspace_instructions(&ws).unwrap().contains("B"));
+    }
+
+    #[test]
+    fn a_repo_without_agents_md_gives_its_claude_md_and_imports_are_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        for folder in ["both", "claude-only"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        std::fs::write(ws.join("both/AGENTS.md"), "BOTH-AGENTS").unwrap();
+        std::fs::write(ws.join("both/CLAUDE.md"), "BOTH-CLAUDE").unwrap();
+        std::fs::write(ws.join("claude-only/CLAUDE.md"), "ONLY-CLAUDE\n@notes.md\n").unwrap();
+        std::fs::write(ws.join("claude-only/notes.md"), "IMPORTED").unwrap();
+        let text = workspace_instructions(&ws).unwrap();
+        assert!(
+            text.contains("BOTH-AGENTS") && !text.contains("BOTH-CLAUDE"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "claude-only/CLAUDE.md (the claude-only repo's instructions):\n\nONLY-CLAUDE"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("@notes.md") && !text.contains("IMPORTED"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_workspace_agents_md_is_left_to_a_claude_md_that_imports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "WS-AGENTS").unwrap();
+        assert!(workspace_instructions(&ws).unwrap().contains("WS-AGENTS"));
+        std::fs::write(ws.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
+        assert_eq!(workspace_instructions(&ws), None);
     }
 
     #[test]

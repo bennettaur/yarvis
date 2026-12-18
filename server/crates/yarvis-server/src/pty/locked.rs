@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles, LockedBuilderPaths,
-    locked_builder_args, locked_builder_cache_env, locked_builder_settings, workspace_instructions,
-    write_workspace_plugin,
+    LOCKED_BUILDER_ENV, LOCKED_BUILDER_GIT_CONFIG, LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles,
+    LockedBuilderPaths, locked_builder_args, locked_builder_cache_env, locked_builder_settings,
+    workspace_instructions, write_workspace_plugin,
 };
 
 use super::gh_socket::GH_SOCKET_ENV;
@@ -408,8 +408,7 @@ fn locked_env(
         ("SHELL".into(), "/bin/zsh".into()),
         ("ZDOTDIR".into(), display(start_dir)),
         // An app builder's `gh` and git: no login for the real `gh`, no
-        // prompts, no SSH agent, unsigned commits, no credential helper, and
-        // no repo-chosen program run by git's fsmonitor or hooks.
+        // prompts, no SSH agent, and the command-scope config below.
         ("GH_CONFIG_DIR".into(), display(launch.gh_config_dir)),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
         ("GIT_SSH_COMMAND".into(), "ssh -o IdentityAgent=none".into()),
@@ -424,12 +423,7 @@ fn locked_env(
             launch.workspace.parent().map(display).unwrap_or_default(),
         ),
     ]);
-    let git_config = [
-        ("commit.gpgsign", "false"),
-        ("credential.helper", ""),
-        ("core.fsmonitor", "false"),
-        ("core.hooksPath", "/dev/null"),
-    ];
+    let git_config = LOCKED_BUILDER_GIT_CONFIG;
     env.push(("GIT_CONFIG_COUNT".into(), git_config.len().to_string()));
     for (i, (key, value)) in git_config.iter().enumerate() {
         env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_string()));
@@ -622,9 +616,9 @@ mod tests {
         assert!(script.contains(&format!(" 'ZDOTDIR={}' ", script_file.start_dir.display())));
         assert!(script.contains(" 'GIT_CEILING_DIRECTORIES=/Users/someone/w' "));
         assert!(script.contains(" 'GIT_CONFIG_KEY_2=core.fsmonitor' 'GIT_CONFIG_VALUE_2=false' "));
-        assert!(
-            script.contains(" 'GIT_CONFIG_KEY_3=core.hooksPath' 'GIT_CONFIG_VALUE_3=/dev/null' ")
-        );
+        // Hooks stay on, so a builder's commits run the repo's pre-commit checks.
+        assert!(!script.contains("hooksPath"));
+        assert!(script.contains(" 'GIT_CONFIG_COUNT=3' "));
         assert!(
             script.contains(
                 " ${YARVIS_SESSION_TOKEN+\"YARVIS_SESSION_TOKEN=$YARVIS_SESSION_TOKEN\"} "

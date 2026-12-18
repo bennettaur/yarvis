@@ -654,13 +654,16 @@ What it loads:
   directly, only this copy.
 - The workspace's own `CLAUDE.md`, with the files it imports (the
   workspace's `AGENTS.md` among them).
-- The `AGENTS.md` at the workspace root and at the top of each repo folder,
-  which Yarvis adds to the system prompt at each start. Only regular files
-  are read, up to 256 KB each.
-- Not a repo's own `CLAUDE.md`, nor any `CLAUDE.md` or `AGENTS.md` deeper
-  in a repo. Claude Code loads those only along with a project's
-  settings, and a locked builder loads no settings from the workspace. Put what a builder
-  needs in a repo's top-level `AGENTS.md`.
+- The `AGENTS.md` at the top of each repo folder, or its `CLAUDE.md` when it
+  has no `AGENTS.md`, which Yarvis adds to the system prompt at each start.
+  The workspace root's `AGENTS.md` is added too, unless its `CLAUDE.md`
+  already imports it with an `@AGENTS.md` line. Only regular files are
+  read, up to 256 KB each, and they go in as written: an `@` import in
+  one isn't followed.
+- Not a repo's `CLAUDE.md` when it has an `AGENTS.md`, nor any `CLAUDE.md`
+  or `AGENTS.md` deeper in a repo. Claude Code loads those only along with
+  a project's settings, and a locked builder loads no settings from the
+  workspace. Put what a builder needs in a repo's top-level `AGENTS.md`.
 - Not your instructions: Yarvis excludes `~/.claude/CLAUDE.md`,
   `~/.claude/rules/`, and every instruction file from the workspaces
   folder's parent up to `/`, links resolved.
@@ -729,7 +732,9 @@ What its sandbox allows:
   hooks and MCP server need. The harness's plain variables are passed too.
   Yarvis sets the rest itself: `PATH` (the `gh` shim, then Yarvis's own
   `PATH` minus relative folders and any in the workspace), the app
-  builder's `gh` and git setup, with git's fsmonitor and hooks off, and
+  builder's `gh` and git setup, with git's fsmonitor off (a repo's
+  pre-commit hooks still run on the builder's commits, inside the sandbox),
+  and
   `ZDOTDIR` pointing at an empty folder. Claude Code runs Bash in zsh, and
   zsh reads its startup files from there, so none of yours run. Nothing
   else your shell or Yarvis's own process exports reaches it. A harness
