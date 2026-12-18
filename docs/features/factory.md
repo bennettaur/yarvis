@@ -699,6 +699,13 @@ VM. Fetching dependencies can run code from your default branch too: a
 or what `bunfig.toml` or `.npmrc` sets up. That is your trunk, trusted as
 your own work is; a PR's code never reaches an image build.
 
+Builders never need to become root, so after the setup script the layer
+clears every setuid and setgid bit and file capability, removes
+`/etc/sudoers.d`'s entries, and puts the bridge back from the base image.
+A setup that leaves an `/etc/ld.so.preload`, a sudoers rule for the
+builder, or changes the builder's or the bridge's account or groups fails
+the build and says which.
+
 Only one build of an image runs at a time, across every app instance on the
 Mac. A build stops after 50 minutes, and one whose server stopped mid-build
 is given up after 75 minutes. A failed rebuild keeps the last image it had.

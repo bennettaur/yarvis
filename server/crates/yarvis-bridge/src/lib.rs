@@ -14,4 +14,6 @@ pub mod frame;
 pub mod gh;
 #[cfg(feature = "host")]
 pub mod host;
+#[cfg(unix)]
+pub mod image;
 pub mod mux;

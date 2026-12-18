@@ -746,6 +746,26 @@ mod real_container {
         )
         .await;
         assert!(!writable);
+        // Static: no program header asks for a loader (PT_INTERP).
+        let (_, header) = sh(&name, &format!("od -An -v -tx1 -N 4096 {BRIDGE_PATH}")).await;
+        let bytes: Vec<u8> = header
+            .split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect();
+        let read = |at: usize, len: usize| {
+            bytes[at..at + len]
+                .iter()
+                .rev()
+                .fold(0usize, |n, b| n << 8 | usize::from(*b))
+        };
+        assert_eq!(bytes[..4], *b"\x7fELF");
+        let (table, size, count) = (read(0x20, 8), read(0x36, 2), read(0x38, 2));
+        assert!(count > 0 && table + size * count <= bytes.len());
+        for i in 0..count {
+            assert_ne!(read(table + i * size, 4), 3, "the bridge has a loader");
+        }
+        let (_, users) = sh(&name, "cat /opt/yarvis/users").await;
+        assert!(users.contains("passwd:builder:") && users.contains("passwd:yarvis-bridge:"));
         for probe in [
             format!("cat /proc/{pid}/fd/0"),
             format!("ls /proc/{pid}/fd"),

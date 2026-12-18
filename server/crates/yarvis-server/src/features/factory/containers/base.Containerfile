@@ -23,9 +23,12 @@ RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
     && chmod +x /tmp/rustup-init \
     && /tmp/rustup-init -y --profile minimal --default-toolchain "${BRIDGE_RUST_VERSION}"
 COPY bridge /src/bridge
+# Static, so a repo layer's root setup can't change what it loads (the
+# loader, ld.so.preload, libc), and it can check that layer.
 RUN cd /src/bridge \
-    && /root/.cargo/bin/cargo build --release --locked --bin yarvis-bridge \
-    && cp target/release/yarvis-bridge /yarvis-bridge
+    && RUSTFLAGS='-C target-feature=+crt-static' /root/.cargo/bin/cargo build --release --locked \
+        --target aarch64-unknown-linux-gnu --bin yarvis-bridge \
+    && cp target/aarch64-unknown-linux-gnu/release/yarvis-bridge /yarvis-bridge
 
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
@@ -57,6 +60,8 @@ RUN useradd --create-home --shell /bin/bash builder
 # The bridge runs as its own user, so the builder can't reach into it
 # (its pipe to the host through /proc, or a signal).
 RUN useradd --system --no-create-home --shell /usr/sbin/nologin yarvis-bridge
+# Both accounts as they are here, for repo layers to check theirs against.
+RUN /opt/yarvis/bridge image-users > /opt/yarvis/users
 # Debian's /etc/profile resets PATH, so a login shell would lose the
 # builder's toolchains without this.
 RUN printf '%s\n' 'export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"' \

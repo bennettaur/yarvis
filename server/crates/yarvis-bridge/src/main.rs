@@ -4,13 +4,32 @@
 //! - `bridge serve`: the container end of the pipe, run by yarvis-server
 //!   through `container exec -i`.
 //! - `gh <args>`, or `bridge gh <args>`: the gh shim.
+//! - `bridge image-users` and `bridge seal-layer <users file>`: image
+//!   build steps, see [`yarvis_bridge::image`].
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use yarvis_bridge::container::{self, PORTS};
+use yarvis_bridge::image;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
+    // Image build steps run before any runtime is needed.
+    let step = match (args.get(1).map(String::as_str), args.get(2)) {
+        (Some("image-users"), None) => Some(image::print_users()),
+        (Some("seal-layer"), Some(users)) => Some(image::seal_layer(Path::new(users))),
+        _ => None,
+    };
+    if let Some(step) = step {
+        return match step {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("yarvis: the repo's container setup {e}; the layer can't be used");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let invoked_as = args
         .first()
         .map(|arg0| arg0.rsplit('/').next().unwrap_or(arg0).to_string())

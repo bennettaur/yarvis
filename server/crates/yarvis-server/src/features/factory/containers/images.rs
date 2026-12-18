@@ -6,6 +6,7 @@
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use yarvis_bridge::image::BASE_MOUNT;
 
 /// The base image, embedded in the server binary.
 pub const BASE_CONTAINERFILE: &str = include_str!("base.Containerfile");
@@ -16,7 +17,7 @@ pub const FETCH_DEPS_SCRIPT: &str = include_str!("fetch-deps.sh");
 /// sources, so the binary always matches the server that talks to it. The
 /// lockfile is the workspace's, cut down to the bridge's own dependencies,
 /// since `--locked` refuses a lockfile with packages the build doesn't use.
-pub const BRIDGE_SOURCES: [(&str, &str); 8] = [
+pub const BRIDGE_SOURCES: [(&str, &str); 9] = [
     (
         "Cargo.toml",
         include_str!("../../../../../yarvis-bridge/Cargo.toml"),
@@ -32,6 +33,10 @@ pub const BRIDGE_SOURCES: [(&str, &str); 8] = [
     (
         "src/main.rs",
         include_str!("../../../../../yarvis-bridge/src/main.rs"),
+    ),
+    (
+        "src/image.rs",
+        include_str!("../../../../../yarvis-bridge/src/image.rs"),
     ),
     (
         "src/frame.rs",
@@ -185,16 +190,20 @@ pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> St
     } else {
         String::new()
     };
-    // The setup runs as root, so the bridge is put back from the base image
-    // after it: the program the builder can't touch stays the one Yarvis
-    // built.
+    // The setup runs as root, so the base image's static bridge, mounted over
+    // whatever the setup left, checks the layer after it (no shell, so a
+    // replaced one can't skip it), and the bridge is put back from the base.
+    let seal = format!(
+        "RUN --mount=type=bind,from=base,source=/opt/yarvis,target={BASE_MOUNT} \\\n    \
+         [\"{BASE_MOUNT}/bridge\", \"seal-layer\", \"{BASE_MOUNT}/users\"]\n"
+    );
     format!(
         "FROM {base_tag} AS base\n\
          FROM base\n\
          LABEL yarvis.factory=\"1\" yarvis.image=\"repo\" yarvis.repo=\"{repo_id}\"\n\
          USER root\n\
          {setup}\
-         RUN rm -rf /opt/yarvis\n\
+         {seal}\
          COPY --from=base --chown=root:root --chmod=755 /opt/yarvis /opt/yarvis\n\
          USER builder\n\
          RUN --mount=type=bind,source=repo,target=/mnt/seed {layer} \\\n    \
@@ -421,7 +430,10 @@ mod tests {
             };
             assert!(file.starts_with("FROM b AS base\nFROM base\n"), "{file}");
             let restored = at("COPY --from=base");
-            assert!(at("RUN rm -rf /opt/yarvis\n") < restored);
+            let seal =
+                at("[\"/mnt/yarvis-base/bridge\", \"seal-layer\", \"/mnt/yarvis-base/users\"]");
+            assert!(at("from=base,source=/opt/yarvis,target=/mnt/yarvis-base") < seal);
+            assert!(seal < restored);
             assert!(restored < at("USER builder"));
             if has_setup {
                 assert!(at("setup.sh") < restored);
