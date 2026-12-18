@@ -223,9 +223,9 @@ struct PermissionForm: View {
                 if let cwd = request.cwd { Text("in \(cwd)").font(.caption).foregroundStyle(.secondary) }
                 TextField("Reason for denying (optional)", text: $denyMessage)
                 HStack {
-                    Button("Answer in the terminal") { answer(.terminal) }
-                    Spacer()
                     Button("Deny") { answer(.deny(message: denyMessage)) }
+                    Spacer()
+                    Button("Answer in the terminal") { answer(.terminal) }
                     Button("Allow") { answer(.allow) }.buttonStyle(.borderedProminent)
                 }
             }

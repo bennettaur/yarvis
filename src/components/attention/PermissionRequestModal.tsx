@@ -265,6 +265,16 @@ export default function PermissionRequestModal({
             </form>
           )}
           <div className="flex flex-wrap items-center gap-2">
+            {current && (
+              <button
+                type="button"
+                onClick={() => void answer({ behavior: "deny" })}
+                disabled={disabled}
+                className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {questions ? "Skip" : "Deny"}
+              </button>
+            )}
             <button
               type="button"
               onClick={onGoToSession}
@@ -283,14 +293,6 @@ export default function PermissionRequestModal({
                   className="rounded-md px-2 py-1 text-xs text-zinc-400 hover:text-zinc-200 disabled:opacity-50"
                 >
                   Answer in terminal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void answer({ behavior: "deny" })}
-                  disabled={disabled}
-                  className="rounded-md border border-zinc-700 px-3 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  {questions ? "Skip" : "Deny"}
                 </button>
                 {questions ? (
                   <button

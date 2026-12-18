@@ -139,6 +139,18 @@ describe("ToolApprovalBar", () => {
     ]);
   });
 
+  it("puts Deny first, apart from the buttons that approve", async () => {
+    const mounted = await mountForInteraction(
+      <ToolApprovalBar approvals={[approval()]} onRespond={() => {}} onAlwaysAllow={() => {}} />,
+    );
+    cleanup = mounted.unmount;
+
+    const labels = Array.from(mounted.host.querySelectorAll("button"), (b) => b.textContent);
+    expect(labels.slice(1)).toEqual(["Deny D", "Always allow", "Approve A"]);
+    const deny = Array.from(mounted.host.querySelectorAll("button"))[1];
+    expect(deny?.nextElementSibling?.textContent).toBe("Always allowApprove A");
+  });
+
   it("approves with A and denies with D once the call has settled on screen", async () => {
     const answered: Array<[string, boolean]> = [];
     const mounted = await mountForInteraction(
