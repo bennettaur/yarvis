@@ -799,7 +799,9 @@ mod routes {
     use yarvis_llm::registry::default_provider_model;
     use yarvis_server::features::chat::service::create_session;
     use yarvis_server::features::heads_down::attention::ask_user;
+    use yarvis_server::features::heads_down::control::PASS_LEASE_NAME;
     use yarvis_server::features::heads_down::service::start_pass;
+    use yarvis_server::features::jobs::store::{DEFAULT_LEASE, claim_job};
     use yarvis_server::features::llm::provider_context;
 
     use super::*;
@@ -899,6 +901,7 @@ mod routes {
                 count.fetch_add(1, Ordering::SeqCst);
             })));
         assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
         post(&api, "/start", Some(json!({}))).await;
         wakes.store(0, Ordering::SeqCst);
@@ -906,8 +909,17 @@ mod routes {
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
 
         post(&api, "/pause", None).await;
+        wakes.store(0, Ordering::SeqCst);
         assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
         post(&api, "/resume", None).await;
+
+        claim_job(api.db(), PASS_LEASE_NAME, DEFAULT_LEASE)
+            .await
+            .unwrap();
+        wakes.store(0, Ordering::SeqCst);
+        assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
         seed_finished_pass(api.db(), 30).await;
         let limit = with(&valid(), json!({ "maxPassesPerDay": 1 }));

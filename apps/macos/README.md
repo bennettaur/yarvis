@@ -281,7 +281,8 @@ Native:
 - **Sessions.** Claude Code's sessions on the server's machine, by
   project, with each one's transcript, and its saved plans. Read-only.
 - **Heads down.** Start a run with a focus and an optional stop time,
-  then pause, resume, stop, change the stop time or clear old work. The
+  then wake it for a pass now, pause, resume, stop, change the stop time or
+  clear old work. The
   header names the model passes run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
   (approve, deny, or always allow an MCP tool in heads-down mode), above

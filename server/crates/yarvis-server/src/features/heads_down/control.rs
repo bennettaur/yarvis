@@ -16,7 +16,7 @@ use super::service::{
     resume_run, set_stop_at, start_run, stop_run,
 };
 use crate::AppState;
-use crate::features::jobs::store::{FinishJob, FinishStatus, claim_job, finish_job};
+use crate::features::jobs::store::{FinishJob, FinishStatus, claim_job, finish_job, get_job_run};
 use crate::features::scheduled_tasks::service::cancel_pending_wakes;
 use crate::features::work_streams::service::drop_open_streams;
 
@@ -28,6 +28,8 @@ pub const STOP_TIME_PASSED: &str = "that stop time has already passed";
 const WAKE_WHILE_PAUSED: &str = "heads-down mode is paused; resume it instead";
 
 const WAKE_PAST_LIMIT: &str = "today's pass limit is reached";
+
+const WAKE_WHILE_PASS_RUNS: &str = "a pass is already running";
 
 const CLEAR_WHILE_RUNNING: &str = "pause or stop heads-down mode before clearing";
 
@@ -202,6 +204,14 @@ pub async fn wake_heads_down(state: &AppState, db: &PgPool) -> Result<HeadsDownR
     let config = heads_down_config_or_default(&state.settings).await;
     if pass_limit_reached(db, &config, &Local::now()).await? {
         return Err(ControlError::Refused(WAKE_PAST_LIMIT));
+    }
+    // The loop would only note a wake-up mid-pass and sleep before acting on
+    // it. A page opened during a pass can't tell one is running.
+    let lease_until = get_job_run(db, PASS_LEASE_NAME)
+        .await?
+        .and_then(|job| job.lease_until);
+    if lease_until.is_some_and(|until| until.0 > Utc::now()) {
+        return Err(ControlError::Refused(WAKE_WHILE_PASS_RUNS));
     }
     state.heads_down.wake();
     Ok(run)

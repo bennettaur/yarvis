@@ -126,14 +126,19 @@ public enum HeadsDownAgentState: Sendable, Equatable {
 /// paused, or past the daily limit.
 public func canWakeHeadsDown(state: HeadsDownState, working: Bool) -> Bool {
     guard let run = state.run, run.pausedAt == nil, !working else { return false }
-    guard let limit = state.maxPassesPerDay else { return true }
-    return (state.passesToday ?? 0) < limit
+    return !dailyLimitReached(state)
+}
+
+private func dailyLimitReached(_ state: HeadsDownState) -> Bool {
+    guard let limit = state.maxPassesPerDay else { return false }
+    return (state.passesToday ?? 0) >= limit
 }
 
 /// The header's line about what happens next.
 public enum NextPass: Sendable, Equatable {
     case paused
     case working
+    case limitReached
     case sleepingUntil(Date)
     case noneBeforeStop
     case starting
@@ -143,6 +148,8 @@ public enum NextPass: Sendable, Equatable {
             self = .paused
         } else if working {
             self = .working
+        } else if dailyLimitReached(state) {
+            self = .limitReached
         } else if let next = state.nextPassAt.flatMap(parseISODate) {
             self = .sleepingUntil(next)
         } else if state.lastPass != nil, run.stopAt != nil {
@@ -157,6 +164,7 @@ public enum NextPass: Sendable, Equatable {
         switch self {
         case .paused: return "No passes until you resume it. Its streams and questions are kept."
         case .working: return "Working now"
+        case .limitReached: return "Reached today's pass limit. It starts again after midnight."
         case .sleepingUntil(let at): return "Sleeping until \(time(at))"
         case .noneBeforeStop: return "No more passes before it stops"
         case .starting: return "Starting its first pass"

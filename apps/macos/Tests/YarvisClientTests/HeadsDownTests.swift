@@ -132,6 +132,8 @@ private var utc: Calendar {
         #expect(NextPass(state: .init(run: run, nextPassAt: next), run: run, working: false)
             == .sleepingUntil(parseISODate(next)!))
         #expect(NextPass(state: .init(run: run, nextPassAt: next), run: run, working: true) == .working)
+        #expect(NextPass(state: .init(run: run, nextPassAt: next, passesToday: 3, maxPassesPerDay: 3), run: run,
+                         working: false) == .limitReached)
         var paused = run
         paused.pausedAt = "x"
         #expect(NextPass(state: .init(run: paused), run: paused, working: true) == .paused)

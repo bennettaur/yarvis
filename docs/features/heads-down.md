@@ -40,7 +40,8 @@ it, as above, and passes don't schedule wake-ups or propose routines.
 
 **Wake up now** runs a pass straight away instead of waiting out the sleep. The
 button is greyed out while a pass is running and once the daily pass limit is
-reached, and isn't shown while paused.
+reached, and isn't shown while paused. A page opened partway through a pass
+shows the button enabled, and pressing it says a pass is already running.
 
 ## Pause it, or set when it stops
 
