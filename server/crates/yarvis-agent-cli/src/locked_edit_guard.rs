@@ -1,8 +1,11 @@
-//! The PreToolUse hook that keeps a locked builder's file tools (Edit,
-//! Write, NotebookEdit) inside its workspace. Claude Code's sandbox only
-//! wraps Bash, and in auto mode nothing but the classifier stands between
-//! those tools and the rest of the disk. `yarvis-server locked-edit-guard
-//! <workspace>` runs it, with the hook's JSON on stdin.
+//! The PreToolUse hooks that keep a locked builder's file tools inside
+//! what its sandbox allows. Claude Code's sandbox only wraps Bash, and in
+//! auto mode nothing but the classifier stands between the other tools and
+//! the rest of the disk. `yarvis-server locked-edit-guard <workspace>`
+//! keeps Edit, Write and NotebookEdit inside the workspace;
+//! `yarvis-server locked-read-guard <root>...` keeps Read, Grep, Glob and
+//! LSP inside the roots its commands may read. Each gets the hook's JSON on
+//! stdin.
 //!
 //! The hook command ends in `|| exit 2`, so any failure here (a crash, a
 //! missing binary) refuses the call: Claude Code treats exit 2 as "block"
@@ -27,6 +30,11 @@ const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 /// the call through, 2 refuses it with the reason on stderr.
 pub fn run(args: impl Iterator<Item = String>) -> i32 {
     let roots: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    answer(|call| check_call(call, &roots))
+}
+
+/// Reads the hook input and answers with `check`'s verdict as an exit code.
+fn answer(check: impl FnOnce(&Value) -> Result<(), String>) -> i32 {
     let mut input = Vec::new();
     if let Err(e) = std::io::stdin()
         .take(MAX_INPUT_BYTES)
@@ -37,7 +45,7 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
     }
     match serde_json::from_slice::<Value>(&input)
         .map_err(|e| format!("couldn't parse the tool call: {e}"))
-        .and_then(|call| check_call(&call, &roots))
+        .and_then(|call| check(&call))
     {
         Ok(()) => 0,
         Err(reason) => {
@@ -61,6 +69,83 @@ pub fn check_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
     }
     .ok_or_else(|| format!("{tool} names no file"))?;
     check_path(Path::new(path), roots)
+}
+
+/// The subcommand `yarvis-server` runs the read guard under.
+pub const LOCKED_READ_GUARD_ARG: &str = "locked-read-guard";
+
+/// The read guard: like [`run`], for the tools that read files, with the
+/// roots a locked builder's commands may read as its arguments.
+pub fn run_read(args: impl Iterator<Item = String>) -> i32 {
+    let roots: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    answer(|call| check_read_call(call, &roots))
+}
+
+/// Refuses a read, search or LSP call reaching anything outside `roots`,
+/// links resolved, as Bash's sandbox refuses its commands' reads: the
+/// sandbox wraps only Bash, so without this the Read tool reaches the whole
+/// home folder bar the named credentials. A call naming no path it can
+/// check is refused, except a search with none, which runs in the workspace.
+pub fn check_read_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
+    let tool = call["tool_name"].as_str().unwrap_or_default();
+    let input = &call["tool_input"];
+    let named = ["file_path", "filePath", "notebook_path", "path"]
+        .iter()
+        .find_map(|key| input[key].as_str());
+    match (tool, named) {
+        // A relative path is taken from the session's folder, as the tool takes it.
+        (_, Some(path)) => {
+            let path = match call["cwd"].as_str() {
+                Some(cwd) if Path::new(path).is_relative() => Path::new(cwd).join(path),
+                _ => PathBuf::from(path),
+            };
+            check_read_path(&path, roots)?
+        }
+        ("Grep" | "Glob", None) => {}
+        (_, None) => return Err(format!("{tool} names no file this guard can check")),
+    }
+    // A Glob pattern can name a folder of its own: `/Users/x/**` or `../**`.
+    if tool == "Glob" {
+        let pattern = input["pattern"].as_str().unwrap_or_default();
+        if Path::new(pattern)
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(format!("the pattern {pattern} climbs out of its folder"));
+        }
+        if pattern.starts_with('/') {
+            let fixed: PathBuf = Path::new(pattern)
+                .components()
+                .take_while(|c| {
+                    !c.as_os_str()
+                        .to_string_lossy()
+                        .contains(['*', '?', '[', '{'])
+                })
+                .collect();
+            check_read_path(&fixed, roots)?;
+        }
+    }
+    Ok(())
+}
+
+/// See [`check_read_call`]. A root may be a file, read as itself.
+pub fn check_read_path(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
+    let real = resolve(path);
+    let inside = real.as_ref().is_some_and(|real| {
+        roots
+            .iter()
+            .filter_map(|root| resolve(root))
+            .any(|root| real.starts_with(root))
+    });
+    if inside {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is outside what this locked factory builder may read: its workspace, its \
+             repos' clones and the toolchains.",
+            path.display()
+        ))
+    }
 }
 
 /// Names a file tool never touches at the workspace root or a repo's (one
@@ -256,6 +341,64 @@ mod tests {
             // Deeper in a repo it is an ordinary file.
             let deep = ws.join("repo/src").join(name);
             assert_eq!(check_path(&deep, &roots), Ok(()), "{}", deep.display());
+        }
+    }
+
+    #[test]
+    fn reads_reach_only_the_roots_links_resolved() {
+        let (dir, ws, outside) = setup();
+        let toolchain = dir.path().join("toolchain");
+        let server = dir.path().join("yarvis-server");
+        std::fs::create_dir_all(&toolchain).unwrap();
+        std::fs::write(&server, "").unwrap();
+        std::fs::write(outside.join("decoy.txt"), "").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("repo/out")).unwrap();
+        let roots = [ws.clone(), toolchain.clone(), server.clone()];
+        let read = |tool: &str, input: serde_json::Value| {
+            check_read_call(
+                &json!({ "tool_name": tool, "tool_input": input, "cwd": ws }),
+                &roots,
+            )
+        };
+        assert_eq!(
+            read("Read", json!({ "file_path": ws.join("repo/src/a.rs") })),
+            Ok(())
+        );
+        assert_eq!(
+            read("Read", json!({ "file_path": toolchain.join("lib.rs") })),
+            Ok(())
+        );
+        assert_eq!(read("Read", json!({ "file_path": server })), Ok(()));
+        assert_eq!(read("Grep", json!({ "pattern": "x" })), Ok(()));
+        assert_eq!(
+            read("Grep", json!({ "pattern": "x", "path": "repo" })),
+            Ok(())
+        );
+        assert_eq!(read("Glob", json!({ "pattern": "**/*.rs" })), Ok(()));
+        assert_eq!(
+            read("LSP", json!({ "filePath": ws.join("repo/src/a.rs") })),
+            Ok(())
+        );
+        for (tool, input) in [
+            ("Read", json!({ "file_path": outside.join("decoy.txt") })),
+            (
+                "Read",
+                json!({ "file_path": ws.join("repo/out/decoy.txt") }),
+            ),
+            ("Read", json!({})),
+            ("Grep", json!({ "pattern": "x", "path": outside })),
+            ("Grep", json!({ "pattern": "x", "path": "../outside" })),
+            ("Glob", json!({ "pattern": "**/*", "path": outside })),
+            (
+                "Glob",
+                json!({ "pattern": format!("{}/**", outside.display()) }),
+            ),
+            ("Glob", json!({ "pattern": "../outside/**" })),
+            ("Glob", json!({ "pattern": "/**/*.txt" })),
+            ("LSP", json!({ "filePath": outside.join("decoy.txt") })),
+            ("LSP", json!({ "operation": "hover" })),
+        ] {
+            assert!(read(tool, input.clone()).is_err(), "{tool} {input}");
         }
     }
 }

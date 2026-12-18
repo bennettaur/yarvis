@@ -240,12 +240,20 @@ pub(crate) fn write_locked_launch(
     {
         return Err(format!("couldn't create {}: {e}", start_dir.display()));
     }
+    let plugin_dir = dir.join(PLUGIN_DIR);
+    // The model may read a skill's files, which are only in the copy.
+    let readable: Vec<PathBuf> = launch
+        .readable
+        .iter()
+        .cloned()
+        .chain([plugin_dir.clone()])
+        .collect();
     let mut settings = locked_builder_settings(&LockedBuilderPaths {
         home: launch.home,
         workspace: launch.workspace,
         gh_socket: launch.gh_socket,
         server_program: launch.server_program,
-        readable: launch.readable,
+        readable: &readable,
     });
     merge_settings(
         &mut settings,
@@ -254,7 +262,6 @@ pub(crate) fn write_locked_launch(
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
-    let plugin_dir = dir.join(PLUGIN_DIR);
     write_workspace_plugin(launch.workspace, &plugin_dir)?;
     let instructions = match workspace_instructions(launch.workspace) {
         Some(text) => Some(write_review_file(&dir, INSTRUCTIONS_FILE, &text)?),
@@ -797,8 +804,9 @@ mod tests {
         )
         .unwrap();
         let pre_tool = settings["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre_tool.len(), 2, "{pre_tool:?}");
-        assert_eq!(pre_tool[1]["hooks"][0]["command"], "activity");
+        // The two guards, then the workspace's hook.
+        assert_eq!(pre_tool.len(), 3, "{pre_tool:?}");
+        assert_eq!(pre_tool[2]["hooks"][0]["command"], "activity");
         assert_eq!(
             settings["sandbox"]["filesystem"]["allowWrite"],
             serde_json::json!(["/clone/.git/refs/heads/b"])

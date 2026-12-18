@@ -20,9 +20,10 @@
 //! - WebFetch and WebSearch denied, since they run outside the sandbox, and
 //!   the home folder's credentials denied to Read and to Bash. Bash reads
 //!   nothing else in the home folder either, beyond the toolchains.
-//! - The file tools kept inside the workspace by a hook
-//!   ([`crate::locked_edit_guard`]), since the sandbox only wraps Bash, and
-//!   kept off the user's shell, git and Claude Code config by deny rules too.
+//! - The file tools kept inside the workspace, and the read tools inside
+//!   what Bash may read, by hooks ([`crate::locked_edit_guard`]), since the
+//!   sandbox only wraps Bash; the edit tools are kept off the user's shell,
+//!   git and Claude Code config by deny rules too.
 //! - Hooks stay on: Yarvis's own report idle, permission prompts and the
 //!   session's registration.
 
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::args::{DISABLED_BUILTIN_PLUGINS, SECRET_HOME_PATHS};
-use crate::locked_edit_guard::LOCKED_EDIT_GUARD_ARG;
+use crate::locked_edit_guard::{LOCKED_EDIT_GUARD_ARG, LOCKED_READ_GUARD_ARG};
 
 /// The package registries a locked builder's commands may reach. No GitHub
 /// host: the builder's `gh` goes through Yarvis, and the engine publishes.
@@ -215,6 +216,13 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
         LOCKED_EDIT_GUARD_ARG,
         shell_quote(&paths.workspace.to_string_lossy()),
     );
+    // The same roots Bash's sandbox may read, for the tools it doesn't wrap.
+    let read_guard = std::iter::once(shell_quote(&paths.server_program.to_string_lossy()))
+        .chain(std::iter::once(LOCKED_READ_GUARD_ARG.to_string()))
+        .chain(allow_read.iter().map(|root| shell_quote(root)))
+        .chain(["||".to_string(), "exit".to_string(), "2".to_string()])
+        .collect::<Vec<_>>()
+        .join(" ");
     // The AGENTS.md plugin stays: it loads the workspace's own AGENTS.md,
     // which tells the builder how the workspace is laid out.
     let enabled_plugins: Map<String, Value> = DISABLED_BUILTIN_PLUGINS
@@ -229,10 +237,16 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
         "enabledPlugins": enabled_plugins,
         "permissions": { "deny": deny },
         "hooks": {
-            "PreToolUse": [{
-                "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                "hooks": [{ "type": "command", "command": guard }],
-            }],
+            "PreToolUse": [
+                {
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{ "type": "command", "command": guard }],
+                },
+                {
+                    "matcher": "Read|Grep|Glob|LSP",
+                    "hooks": [{ "type": "command", "command": read_guard }],
+                },
+            ],
         },
         "sandbox": {
             "enabled": true,
@@ -635,6 +649,23 @@ mod tests {
         assert_eq!(
             hook["hooks"][0]["command"],
             r"'/Applications/Yarvis.app/yarvis-server' locked-edit-guard '/Users/someone/w/it'\''s' || exit 2"
+        );
+        // The read tools get the roots Bash's sandbox may read, and no more.
+        let read_hook = &settings["hooks"]["PreToolUse"][1];
+        assert_eq!(read_hook["matcher"], "Read|Grep|Glob|LSP");
+        let command = read_hook["hooks"][0]["command"].as_str().unwrap();
+        let roots: Vec<String> = settings["sandbox"]["filesystem"]["allowRead"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| shell_quote(root.as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            command,
+            format!(
+                "'/Applications/Yarvis.app/yarvis-server' locked-read-guard {} || exit 2",
+                roots.join(" ")
+            )
         );
     }
 

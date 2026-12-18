@@ -675,7 +675,9 @@ What its sandbox allows:
   mise, npm, bun and uv), `~/.gitconfig` and its `gh` wrapper. The
   credential folders Yarvis denies every review run (`~/.ssh`, cloud keys,
   `~/.yarvis`, Claude Code's own login and the like) stay closed to its
-  Read tool too.
+  Read tool too. Its Read, Grep, Glob and LSP tools read only what its
+  commands may: a hook checks each path, links resolved, against the same
+  folders.
 - Its Edit and Write tools work only inside the workspace: a hook checks
   each file, links resolved, before the tool runs. They never touch a `.git`
   or `.claude` folder at any depth, or a `.gitmodules`, `.mcp.json`,

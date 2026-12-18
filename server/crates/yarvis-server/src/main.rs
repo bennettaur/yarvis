@@ -27,7 +27,9 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server channel-relay
          (a workspace session's channel relay; Claude Code starts it)
        yarvis-server locked-edit-guard WORKSPACE
-         (a locked factory builder's file-edit hook; Claude Code starts it)";
+         (a locked factory builder's file-edit hook; Claude Code starts it)
+       yarvis-server locked-read-guard ROOT...
+         (a locked factory builder's file-read hook; Claude Code starts it)";
 
 #[derive(Debug)]
 enum Command {
@@ -89,6 +91,13 @@ async fn main() {
         == Some(yarvis_agent_cli::locked_edit_guard::LOCKED_EDIT_GUARD_ARG)
     {
         std::process::exit(yarvis_agent_cli::locked_edit_guard::run(
+            std::env::args().skip(2),
+        ));
+    }
+    if std::env::args().nth(1).as_deref()
+        == Some(yarvis_agent_cli::locked_edit_guard::LOCKED_READ_GUARD_ARG)
+    {
+        std::process::exit(yarvis_agent_cli::locked_edit_guard::run_read(
             std::env::args().skip(2),
         ));
     }
