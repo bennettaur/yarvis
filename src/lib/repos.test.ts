@@ -103,6 +103,8 @@ describe("repoPrRef", () => {
     playbooks: {},
     verificationChecks: null,
     githubIdentity: "user",
+    minBuilderIsolation: null,
+    containerBuilds: false,
     createdAt: "",
     updatedAt: "",
   };
