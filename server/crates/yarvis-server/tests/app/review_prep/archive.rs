@@ -30,6 +30,11 @@ fn set_done(env: &PrepEnv, refs: &[PrRef]) {
     *env.hooks.not_needing_review.lock().unwrap() = Some(keys);
 }
 
+/// The PRs the provider says are merged or closed.
+fn set_merged_or_closed(env: &PrepEnv, refs: &[PrRef]) {
+    *env.hooks.merged_or_closed.lock().unwrap() = Some(refs.iter().map(PrRef::key).collect());
+}
+
 /// A workspace holding `refs`, each prepared and its item raised.
 async fn workspace(
     env: &PrepEnv,
@@ -181,12 +186,53 @@ async fn waits_while_a_prep_of_one_of_its_prs_is_still_running() {
 }
 
 #[tokio::test]
-async fn never_archives_a_workspace_the_user_opened() {
+async fn leaves_a_workspace_the_user_opened_while_its_prs_are_only_approved() {
     let env = PrepEnv::new().await;
     let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
     set_done(&env, &[github(1)]);
     let result = upkeep(&env).await;
     assert!(result.archived.is_empty() && result.asked.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+}
+
+#[tokio::test]
+async fn archives_a_workspace_the_user_opened_once_every_pr_in_it_merged_or_closed() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1), github(2)], "user", false).await;
+    set_merged_or_closed(&env, &[github(1)]);
+    assert!(upkeep(&env).await.archived.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+
+    set_merged_or_closed(&env, &[github(1), github(2)]);
+    assert_eq!(upkeep(&env).await.archived, [ws]);
+    env.until("the archive", || async {
+        status_of(&env, ws).await == "archived"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn asks_instead_when_a_merged_workspace_the_user_opened_had_an_ask_claude_session() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    std::fs::create_dir_all(review_session_folder(env.root(), ws)).unwrap();
+    set_merged_or_closed(&env, &[github(1)]);
+
+    assert_eq!(upkeep(&env).await.asked, [ws]);
+    assert_eq!(status_of(&env, ws).await, "active");
+    let items = pending(&env).await;
+    assert_eq!(
+        asks(&items)[0]["body"],
+        "r#1: every PR in it is merged or closed, but an Ask Claude session was started in it. Archive it from the Review tab when you're done with it."
+    );
+}
+
+#[tokio::test]
+async fn leaves_a_workspace_the_user_opened_when_github_cant_be_asked() {
+    let env = PrepEnv::new().await;
+    let (ws, _) = workspace(&env, &[github(1)], "user", false).await;
+    *env.hooks.merged_or_closed.lock().unwrap() = None;
+    assert!(upkeep(&env).await.archived.is_empty());
     assert_eq!(status_of(&env, ws).await, "active");
 }
 

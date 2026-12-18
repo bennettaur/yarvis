@@ -1,10 +1,11 @@
 //! The upkeep review prep needs between passes:
 //!
 //! - Archives a review workspace that review prep opened once every PR in it is
-//!   approved by the user, merged or closed. Built-in archiving always asks;
-//!   this is the one exception, and only for workspaces that review prep
-//!   opened. A workspace with uncommitted changes, or one where an Ask Claude
-//!   session was started, is left alone and the user is asked instead.
+//!   approved by the user, merged or closed, and one the user opened once
+//!   every PR in it is merged or closed. This is the only archiving the user
+//!   doesn't confirm. A workspace with uncommitted changes, or one where an
+//!   Ask Claude session was started, is left alone and the user is asked
+//!   instead.
 //! - Resolves a prepared PR's attention item once its workspace is archived,
 //!   by this job or by the user.
 //! - Requeues a prep a restart left mid-way.
@@ -13,6 +14,7 @@
 //! - Drops backlogged PRs that no longer need the user's review, and starts
 //!   backlogged PRs while slots are free.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,9 +44,9 @@ use crate::features::review_workspaces::agent_context::VERIFICATION_RUN_TIMEOUT;
 use crate::features::review_workspaces::git::ReviewGitOptions;
 use crate::features::review_workspaces::kickoff::CHECKOUT_WAIT;
 use crate::features::review_workspaces::service::{
-    ReviewDeps, ReviewResult, ReviewWorkspacePr, WORKSPACE_ACTIVE, archive_review_workspace,
-    assert_worktree_in_workspace, get_review_workspace, list_review_workspaces,
-    review_session_folder,
+    ReviewDeps, ReviewResult, ReviewWorkspacePr, ReviewWorkspaceSummary, WORKSPACE_ACTIVE,
+    archive_review_workspace, assert_worktree_in_workspace, get_review_workspace,
+    list_review_workspaces, review_session_folder,
 };
 
 /// Longer than a prep can run: its checkout wait and one run's timeout.
@@ -192,9 +194,8 @@ async fn archive_done(
                 .last_opened_at
                 .is_some_and(|at| (now - at.0).to_std().unwrap_or_default() < RECENTLY_OPENED);
             w.status == WORKSPACE_ACTIVE
-                && w.opened_by == "review-prep"
                 && !ws.prs.is_empty()
-                // Only GitHub says whether the user approved; an Azure PR is left to the user.
+                // Only GitHub is asked about a PR's state; an Azure PR is left to the user.
                 && ws.prs.iter().all(|pr| matches!(pr.0.pr_ref, PrRef::Github { .. }))
                 && !recently_opened
         })
@@ -203,26 +204,43 @@ async fn archive_done(
         return Ok((archived, asked));
     }
 
-    let refs: Vec<PrRef> = candidates
-        .iter()
-        .flat_map(|ws| ws.prs.iter().map(|pr| pr.0.pr_ref.clone()))
-        .collect();
-    let done = match deps.hooks.done_prs(&refs).await {
-        Ok(Some(done)) => done,
-        Ok(None) => return Ok((archived, asked)),
-        Err(e) => {
-            tracing::error!("[review-prep] could not read the PRs' state: {e}");
-            return Ok((archived, asked));
-        }
+    // A workspace review prep opened is done once the user approved each PR.
+    // One the user opened may be for a PR they still want to read after
+    // approving it, so it waits for every PR to merge or close.
+    let (prepped, opened): (Vec<_>, Vec<_>) = candidates
+        .into_iter()
+        .partition(|ws| ws.workspace.opened_by == "review-prep");
+    let refs_of = |list: &[ReviewWorkspaceSummary]| -> Vec<PrRef> {
+        list.iter()
+            .flat_map(|ws| ws.prs.iter().map(|pr| pr.0.pr_ref.clone()))
+            .collect()
     };
+    let done = if prepped.is_empty() {
+        HashSet::new()
+    } else {
+        read_pr_states(deps.hooks.done_prs(&refs_of(&prepped)).await)
+    };
+    let merged_or_closed = if opened.is_empty() {
+        HashSet::new()
+    } else {
+        read_pr_states(deps.hooks.merged_or_closed_prs(&refs_of(&opened)).await)
+    };
+    let ready = prepped
+        .into_iter()
+        .map(|ws| (ws, &done, "approved, merged or closed"))
+        .chain(
+            opened
+                .into_iter()
+                .map(|ws| (ws, &merged_or_closed, "merged or closed")),
+        );
 
-    for ws in candidates {
+    for (ws, finished, how) in ready {
         let id = ws.workspace.id;
-        if !ws.prs.iter().all(|pr| done.contains(&pr.0.ref_key)) {
+        if !ws.prs.iter().all(|pr| finished.contains(&pr.0.ref_key)) {
             continue;
         }
         let prs: Vec<ReviewWorkspacePr> = ws.prs.into_iter().map(|pr| pr.0).collect();
-        match archive_one(state, deps, id, &ws.workspace.name, &prs).await {
+        match archive_one(state, deps, id, &ws.workspace.name, how, &prs).await {
             Ok(Some(true)) => archived.push(id),
             Ok(Some(false)) => asked.push(id),
             Ok(None) => {}
@@ -234,13 +252,28 @@ async fn archive_done(
     Ok((archived, asked))
 }
 
-/// Archives one done workspace, or asks the user to. `Some(true)` when it
-/// archived, `Some(false)` when it asked, `None` when it left it for the next run.
+/// The PRs a provider answer names. An answer that couldn't be had names
+/// none, so nothing is archived on it.
+fn read_pr_states(answer: Result<Option<HashSet<String>>, String>) -> HashSet<String> {
+    match answer {
+        Ok(Some(keys)) => keys,
+        Ok(None) => HashSet::new(),
+        Err(e) => {
+            tracing::error!("[review-prep] could not read the PRs' state: {e}");
+            HashSet::new()
+        }
+    }
+}
+
+/// Archives one done workspace, or asks the user to. `how` says what made
+/// its PRs done, for the ask. `Some(true)` when it archived, `Some(false)`
+/// when it asked, `None` when it left it for the next run.
 async fn archive_one(
     state: &AppState,
     deps: &ReviewPrepDeps,
     id: Uuid,
     name: &str,
+    how: &str,
     prs: &[ReviewWorkspacePr],
 ) -> ReviewResult<Option<bool>> {
     let db = state.db.pool()?;
@@ -255,7 +288,7 @@ async fn archive_one(
             db,
             RaiseAttention {
                 body: Some(format!(
-                    "{name}: every PR in it is approved, merged or closed, but {}. Archive it from the Review tab when you're done with it.",
+                    "{name}: every PR in it is {how}, but {}. Archive it from the Review tab when you're done with it.",
                     reasons.join(" and ")
                 )),
                 dedupe_key: Some(archive_attention_key(id)),
@@ -416,7 +449,7 @@ const SETTLED_OUT: &[&str] = &["queued", "verifying", "backlog", "done"];
 pub fn review_prep_job() -> JobDefinition {
     JobDefinition {
         name: "review-prep".into(),
-        description: "Every 15 minutes, archive the review workspaces that review prep opened once you're done with their PRs, pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
+        description: "Every 15 minutes, archive the review workspaces that review prep opened once you're done with their PRs and the ones you opened once their PRs merge or close, pick up a prep a restart interrupted, and start backlogged PRs as slots free up.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(15 * 60)),
         lease: None,
         run: Arc::new(|ctx| {

@@ -256,6 +256,7 @@ pub(crate) struct FakeHooks {
     pub(crate) not_needing_review: Mutex<Option<HashSet<String>>>,
     pub(crate) done: Mutex<Option<HashSet<String>>>,
     pub(crate) done_asked: Mutex<Vec<Vec<String>>>,
+    pub(crate) merged_or_closed: Mutex<Option<HashSet<String>>>,
     pub(crate) unregistered: AtomicBool,
     /// A PR whose registration lookup fails.
     pub(crate) lookup_fails_for: Mutex<Option<i64>>,
@@ -274,6 +275,7 @@ impl Default for FakeHooks {
             not_needing_review: Mutex::new(Some(HashSet::new())),
             done: Mutex::new(Some(HashSet::new())),
             done_asked: Mutex::default(),
+            merged_or_closed: Mutex::new(Some(HashSet::new())),
             unregistered: AtomicBool::new(false),
             lookup_fails_for: Mutex::default(),
             joined: Mutex::default(),
@@ -325,6 +327,13 @@ impl PrepHooks for FakeHooks {
             .unwrap()
             .push(refs.iter().map(PrRef::key).collect());
         Ok(self.done.lock().unwrap().clone())
+    }
+
+    async fn merged_or_closed_prs(
+        &self,
+        _refs: &[PrRef],
+    ) -> Result<Option<HashSet<String>>, String> {
+        Ok(self.merged_or_closed.lock().unwrap().clone())
     }
 
     async fn is_registered(&self, pr: &PrRef) -> Result<bool, String> {

@@ -51,7 +51,8 @@ they work before the clone finishes. Changed files and the file tree fill in
 when it does.
 
 The Review tab remembers the workspace you had open. **←** goes back to the
-list, ordered by when each workspace was last opened.
+list, newest workspace first. Opening a workspace doesn't move it in the
+list.
 
 ### Find your way around
 
@@ -1082,8 +1083,10 @@ mutation testing stays off.
 checkouts and moves it to **Show archived**. The clone each repo was fetched
 into is kept, so the next review of that repo starts faster.
 
-A workspace that [review prep](#review-prep) opened is the one exception: it
-archives itself, without asking, once you're done with it.
+A workspace archives itself, without asking, once every PR in it is merged
+or closed on GitHub. One that [review prep](#review-prep) opened goes
+sooner, once you've approved its PRs. See **Archiving** under review prep
+for when it asks you instead.
 
 ### Review prep
 
@@ -1180,8 +1183,10 @@ archived this way, since GitHub is what says whether you approved. A background 
 a workspace you opened in the last 15 minutes or that still has checks
 running. If an Ask Claude session was ever started in it, or a checkout has
 uncommitted changes, it doesn't archive it: it adds a **Review workspace
-ready to archive** item instead, and you archive it yourself. Workspaces you
-opened, and ones review prep only reused, are never archived this way. Once
+ready to archive** item instead, and you archive it yourself. A workspace
+you opened, or one review prep only reused, follows the same rules but waits
+until every PR in it is merged or closed: approving a PR isn't enough, since
+you may still want to read it. Once
 the workspace is archived, by the job or by you, the PR's items are resolved
 on the job's next run.
 

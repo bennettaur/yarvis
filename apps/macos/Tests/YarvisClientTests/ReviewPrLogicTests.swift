@@ -223,6 +223,13 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(shortAgo("2026-11-21T12:00:00Z", now: now) == "3d ago")
     }
 
+    @Test func workspacesListNewestFirstHoweverRecentlyOthersWereOpened() {
+        let old = ReviewWorkspace(id: "old", name: "Old", createdAt: "2026-10-01", lastOpenedAt: "2026-12-10")
+        let new = ReviewWorkspace(id: "new", name: "New", createdAt: "2026-10-05")
+        let middle = ReviewWorkspace(id: "middle", name: "Middle", createdAt: "2026-10-03", lastOpenedAt: "2026-12-11")
+        #expect(sortedReviewWorkspaces([old, new, middle]).map(\.id) == ["new", "middle", "old"])
+    }
+
     @Test func filterPathsNeedsEveryWord() {
         let paths = ["src/review/tabs/DiffTab.tsx", "src/review/nav.tsx", "README.md"]
         #expect(filterPaths(paths, query: "tabs DIFF") == ["src/review/tabs/DiffTab.tsx"])

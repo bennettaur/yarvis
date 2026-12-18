@@ -20,6 +20,7 @@ use crate::features::review_workspaces::kickoff::KickoffDeps;
 use crate::features::review_workspaces::service::locator_for;
 use crate::features::workspaces::service::find_repo_for_pr;
 use yarvis_forge::github::PrNumberRef;
+use yarvis_forge::types::pr::PrInvolvement;
 
 #[async_trait]
 pub trait PrepHooks: Send + Sync {
@@ -38,6 +39,11 @@ pub trait PrepHooks: Send + Sync {
     /// approved by them last. A PR missing from the answer couldn't be read
     /// and isn't done. `None` when the provider can't be asked.
     async fn done_prs(&self, refs: &[PrRef]) -> Result<Option<HashSet<String>>, String>;
+    /// Which of `refs` are merged or closed, by ref key. A PR missing from
+    /// the answer is open or couldn't be read. `None` when the provider can't
+    /// be asked.
+    async fn merged_or_closed_prs(&self, refs: &[PrRef])
+    -> Result<Option<HashSet<String>>, String>;
     /// Whether the PR's repo is one the user registered.
     async fn is_registered(&self, pr: &PrRef) -> Result<bool, String>;
     /// Called once a prep's checks are running and it starts waiting for `run_ids` to end.
@@ -67,6 +73,39 @@ fn github_refs(refs: &[PrRef]) -> Vec<(PrRef, PrNumberRef)> {
             PrRef::Azure { .. } => None,
         })
         .collect()
+}
+
+impl DefaultPrepHooks {
+    /// The ref keys of the GitHub PRs in `refs` that `keep` accepts.
+    async fn involvement_keys(
+        &self,
+        refs: &[PrRef],
+        keep: impl Fn(&PrInvolvement) -> bool,
+    ) -> Result<Option<HashSet<String>>, String> {
+        let Some(gh) = github_client(&self.state).await? else {
+            return Ok(None);
+        };
+        let login = gh.viewer().await.map_err(|e| e.to_string())?.login;
+        let numbers: Vec<PrNumberRef> = github_refs(refs).into_iter().map(|(_, n)| n).collect();
+        let found = gh
+            .lookup_involvement(&numbers, &login)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Some(
+            found
+                .iter()
+                .filter(|item| keep(item))
+                .map(|item| {
+                    PrRef::Github {
+                        owner: item.summary.owner.clone(),
+                        repo: item.summary.repo.clone(),
+                        number: item.summary.number,
+                    }
+                    .key()
+                })
+                .collect(),
+        ))
+    }
 }
 
 #[async_trait]
@@ -115,29 +154,15 @@ impl PrepHooks for DefaultPrepHooks {
     }
 
     async fn done_prs(&self, refs: &[PrRef]) -> Result<Option<HashSet<String>>, String> {
-        let Some(gh) = github_client(&self.state).await? else {
-            return Ok(None);
-        };
-        let login = gh.viewer().await.map_err(|e| e.to_string())?.login;
-        let numbers: Vec<PrNumberRef> = github_refs(refs).into_iter().map(|(_, n)| n).collect();
-        let found = gh
-            .lookup_involvement(&numbers, &login)
+        self.involvement_keys(refs, is_review_complete).await
+    }
+
+    async fn merged_or_closed_prs(
+        &self,
+        refs: &[PrRef],
+    ) -> Result<Option<HashSet<String>>, String> {
+        self.involvement_keys(refs, |item| item.merged || item.summary.state == "closed")
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(Some(
-            found
-                .iter()
-                .filter(|item| is_review_complete(item))
-                .map(|item| {
-                    PrRef::Github {
-                        owner: item.summary.owner.clone(),
-                        repo: item.summary.repo.clone(),
-                        number: item.summary.number,
-                    }
-                    .key()
-                })
-                .collect(),
-        ))
     }
 
     async fn is_registered(&self, pr: &PrRef) -> Result<bool, String> {
