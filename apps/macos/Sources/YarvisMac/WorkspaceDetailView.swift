@@ -39,6 +39,7 @@ private struct WorkspaceHeader: View {
             HStack(spacing: 8) {
                 WorkspaceNameHeading(name: detail.name, rename: model.rename)
                 WorkspaceStatusChip(status: detail.status)
+                AgentActivityIndicator(activity: model.page?.agentActivity[detail.id])
                 Spacer(minLength: 8)
                 Text(detail.rootPath)
                     .font(.caption.monospaced())

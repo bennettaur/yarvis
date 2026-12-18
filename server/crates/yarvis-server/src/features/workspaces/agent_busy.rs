@@ -17,9 +17,14 @@
 //! hook, so typing can still answer one of those. A caller should only ask it
 //! about a session it knows is running.
 
+use std::collections::HashMap;
+
+use futures_util::future::join_all;
+use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::agent_sessions::{pid_is_alive, reap_and_list_agent_sessions};
 use super::claude_session::agent_tab_session_key;
 use crate::AppState;
 use crate::features::attention::service::{
@@ -133,6 +138,61 @@ pub async fn workspace_agent_busy_reason(
         &signals,
         transcript_mtime_ms,
     ))
+}
+
+/// What a workspace's agent looks to be doing, for the activity indicator in
+/// the workspace list. A workspace whose agent is idle, or not running, has
+/// no entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivity {
+    Working,
+    /// Waiting on a permission prompt.
+    Blocked,
+}
+
+impl AgentActivity {
+    pub fn from_busy_reason(reason: &str) -> Self {
+        if reason == AGENT_PERMISSION_REASON {
+            Self::Blocked
+        } else {
+            Self::Working
+        }
+    }
+}
+
+/// [`AgentActivity`] for every active workspace whose agent tab has a live
+/// registered session. Only those are asked: a killed session's transcript
+/// would otherwise read as a turn under way until the workspace next ran one.
+pub async fn workspaces_agent_activity(
+    state: &AppState,
+    db: &PgPool,
+) -> sqlx::Result<HashMap<Uuid, AgentActivity>> {
+    let rows: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, root_path FROM workspaces WHERE status = 'active'")
+            .fetch_all(db)
+            .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+    let sessions = reap_and_list_agent_sessions(db, &ids, pid_is_alive).await?;
+    let running = rows.into_iter().filter(|(id, _)| {
+        let key = agent_tab_session_key(id);
+        sessions
+            .get(id)
+            .is_some_and(|list| list.iter().any(|s| s.session_key == key))
+    });
+    let reasons = join_all(running.map(|(id, root)| async move {
+        workspace_agent_busy_reason(state, db, id, &root)
+            .await
+            .map(|reason| (id, reason))
+    }))
+    .await;
+    let mut activity = HashMap::new();
+    for result in reasons {
+        if let (id, Some(reason)) = result? {
+            activity.insert(id, AgentActivity::from_busy_reason(reason));
+        }
+    }
+    Ok(activity)
 }
 
 #[cfg(test)]

@@ -449,6 +449,22 @@ public struct WorkspaceSummary: Codable, Sendable, Identifiable, Equatable, Hash
     public static func agentSessionId(workspaceId: String) -> String { "\(agentSessionPrefix)\(workspaceId)" }
 }
 
+/// What a workspace's agent looks to be doing, from `/api/workspaces/agent-activity`.
+/// An idle agent, or one not running, has no entry there.
+public enum WorkspaceAgentActivity: String, Sendable, Equatable {
+    case working
+    /// Waiting on a permission prompt.
+    case blocked
+
+    /// The web's wording, for the indicator's tooltip.
+    public var label: String {
+        switch self {
+        case .working: return "Agent is working"
+        case .blocked: return "Agent is waiting on a permission prompt"
+        }
+    }
+}
+
 /// A PR as the workspace list shows it: enough for one glyph.
 public struct WorkspaceSummaryPr: Codable, Sendable, Equatable, Hashable {
     public var repoName: String

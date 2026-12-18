@@ -354,3 +354,82 @@ async fn reads_the_workspaces_hook_items_and_its_roots_transcript() {
     hook_item(AttentionKind::Permission).await.unwrap();
     assert_eq!(busy().await.unwrap(), Some(AGENT_PERMISSION_REASON));
 }
+
+// ---- /workspaces/agent-activity ----
+
+#[tokio::test]
+async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
+    let home = Home::new();
+    let mut api = Api::new().await;
+    api.state.claude_home = home.path();
+    let me = i32::try_from(std::process::id()).unwrap();
+    // No process has a pid this high, so its registration reads as gone.
+    let dead = i32::MAX;
+
+    // name, status, registered session key suffix ("" is the agent tab), pid,
+    // and whether its transcript was just written.
+    let cases = [
+        ("working", "active", "", me, true),
+        ("blocked", "active", "", me, false),
+        ("idle", "active", "", me, false),
+        ("pane-only", "active", "/tab/pane", me, true),
+        ("killed", "active", "", dead, true),
+        ("archived", "archived", "", me, true),
+    ];
+    let mut ids = std::collections::HashMap::new();
+    for (name, status, suffix, pid, fresh) in cases {
+        let ws = Uuid::new_v4();
+        let root = format!("/tmp/yarvis-activity/{ws}");
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path)
+             VALUES ($1, $2, $2, $3::workspace_status, $4)",
+        )
+        .bind(ws)
+        .bind(name)
+        .bind(status)
+        .bind(&root)
+        .execute(api.db())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_agent_sessions (workspace_id, session_key, claude_session_id, pid)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(ws)
+        .bind(format!("ws-claude:{ws}{suffix}"))
+        .bind(Uuid::new_v4().to_string())
+        .bind(pid)
+        .execute(api.db())
+        .await
+        .unwrap();
+        if fresh {
+            home.write_session(&root, "s-1", "{}\n", Some(SystemTime::now()));
+        }
+        ids.insert(name, ws);
+    }
+    create_attention(
+        api.db(),
+        NewAttention {
+            session_key: Some(format!("ws-claude:{}", ids["blocked"])),
+            workspace_id: Some(ids["blocked"]),
+            ..NewAttention::new(
+                AttentionSource::ClaudeHook,
+                AttentionKind::Permission,
+                AttentionCategory::Build,
+                "Allow Bash?",
+            )
+        },
+    )
+    .await
+    .unwrap();
+
+    let (status, body) = api.get("/api/workspaces/agent-activity").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            ids["working"].to_string(): "working",
+            ids["blocked"].to_string(): "blocked",
+        })
+    );
+}
