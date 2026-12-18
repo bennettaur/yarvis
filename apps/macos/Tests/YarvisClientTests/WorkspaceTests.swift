@@ -338,6 +338,13 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(query(reqs[1]).isEmpty)
     }
 
+    @Test func agentActivityDropsValuesItDoesNotKnow() async throws {
+        let (c, id) = client(200, #"{"w1":"working","w2":"blocked","w3":"dreaming"}"#)
+        let activity = try await c.workspaceAgentActivity()
+        #expect(StubProtocol.recorded(id).first?.0.url?.path == "/api/sidecar/api/workspaces/agent-activity")
+        #expect(activity == ["w1": .working, "w2": .blocked])
+    }
+
     @Test func createSendsOnlyPickedBranches() async throws {
         let (c, id) = client(201, #"{"id":"w","name":"W","status":"creating","rootPath":"/w"}"#)
         _ = try await c.createWorkspace(NewWorkspace(name: "W", repoIds: ["r1", "r2"],

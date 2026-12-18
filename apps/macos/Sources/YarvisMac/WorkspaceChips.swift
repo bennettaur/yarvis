@@ -36,6 +36,30 @@ struct WorkspaceStatusChip: View {
     }
 }
 
+/// A small spinner while a workspace's agent works, or an orange ring while it
+/// waits on a permission prompt. Nothing when it is idle.
+struct AgentActivityIndicator: View {
+    let activity: WorkspaceAgentActivity?
+
+    var body: some View {
+        switch activity {
+        case .working:
+            ProgressView()
+                .controlSize(.mini)
+                .help(WorkspaceAgentActivity.working.label)
+                .accessibilityLabel(WorkspaceAgentActivity.working.label)
+        case .blocked:
+            Circle()
+                .strokeBorder(.orange, lineWidth: 1.5)
+                .frame(width: 9, height: 9)
+                .help(WorkspaceAgentActivity.blocked.label)
+                .accessibilityLabel(WorkspaceAgentActivity.blocked.label)
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
 struct RepoStatusChip: View {
     let status: String
 
