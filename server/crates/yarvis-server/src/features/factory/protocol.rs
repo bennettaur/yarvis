@@ -14,6 +14,9 @@ use uuid::Uuid;
 
 use super::app_identity::GithubIdentity;
 use super::steps::StepKind;
+use super::store::FactoryRun;
+#[cfg(test)]
+use super::store::SOURCE_DESCRIPTION;
 
 use crate::AppState;
 use crate::features::channel::send::channel_messaging_enabled;
@@ -350,9 +353,17 @@ pub async fn send_to_session(state: &AppState, workspace_id: Uuid, text: &str) -
 /// The line naming a run's ticket in a planner or builder brief. A fed
 /// ticket's text was copied when the feeder checked it, so its brief leaves
 /// out the URL and says not to read the live issue: anyone with the user's
-/// GitHub login can change that after the check.
-pub fn ticket_heading(owner: &str, repo: &str, number: i32, url: &str, fed: bool) -> String {
-    if !fed {
+/// GitHub login can change that after the check. A description has no issue
+/// to read.
+pub fn ticket_heading(run: &FactoryRun) -> String {
+    let (owner, repo) = (&run.repo_owner, &run.repo_name);
+    let (Some(number), Some(url)) = (run.source_number, run.source_url.as_deref()) else {
+        return format!(
+            "A description queued in Yarvis for {owner}/{repo}. It has no tracker issue: the \
+             fenced copy below is the whole ticket."
+        );
+    };
+    if run.queued_by != "feeder" {
         return format!("{owner}/{repo} issue #{number}: {url}");
     }
     format!(
@@ -407,9 +418,15 @@ mod tests {
     #[test]
     fn a_fed_ticket_s_heading_leaves_out_the_url_and_warns_off_the_live_issue() {
         let url = "https://github.com/acme/widget/issues/3";
-        let queued = ticket_heading("acme", "widget", 3, url, false);
+        let mut run = FactoryRun::for_tests();
+        run.repo_owner = "acme".into();
+        run.repo_name = "widget".into();
+        run.source_number = Some(3);
+        run.source_url = Some(url.into());
+        let queued = ticket_heading(&run);
         assert_eq!(queued, format!("acme/widget issue #3: {url}"));
-        let fed = ticket_heading("acme", "widget", 3, url, true);
+        run.queued_by = "feeder".into();
+        let fed = ticket_heading(&run);
         assert!(!fed.contains("https://"), "{fed}");
         assert!(fed.contains("acme/widget issue #3"), "{fed}");
         assert!(
@@ -418,5 +435,20 @@ mod tests {
         );
         assert!(fed.contains("its comments"), "{fed}");
         assert!(fed.contains("don't read them"), "{fed}");
+    }
+
+    #[test]
+    fn a_description_s_heading_names_the_repo_and_no_issue() {
+        let mut run = FactoryRun::for_tests();
+        run.source_kind = SOURCE_DESCRIPTION.into();
+        run.source_number = None;
+        run.source_url = None;
+        let heading = ticket_heading(&run);
+        assert!(
+            heading.contains("A description queued in Yarvis for o/r"),
+            "{heading}"
+        );
+        assert!(heading.contains("the whole ticket"), "{heading}");
+        assert!(!heading.contains('#'), "{heading}");
     }
 }

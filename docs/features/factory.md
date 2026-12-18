@@ -1,6 +1,7 @@
 # Factory
 
-The factory works through a queue of GitHub issues for you. For each one, a
+The factory works through a queue of tickets for you: GitHub issues, or
+descriptions of work you write in Yarvis. For each one, a
 planner session first writes acceptance criteria. Then a builder session in a
 workspace of its own builds to them and opens a draft pull request. A PR
 reviewer checks the PR against the criteria and sends what it finds back to
@@ -169,6 +170,28 @@ name from then, even after you rename or delete the line.
 
 An issue can only be in the queue once at a time. After its run finishes, fails
 or is cancelled, you can queue it again.
+
+### Queue a description
+
+Work that has no issue can be queued as a description. Pick **Description**
+under **Ticket**, give it a one-line title (up to 256 characters) and say what
+to build in the box below (up to 65,536 characters, GitHub's limits for an
+issue). It goes through the same refine, build, review and shipping as an
+issue, from a copy taken when you queue it. The differences:
+
+- Nothing is filed on GitHub. The description stays in Yarvis until the PR
+  exists.
+- The PR doesn't say `Closes #…`, since there is no issue to close, and the
+  workspace has no linked ticket.
+- The board and titles name it by repo, such as `widget description`, and
+  requests and bell items by the run's short id, never by its title.
+- **Queue it again** on a description run whose PR was closed queues the same
+  text again.
+
+The same description can be queued more than once. Something that queues
+descriptions for you can give each one a source key, such as a Slack
+thread's link, and a source with a run queued, building or shipping can't be
+queued again until that run ends.
 
 Before the first build, trust your workspaces folder in Claude Code once: run
 `claude` in it and choose **Yes, I trust this folder**. Every build starts in a
@@ -740,8 +763,8 @@ The chat assistant has tools for the factory:
 - `factory_queue` lists the lines, every live run with where it is, and the
   requests waiting on you, so "what's blocked on me?" has an answer;
 - `factory_run_status` reads one run as its page shows it;
-- `factory_enqueue` queues an issue on a line, naming the repo as
-  `owner/name`;
+- `factory_enqueue` queues an issue on a line by number, or a description
+  by title and text, naming the repo as `owner/name`;
 - `factory_answer` records your answer to a request;
 - `factory_abandon_run` cancels a run;
 - `factory_tell_run` passes a run your note, as the note box does;
@@ -854,8 +877,7 @@ Only the Yarvis instance that runs background workers starts builds. See
 The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
-- feeding tickets in from a description rather than an issue, or from a
-  tracker other than GitHub;
+- feeding tickets in from a tracker other than GitHub;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
 - checking the change in a test environment. There is no test environment

@@ -201,7 +201,8 @@ export interface FactoryRequest {
   answeredVia?: string | null;
   repoOwner: string;
   repoName: string;
-  sourceNumber: number;
+  /** Null for a description run, which has no issue. */
+  sourceNumber: number | null;
   sourceTitle: string;
 }
 
@@ -210,10 +211,14 @@ export interface FactoryRun {
   repoId: string;
   repoOwner: string;
   repoName: string;
-  sourceKind: string;
-  sourceNumber: number;
+  /** `description` for a ticket written in Yarvis, with no tracker issue. */
+  sourceKind: "github_issue" | "description";
+  /** The issue's number and URL; null for a description. */
+  sourceNumber: number | null;
   sourceTitle: string;
-  sourceUrl: string;
+  sourceUrl: string | null;
+  /** Where a description came from, when its writer said. */
+  sourceKey: string | null;
   /** The line it was queued on; null only for runs queued before lines. */
   lineId: string | null;
   /** The line's name when the run was queued, kept after a rename or delete. */
@@ -329,12 +334,19 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
   return runs;
 }
 
-export async function enqueueFactoryRun(input: {
-  lineId: string;
-  repoId: string;
-  number: number;
-  priority?: number;
-}): Promise<FactoryRun> {
+/** A run's ticket in a few words: `widget#7`, or `widget description` when it has no issue. */
+export function ticketRef(run: { repoName: string; sourceNumber: number | null }): string {
+  return run.sourceNumber === null
+    ? `${run.repoName} description`
+    : `${run.repoName}#${run.sourceNumber}`;
+}
+
+/** An open GitHub issue by number, or a description of work with no issue. */
+export type EnqueueSource = { number: number } | { title: string; description: string };
+
+export async function enqueueFactoryRun(
+  input: { lineId: string; repoId: string; priority?: number } & EnqueueSource,
+): Promise<FactoryRun> {
   const { run } = await request<{ run: FactoryRun }>("/api/factory/runs", "POST", input);
   return run;
 }

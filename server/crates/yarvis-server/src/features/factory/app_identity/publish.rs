@@ -376,28 +376,35 @@ pub fn pr_title(run: &FactoryRun) -> String {
         .chars()
         .take(MAX_HEADLINE_CHARS)
         .collect::<String>();
-    if title.is_empty() {
-        format!("Factory build of #{}", run.source_number)
-    } else {
-        title
+    if !title.is_empty() {
+        return title;
+    }
+    match run.source_number {
+        Some(number) => format!("Factory build of #{number}"),
+        None => "Factory build".into(),
     }
 }
 
 /// The squash commit's headline and body when the engine merges PR
 /// `number`: the defused title with the PR number, then `Closes #<ticket>`
+/// for an issue
 /// and the defused subjects of the PR's commits. Given explicitly, so GitHub
 /// doesn't build the message from text the build wrote.
 pub fn merge_message(run: &FactoryRun, number: i64, subjects: &[String]) -> (String, String) {
     let headline = format!("{} (#{number})", pr_title(run));
     let (first, rest) = commit_message(subjects, "");
-    let mut body = format!("Closes #{}", run.source_number);
+    let mut body = run
+        .source_number
+        .map_or(String::new(), |n| format!("Closes #{n}"));
     let listed: Vec<String> = std::iter::once(first)
         .filter(|s| !s.is_empty())
         .map(|s| format!("- {s}"))
         .chain(rest.lines().map(str::to_string).filter(|l| !l.is_empty()))
         .collect();
     if !listed.is_empty() {
-        body.push_str("\n\n");
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
         body.push_str(&listed.join("\n"));
     }
     (headline, body)
@@ -413,13 +420,16 @@ pub fn fenced(text: &str) -> String {
 /// The bot's PR description: the app's words, with the builder's summary
 /// fenced and labelled as its own.
 pub fn pr_body(run: &FactoryRun, summary: &str) -> String {
+    let source = match run.source_number {
+        Some(number) => format!(
+            "Closes #{number}\n\nThe Yarvis factory built this from {}/{}#{number}.",
+            run.repo_owner, run.repo_name
+        ),
+        None => "The Yarvis factory built this from a description queued in Yarvis.".into(),
+    };
     let mut body = format!(
-        "Closes #{number}\n\nThe Yarvis factory built this from {owner}/{repo}#{number}. \
-         It merges only after the user approves it in Yarvis.\n\n\
+        "{source} It merges only after the user approves it in Yarvis.\n\n\
          **The builder's summary** (its own words):\n\n{summary}\n",
-        number = run.source_number,
-        owner = run.repo_owner,
-        repo = run.repo_name,
         summary = fenced(summary),
     );
     let criteria = run.criteria();
@@ -1274,11 +1284,20 @@ async fn open_pr(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::factory::store::SOURCE_DESCRIPTION;
 
     fn titled(title: &str) -> FactoryRun {
         let mut run = FactoryRun::for_tests();
         run.source_title = title.into();
-        run.source_number = 7;
+        run.source_number = Some(7);
+        run
+    }
+
+    fn described(title: &str) -> FactoryRun {
+        let mut run = titled(title);
+        run.source_kind = SOURCE_DESCRIPTION.into();
+        run.source_number = None;
+        run.source_url = None;
         run
     }
 
@@ -1300,6 +1319,20 @@ mod tests {
         let (headline, body) = merge_message(&titled("Resolves #4: add a page"), 5, &subjects);
         assert_eq!(headline, "refs #4: add a page (#5)");
         assert_eq!(body, "Closes #7\n\n- Add the page\n- refs #3 too");
+    }
+
+    #[test]
+    fn a_description_s_pr_closes_no_issue() {
+        let run = described("Add a page");
+        let (_, merge_body) = merge_message(&run, 5, &["Add the page".to_string()]);
+        assert_eq!(merge_body, "- Add the page");
+        let body = pr_body(&run, "Added it.");
+        assert!(!body.contains("Closes"), "{body}");
+        assert!(
+            body.starts_with("The Yarvis factory built this from a description"),
+            "{body}"
+        );
+        assert_eq!(pr_title(&described("  ")), "Factory build");
     }
 
     fn change(status: char, src: &str, dst: &str, path: &str) -> RawChange {

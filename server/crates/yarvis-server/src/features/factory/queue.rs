@@ -16,7 +16,10 @@ use super::refine::stop_run_sessions;
 use super::requests::ring_for;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
-use super::store::{FactoryRun, FedSource, NewRun, cancel_run, enqueue_in, get_run, set_paused};
+use super::store::{
+    FactoryRun, FedSource, NewRun, SOURCE_DESCRIPTION, SOURCE_GITHUB_ISSUE, cancel_run, enqueue_in,
+    get_run, set_paused,
+};
 use crate::AppState;
 use crate::factory_lines::{FactoryLine, LinePriority};
 use crate::features::github::github_client;
@@ -47,6 +50,25 @@ impl From<sqlx::Error> for QueueError {
     }
 }
 
+/// What to queue when there is no tracker issue: a ticket written in Yarvis.
+pub struct QueueDescription<'a> {
+    pub line_id: &'a str,
+    pub repo_id: Uuid,
+    pub title: &'a str,
+    pub body: &'a str,
+    /// Where the description came from, such as a feeder's source. A source
+    /// that already has a live run is refused.
+    pub source_key: Option<&'a str>,
+    /// The line's priority when `None`.
+    pub priority: Option<i32>,
+}
+
+/// GitHub's own limits on an issue's title and body, so a description is
+/// no bigger than an issue the factory could have built instead.
+pub const MAX_DESCRIPTION_TITLE_CHARS: usize = 256;
+pub const MAX_DESCRIPTION_BODY_CHARS: usize = 65_536;
+pub const MAX_SOURCE_KEY_CHARS: usize = 500;
+
 /// Queues a GitHub issue on a line. The issue's title and body, and the line
 /// as it is now, are copied, and the builder works from those copies.
 pub async fn queue_ticket(
@@ -57,23 +79,7 @@ pub async fn queue_ticket(
         .db
         .pool()
         .map_err(|e| QueueError::Internal(e.to_string()))?;
-    let lines = current_lines(state);
-    if lines.is_empty() {
-        return Err(QueueError::Refused(
-            "the factory has no lines yet: add one in Settings → Repositories → Factory lines"
-                .into(),
-        ));
-    }
-    let line = lines
-        .iter()
-        .find(|l| l.id == input.line_id)
-        .ok_or_else(|| QueueError::Refused(format!("no line named \"{}\"", input.line_id)))?;
-    if !line.repos.contains(&input.repo_id) {
-        return Err(QueueError::Refused(format!(
-            "the {} line doesn't build in that repo",
-            line.name
-        )));
-    }
+    let (line, priority) = line_for(state, input.line_id, input.repo_id, input.priority)?;
     let number = input.number;
     if number <= 0 {
         return Err(QueueError::Refused(
@@ -83,9 +89,84 @@ pub async fn queue_ticket(
     let repo = get_repo(db, input.repo_id)
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
+    let run = queue_issue(state, &line, &repo, number, priority).await?;
+    tick_soon(state);
+    Ok(run)
+}
+
+/// Queues a description on a line. Like an issue, its text and the line are
+/// copied, and the builder works from those copies.
+pub async fn queue_description(
+    state: &AppState,
+    input: QueueDescription<'_>,
+) -> Result<FactoryRun, QueueError> {
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| QueueError::Internal(e.to_string()))?;
+    let copy = DescriptionCopy::checked(input.title, input.body, input.source_key)?;
+    let (line, priority) = line_for(state, input.line_id, input.repo_id, input.priority)?;
+    let repo = get_repo(db, input.repo_id)
+        .await?
+        .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
+    let github = github_client(state).await.map_err(QueueError::Internal)?;
+    let run = enqueue_description(state, github.as_ref(), &line, &repo, &copy, priority).await?;
+    tick_soon(state);
+    Ok(run)
+}
+
+/// Queues a finished description run's text again on its line, as it was
+/// built: the one path for **Queue it again** on a description run.
+pub(super) async fn requeue_description(
+    state: &AppState,
+    ended: &FactoryRun,
+) -> Result<FactoryRun, QueueError> {
+    let line_id = ended
+        .line_id
+        .as_deref()
+        .ok_or_else(|| QueueError::Refused("the run has no line to queue the ticket on".into()))?;
+    queue_description(
+        state,
+        QueueDescription {
+            line_id,
+            repo_id: ended.repo_id,
+            title: &ended.source_title,
+            body: &ended.source_body,
+            source_key: ended.source_key.as_deref(),
+            priority: None,
+        },
+    )
+    .await
+}
+
+/// The line named `line_id` as it is now, if it builds in `repo_id`, and
+/// the priority a run queued on it gets.
+fn line_for(
+    state: &AppState,
+    line_id: &str,
+    repo_id: Uuid,
+    priority: Option<i32>,
+) -> Result<(FactoryLine, i32), QueueError> {
+    let lines = current_lines(state);
+    if lines.is_empty() {
+        return Err(QueueError::Refused(
+            "the factory has no lines yet: add one in Settings → Repositories → Factory lines"
+                .into(),
+        ));
+    }
+    let line = lines
+        .into_iter()
+        .find(|l| l.id == line_id)
+        .ok_or_else(|| QueueError::Refused(format!("no line named \"{line_id}\"")))?;
+    if !line.repos.contains(&repo_id) {
+        return Err(QueueError::Refused(format!(
+            "the {} line doesn't build in that repo",
+            line.name
+        )));
+    }
     // Held to the range the line priorities map onto, so a request can't jump
     // every line's queue.
-    let priority = input.priority.map_or_else(
+    let priority = priority.map_or_else(
         || line.priority.run_priority(),
         |p| {
             p.clamp(
@@ -94,9 +175,7 @@ pub async fn queue_ticket(
             )
         },
     );
-    let run = queue_issue(state, line, &repo, number, priority).await?;
-    tick_soon(state);
-    Ok(run)
+    Ok((line, priority))
 }
 
 /// Copies an open issue and queues it on `line`. The caller has checked that
@@ -136,6 +215,96 @@ pub(super) struct IssueCopy<'a> {
     pub url: &'a str,
 }
 
+/// A description's text, checked against the limits an issue has.
+pub(super) struct DescriptionCopy<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub source_key: Option<&'a str>,
+}
+
+impl<'a> DescriptionCopy<'a> {
+    pub(super) fn checked(
+        title: &'a str,
+        body: &'a str,
+        source_key: Option<&'a str>,
+    ) -> Result<Self, QueueError> {
+        let refused = |why: &str| Err(QueueError::Refused(why.into()));
+        let title = title.trim();
+        if title.is_empty() {
+            return refused("a description needs a title");
+        }
+        // The title names the workspace and the PR, so it stays one line.
+        if title.chars().any(char::is_control) {
+            return refused("a description's title must be one line");
+        }
+        if title.chars().count() > MAX_DESCRIPTION_TITLE_CHARS {
+            return refused("a description's title is at most 256 characters");
+        }
+        if body.chars().count() > MAX_DESCRIPTION_BODY_CHARS {
+            return refused("a description is at most 65,536 characters");
+        }
+        let source_key = source_key.map(str::trim).filter(|k| !k.is_empty());
+        if source_key.is_some_and(|k| k.chars().count() > MAX_SOURCE_KEY_CHARS) {
+            return refused("a description's source key is at most 500 characters");
+        }
+        Ok(Self {
+            title,
+            body,
+            source_key,
+        })
+    }
+}
+
+/// Queues a checked description on `line`. The caller has checked that the
+/// line builds in `repo`.
+pub(super) async fn enqueue_description(
+    state: &AppState,
+    github: Option<&GithubClient>,
+    line: &FactoryLine,
+    repo: &Repo,
+    copy: &DescriptionCopy<'_>,
+    priority: i32,
+) -> Result<FactoryRun, QueueError> {
+    let repo_private = match github {
+        Some(github) => repo_privacy(github, repo).await,
+        None => None,
+    };
+    let run = NewRun {
+        repo_id: repo.id,
+        source_kind: SOURCE_DESCRIPTION,
+        source_number: None,
+        source_title: copy.title,
+        source_body: copy.body,
+        source_url: None,
+        source_key: copy.source_key,
+        priority,
+        line,
+        repo_private,
+        fed: None,
+    };
+    enqueue_new(state, &run, || {
+        "that source already has a run queued, building or shipping its PR".into()
+    })
+    .await
+}
+
+/// Whether the repo is private, snapshotted so a builder on a public repo is
+/// kept from the user's memories. A failed read leaves it unknown, which
+/// counts as public.
+async fn repo_privacy(github: &GithubClient, repo: &Repo) -> Option<bool> {
+    match github.repo_is_private(&repo.owner, &repo.repo).await {
+        Ok(private) => private,
+        Err(e) => {
+            tracing::warn!(
+                "[factory] couldn't read whether {}/{} is private: {e}",
+                repo.owner,
+                repo.repo
+            );
+            None
+        }
+    }
+}
+
 /// Queues a copied issue on `line`: the one path for the user's queueing and
 /// the line's feeder (`fed`).
 pub(super) async fn enqueue_copy(
@@ -147,47 +316,42 @@ pub(super) async fn enqueue_copy(
     priority: i32,
     fed: Option<FedSource<'_>>,
 ) -> Result<FactoryRun, QueueError> {
+    let number = issue.number;
+    let run = NewRun {
+        repo_id: repo.id,
+        source_kind: SOURCE_GITHUB_ISSUE,
+        source_number: Some(number),
+        source_title: issue.title,
+        source_body: issue.body,
+        source_url: Some(issue.url),
+        source_key: None,
+        priority,
+        line,
+        repo_private: repo_privacy(github, repo).await,
+        fed,
+    };
+    enqueue_new(state, &run, || {
+        format!("issue #{number} is already queued, building or shipping its PR")
+    })
+    .await
+}
+
+/// Inserts `run`, files its Start request when it waits for one, and rings
+/// for it. `already` says why when the source already has a live run.
+async fn enqueue_new(
+    state: &AppState,
+    run: &NewRun<'_>,
+    already: impl FnOnce() -> String,
+) -> Result<FactoryRun, QueueError> {
     let db = state
         .db
         .pool()
         .map_err(|e| QueueError::Internal(e.to_string()))?;
-    let number = issue.number;
-    // Snapshotted so a builder on a public repo is kept from the user's
-    // memories. A failed read leaves it unknown, which counts as public.
-    let repo_private = match github.repo_is_private(&repo.owner, &repo.repo).await {
-        Ok(private) => private,
-        Err(e) => {
-            tracing::warn!(
-                "[factory] couldn't read whether {}/{} is private: {e}",
-                repo.owner,
-                repo.repo
-            );
-            None
-        }
-    };
     // A fed run's Start request goes in with it, so the run is never left
     // waiting with nothing to start it.
     let mut tx = db.begin().await?;
-    let queued = enqueue_in(
-        &mut tx,
-        &NewRun {
-            repo_id: repo.id,
-            source_kind: "github_issue",
-            source_number: number,
-            source_title: issue.title,
-            source_body: issue.body,
-            source_url: issue.url,
-            priority,
-            line,
-            repo_private,
-            fed,
-        },
-    )
-    .await?;
-    let Some(run_id) = queued else {
-        return Err(QueueError::AlreadyQueued(format!(
-            "issue #{number} is already queued, building or shipping its PR"
-        )));
+    let Some(run_id) = enqueue_in(&mut tx, run).await? else {
+        return Err(QueueError::AlreadyQueued(already()));
     };
     let request = file_start_request(&mut tx, run_id).await?;
     tx.commit().await?;
