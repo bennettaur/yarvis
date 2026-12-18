@@ -119,6 +119,21 @@ async fn discover_worktrees(
     Ok(found)
 }
 
+/// The branch checked out in a repo's primary worktree, as git's worktree list
+/// reports it. `None` on a detached HEAD, or when git lists no worktree there.
+pub async fn checked_out_branch(
+    runner: &dyn GitRunner,
+    primary_clone_path: &Path,
+    worktree_path: &Path,
+) -> Result<Option<String>, GitError> {
+    let target = canonical_path(worktree_path);
+    Ok(list_worktrees(runner, primary_clone_path)
+        .await?
+        .into_iter()
+        .find(|e| canonical_path(&e.path) == target)
+        .and_then(|e| e.branch))
+}
+
 /// The clone's worktrees inside `workspace_root` other than the workspace's
 /// own, for an archive to remove. Held to the same containment rules as the
 /// views' listing, since an agent can write the listing git reads.

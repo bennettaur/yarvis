@@ -150,6 +150,46 @@ describe("WorkspacePrStatus", () => {
     expect(host.textContent).not.toContain("No PR yet");
   });
 
+  it("offers to track the checked-out branch when it isn't the tracked one", async () => {
+    replies = {
+      "/sync": {
+        status: 200,
+        body: { ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: "stacked" },
+      },
+      "/track-branch": {
+        status: 200,
+        body: { branch: "stacked", previousBranch: "topic", changed: true, unlinkedPrs: [] },
+      },
+    };
+    const host = await mountStatus();
+
+    await waitFor(() => button(host, "Track current branch") !== undefined, "the drift note");
+    expect(host.querySelector("[data-testid=branch-drift]")?.textContent).toContain(
+      "On stacked, tracking topic",
+    );
+    button(host, "Track current branch")?.click();
+
+    await waitFor(() => changed === 1, "the workspace to be re-read");
+    expect(sent.find((r) => r.method === "POST")).toEqual({
+      path: "/api/workspaces/ws-1/repos/wr-1/track-branch",
+      method: "POST",
+      body: null,
+    });
+  });
+
+  it("says nothing about drift while the tracked branch is checked out", async () => {
+    replies = {
+      "/sync": {
+        status: 200,
+        body: { ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: "topic" },
+      },
+    };
+    const host = await mountStatus();
+
+    await waitFor(() => sent.some((r) => r.path.endsWith("/sync")), "the sync read");
+    expect(host.querySelector("[data-testid=branch-drift]")).toBeNull();
+  });
+
   it("says when the branches were searched and had no PR", async () => {
     const host = await mountStatus();
     expect(host.textContent).toContain("No PR yet");

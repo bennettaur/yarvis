@@ -231,13 +231,18 @@ public struct SyncStatus: Codable, Sendable, Equatable {
     public var baseBehind: Int
     public var hasRemote: Bool
     public var fetchError: String?
+    /// The branch the worktree has checked out; nil on a detached HEAD or
+    /// when git couldn't say.
+    public var checkedOutBranch: String?
 
-    public init(ahead: Int, behind: Int, baseBehind: Int, hasRemote: Bool, fetchError: String? = nil) {
+    public init(ahead: Int, behind: Int, baseBehind: Int, hasRemote: Bool, fetchError: String? = nil,
+                checkedOutBranch: String? = nil) {
         self.ahead = ahead
         self.behind = behind
         self.baseBehind = baseBehind
         self.hasRemote = hasRemote
         self.fetchError = fetchError
+        self.checkedOutBranch = checkedOutBranch
     }
 }
 

@@ -124,6 +124,12 @@ export interface WorkspaceRepoSync {
   hasRemote: boolean;
   /** Set when the pre-count fetch failed; counts are then last-known. */
   fetchError: string | null;
+  /**
+   * The branch the worktree has checked out; null on a detached HEAD or when
+   * git couldn't say. It differs from the repo's `branch` when work moved onto
+   * a new branch, which `trackCurrentBranch` makes the tracked one.
+   */
+  checkedOutBranch?: string | null;
 }
 
 /** An active workspace a PR was raised from, for the PR-view backlink. */
@@ -433,6 +439,36 @@ export async function detectWorkspacePrs(workspaceId: string): Promise<DetectedP
   const res = await sidecarFetch(`/api/workspaces/${workspaceId}/prs/detect`, { method: "POST" });
   if (!res.ok) return readError(res, "detect pull requests");
   return (await res.json()).repos;
+}
+
+/** What `trackCurrentBranch` did. */
+export interface TrackedBranch {
+  repo: string;
+  previousBranch: string;
+  branch: string;
+  /** False when the repo already tracked the checked-out branch. */
+  changed: boolean;
+  /** PRs from the previous branch that were unlinked. */
+  unlinkedPrs: number[];
+  /** Why the PR search that follows didn't run; the poller searches later. */
+  detectError: string | null;
+}
+
+/**
+ * Makes a workspace repo track the branch its worktree has checked out, for
+ * work that moved onto a new branch. Unlinks the previous branch's PRs and
+ * searches for PRs again.
+ */
+export async function trackCurrentBranch(
+  workspaceId: string,
+  workspaceRepoId: string,
+): Promise<TrackedBranch> {
+  const res = await sidecarFetch(
+    `/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/track-branch`,
+    { method: "POST" },
+  );
+  if (!res.ok) return readError(res, "track the checked-out branch");
+  return res.json();
 }
 
 /** Links one of a workspace repo's PRs by number, beside the ones it has. */

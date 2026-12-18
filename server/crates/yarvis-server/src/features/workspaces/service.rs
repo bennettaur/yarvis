@@ -10,6 +10,7 @@ mod remote;
 mod repos;
 pub(crate) mod session_side;
 mod sync;
+mod track_branch;
 mod types;
 mod workspaces;
 
@@ -40,6 +41,7 @@ pub use sync::{
     RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync, WorkspaceSyncResult,
     sync_workspace_with_base, workspace_repo_sync,
 };
+pub use track_branch::{TrackBranchError, TrackBranchResult, TrackRepo, track_current_branch};
 pub use types::*;
 pub use workspaces::{
     CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, create_workspace,
