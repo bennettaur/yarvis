@@ -116,6 +116,25 @@ fn tells_an_instruction_to_merge_a_pr_from_one_about_merge_conflicts_or_the_base
 }
 
 #[test]
+fn doesnt_hold_the_work_a_pass_asks_for_before_it_merges_a_pr_itself() {
+    for instruction in [
+        "Address the review feedback on PR acme/billing#12 and push.",
+        "CI is failing on PR #12: fix it and push.",
+        "Rebase the branch onto main, retarget its PR to main and push.",
+        "Resolve the merge conflicts on PR #12 and push.",
+    ] {
+        assert!(!is_merge_instruction(Some(instruction)), "{instruction}");
+        assert!(
+            !is_merge_call(
+                "send_workspace_instruction",
+                &json!({ "workspaceId": "w1", "instruction": instruction })
+            ),
+            "{instruction}"
+        );
+    }
+}
+
+#[test]
 fn counts_a_negated_or_conditional_merge_since_a_session_may_merge_once_the_condition_holds() {
     for instruction in [
         "Don't merge PR #12 until CI is green.",

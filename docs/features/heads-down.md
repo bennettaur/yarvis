@@ -634,6 +634,12 @@ What it ran and saw at each stage is logged on the stream, up to the latest
 
 ## Merging PRs
 
+It merges PRs itself, with a merge tool such as the GitHub MCP server's. It
+doesn't ask a workspace's session to merge, turn on auto-merge or queue a PR,
+even the session's own PR. When a PR needs more work first, it tells the
+session to do that work and push, and makes the merge itself on a later pass.
+If it has no tool that can merge the PR, it asks you to merge it.
+
 It doesn't merge outside your working hours. A merge it tries then, through
 an MCP tool or by telling a workspace's session to merge, waits for your
 approval, even with a tool you allowed for heads-down mode and even with auto
@@ -645,6 +651,18 @@ Infrastructure and config changes, database migrations, auth, and backend
 changes that deploy on merge count as risky, and so does anything it can't
 judge. For those it asks you first and waits for a yes. Mobile changes are
 lower risk, since nothing ships until a release.
+
+### Stacked PRs
+
+A stack of PRs is merged from the bottom up, one layer at a time. It only
+merges the layer whose base is the repo's default branch, since merging a
+higher layer would land it in the branch below rather than the default
+branch. Each layer is its own merge, with its own risk check, feedback check
+and alert. Once a layer merges, GitHub usually retargets the next one to the
+default branch. If it hasn't, the workspace's session is told to rebase that
+branch onto the default branch, retarget its PR and push. Then a later pass
+waits for that layer's CI and review and merges it. A layer that isn't ready
+stops the climb there, and the stream notes which layer it stopped at.
 
 ### Open review feedback
 
