@@ -17,6 +17,7 @@ use yarvis_server::features::factory::store::{FactoryRun, NewRun, enqueue, get_r
 use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
+use crate::common::until;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 
@@ -432,6 +433,22 @@ async fn queueing_refuses_a_closed_issue() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
 }
 
+/// Waits for a workspace's background provisioning to finish. It ends by
+/// writing the workspace's status and error, which would overwrite any a test
+/// set before then.
+async fn provisioned(api: &Api, workspace_id: Uuid) {
+    until("the workspace's provisioning to finish", || async {
+        let status: String =
+            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                .bind(workspace_id)
+                .fetch_one(api.db())
+                .await
+                .unwrap();
+        (status != "creating").then_some(())
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_failed_workspace_fails_the_run_and_frees_its_slot() {
     let mut api = Api::new().await;
@@ -441,6 +458,7 @@ async fn a_failed_workspace_fails_the_run_and_frees_its_slot() {
     let second = queue(&api, repo, 2).await;
     tick(&api.state).await.unwrap();
     let workspace_id = run(&api, first.id).await.workspace_id.unwrap();
+    provisioned(&api, workspace_id).await;
     sqlx::query("UPDATE workspaces SET status = 'error', error = 'clone failed' WHERE id = $1")
         .bind(workspace_id)
         .execute(api.db())
