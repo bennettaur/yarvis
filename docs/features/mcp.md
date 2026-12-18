@@ -344,8 +344,9 @@ honors that once you accept its trust prompt for the folder. Other servers in
 
 Two caveats:
 
-- A workspace created by an older version of Yarvis gets the file the next
-  time it is provisioned.
+- A workspace created by an older version of Yarvis gets `.mcp.json` the next
+  time it is provisioned, and the approval the next time Yarvis writes its
+  `.claude/settings.json`.
 - Only sessions the app can navigate to get the variables: a workspace's agent
   session, and workspace or Terminal-tab panes. These are the same sessions
   that can raise an attention item.

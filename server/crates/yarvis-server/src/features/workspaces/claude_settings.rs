@@ -261,11 +261,12 @@ fn approve_our_mcp_server(settings: &mut Map<String, Value>) {
 /// kept; our entries are appended beside them. Idempotent: prior Yarvis
 /// entries for an event are dropped before ours are re-added.
 ///
-/// Also approves the Yarvis MCP server and lets the sandbox commit to each
+/// Also approves the Yarvis MCP server, and lets the sandbox commit to each
 /// repo's clone while keeping its git config, hooks and shared refs out of
-/// reach (`sandbox_paths`). Strips
-/// the `skills.paths`/`agents.paths` an earlier version wrote. Claude Code
-/// ignores those keys, so the repos' skills and agents are copied into the
+/// reach (`sandbox_paths`).
+///
+/// Strips the `skills.paths`/`agents.paths` an earlier version wrote. Claude
+/// Code ignores those keys, so the repos' skills and agents are copied into the
 /// workspace root instead (`claude_assets`).
 pub fn build_claude_settings(
     workspace_id: &str,
