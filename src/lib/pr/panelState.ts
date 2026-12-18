@@ -41,7 +41,7 @@ function isTabKey(value: unknown): value is PrsTabKey {
  * says it's a number, so a deserializer that doesn't prove that is handing the
  * rest of the app a lie.
  */
-function isPrRef(value: unknown): value is PrRef {
+export function isPrRef(value: unknown): value is PrRef {
   if (typeof value !== "object" || value === null) return false;
   const ref = value as Record<string, unknown>;
   if (ref.provider === "github") {

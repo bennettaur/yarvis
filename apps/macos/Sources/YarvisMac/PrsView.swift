@@ -155,7 +155,7 @@ private struct PrRecentlyViewed: View {
     @Bindable var model: PrsModel
 
     /// A provider with no working credentials can't open its PRs.
-    private var prs: [PrSummary] { model.recent.filter { model.available.contains($0.ref.prProvider) } }
+    private var prs: [RecentPr] { model.recent.filter { model.available.contains($0.ref.prProvider) } }
 
     var body: some View {
         if !prs.isEmpty {
@@ -165,7 +165,7 @@ private struct PrRecentlyViewed: View {
                     ForEach(Array(prs.enumerated()), id: \.element.ref.key) { i, pr in
                         if i > 0 { Divider() }
                         Button {
-                            model.open(pr)
+                            model.openRecent(pr)
                         } label: {
                             HStack(spacing: 10) {
                                 Text(pr.title).lineLimit(1)
@@ -178,6 +178,7 @@ private struct PrRecentlyViewed: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(model.openingRecent)
                     }
                 }
                 .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
@@ -188,8 +189,9 @@ private struct PrRecentlyViewed: View {
                     Text("(\(prs.count))").font(.caption).foregroundStyle(.tertiary)
                 }
             }
-        } else if let error = model.recentError {
-            Text("Couldn't load recently viewed PRs: \(error)").foregroundStyle(.red).textSelection(.enabled)
+        }
+        if let error = model.recentError {
+            Text(error).foregroundStyle(.red).textSelection(.enabled)
         }
     }
 }

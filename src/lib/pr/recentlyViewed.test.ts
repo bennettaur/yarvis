@@ -23,6 +23,12 @@ describe("recentPrsFrom", () => {
     expect(prs[0]?.title).toBe("PR 1");
   });
 
+  it("takes the title from an older view when the newest has none", () => {
+    const prs = recentPrsFrom([viewed(1, ""), viewed(2, ""), viewed(1, "Loaded")]);
+
+    expect(prs.map((pr) => pr.title)).toEqual(["Loaded", "PR #2"]);
+  });
+
   it("skips events whose payload doesn't name a PR", () => {
     const bad = [{ payload: null }, { payload: { title: "no ref" } }];
 

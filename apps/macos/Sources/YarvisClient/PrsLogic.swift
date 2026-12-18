@@ -354,22 +354,32 @@ extension PrSummary {
 }
 
 public let recentPrsLimit = 10
+/// More events than PRs listed, since going back and forth logs the same PR repeatedly.
+public let recentPrEventsRead = 200
 
-/// The distinct PRs in `pr.viewed` events, which arrive newest first. A summary
-/// carries only ref, title and URL; the detail reads the rest from the ref.
-public func recentPrs(from events: [EventRecord]) -> [PrSummary] {
-    var seen = Set<String>()
-    var out: [PrSummary] = []
+public struct RecentPr: Sendable, Equatable {
+    public var ref: PrRef
+    public var title: String
+}
+
+/// The distinct PRs in `pr.viewed` events, which arrive newest first.
+public func recentPrs(from events: [EventRecord]) -> [RecentPr] {
+    var positions: [String: Int] = [:]
+    var out: [RecentPr] = []
     for event in events {
-        guard out.count < recentPrsLimit else { break }
-        guard let payload = event.payload, let ref = payload["ref"].flatMap(prRef),
-              let title = payload["title"]?.stringValue, let url = payload["url"]?.stringValue,
-              seen.insert(ref.key).inserted
-        else { continue }
-        out.append(PrSummary(ref: ref, title: title, url: url, author: "", draft: false,
-                             state: "", createdAt: "", updatedAt: ""))
+        guard let payload = event.payload, let ref = payload["ref"].flatMap(prRef) else { continue }
+        let title = payload["title"]?.stringValue ?? ""
+        if let i = positions[ref.key] {
+            // A view logged before the PR had loaded has an empty title, so an older one may fill it.
+            if out[i].title.isEmpty { out[i].title = title }
+        } else {
+            positions[ref.key] = out.count
+            out.append(RecentPr(ref: ref, title: title))
+        }
     }
-    return out
+    return out.prefix(recentPrsLimit).map {
+        RecentPr(ref: $0.ref, title: $0.title.isEmpty ? "PR #\($0.ref.number)" : $0.title)
+    }
 }
 
 private func prRef(_ value: JSONValue) -> PrRef? {

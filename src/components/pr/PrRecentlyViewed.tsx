@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { listRecentPrs } from "../../lib/pr/recentlyViewed";
+import { fetchPrSummary } from "../../lib/pr/api";
+import { listRecentPrs, type RecentPr } from "../../lib/pr/recentlyViewed";
 import { refDisplayRepo, refKey, refNumber } from "../../lib/pr/ref";
 import type { Provider, PrSummary } from "../../lib/pr/types";
 import { type Freshness, SIDECAR_FRESHNESS, useCachedResource } from "../../lib/resourceCache";
@@ -28,12 +29,33 @@ export default function PrRecentlyViewed({
 }) {
   const { data, error } = useCachedResource("prs:recent", listRecentPrs, RECENT_FRESHNESS);
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string | null>(null);
   const prs = (data ?? []).filter((pr) => providers.has(pr.ref.provider));
 
-  const toggle = () => {
-    setCollapsed(!collapsed);
+  // The log holds no state or draft flag, and the detail view would show a
+  // merged PR as awaiting review without them.
+  const open = async (pr: RecentPr) => {
+    setOpening(true);
+    setOpenError(null);
     try {
-      localStorage.setItem(COLLAPSED_STORAGE_KEY, collapsed ? "0" : "1");
+      onOpen(await fetchPrSummary(pr.ref));
+    } catch (e) {
+      setOpenError(
+        `Couldn't open ${refDisplayRepo(pr.ref)}#${refNumber(pr.ref)}: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const toggle = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_STORAGE_KEY, next ? "1" : "0");
     } catch {
       // Best-effort; the section still folds for this visit.
     }
@@ -48,6 +70,7 @@ export default function PrRecentlyViewed({
   return (
     <section>
       <button
+        type="button"
         onClick={toggle}
         aria-expanded={!collapsed}
         className="mb-2 flex items-center gap-2 text-sm font-medium text-zinc-300 hover:text-zinc-100"
@@ -61,7 +84,9 @@ export default function PrRecentlyViewed({
           {prs.map((pr) => (
             <li key={refKey(pr.ref)}>
               <button
-                onClick={() => onOpen(pr)}
+                type="button"
+                disabled={opening}
+                onClick={() => void open(pr)}
                 className="flex w-full items-baseline gap-3 px-4 py-1.5 text-left hover:bg-zinc-800/50"
               >
                 <span className="min-w-0 flex-1 truncate text-sm text-zinc-100">{pr.title}</span>
@@ -73,6 +98,7 @@ export default function PrRecentlyViewed({
           ))}
         </ul>
       )}
+      {openError && <p className="mt-1.5 text-sm text-red-400">{openError}</p>}
     </section>
   );
 }

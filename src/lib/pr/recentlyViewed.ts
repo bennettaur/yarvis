@@ -1,41 +1,37 @@
 import { listEvents } from "../events";
-import { isPrSummary } from "./panelState";
-import { refKey } from "./ref";
-import type { PrSummary } from "./types";
+import { isPrRef } from "./panelState";
+import { refKey, refNumber } from "./ref";
+import type { PrRef } from "./types";
 
 export const RECENT_PRS_LIMIT = 10;
 
 /** More events than PRs listed, since going back and forth logs the same PR repeatedly. */
 const EVENTS_READ = 200;
 
-/**
- * The distinct PRs in `pr.viewed` payloads, which arrive newest first. A summary
- * carries only ref, title and URL; the detail view loads the rest from the ref.
- */
-export function recentPrsFrom(events: { payload: unknown }[]): PrSummary[] {
-  const seen = new Map<string, PrSummary>();
+export interface RecentPr {
+  ref: PrRef;
+  title: string;
+}
+
+/** The distinct PRs in `pr.viewed` payloads, which arrive newest first. */
+export function recentPrsFrom(events: { payload: Record<string, unknown> | null }[]): RecentPr[] {
+  const prsByKey = new Map<string, RecentPr>();
   for (const { payload } of events) {
-    if (seen.size === RECENT_PRS_LIMIT) break;
-    if (!isPrSummary(payload)) continue;
-    const key = refKey(payload.ref);
-    if (seen.has(key)) continue;
-    const { ref, title, url } = payload;
-    seen.set(key, {
-      ref,
-      title,
-      url,
-      author: "",
-      draft: false,
-      state: "",
-      createdAt: "",
-      updatedAt: "",
-    });
+    const { ref, title } = payload ?? {};
+    if (!isPrRef(ref)) continue;
+    const key = refKey(ref);
+    // A view logged before the PR had loaded has an empty title, so an older one may fill it.
+    const known = prsByKey.get(key);
+    if (known?.title) continue;
+    prsByKey.set(key, { ref, title: typeof title === "string" ? title : "" });
   }
-  return [...seen.values()];
+  return [...prsByKey.values()]
+    .slice(0, RECENT_PRS_LIMIT)
+    .map((pr) => ({ ...pr, title: pr.title || `PR #${refNumber(pr.ref)}` }));
 }
 
 /** Read from the server's activity log, so views from every device show. */
-export async function listRecentPrs(): Promise<PrSummary[]> {
+export async function listRecentPrs(): Promise<RecentPr[]> {
   const page = await listEvents({ types: ["pr.viewed"], limit: EVENTS_READ });
   return recentPrsFrom(page.items);
 }

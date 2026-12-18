@@ -235,6 +235,17 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(try recentPrs(from: events(rows)).map(\.title) == ["Renamed", "One"])
     }
 
+    @Test func takesTheTitleFromAnOlderViewWhenTheNewestHasNone() throws {
+        let rows = [viewed(1, title: ""), viewed(2, title: ""), viewed(1, title: "Loaded")]
+        #expect(try recentPrs(from: events(rows)).map(\.title) == ["Loaded", "PR #2"])
+    }
+
+    @Test func readsAnAzureRef() throws {
+        let row = #"{"id":"a","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"ref":{"provider":"azure","org":"acme","project":"Shop","repo":"web","prId":42},"title":"Cart"}}"#
+        let ref = PrRef.azure(org: "acme", project: "Shop", repo: "web", prId: 42)
+        #expect(try recentPrs(from: events([row])) == [RecentPr(ref: ref, title: "Cart")])
+    }
+
     @Test func keepsTheNewestFewAndSkipsUnreadableEvents() throws {
         let bad = #"{"id":"b","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"title":"no ref"}}"#
         let rows = [bad] + (1...15).map { viewed($0, title: "PR \($0)") }

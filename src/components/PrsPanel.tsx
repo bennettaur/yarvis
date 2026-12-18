@@ -316,15 +316,19 @@ export default function PrsPanel({
     setFilterResults(null);
   }, []);
 
-  // A PR opened from the locator or the recently viewed list can belong to either provider, so the toggle
-  // follows it. Only to a provider whose probe passed, though: switching to one
-  // that hasn't would have the effect below switch back and drop the PR.
+  // A PR opened from the locator or the recently viewed list can belong to
+  // either provider, so the toggle follows it. Only to a provider whose probe
+  // passed, though: switching to one that hasn't would have the effect below
+  // switch back and drop the PR.
   const openLocatedPr = useCallback(
     (pr: PrSummary) => {
-      if (availableProviders.has(pr.ref.provider)) setProvider(pr.ref.provider);
+      if (availableProviders.has(pr.ref.provider) && pr.ref.provider !== provider) {
+        setProvider(pr.ref.provider);
+        setFilterResults(null);
+      }
       setSelected(pr);
     },
-    [availableProviders],
+    [availableProviders, provider],
   );
 
   // Once probing is done, if the user is sitting on a provider that turned out
