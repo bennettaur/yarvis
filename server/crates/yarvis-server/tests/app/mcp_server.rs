@@ -629,6 +629,43 @@ mod endpoint {
     }
 
     #[tokio::test]
+    async fn a_container_builds_terminal_is_never_offered_add_worktree() {
+        let mcp = Mcp::with_actions(FakeActions {
+            worktree_reply: Some(Box::new(|| panic!("add_worktree must not run"))),
+            ..FakeActions::default()
+        })
+        .await;
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path, code_in_container)
+             VALUES ($1::uuid, 'build', 'build', 'active', '/tmp/build', true)",
+        )
+        .bind(WORKSPACE_ID)
+        .execute(mcp.api.db())
+        .await
+        .unwrap();
+        // The build terminal's own tokens, as the bridge sends them.
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+
+        let offered = mcp.list_tools(&headers).await;
+        assert!(offered.contains(&"link_pull_request".to_string()));
+        assert!(!offered.contains(&"add_worktree".to_string()));
+        let reply = mcp
+            .call(
+                "add_worktree",
+                json!({ "repo": "widget", "branch": "elsewhere" }),
+                &headers,
+            )
+            .await;
+        assert!(
+            reply.response()["error"].is_object(),
+            "{:?}",
+            reply.response()
+        );
+        assert!(mcp.actions.worktrees.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn refuses_a_request_addressed_to_a_host_that_is_not_ours() {
         // A page can point a name it controls at 127.0.0.1; the Host header is
         // what separates that from a client that dialed us directly.

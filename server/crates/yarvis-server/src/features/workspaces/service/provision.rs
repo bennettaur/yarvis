@@ -651,7 +651,7 @@ pub async fn write_workspace_files(state: &AppState, detail: &WorkspaceDetail) {
     }
     write_claude_settings(detail);
     let channel = state.settings.snapshot().channel_messaging == Some(true);
-    write_mcp_config(root, detail.id, channel);
+    write_mcp_config(detail, channel);
 }
 
 /// What a kick-off session is told to do. The work itself is written to a known

@@ -590,8 +590,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   drift.
   Each run built that way gets its own container (`containers/builder.rs`,
   started by `containers/launch.rs`), with `--network none` and an init
-  that reaps. Its idle process runs as root and every exec names its own
-  numeric user, so ending a session or a bridge kills that user's
+  that reaps. Its idle process runs as root, by absolute path with only
+  the system folders in `PATH` (the image's `PATH` is the same; the
+  builder's toolchain folders, which it can write, go only in its own
+  execs), and every exec names its own numeric user and `PATH`, so ending a session or a bridge kills that user's
   processes in the container with one `kill -1` (`builder::kill_user`),
   done whenever the host ends or replaces one, since killing
   `container exec` on the host leaves the command running there. Every
@@ -603,7 +605,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   Its workspace has `code_in_container`, set only by the engine at create:
   it keeps the repo row for the branch and PRs but has no checkout, so
   provisioning, the integrity checks, archive's teardown, the worktree
-  routes and host sessions all skip or refuse it. The tick keeps a build
+  routes, `add_extra_worktree` (and `add_worktree`, left off its MCP tool
+  list), the host settings and `.mcp.json` writers and host sessions all
+  skip or refuse it. Its agent tab's stop is recorded
+  (`container_session_stopped_at`) so the keep-alive leaves it, and its
+  Start resumes in the container (`launch::user_stopped`/`user_resumed`). The tick keeps a build
   going (`launch::keep_alive`): only the instance that started it
   (`factory_runs.builder_instance`) restarts a stopped container, a dead
   bridge or session, or recreates a missing container from the last

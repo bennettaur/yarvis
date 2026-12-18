@@ -25,6 +25,7 @@ use yarvis_server::features::factory::app_identity::publish::{
 };
 use yarvis_server::features::factory::app_identity::{BUILDER_DENIED_READS, builder_uses_app};
 use yarvis_server::features::factory::containers::State as Containers;
+use yarvis_server::features::factory::containers::builder::BUILDER_PATH;
 use yarvis_server::features::factory::containers::runner::{
     ContainerRunner, Invocation, Output, OutputFile, Pipes, RunFuture,
 };
@@ -3286,6 +3287,14 @@ impl ContainerRunner for InContainer {
                 args.remove(0);
             }
             assert_eq!(args[..2], ["--user", "1000:1000"], "{:?}", call.args);
+            // The builder's own PATH, never the image's.
+            let path: Vec<String> = args.drain(2..4).collect();
+            assert_eq!(
+                path,
+                ["--env", &format!("PATH={BUILDER_PATH}")],
+                "{:?}",
+                call.args
+            );
             // The in-container deadline; the host has no such `timeout`.
             assert_eq!(
                 args[3..6],

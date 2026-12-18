@@ -154,7 +154,12 @@ pub fn start(state: &AppState, run_id: Uuid, workspace_id: Uuid, brief: String) 
     // Held for the whole launch, so keep_alive leaves the run alone until
     // it's up. A server that dies mid-launch drops it, and the tick then
     // brings the run back.
-    let guard = state.factory_containers.live.start_recovery(run_id);
+    let Some(guard) = state.factory_containers.live.start_recovery(run_id) else {
+        tracing::warn!(
+            "[factory] run {run_id} is already being brought up; not launching it again"
+        );
+        return;
+    };
     tokio::spawn(async move {
         let _guard = guard;
         if let Err(e) = launch(&state, run_id, workspace_id, &brief).await {
@@ -473,6 +478,7 @@ pub async fn keep_alive(
          FROM factory_runs f
          JOIN workspaces w ON w.id = f.workspace_id
          WHERE f.builder_isolation = 'container' AND f.builder_instance = $1
+           AND f.container_session_stopped_at IS NULL
            AND w.code_in_container AND w.status NOT IN ('archiving', 'archived')
            AND EXISTS (SELECT 1 FROM factory_steps s
                        WHERE s.run_id = f.id AND s.kind = 'build'
@@ -619,6 +625,70 @@ async fn keep_run_alive(
         spawn_session(state, &run, true).await?;
     }
     Ok(())
+}
+
+/// The user stopped a container build's session from its agent tab: the
+/// keep-alive leaves the run alone until they start it again, and the
+/// builder's processes in the container end with the session. `false` when
+/// `workspace_id` isn't a container build's.
+pub async fn user_stopped(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    if !in_container(db, workspace_id).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE factory_runs SET container_session_stopped_at = now()
+         WHERE workspace_id = $1 AND builder_isolation = 'container'",
+    )
+    .bind(workspace_id)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Core::new(state)
+        .kill_agent_session(&workspace_id.to_string())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// The user started a container build's session from its agent tab: it
+/// carries on its conversation, and the keep-alive looks after it again.
+/// `false` when `workspace_id` isn't a container build's.
+pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    if !in_container(db, workspace_id).await? {
+        return Ok(false);
+    }
+    let run_id: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE factory_runs SET container_session_stopped_at = NULL
+         WHERE workspace_id = $1 AND builder_isolation = 'container'
+           AND status IN ('building', 'pr_open')
+         RETURNING id",
+    )
+    .bind(workspace_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    let run_id = run_id.ok_or("this build has ended, so its session can't start again")?;
+    // Already coming back through the keep-alive.
+    let Some(_guard) = state.factory_containers.live.start_recovery(run_id) else {
+        return Ok(true);
+    };
+    let run = get_run(db, run_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("the run is gone")?;
+    spawn_session(state, &run, true).await?;
+    Ok(true)
+}
+
+async fn in_container(db: &PgPool, workspace_id: Uuid) -> Result<bool, String> {
+    sqlx::query_scalar::<_, bool>("SELECT code_in_container FROM workspaces WHERE id = $1")
+        .bind(workspace_id)
+        .fetch_optional(db)
+        .await
+        .map(|found| found.unwrap_or(false))
+        .map_err(|e| e.to_string())
 }
 
 /// Stops run `run_id`'s bridge, when its container is about to go.

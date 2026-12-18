@@ -7,6 +7,8 @@
 # .cargo/config credential provider, a rust-toolchain path, bunfig.toml or
 # .npmrc. That is the user's trunk, which the build trusts.
 set -euo pipefail
+# The image's PATH is the system's alone; the toolchains are the builder's.
+export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"
 seed=$(mktemp -d)
 trap 'rm -rf "$seed"' EXIT
 cp -R /mnt/seed/. "$seed"

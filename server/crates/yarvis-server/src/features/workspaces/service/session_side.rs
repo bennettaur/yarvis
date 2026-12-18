@@ -19,6 +19,15 @@ use crate::features::workspaces::mcp_config::{self, current_relay_command};
 /// (Re)writes the workspace root's `.claude/settings.json`, with the sandbox
 /// grants for its worktrees.
 pub fn write_claude_settings(detail: &WorkspaceDetail) {
+    // A container build has no host session: settings here would grant a
+    // sandbox for worktrees it doesn't have.
+    if detail.workspace.code_in_container {
+        tracing::warn!(
+            "[workspaces] not writing host settings for container build {}",
+            detail.id
+        );
+        return;
+    }
     claude_settings::write_claude_settings(&settings_view(detail));
 }
 
@@ -50,7 +59,15 @@ pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
 
 /// (Re)writes the workspace root's `.mcp.json`. The channel relay is added
 /// only while channel messaging is on.
-pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool) {
+pub fn write_mcp_config(detail: &WorkspaceDetail, channel_messaging: bool) {
+    if detail.workspace.code_in_container {
+        tracing::warn!(
+            "[workspaces] not writing .mcp.json for container build {}",
+            detail.id
+        );
+        return;
+    }
+    let (root, workspace_id) = (Path::new(&detail.root_path), detail.id);
     let relay = if channel_messaging {
         match current_relay_command() {
             Ok(relay) => Some(relay),
@@ -76,11 +93,12 @@ pub async fn refresh_channel_relays(state: &AppState) -> Result<usize, String> {
         None
     };
     let pool = state.db.pool().map_err(|e| e.to_string())?;
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, root_path FROM workspaces WHERE archived_at IS NULL")
-            .fetch_all(pool)
-            .await
-            .map_err(|e| e.to_string())?;
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, root_path FROM workspaces WHERE archived_at IS NULL AND NOT code_in_container",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
         rows.iter()
             .filter(|(id, root)| {

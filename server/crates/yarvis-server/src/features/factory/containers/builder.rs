@@ -128,9 +128,11 @@ fn run_args(new: &NewContainer<'_>) -> Vec<String> {
             BUILDER_MEMORY,
             "--user",
             ROOT_ID,
+            "--env",
+            &format!("PATH={SYSTEM_PATH}"),
             "--",
             new.image,
-            "sleep",
+            IDLE_PROGRAM,
             "infinity",
         ]
         .map(String::from),
@@ -185,6 +187,23 @@ pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), Stri
 /// Root in the container, which only the idle process and [`kill_user`] run
 /// as.
 const ROOT_ID: &str = "0:0";
+/// `PATH` for root and the bridge: system folders only. The image's own
+/// `PATH` starts with the builder's folders, where a planted `sleep` would
+/// run as root when the container starts again.
+pub const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+/// `PATH` for the builder: its toolchains, then the system's.
+pub const BUILDER_PATH: &str = "/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:/usr/local/bin:/usr/bin:/bin";
+/// The idle process, by absolute path for the same reason.
+const IDLE_PROGRAM: &str = "/usr/bin/sleep";
+
+/// The `PATH` a command run as `user` gets.
+fn path_for(user: &str) -> &'static str {
+    if user == BUILDER_ID {
+        BUILDER_PATH
+    } else {
+        SYSTEM_PATH
+    }
+}
 /// For each command that ends a user's processes.
 const KILL_TIMEOUT: Duration = Duration::from_secs(15);
 /// For writing one of the builder's files.
@@ -213,7 +232,13 @@ fn exec_as(
     if interactive {
         args.push("--interactive".into());
     }
-    args.extend(["--user".into(), user.into(), container.into()]);
+    args.extend([
+        "--user".into(),
+        user.into(),
+        "--env".into(),
+        format!("PATH={}", path_for(user)),
+        container.into(),
+    ]);
     args.extend(
         [IN_CONTAINER_TIMEOUT, "-s", "KILL"]
             .map(String::from)
@@ -611,9 +636,24 @@ mod tests {
             "{joined}"
         );
         assert!(
-            joined.ends_with("-- yarvis-layer:abc sleep infinity"),
+            joined.ends_with(&format!(
+                "--env PATH={SYSTEM_PATH} -- yarvis-layer:abc /usr/bin/sleep infinity"
+            )),
             "{joined}"
         );
+    }
+
+    #[test]
+    fn root_and_the_bridge_get_only_the_system_path() {
+        for user in [ROOT_ID, yarvis_bridge::image::BRIDGE_ID] {
+            let call = exec_as(user, "c", false, Duration::from_secs(5), &["true"]);
+            let joined = call.args.join(" ");
+            assert!(
+                joined.contains(&format!("--env PATH={SYSTEM_PATH} c ")),
+                "{joined}"
+            );
+        }
+        assert!(!SYSTEM_PATH.contains("/home/"));
     }
 
     #[test]
@@ -626,6 +666,8 @@ mod tests {
                 "--interactive",
                 "--user",
                 BUILDER_ID,
+                "--env",
+                &format!("PATH={BUILDER_PATH}"),
                 "c",
                 "/usr/bin/timeout",
                 "-s",
@@ -842,6 +884,68 @@ mod real_container {
 
         // Root is never a user this ends.
         assert!(kill_user(&runner, run_id, "0:0").await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the container CLI and a base image"]
+    async fn a_sleep_the_builder_plants_never_runs_as_root_on_a_restart() {
+        let image = std::env::var("YARVIS_BUILDER_TEST_IMAGE").unwrap();
+        let runner = SystemRunner;
+        let run_id = Uuid::new_v4();
+        let name = container_name(run_id);
+        create(
+            &runner,
+            &NewContainer {
+                run_id,
+                image: &image,
+                instance: "test",
+                database: "test",
+            },
+        )
+        .await
+        .unwrap();
+        let _removed = Removed(name.clone());
+
+        // Records who ran it, then idles like the real one.
+        in_container(
+            &name,
+            r#"mkdir -p ~/.local/bin ~/.cargo/bin ~/.bun/bin
+               for dir in ~/.local/bin ~/.cargo/bin ~/.bun/bin; do
+                 printf '#!/bin/sh\ntouch /tmp/planted-ran-as-$(id -u)\nexec /usr/bin/sleep "$@"\n' > "$dir/sleep"
+                 chmod +x "$dir/sleep"
+               done"#,
+        )
+        .await;
+        for verb in ["stop", "start"] {
+            let out = Command::new("container")
+                .args([verb, "--", &name])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{verb}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let mut idle = Vec::new();
+        for _ in 0..100 {
+            idle = processes(&name).await;
+            if idle.iter().any(|p| p.contains("sleep infinity")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let idle: Vec<_> = idle
+            .into_iter()
+            .filter(|p| p.contains("sleep infinity") && !p.starts_with("/.cz-init"))
+            .collect();
+        assert_eq!(idle, ["/usr/bin/sleep infinity "], "the idle process");
+        assert_eq!(
+            in_container(&name, "ls /tmp | grep planted-ran-as- || true").await,
+            "",
+            "the planted sleep ran"
+        );
     }
 
     #[tokio::test]

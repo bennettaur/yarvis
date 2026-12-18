@@ -13,7 +13,7 @@ use uuid::Uuid;
 use yarvis_bridge::container::{PLACEHOLDER_TOKEN, session_env};
 use yarvis_bridge::image::BUILDER_ID;
 
-use super::builder::container_name;
+use super::builder::{BUILDER_PATH, container_name};
 use crate::features::workspaces::claude_settings::build_claude_settings;
 use crate::features::workspaces::mcp_config::build_mcp_config;
 
@@ -32,6 +32,10 @@ pub const BRIEF_PATH: &str = "/work/.yarvis/brief.md";
 /// `resume` continues the last conversation in `/work`, for a session the
 /// tick restarts in a container that still holds its transcript.
 /// Otherwise `instruction` is the session's first prompt.
+/// Claude Code in the image: npm's global prefix, which only root can
+/// write, rather than whatever the builder's `PATH` finds first.
+pub const CLAUDE_PROGRAM: &str = "/usr/local/bin/claude";
+
 pub fn claude_argv(
     program: &Path,
     run_id: Uuid,
@@ -55,6 +59,7 @@ pub fn claude_argv(
         .chain([
             ("HOME".to_string(), BUILDER_HOME.to_string()),
             ("TERM".to_string(), "xterm-256color".to_string()),
+            ("PATH".to_string(), BUILDER_PATH.to_string()),
         ]);
     for (key, value) in env {
         argv.push("--env".into());
@@ -63,7 +68,7 @@ pub fn claude_argv(
     argv.extend(
         [
             container_name(run_id).as_str(),
-            "claude",
+            CLAUDE_PROGRAM,
             "--permission-mode",
             "auto",
         ]
@@ -150,12 +155,13 @@ mod tests {
         assert!(envs.contains(&"YARVIS_SESSION_TOKEN=held-by-yarvis"));
         assert!(envs.contains(&"ANTHROPIC_API_KEY=held-by-yarvis"));
         assert!(envs.contains(&"HOME=/home/builder"));
+        assert!(envs.contains(&format!("PATH={BUILDER_PATH}").as_str()));
         let name = container_name(run);
         let at = argv.iter().position(|a| *a == name).unwrap();
         assert_eq!(
             &argv[at + 1..],
             [
-                "claude",
+                "/usr/local/bin/claude",
                 "--permission-mode",
                 "auto",
                 "--",

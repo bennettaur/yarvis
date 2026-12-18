@@ -75,8 +75,9 @@ fn parse_hello(extra: &Map<String, Value>) -> Option<Hello> {
 }
 
 /// Whether `id` is the agent tab of a workspace that builds as the factory's
-/// GitHub App, or one where that can't be told. Only the core may start a
-/// session there, since it gives the builder the read-only `gh`.
+/// GitHub App or runs in a container, or one where that can't be told. Only
+/// the core may start a session there, since it gives the builder the
+/// read-only `gh`, or its `container exec`.
 async fn builder_tab(state: &AppState, id: &str) -> bool {
     let Some(workspace) = id
         .strip_prefix("ws-claude:")
@@ -84,7 +85,20 @@ async fn builder_tab(state: &AppState, id: &str) -> bool {
     else {
         return false;
     };
-    builder_uses_app(state, workspace).await.unwrap_or(true)
+    if builder_uses_app(state, workspace).await.unwrap_or(true) {
+        return true;
+    }
+    // A container build's tab is the core's `container exec`; a shell started
+    // here would run on the host. Unknown counts as one.
+    let Ok(db) = state.db.pool() else {
+        return true;
+    };
+    sqlx::query_scalar::<_, bool>("SELECT code_in_container FROM workspaces WHERE id = $1")
+        .bind(workspace)
+        .fetch_optional(db)
+        .await
+        .map(|found| found.unwrap_or(false))
+        .unwrap_or(true)
 }
 
 fn is_valid_id(id: &str) -> bool {

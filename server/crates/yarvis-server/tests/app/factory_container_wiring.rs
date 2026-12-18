@@ -21,6 +21,7 @@ use yarvis_server::features::factory::steps::{StepKind, start_step};
 use crate::common::until;
 use yarvis_server::features::workspaces::State as Workspaces;
 use yarvis_server::features::workspaces::agent_sessions::find_resumable_with;
+use yarvis_server::features::workspaces::extra_worktree::AddExtraWorktreeInput;
 use yarvis_server::features::workspaces::service::{
     self, ArchiveWorkspaceInput, CreateWorkspaceInput, ProvisionOptions, WorkspaceStatus,
     provision_and_wait,
@@ -307,7 +308,10 @@ async fn ending_a_container_session_ends_the_builders_processes_in_it() {
         assert_eq!(calls.len(), 1, "{calls:?}");
         let call = calls[0].join(" ");
         assert!(
-            call.starts_with(&format!("exec --user 0:0 {}", container_name(run))),
+            call.starts_with(&format!(
+                "exec --user 0:0 --env PATH=/usr/sbin:/usr/bin:/sbin:/bin {}",
+                container_name(run)
+            )),
             "{call}"
         );
         assert!(call.contains("--reuid=1000"), "{call}");
@@ -472,6 +476,90 @@ async fn a_running_container_never_seeded_is_made_again_not_resumed() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_container_build_gets_no_worktree_on_the_host() {
+    let (api, _root) = api().await;
+    let repo = add_repo(&api).await;
+    let workspace = container_workspace(&api, repo).await;
+    provision_and_wait(&api.state, workspace.id, ProvisionOptions::default()).await;
+
+    // The clone doesn't exist: any git on it would fail differently.
+    let refused = service::add_extra_worktree(
+        &api.state,
+        workspace.id,
+        AddExtraWorktreeInput {
+            repo: "widget".into(),
+            branch: "elsewhere".into(),
+            base: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("container"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_users_stop_sticks_until_they_start_the_session_again() {
+    let (mut api, _root) = api().await;
+    let recorder = Arc::new(Recorder {
+        success: true,
+        calls: Mutex::new(Vec::new()),
+    });
+    api.state.factory_containers = ContainerState::with_runner(recorder.clone());
+    let repo = add_repo(&api).await;
+    let workspace = container_workspace(&api, repo).await;
+    let run = container_run(&api, repo, workspace.id).await;
+    let stopped_at = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT container_session_stopped_at IS NOT NULL FROM factory_runs WHERE id = $1",
+        )
+        .bind(run)
+        .fetch_one(api.db())
+        .await
+        .unwrap()
+    };
+
+    let (status, body) = api
+        .core(
+            "pty_kill",
+            json!({ "id": format!("ws-claude:{}", workspace.id) }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(stopped_at().await);
+    // The builder's processes in the container end with the session.
+    let calls = recorder.calls.lock().unwrap().clone();
+    assert!(
+        calls.iter().any(|c| c.join(" ").contains("--reuid=1000")),
+        "{calls:?}"
+    );
+
+    // Start resumes in the container, never a host session; where the
+    // runtime is missing it says so, but the stop is cleared either way.
+    let (status, body) = api
+        .core(
+            "pty_start_claude",
+            json!({
+                "workspaceId": workspace.id.to_string(),
+                "cwd": workspace.root_path,
+                "name": workspace.name,
+            }),
+        )
+        .await;
+    assert!(
+        status == StatusCode::NO_CONTENT || body.to_string().contains("container"),
+        "{status} {body}"
+    );
+    assert!(!stopped_at().await);
+    assert!(
+        api.state
+            .pty
+            .session_harness(&format!("ws-claude:{}", workspace.id))
+            .is_none_or(|h| serde_json::to_string(&h).unwrap().contains("container")),
+        "a host session started"
+    );
 }
 
 /// Runs `container` with `args` and returns its stdout. For the real tests.
