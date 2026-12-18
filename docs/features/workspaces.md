@@ -454,9 +454,10 @@ Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
 A workspace with a linked pull request shows its number after the name, such as
-`#123`, both in the list and in the open workspace's header. With several, it is
-the one on the workspace's own branch, then an open one, then a merged one. With
-several repos tied, the first repo by name wins.
+`#123`, both in the list and in the open workspace's header. With several, a PR
+on the workspace's own branch comes first, then an open one, then a merged one.
+Within a repo the newest wins a tie. Between repos the first repo by name does.
+The number stays after the workspace is archived.
 
 Each row shows the workspace's status and a badge for each pull request linked
 to it. A repo can have several: one per layer of a stack, an earlier PR on the

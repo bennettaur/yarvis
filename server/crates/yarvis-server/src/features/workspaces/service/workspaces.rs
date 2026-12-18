@@ -355,8 +355,8 @@ pub async fn list_workspaces(
 
     let mut names: HashMap<Uuid, Vec<String>> = HashMap::new();
     let mut prs: HashMap<Uuid, Vec<WorkspaceSummaryPr>> = HashMap::new();
-    // Each repo's main PR with the repo's branch, for the title's number.
-    let mut mains: HashMap<Uuid, Vec<(WorkspaceRepoPr, &str)>> = HashMap::new();
+    // Each repo's main PR with the repo's branch and name, for the title's number.
+    let mut mains: HashMap<Uuid, Vec<(WorkspaceRepoPr, &str, &str)>> = HashMap::new();
     for m in &memberships {
         names
             .entry(m.workspace_id)
@@ -364,10 +364,11 @@ pub async fn list_workspaces(
             .push(m.name.clone());
         let repo_prs = order_prs(prs_by_repo.remove(&m.id).unwrap_or_default(), &m.branch);
         if let Some(main) = repo_prs.first() {
-            mains
-                .entry(m.workspace_id)
-                .or_default()
-                .push((main.clone(), m.branch.as_str()));
+            mains.entry(m.workspace_id).or_default().push((
+                main.clone(),
+                m.branch.as_str(),
+                m.name.as_str(),
+            ));
         }
         // A torn-down worktree stops being polled, so its cache is frozen: an
         // archived workspace must not keep showing a live PR badge.
@@ -528,13 +529,10 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
         });
     }
 
-    // Repo-name order, so a tie picks the same repo as the list does.
-    let mut by_name: Vec<&WorkspaceRepoDetail> = details.iter().collect();
-    by_name.sort_by(|a, b| a.repo.name.cmp(&b.repo.name));
     let main_pr_number = title_pr_number(
-        by_name
-            .into_iter()
-            .filter_map(|d| Some((d.pr.as_ref()?, d.branch.as_str()))),
+        details
+            .iter()
+            .filter_map(|d| Some((d.pr.as_ref()?, d.branch.as_str(), d.repo.name.as_str()))),
     );
 
     Ok(Some(WorkspaceDetail {

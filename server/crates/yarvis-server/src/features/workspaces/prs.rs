@@ -60,15 +60,17 @@ pub fn main_pr<T: LinkedPr>(prs: impl IntoIterator<Item = T>, branch: &str) -> O
 }
 
 /// The PR number a workspace's title shows, given each repo's main PR with that
-/// repo's branch: own branch first, then by state. A tie goes to the earlier
-/// repo, since numbers from different repos don't compare.
+/// repo's branch and name: own branch first, then by state. A tie goes to the
+/// first repo name, since numbers from different repos don't compare.
 pub fn title_pr_number<'a, T: LinkedPr>(
-    mains: impl IntoIterator<Item = (T, &'a str)>,
+    mains: impl IntoIterator<Item = (T, &'a str, &'a str)>,
 ) -> Option<i32> {
     mains
         .into_iter()
-        .min_by_key(|(pr, branch)| (!is_on_branch(pr, branch), state_rank(pr.pr_state())))
-        .map(|(pr, _)| pr.pr_number())
+        .min_by_key(|(pr, branch, repo)| {
+            (!is_on_branch(pr, branch), state_rank(pr.pr_state()), *repo)
+        })
+        .map(|(pr, ..)| pr.pr_number())
 }
 
 /// The main PR among those on `branch` only, or `None`.
@@ -227,23 +229,27 @@ mod tests {
         let merged = pr(2, "merged");
         let open = pr(3, "open");
         assert_eq!(
-            title_pr_number([(&stacked, "topic"), (&merged, "topic"), (&open, "topic")]),
+            title_pr_number([
+                (&stacked, "topic", "a"),
+                (&merged, "topic", "b"),
+                (&open, "topic", "c"),
+            ]),
             Some(3)
         );
         assert_eq!(
-            title_pr_number([(&stacked, "topic"), (&merged, "topic")]),
+            title_pr_number([(&stacked, "topic", "a"), (&merged, "topic", "b")]),
             Some(2)
         );
     }
 
     #[test]
-    fn title_pr_number_gives_a_tie_to_the_earlier_repo_whatever_the_numbers() {
-        let first = pr(4, "open");
-        let second = pr(900, "open");
+    fn title_pr_number_gives_a_tie_to_the_first_repo_name_whatever_the_numbers_or_order() {
+        let gadget = pr(900, "open");
+        let widget = pr(4, "open");
         assert_eq!(
-            title_pr_number([(&first, "topic"), (&second, "topic")]),
-            Some(4)
+            title_pr_number([(&widget, "topic", "widget"), (&gadget, "topic", "gadget")]),
+            Some(900)
         );
-        assert_eq!(title_pr_number(Vec::<(&Pr, &str)>::new()), None);
+        assert_eq!(title_pr_number(Vec::<(&Pr, &str, &str)>::new()), None);
     }
 }
