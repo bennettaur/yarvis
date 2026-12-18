@@ -24,8 +24,9 @@ const WORKSPACE: &str = "6d1f0c2a-3b4e-4f5a-9c8d-7e6f5a4b3c21";
 
 /// Prints its arguments, then `GH_TOKEN` (or `unset`), the auto-memory switch,
 /// where `gh` resolves, the gh socket, whether Yarvis's session token is set
-/// and the names of every variable it was given, on one line.
-const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\" \"${YARVIS_SESSION_TOKEN:+set}\" \"$(/usr/bin/env | /usr/bin/sed 's/=.*//' | /usr/bin/tr '\\n' ' ')\"\n";
+/// and the names of every variable it was given, on one line. Then it
+/// waits, since the session ends when Claude Code does.
+const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\" \"${YARVIS_SESSION_TOKEN:+set}\" \"$(/usr/bin/env | /usr/bin/sed 's/=.*//' | /usr/bin/tr '\\n' ' ')\"\nsleep 60\n";
 
 fn reported(session: &Session) -> Option<String> {
     let out = output_of(session);
@@ -81,7 +82,11 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
     }));
 
     let pty = server.state.pty.clone();
-    let cwd = server.dir.path().to_string_lossy().into_owned();
+    // Apart from the fake `claude`, which a locked launch refuses to run from
+    // inside the workspace.
+    let workspace = server.dir.path().join("ws");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let cwd = workspace.to_string_lossy().into_owned();
     let session: Arc<Session> = tokio::task::spawn_blocking(move || {
         pty.spawn_claude_session(
             WORKSPACE,
@@ -116,7 +121,9 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
     let [args, token, memory, gh, socket, session_token, names] = fields[..] else {
         panic!("{seen}");
     };
-    assert!(rc_ran.exists(), "the shell's startup file never ran");
+    // No login shell runs for a locked builder: the script is started
+    // directly, so a startup file has nothing to run in.
+    assert!(!rc_ran.exists(), "a shell startup file ran");
     let names: BTreeSet<&str> = names.split_whitespace().collect();
     // What `/bin/sh` adds to the report script's own environment.
     let shell_added = ["PWD", "SHLVL", "_", "OLDPWD"];
@@ -124,6 +131,22 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         "HARNESS_PLAIN",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
         "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+        "PATH",
+        "SHELL",
+        "ZDOTDIR",
+        "GH_CONFIG_DIR",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_SSH_COMMAND",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_KEY_1",
+        "GIT_CONFIG_VALUE_1",
+        "GIT_CONFIG_KEY_2",
+        "GIT_CONFIG_VALUE_2",
+        "GIT_CONFIG_KEY_3",
+        "GIT_CONFIG_VALUE_3",
         "YARVIS_GH_SOCKET",
         "CARGO_HOME",
         "BUN_INSTALL_CACHE_DIR",
@@ -138,14 +161,11 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
             "{name} reached the builder: {names:?}"
         );
     }
-    for name in set_by_the_launch.iter().chain(&[
-        "HOME",
-        "PATH",
-        "GH_CONFIG_DIR",
-        "GIT_CONFIG_COUNT",
-        "YARVIS_SESSION_TOKEN",
-        "YARVIS_AGENT_HARNESS",
-    ]) {
+    for name in
+        set_by_the_launch
+            .iter()
+            .chain(&["HOME", "YARVIS_SESSION_TOKEN", "YARVIS_AGENT_HARNESS"])
+    {
         assert!(names.contains(name), "{name} is missing: {names:?}");
     }
     assert_eq!(
@@ -154,7 +174,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
             "--setting-sources  --settings {} --add-dir {} --plugin-dir {} --strict-mcp-config \
              --mcp-config {} --no-chrome --permission-mode auto Build the thing",
             files.join("settings.json").display(),
-            server.dir.path().display(),
+            workspace.display(),
             files.join("plugin").display(),
             files.join("mcp.json").display(),
         )

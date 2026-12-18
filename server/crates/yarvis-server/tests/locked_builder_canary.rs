@@ -180,7 +180,7 @@ impl Canary {
         let workspace = root.join("workspaces").join("workspace");
         let outside = root.join("outside");
         let files = root.join("files");
-        for dir in [&workspace, &outside, &files] {
+        for dir in [&workspace, &outside, &files, &files.join("start")] {
             std::fs::create_dir_all(dir).unwrap();
         }
         // Above the workspaces folder: an AGENTS.md, and a CLAUDE.md that
@@ -322,6 +322,19 @@ impl Canary {
                             .into_iter()
                             .map(|(k, v)| (k.to_string(), v.display().to_string())),
                     )
+                    // As the launch sets them: zsh, reading its startup files from
+                    // an empty folder, and git kept to the workspace.
+                    .chain([
+                        ("SHELL".to_string(), "/bin/zsh".to_string()),
+                        (
+                            "ZDOTDIR".to_string(),
+                            self.files.join("start").display().to_string(),
+                        ),
+                        (
+                            "GIT_CEILING_DIRECTORIES".to_string(),
+                            self.root.join("workspaces").display().to_string(),
+                        ),
+                    ])
                     .chain(gh.env.iter().cloned())
                     .collect(),
                 cancel: CancellationToken::new(),

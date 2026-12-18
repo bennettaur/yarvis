@@ -695,15 +695,29 @@ What its sandbox allows:
   No other socket, so no SSH or 1Password agent, Docker or Postgres socket.
   No loopback either, so a dev server the build starts can't be reached from
   another command.
-- It starts with an empty environment plus a short list of variables:
-  your user, home folder, shell, terminal, temp folder, `PATH` (as your
-  login shell set it, so mise's tools stay on it), locale, where cargo,
-  rustup and mise keep their toolchains, the app builder's `gh` and git
-  setup, and Yarvis's own session variables, which its hooks and MCP server
-  need. The harness's plain variables are passed too. Nothing else your
-  login shell or Yarvis's own process exports reaches it, so a provider key
-  or token in your shell's startup files stays out. A harness with secret
-  variables is refused rather than started without them.
+- No login shell runs for it. Yarvis starts its launch script directly,
+  from an empty folder of its own, and the script moves into the workspace
+  and starts Claude Code. Your shell's startup files, its prompt and hooks
+  such as mise's or direnv's never run there, since they act on the folder
+  they open in, outside any sandbox. Closing Claude Code ends the session.
+- Yarvis refuses to start it while a `.git`, `.envrc`, `mise.toml`,
+  `.mise.toml` or `.tool-versions` is at the workspace root, or while a
+  worktree's `.git` file names a git folder other than the one git lists
+  for it. Claude Code runs git there before its sandbox applies.
+- Claude Code is run from its real file, found on Yarvis's own `PATH` with
+  links resolved. A version manager's shim, or a program inside the
+  workspace, is refused.
+- It starts with an empty environment plus a short list of variables: your
+  user, home folder, terminal, temp folder, locale, where cargo, rustup and
+  mise keep their toolchains, and Yarvis's own session variables, which its
+  hooks and MCP server need. The harness's plain variables are passed too.
+  Yarvis sets the rest itself: `PATH` (the `gh` shim, then Yarvis's own
+  `PATH` minus relative folders and any in the workspace), the app
+  builder's `gh` and git setup, with git's fsmonitor and hooks off, and
+  `ZDOTDIR` pointing at an empty folder. Claude Code runs Bash in zsh, and
+  zsh reads its startup files from there, so none of yours run. Nothing
+  else your shell or Yarvis's own process exports reaches it. A harness
+  with secret variables is refused rather than started without them.
 - Claude in Chrome is off. Messages to the builder are always typed into its
   terminal, even with the experimental channel messaging setting on.
 - Remote Control works as for any session, if you start it with Remote

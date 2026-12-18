@@ -47,7 +47,7 @@ use yarvis_forge::github::{GithubClient, create_github_client};
 
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
-use crate::pty::{FactoryBuilder, LockedWorkspace};
+use crate::pty::{FactoryBuilder, LockedWorkspace, LockedWorktree};
 use crate::secret_blob::secret_from_root;
 
 /// The secrets blob key holding the app's private key, as a PEM.
@@ -291,16 +291,35 @@ async fn locked_workspace(
     let settings =
         crate::features::workspaces::claude_settings::yarvis_workspace_settings(&view)
             .map_err(|e| format!("couldn't build the locked builder's workspace settings: {e}"))?;
-    let mut clone_paths: Vec<std::path::PathBuf> = view
+    let repos: Vec<_> = view
         .repos
         .into_iter()
         .filter(|repo| repo.status != "removed")
+        .collect();
+    let worktrees: Vec<LockedWorktree> = repos
+        .iter()
+        .flat_map(|repo| {
+            std::iter::once(&repo.worktree_path)
+                .chain(
+                    repo.extra_worktrees
+                        .iter()
+                        .map(|extra| &extra.worktree_path),
+                )
+                .map(|path| LockedWorktree {
+                    clone: repo.primary_clone_path.clone(),
+                    path: path.clone(),
+                })
+        })
+        .collect();
+    let mut clone_paths: Vec<std::path::PathBuf> = repos
+        .into_iter()
         .map(|repo| repo.primary_clone_path)
         .collect();
     clone_paths.sort();
     clone_paths.dedup();
     Ok(LockedWorkspace {
         clone_paths,
+        worktrees,
         settings,
     })
 }

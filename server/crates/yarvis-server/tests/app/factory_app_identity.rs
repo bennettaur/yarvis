@@ -37,7 +37,7 @@ use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
 use yarvis_server::features::workspaces::poller::seed_workspace_pr;
-use yarvis_server::pty::{FactoryBuilder, LockedWorkspace};
+use yarvis_server::pty::{FactoryBuilder, LockedWorkspace, LockedWorktree};
 use yarvis_server::settings::TextField;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
@@ -862,14 +862,29 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
         .fetch_one(api.db())
         .await
         .unwrap();
+    let (worktree,): (String,) =
+        sqlx::query_as("SELECT worktree_path FROM workspace_repos WHERE workspace_id = $1")
+            .bind(workspace_id)
+            .fetch_one(api.db())
+            .await
+            .unwrap();
     let Ok(FactoryBuilder::Locked(LockedWorkspace {
         clone_paths,
+        worktrees,
         settings,
     })) = workspace_factory_builder(&api.state.db, workspace_id).await
     else {
         panic!("the workspace doesn't launch locked");
     };
-    assert_eq!(clone_paths, vec![std::path::PathBuf::from(clone)]);
+    assert_eq!(clone_paths, vec![std::path::PathBuf::from(&clone)]);
+    // Each worktree's `.git` file is checked against its clone at launch.
+    assert_eq!(
+        worktrees,
+        vec![LockedWorktree {
+            clone: clone.into(),
+            path: worktree.into(),
+        }]
+    );
     // Yarvis's hooks travel in the builder's own settings, since it loads
     // none from the workspace.
     assert!(settings["hooks"]["SessionStart"].is_array(), "{settings:?}");

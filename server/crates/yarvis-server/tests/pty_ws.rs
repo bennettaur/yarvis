@@ -1156,7 +1156,11 @@ async fn gh_of_started_agent(server: &Server, workspace: &str) -> (u16, String) 
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     server.write_settings(json!({ "agentCommand": script.display().to_string() }));
     let (_, token) = device(&server.state, &[Scope::Terminal]).await;
-    let cwd = server.dir.path().to_string_lossy().into_owned();
+    // A folder of its own, since a locked launch refuses a `claude` inside
+    // the workspace.
+    let workspace_dir = server.dir.path().join("ws");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    let cwd = workspace_dir.to_string_lossy().into_owned();
     let (status, body) = core(
         server,
         &token,

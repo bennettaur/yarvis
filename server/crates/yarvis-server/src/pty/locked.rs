@@ -1,9 +1,12 @@
 //! The launch of a factory builder in `locked` isolation: its Claude Code
-//! loads only the workspace's own settings, runs Bash in a sandbox that
+//! loads no settings file from the workspace, runs Bash in a sandbox that
 //! reaches only the package registries, and talks to no MCP server but
-//! Yarvis's. `yarvis-agent-cli`'s `locked_builder` holds the settings and
-//! flags, shared with the canary; this module writes them where the builder
-//! can't change them and builds the script the session runs.
+//! Yarvis's. It is started without a login shell, from an empty folder, by
+//! a script that moves into the workspace, since a shell's startup and
+//! prompt would act on what the builder left there, outside any sandbox.
+//! `yarvis-agent-cli`'s `locked_builder` holds the settings and flags,
+//! shared with the canary; this module writes them where the builder can't
+//! change them and builds the script the session runs.
 
 use std::path::{Path, PathBuf};
 
@@ -46,10 +49,20 @@ pub struct LockedWorkspace {
     /// read them, since git reads the objects and config there; the rest of
     /// the home folder stays closed to them.
     pub clone_paths: Vec<PathBuf>,
+    /// Its repos' worktrees, each checked before a start to still name its
+    /// own git folder.
+    pub worktrees: Vec<LockedWorktree>,
     /// What Yarvis would put in the workspace's settings file: its hooks and
     /// the sandbox grants for the worktrees' git. They go in the builder's
     /// own settings file, since it loads none from the workspace.
     pub settings: Map<String, Value>,
+}
+
+/// One of a locked builder's worktrees and the clone it shares a git folder with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedWorktree {
+    pub clone: PathBuf,
+    pub path: PathBuf,
 }
 
 /// The folder, beside `settings.json`, holding each locked builder's files
@@ -62,21 +75,20 @@ const MCP_FILE: &str = "mcp.json";
 const LAUNCH_FILE: &str = "launch.sh";
 const PLUGIN_DIR: &str = "plugin";
 const INSTRUCTIONS_FILE: &str = "agents.md";
+const START_DIR: &str = "start";
 
-/// Everything a locked builder's Claude Code keeps from the terminal it
-/// starts in, besides its harness's plain variables. The launch runs under
-/// `env -i`, so whatever else the server or the login shell exported, a
-/// provider key or a token included, never reaches it. Each is passed only
-/// when set.
+/// Everything a locked builder's Claude Code keeps from the server's
+/// environment, besides its harness's plain variables. The launch runs under
+/// `env -i`, so whatever else the server exported, a provider key or a token
+/// included, never reaches it. Each is passed only when set. `PATH`,
+/// `SHELL` and the `gh` and git setup are set by the launch instead
+/// ([`locked_env`]).
 pub const LOCKED_BUILDER_PASSED_ENV: &[&str] = &[
     "HOME",
     "USER",
     "LOGNAME",
-    "SHELL",
     "TERM",
     "TMPDIR",
-    // Taken after the login shell ran, so mise's tools are on it.
-    "PATH",
     "LANG",
     "LC_ALL",
     "LC_COLLATE",
@@ -93,15 +105,6 @@ pub const LOCKED_BUILDER_PASSED_ENV: &[&str] = &[
     "MISE_CACHE_DIR",
     "MISE_STATE_DIR",
     "MISE_SHELL",
-    // An app builder's `gh` and git setup (`factory_app_launch_line`).
-    "GH_CONFIG_DIR",
-    "GIT_TERMINAL_PROMPT",
-    "GIT_SSH_COMMAND",
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_KEY_0",
-    "GIT_CONFIG_VALUE_0",
-    "GIT_CONFIG_KEY_1",
-    "GIT_CONFIG_VALUE_1",
     // Yarvis's session variables, which its hooks and MCP entry expand.
     "YARVIS_SIDECAR_PORT",
     "YARVIS_ATTENTION_TOKEN",
@@ -160,11 +163,17 @@ pub(crate) struct LockedLaunch<'a> {
     pub base: &'a Path,
     pub workspace_id: &'a str,
     pub home: &'a Path,
-    /// The folder the session starts in: the workspace's root.
+    /// The workspace's root, where Claude Code runs.
     pub workspace: &'a Path,
     /// The Unix socket its `gh` reaches Yarvis through: the one socket its
     /// sandbox lets it connect to.
     pub gh_socket: &'a Path,
+    /// The `gh` shim's folder, first on its `PATH`, and the empty config
+    /// folder the real `gh` finds no login in.
+    pub gh_shim_dir: &'a Path,
+    pub gh_config_dir: &'a Path,
+    /// The server's own `PATH`, which the builder's is built from.
+    pub server_path: &'a str,
     /// This server's binary, which runs its edit guard and its `gh`.
     pub server_program: &'a Path,
     /// What its commands may read outside the workspace and the
@@ -173,24 +182,64 @@ pub(crate) struct LockedLaunch<'a> {
     /// Yarvis's hooks and grants for the workspace: see
     /// [`LockedWorkspace::settings`].
     pub workspace_settings: &'a Map<String, Value>,
+    /// Its worktrees, each refused unless its `.git` file names its own git
+    /// folder.
+    pub worktrees: &'a [LockedWorktree],
     pub name: &'a str,
     pub remote_control: bool,
     pub resume: Option<&'a str>,
     pub instruction: Option<&'a str>,
 }
 
-/// Writes the builder's settings, MCP config and launch script, and returns
-/// the script's path. The session runs `/bin/sh <script>`: the script holds
-/// the brief and every flag, which a typed line couldn't (macOS drops what
-/// passes 1024 bytes of it).
+/// What the session runs: `/bin/sh <script>`, started in `start_dir`.
+#[derive(Debug)]
+pub(crate) struct LockedStart {
+    pub script: PathBuf,
+    /// An empty folder of the server's own. The PTY starts there, not in
+    /// the workspace, so nothing the builder wrote there runs before the
+    /// script moves into it.
+    pub start_dir: PathBuf,
+}
+
+/// Files at the workspace root that would make something run unsandboxed
+/// as the user when Claude Code starts there: git reads `.git` (a gitfile
+/// can point at a folder of the builder's, with its own config and hooks)
+/// and the version managers run what their config files say.
+const REFUSED_AT_ROOT: [&str; 5] = [
+    ".git",
+    ".envrc",
+    "mise.toml",
+    ".mise.toml",
+    ".tool-versions",
+];
+
+/// Writes the builder's settings, MCP config and launch script. The script
+/// holds the brief and every flag, which a typed line couldn't (macOS drops
+/// what passes 1024 bytes of it).
 pub(crate) fn write_locked_launch(
     harness: &ResolvedHarness,
     launch: &LockedLaunch<'_>,
-) -> Result<PathBuf, String> {
+) -> Result<LockedStart, String> {
     let program = claude_program(&harness.command)
         .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
     check_locked_harness(harness)?;
+    check_workspace_root(launch.workspace)?;
+    for worktree in launch.worktrees {
+        crate::features::workspaces::sandbox_paths::check_worktree_git_file(
+            &worktree.clone,
+            &worktree.path,
+        )
+        .map_err(|e| format!("refusing to start the locked builder: {e}"))?;
+    }
+    let path = builder_path(launch.server_path, launch.gh_shim_dir, launch.workspace);
+    let program = resolve_claude(&program, &path, launch.workspace)?;
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
+    let start_dir = dir.join(START_DIR);
+    if let Err(e) = std::fs::create_dir(&start_dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(format!("couldn't create {}: {e}", start_dir.display()));
+    }
     let mut settings = locked_builder_settings(&LockedBuilderPaths {
         home: launch.home,
         workspace: launch.workspace,
@@ -218,9 +267,153 @@ pub(crate) fn write_locked_launch(
         plugin_dir: &plugin_dir,
         instructions: instructions.as_deref(),
     };
-    let script = launch_script(&program, &files, harness, launch);
-    let script_file = write_review_file(&dir, LAUNCH_FILE, &script)?;
-    Ok(script_file)
+    let script = launch_script(&program, &path, &start_dir, &files, harness, launch);
+    let script = write_review_file(&dir, LAUNCH_FILE, &script)?;
+    Ok(LockedStart { script, start_dir })
+}
+
+/// Refuses a start while any of [`REFUSED_AT_ROOT`] is at the workspace root.
+fn check_workspace_root(workspace: &Path) -> Result<(), String> {
+    for name in REFUSED_AT_ROOT {
+        let path = workspace.join(name);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!(
+                "refusing to start the locked builder: {} is at the workspace root, and git or \
+                 a version manager would act on it outside the sandbox. Remove it and start again",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The builder's `PATH`: the `gh` shim, then the server's own folders,
+/// leaving out relative ones and any inside the workspace, where the
+/// builder could put a program of its own.
+fn builder_path(server_path: &str, gh_shim_dir: &Path, workspace: &Path) -> Vec<PathBuf> {
+    let workspaces = with_links_resolved(workspace);
+    let mut path = vec![gh_shim_dir.to_path_buf()];
+    for dir in std::env::split_paths(server_path) {
+        let inside = with_links_resolved(&dir)
+            .iter()
+            .any(|form| workspaces.iter().any(|ws| form.starts_with(ws)));
+        if dir.is_absolute() && !inside && !path.contains(&dir) {
+            path.push(dir);
+        }
+    }
+    path
+}
+
+/// `path` as written, and with its links resolved when that differs.
+fn with_links_resolved(path: &Path) -> Vec<PathBuf> {
+    let mut forms = vec![path.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(path)
+        && real != path
+    {
+        forms.push(real);
+    }
+    forms
+}
+
+/// The real file Claude Code runs from: the harness's program, looked up
+/// on `path` when it has no folder, with its links resolved. Refused when
+/// it is relative, inside the workspace, or a version manager's shim, which
+/// would pick the program from config files in the folder it runs in.
+fn resolve_claude(program: &str, path: &[PathBuf], workspace: &Path) -> Result<PathBuf, String> {
+    let named = Path::new(program);
+    let found = if program.contains('/') {
+        if !named.is_absolute() {
+            return Err(format!(
+                "a locked factory builder's Claude Code must be named by an absolute path, not \
+                 {program}"
+            ));
+        }
+        named.to_path_buf()
+    } else {
+        path.iter()
+            .map(|dir| dir.join(program))
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| format!("couldn't find {program} on the server's PATH"))?
+    };
+    let real = std::fs::canonicalize(&found)
+        .map_err(|e| format!("couldn't resolve {}: {e}", found.display()))?;
+    let shim = [&found, &real].iter().any(|p| {
+        p.components().any(|c| c.as_os_str() == "shims")
+            || p.file_name().is_some_and(|n| n == "mise" || n == "asdf")
+    });
+    if shim {
+        return Err(format!(
+            "{} is a version manager's shim; point the harness at Claude Code's own binary",
+            found.display()
+        ));
+    }
+    let inside = with_links_resolved(workspace)
+        .iter()
+        .any(|ws| found.starts_with(ws) || real.starts_with(ws));
+    if inside {
+        return Err(format!(
+            "{} is inside the builder's workspace, which it can rewrite",
+            found.display()
+        ));
+    }
+    if !real.is_file() {
+        return Err(format!("{} isn't a file", real.display()));
+    }
+    Ok(real)
+}
+
+/// Variables the launch sets itself, after the passed ones, so these win.
+fn locked_env(
+    path: &[PathBuf],
+    start_dir: &Path,
+    launch: &LockedLaunch<'_>,
+) -> Vec<(String, String)> {
+    let joined = std::env::join_paths(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut env: Vec<(String, String)> = LOCKED_BUILDER_ENV
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let display = |p: &Path| p.to_string_lossy().into_owned();
+    env.extend([
+        ("PATH".into(), joined),
+        // Claude Code runs Bash commands in zsh whatever `SHELL` names but
+        // bash (checked against 2.1.352), and zsh reads `$ZDOTDIR/.zshenv` on
+        // every start, some outside the sandbox. The empty start folder
+        // keeps it off the user's startup files.
+        ("SHELL".into(), "/bin/zsh".into()),
+        ("ZDOTDIR".into(), display(start_dir)),
+        // An app builder's `gh` and git: no login for the real `gh`, no
+        // prompts, no SSH agent, unsigned commits, no credential helper, and
+        // no repo-chosen program run by git's fsmonitor or hooks.
+        ("GH_CONFIG_DIR".into(), display(launch.gh_config_dir)),
+        ("GIT_TERMINAL_PROMPT".into(), "0".into()),
+        ("GIT_SSH_COMMAND".into(), "ssh -o IdentityAgent=none".into()),
+        // Stops git looking above the workspace for a repo to run in.
+        (
+            "GIT_CEILING_DIRECTORIES".into(),
+            launch.workspace.parent().map(display).unwrap_or_default(),
+        ),
+    ]);
+    let git_config = [
+        ("commit.gpgsign", "false"),
+        ("credential.helper", ""),
+        ("core.fsmonitor", "false"),
+        ("core.hooksPath", "/dev/null"),
+    ];
+    env.push(("GIT_CONFIG_COUNT".into(), git_config.len().to_string()));
+    for (i, (key, value)) in git_config.iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{i}"), value.to_string()));
+    }
+    env.extend(
+        locked_builder_cache_env(launch.workspace)
+            .into_iter()
+            .map(|(name, path)| (name.to_string(), display(&path))),
+    );
+    env.push((GH_SOCKET_ENV.into(), display(launch.gh_socket)));
+    env
 }
 
 /// Adds Yarvis's workspace settings to the locked ones. Objects merge,
@@ -268,12 +461,14 @@ fn locked_files_dir(base: &Path, workspace_id: &str) -> Result<PathBuf, String> 
 }
 
 fn launch_script(
-    program: &str,
+    program: &Path,
+    path: &[PathBuf],
+    start_dir: &Path,
     files: &LockedBuilderFiles<'_>,
     harness: &ResolvedHarness,
     launch: &LockedLaunch<'_>,
 ) -> String {
-    let mut words: Vec<String> = vec!["exec".into(), "env".into(), "-i".into()];
+    let mut words: Vec<String> = vec!["exec".into(), "/usr/bin/env".into(), "-i".into()];
     let mut passed: Vec<&str> = LOCKED_BUILDER_PASSED_ENV.to_vec();
     for (name, _) in &harness.env {
         if !passed.contains(&name.as_str()) {
@@ -288,22 +483,11 @@ fn launch_script(
             .map(|name| format!("${{{name}+\"{name}=${name}\"}}")),
     );
     words.extend(
-        LOCKED_BUILDER_ENV
+        locked_env(path, start_dir, launch)
             .iter()
-            .map(|(name, value)| format!("{name}={value}")),
+            .map(|(name, value)| shell_single_quote(&format!("{name}={value}"))),
     );
-    // After the passed variables, so these win over a `CARGO_HOME` the
-    // login shell or the harness set.
-    words.extend(
-        locked_builder_cache_env(launch.workspace)
-            .iter()
-            .map(|(name, path)| shell_single_quote(&format!("{name}={}", path.display()))),
-    );
-    words.push(shell_single_quote(&format!(
-        "{GH_SOCKET_ENV}={}",
-        launch.gh_socket.display()
-    )));
-    words.push(program.into());
+    words.push(shell_single_quote(&program.to_string_lossy()));
     words.extend(
         locked_builder_args(files)
             .iter()
@@ -318,7 +502,8 @@ fn launch_script(
         launch.instruction,
         harness.prompt_args.as_deref(),
     );
-    format!("#!/bin/sh\n{command}\n")
+    let workspace = shell_single_quote(&launch.workspace.to_string_lossy());
+    format!("#!/bin/sh\ncd -- {workspace} || exit 1\n{command}\n")
 }
 
 #[cfg(test)]
@@ -326,6 +511,19 @@ mod tests {
     use super::*;
     use crate::features::workspaces::mcp_config::MCP_SERVER_NAME;
     use crate::harness::HarnessKind;
+
+    /// A folder holding a stand-in `claude`, for the launch to find on `PATH`.
+    fn fake_bin() -> &'static str {
+        static BIN: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            let claude = dir.path().join("claude");
+            std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            dir
+        });
+        BIN.path().to_str().unwrap()
+    }
 
     fn harness(command: &str) -> ResolvedHarness {
         ResolvedHarness {
@@ -366,8 +564,12 @@ mod tests {
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
+                gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+                gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+                server_path: fake_bin(),
                 readable: &[],
                 workspace_settings: &Map::new(),
+                worktrees: &[],
                 name: "Fix it",
                 remote_control: false,
                 resume: None,
@@ -375,18 +577,39 @@ mod tests {
             },
         )
         .unwrap();
-        let script = std::fs::read_to_string(&script_file).unwrap();
-        assert!(script.starts_with("#!/bin/sh\nexec env -i ${HOME+\"HOME=$HOME\"} "));
+        let script = std::fs::read_to_string(&script_file.script).unwrap();
+        assert!(script.starts_with(
+            "#!/bin/sh\ncd -- '/Users/someone/w/ws1' || exit 1\nexec /usr/bin/env -i ${HOME+\"HOME=$HOME\"} "
+        ));
+        // The server's own values for these are never passed on.
+        for name in ["PATH", "SHELL", "GIT_CONFIG_COUNT"] {
+            assert!(!script.contains(&format!("${{{name}+")), "{name}: {script}");
+        }
+        let real = std::fs::canonicalize(Path::new(fake_bin()).join("claude")).unwrap();
+        assert!(script.contains(&format!(
+            " 'PATH=/Users/someone/.yarvis/gh-shim:{}' ",
+            fake_bin()
+        )));
+        assert!(script.contains(" 'SHELL=/bin/zsh' "));
+        assert!(script.contains(&format!(" 'ZDOTDIR={}' ", script_file.start_dir.display())));
+        assert!(script.contains(" 'GIT_CEILING_DIRECTORIES=/Users/someone/w' "));
+        assert!(script.contains(" 'GIT_CONFIG_KEY_2=core.fsmonitor' 'GIT_CONFIG_VALUE_2=false' "));
+        assert!(
+            script.contains(" 'GIT_CONFIG_KEY_3=core.hooksPath' 'GIT_CONFIG_VALUE_3=/dev/null' ")
+        );
         assert!(
             script.contains(
                 " ${YARVIS_SESSION_TOKEN+\"YARVIS_SESSION_TOKEN=$YARVIS_SESSION_TOKEN\"} "
             )
         );
         assert!(!script.contains("GH_TOKEN"));
-        assert!(script.contains(" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 "));
-        assert!(script.contains(" CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "));
+        assert!(script.contains(" 'CLAUDE_CODE_DISABLE_AUTO_MEMORY=1' "));
+        assert!(script.contains(" 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1' "));
         assert!(script.contains(" 'CARGO_HOME=/Users/someone/w/ws1/.yarvis-cache/cargo' "));
-        assert!(script.contains(" 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' claude "));
+        assert!(script.contains(&format!(
+            " 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' '{}' ",
+            real.display()
+        )));
         assert!(script.contains("'--setting-sources' '' "));
         assert!(script.contains("'--add-dir' '/Users/someone/w/ws1'"));
         assert!(script.contains("'--permission-mode' 'auto'"));
@@ -422,8 +645,12 @@ mod tests {
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
+                gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+                gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+                server_path: fake_bin(),
                 readable: &[],
                 workspace_settings: &Map::new(),
+                worktrees: &[],
                 name: "x",
                 remote_control: false,
                 resume: Some("0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22"),
@@ -431,7 +658,7 @@ mod tests {
             },
         )
         .unwrap();
-        let script = std::fs::read_to_string(&script_file).unwrap();
+        let script = std::fs::read_to_string(&script_file.script).unwrap();
         assert!(
             script.contains(
                 "'--permission-mode' 'auto' --resume '0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22'"
@@ -453,8 +680,12 @@ mod tests {
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
+                gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+                gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+                server_path: fake_bin(),
                 readable: &[],
                 workspace_settings: &Map::new(),
+                worktrees: &[],
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -507,8 +738,12 @@ mod tests {
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
+                gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+                gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+                server_path: fake_bin(),
                 readable: &[],
                 workspace_settings: &Map::new(),
+                worktrees: &[],
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -516,7 +751,7 @@ mod tests {
             },
         )
         .unwrap();
-        let script = std::fs::read_to_string(&script_file).unwrap();
+        let script = std::fs::read_to_string(&script_file.script).unwrap();
         assert!(
             script.contains(" ${RUST_LOG+\"RUST_LOG=$RUST_LOG\"} "),
             "{script}"
@@ -544,8 +779,12 @@ mod tests {
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
+                gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
+                gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
+                server_path: fake_bin(),
                 readable: &[],
                 workspace_settings: workspace_settings.as_object().unwrap(),
+                worktrees: &[],
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -567,5 +806,70 @@ mod tests {
         // A locked value the workspace's settings also set keeps the locked one.
         assert_eq!(settings["sandbox"]["enabled"], true);
         assert!(settings["sandbox"]["filesystem"]["denyRead"].is_array());
+    }
+
+    #[test]
+    fn a_file_git_or_a_version_manager_would_act_on_at_the_root_refuses_the_start() {
+        let ws = tempfile::tempdir().unwrap();
+        assert_eq!(check_workspace_root(ws.path()), Ok(()));
+        for name in REFUSED_AT_ROOT {
+            let path = ws.path().join(name);
+            std::fs::write(&path, "gitdir: /elsewhere\n").unwrap();
+            let err = check_workspace_root(ws.path()).unwrap_err();
+            assert!(err.contains(name), "{err}");
+            std::fs::remove_file(&path).unwrap();
+        }
+        // A dangling link counts too.
+        std::os::unix::fs::symlink("/nowhere", ws.path().join(".envrc")).unwrap();
+        assert!(check_workspace_root(ws.path()).is_err());
+    }
+
+    #[test]
+    fn claude_is_run_from_its_real_file_never_a_shim_or_the_workspace() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let install = dir.path().join("install");
+        let shims = dir.path().join("mise/shims");
+        for folder in [&ws, &install, &shims] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let write = |path: &Path| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(&install.join("claude-2.1"));
+        std::os::unix::fs::symlink(install.join("claude-2.1"), install.join("claude")).unwrap();
+        write(&shims.join("claude"));
+        write(&ws.join("claude"));
+
+        let real = std::fs::canonicalize(install.join("claude-2.1")).unwrap();
+        assert_eq!(
+            resolve_claude("claude", std::slice::from_ref(&install), &ws),
+            Ok(real.clone())
+        );
+        assert_eq!(
+            resolve_claude(&install.join("claude").to_string_lossy(), &[], &ws),
+            Ok(real)
+        );
+        assert!(resolve_claude("claude", std::slice::from_ref(&shims), &ws).is_err());
+        assert!(resolve_claude("claude", std::slice::from_ref(&ws), &ws).is_err());
+        assert!(resolve_claude("bin/claude", &[], &ws).is_err());
+        assert!(resolve_claude("claude", &[], &ws).is_err());
+    }
+
+    #[test]
+    fn the_path_drops_relative_folders_and_the_workspaces_own() {
+        let ws = tempfile::tempdir().unwrap();
+        let inside = ws.path().join("bin");
+        let server_path = format!("/usr/bin:bin:{}:/opt/tools:/usr/bin", inside.display());
+        assert_eq!(
+            builder_path(&server_path, Path::new("/shim"), ws.path()),
+            [
+                PathBuf::from("/shim"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/tools"),
+            ]
+        );
     }
 }

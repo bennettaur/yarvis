@@ -59,7 +59,9 @@ pub use gh_socket::{
     GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket,
     sweep_stale as sweep_stale_gh_sockets,
 };
-pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV, LockedWorkspace};
+pub use locked::{
+    FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV, LockedWorkspace, LockedWorktree,
+};
 
 /// Upper bound on per-session captured output, in bytes. Older output is
 /// dropped from the front once exceeded so memory stays bounded.
@@ -165,6 +167,16 @@ struct SpawnSpec {
     start_offset: u64,
     /// A locked builder's `gh` socket, kept open until the shell exits.
     gh_socket: Option<gh_socket::GhReadSocket>,
+    /// Run this program, in its own folder, instead of the login shell, for
+    /// a locked builder: the shell's startup and prompt act on the folder
+    /// they open in, outside any sandbox.
+    direct: Option<DirectStart>,
+}
+
+/// A program a session runs in place of the login shell.
+struct DirectStart {
+    argv: Vec<String>,
+    cwd: PathBuf,
 }
 
 /// What an agent session's spawn needs from its harness.
@@ -483,14 +495,21 @@ impl PtyManager {
             .openpty(spec.size.pty())
             .map_err(|e| e.to_string())?;
 
-        let shell = self
-            .inner
-            .options
-            .shell
-            .clone()
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/zsh".to_string());
-        let mut cmd = CommandBuilder::new(shell);
+        let mut cmd = match &spec.direct {
+            Some(direct) => {
+                let mut cmd = CommandBuilder::new(&direct.argv[0]);
+                cmd.args(&direct.argv[1..]);
+                cmd
+            }
+            None => CommandBuilder::new(
+                self.inner
+                    .options
+                    .shell
+                    .clone()
+                    .or_else(|| std::env::var("SHELL").ok())
+                    .unwrap_or_else(|| "/bin/zsh".to_string()),
+            ),
+        };
         cmd.env("TERM", "xterm-256color");
         if let Some(path) = &self.inner.options.path {
             cmd.env("PATH", path);
@@ -552,7 +571,9 @@ impl PtyManager {
                 );
             }
         }
-        if let Some(dir) = spec
+        if let Some(direct) = &spec.direct {
+            cmd.cwd(&direct.cwd);
+        } else if let Some(dir) = spec
             .cwd
             .clone()
             .filter(|d| !d.is_empty())
@@ -738,6 +759,7 @@ impl PtyManager {
                 agent: None,
                 start_offset,
                 gh_socket: None,
+                direct: None,
             },
         )
     }
@@ -905,7 +927,8 @@ impl PtyManager {
             None
         };
         let mut builder_socket = None;
-        let mut command = if let Some(workspace) = locked {
+        let mut direct = None;
+        let command = if let Some(workspace) = locked {
             // A running session's settings name its own socket. Rewriting
             // them for a spawn that `spawn_into_state` would drop anyway
             // could hand it one that is about to be removed.
@@ -931,9 +954,20 @@ impl PtyManager {
                 .clone_paths
                 .iter()
                 .cloned()
-                .chain([shim_dir, gh_config_dir, server_program.clone()])
+                .chain([
+                    shim_dir.clone(),
+                    gh_config_dir.clone(),
+                    server_program.clone(),
+                ])
                 .collect();
-            let script = locked::write_locked_launch(
+            let server_path = self
+                .inner
+                .options
+                .path
+                .clone()
+                .or_else(|| std::env::var("PATH").ok())
+                .unwrap_or_default();
+            let start = locked::write_locked_launch(
                 &harness,
                 &locked::LockedLaunch {
                     base: &settings_dir.join(LOCKED_BUILDER_DIR),
@@ -941,9 +975,13 @@ impl PtyManager {
                     home: &yarvis_agent_cli::args::home_dir(),
                     workspace: Path::new(&cwd),
                     gh_socket: socket.path(),
+                    gh_shim_dir: &shim_dir,
+                    gh_config_dir: &gh_config_dir,
+                    server_path: &server_path,
                     server_program: &server_program,
                     readable: &readable,
                     workspace_settings: &workspace.settings,
+                    worktrees: &workspace.worktrees,
                     name,
                     remote_control,
                     resume,
@@ -951,25 +989,36 @@ impl PtyManager {
                 },
             )?;
             builder_socket = Some(socket);
-            format!("/bin/sh {}", shell_single_quote(&script.to_string_lossy()))
+            direct = Some(DirectStart {
+                argv: vec![
+                    "/bin/sh".into(),
+                    start.script.to_string_lossy().into_owned(),
+                ],
+                cwd: start.start_dir,
+            });
+            None
         } else {
-            agent_launch_command(
+            let command = agent_launch_command(
                 &harness.command,
                 name,
                 remote_control,
                 resume,
                 instruction,
                 harness.prompt_args.as_deref(),
-            )
-        };
-        if let Some((shim_dir, gh_config_dir)) = gh_shim {
-            command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
-            // macOS drops what passes 1024 bytes of a line typed before the
-            // shell's editor starts, which would lose the agent command.
-            if command.len() > review::MAX_LAUNCH_LINE_BYTES {
-                return Err("the factory builder's launch line is too long to type".into());
+            );
+            match gh_shim {
+                Some((shim_dir, gh_config_dir)) => {
+                    let command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
+                    // macOS drops what passes 1024 bytes of a line typed before
+                    // the shell's editor starts, which would lose the agent command.
+                    if command.len() > review::MAX_LAUNCH_LINE_BYTES {
+                        return Err("the factory builder's launch line is too long to type".into());
+                    }
+                    Some(command)
+                }
+                None => Some(command),
             }
-        }
+        };
         self.spawn_into_state(
             &id,
             SpawnSpec {
@@ -978,7 +1027,7 @@ impl PtyManager {
                     rows: 32,
                 },
                 cwd: Some(cwd),
-                initial_command: Some(command),
+                initial_command: command,
                 strip_provider_secrets: true,
                 no_ssh_agent: github_app,
                 agent: Some(SpawnAgent {
@@ -993,6 +1042,7 @@ impl PtyManager {
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
                 gh_socket: builder_socket,
+                direct,
             },
         )
         .map(|_| ())
@@ -1060,6 +1110,7 @@ impl PtyManager {
                 no_ssh_agent: false,
                 start_offset,
                 gh_socket: None,
+                direct: None,
                 agent: None,
             },
         )
