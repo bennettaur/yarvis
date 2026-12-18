@@ -1,5 +1,7 @@
 //! The category `search_tools` and `mount_tools` group tools by: a built-in's
-//! family (`browser`, `jira`, `prReview`, ...) or an MCP tool's server name.
+//! family (`browser`, `jira`, `prReview`, ...) or `mcp:<server name>` for an
+//! MCP tool. The prefix keeps a server named like a family from sharing its
+//! category, which would list a third party's tools beside the built-ins.
 //! Derived when read rather than stored, so a new family or a renamed server
 //! needs no migration or resync.
 
@@ -50,10 +52,10 @@ impl ToolCategories {
                 .map_or(UNKNOWN_BUILTIN_CATEGORY, String::as_str)
                 .to_string();
         }
-        server_id
-            .and_then(|s| self.servers.get(s))
-            .map_or(UNKNOWN_SERVER_CATEGORY, String::as_str)
-            .to_string()
+        match server_id.and_then(|s| self.servers.get(s)) {
+            Some(name) => format!("mcp:{name}"),
+            None => UNKNOWN_SERVER_CATEGORY.to_string(),
+        }
     }
 
     pub fn of_row(&self, row: &RegistryTool) -> String {
@@ -90,7 +92,7 @@ mod tests {
     fn puts_an_mcp_tool_under_its_servers_name() {
         assert_eq!(
             categories().of("mcp:srv-1:search_pages", Some("srv-1")),
-            "Notion"
+            "mcp:Notion"
         );
     }
 
@@ -103,7 +105,7 @@ mod tests {
     #[test]
     fn matches_a_category_whatever_its_case() {
         assert!(same_category("prReview", "prreview"));
-        assert!(same_category("Notion", " notion "));
+        assert!(same_category("mcp:Notion", " mcp:notion "));
         assert!(!same_category("browser", "web"));
     }
 }

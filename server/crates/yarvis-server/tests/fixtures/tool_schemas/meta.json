@@ -19,7 +19,7 @@
     }
   },
   "search_tools": {
-    "description": "Search for tools you don't currently have mounted, by what you want to do, by category, or both. Every tool has a category: a built-in's area (browser, jira, workspaces, prReview, ...) or the name of the MCP server it comes from, and results list every category there is. A category without a query lists that category's tools. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.",
+    "description": "Search for tools you don't currently have mounted, by what you want to do, by category, or both. Every tool has a category: a built-in's area (browser, jira, workspaces, prReview, ...) or mcp:<server name> for a tool from an MCP server, and results list every category there is. A category without a query lists that category's tools. Returns candidate tools ranked by relevance — it does NOT make them callable. Review the results, then call mount_tools with the ids you actually need.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -30,7 +30,7 @@
         },
         "category": {
           "type": "string",
-          "description": "Only tools in this category, as results show it (e.g. \"browser\", \"jira\" or an MCP server's name). Without a query, lists the category's tools"
+          "description": "Only tools in this category, as results show it (e.g. \"browser\", \"jira\" or \"mcp:<server name>\"). Without a query, lists the category's tools"
         },
         "limit": {
           "type": "integer",

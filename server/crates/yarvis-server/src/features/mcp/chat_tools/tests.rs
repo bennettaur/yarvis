@@ -467,7 +467,7 @@ mod assembly {
             result["skipped"],
             json!([
                 { "id": "builtin:off", "reason": "tool is disabled" },
-                { "id": "builtin:nope", "reason": "unknown tool id: use an id search_tools returned" },
+                { "id": "builtin:nope", "reason": "unknown tool: use an id or callAs name from search_tools" },
             ])
         );
         assert_eq!(result["note"], json!("No tools were mounted."));
@@ -1120,7 +1120,7 @@ mod categories {
         let (registry, categories) = browser_and_web();
         assert_eq!(
             category_names(&registry, &categories),
-            ["Notion", "browser", "web"]
+            ["browser", "mcp:Notion", "web"]
         );
     }
 
@@ -1153,7 +1153,7 @@ mod categories {
     fn puts_an_mcp_tool_under_its_servers_name() {
         let (registry, categories) = browser_and_web();
         assert_eq!(
-            ids_in_category(&registry, &categories, "notion"),
+            ids_in_category(&registry, &categories, "mcp:notion"),
             [auto_id()]
         );
     }
@@ -1177,6 +1177,41 @@ mod categories {
             ])
         );
         assert_eq!(result["skipped"], json!([]));
+    }
+
+    #[test]
+    fn skips_a_bare_name_no_tool_has() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["list_browser_windows".into()],
+        );
+        assert_eq!(
+            result["skipped"],
+            json!([{
+                "id": "list_browser_windows",
+                "reason": "unknown tool: use an id or callAs name from search_tools",
+            }])
+        );
+    }
+
+    #[test]
+    fn leaves_tools_mounted_earlier_out_of_the_related_ones() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        mounted.mount("s", &["builtin:read_browser_page".to_string()]);
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["builtin:list_browser_tabs".into()],
+        );
+        assert!(result.get("relatedUnmounted").is_none());
     }
 
     #[test]
@@ -1218,6 +1253,7 @@ mod categories {
                 .unwrap()
                 .contains("relatedUnmounted")
         );
+        assert_eq!(result["warning"], json!(SEARCH_WARNING));
 
         let again = mount(
             &mounted,

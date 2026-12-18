@@ -152,11 +152,11 @@ pub async fn sync_builtins(state: &AppState) -> Result<SyncCounts, AgentToolsErr
 }
 
 /// The `search`-policy tools closest to `query`, best first, only those in
-/// `among` when given. What the agent's `search_tools` reads.
+/// `only_ids` when given. What the agent's `search_tools` reads.
 pub async fn search_registry(
     state: &AppState,
     query: &str,
-    among: Option<&[String]>,
+    only_ids: Option<&[String]>,
     limit: usize,
 ) -> Result<Vec<RegistryHit>, AgentToolsError> {
     let db = state
@@ -167,7 +167,7 @@ pub async fn search_registry(
         .await
         .map_err(|e| AgentToolsError::Embedding(e.to_string()))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    Ok(search_registry_among(db, &embedder, query, among, Some(limit)).await?)
+    Ok(search_registry_among(db, &embedder, query, only_ids, Some(limit)).await?)
 }
 
 /// [`sync_builtins`] over the given families, for a test that brings its own.

@@ -96,7 +96,7 @@ How the tool is offered:
 - **Search.** Found on demand. The assistant searches for it and mounts it when
   a turn needs it. It can search by category as well as by what it wants to
   do: a built-in's category is its area (`browser`, `jira`, `workspaces`,
-  `prReview` and so on), and an MCP tool's is its server's name. When it mounts
+  `prReview` and so on), and an MCP tool's is `mcp:` and its server's name. When it mounts
   a tool, it is told the other tools in that category it hasn't mounted yet.
 - **Disabled.** Hidden from the assistant.
 

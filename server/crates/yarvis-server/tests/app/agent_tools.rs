@@ -382,6 +382,112 @@ mod search_registry {
     }
 }
 
+/// `search_tools` as the agent calls it, over the real built-ins.
+mod search_tools {
+    use std::sync::Arc;
+
+    use tokio_util::sync::CancellationToken;
+    use yarvis_llm::generate::ToolContext;
+    use yarvis_server::features::agent_tools::registry::sync_builtins;
+    use yarvis_server::features::mcp::chat_tools::meta_tools;
+
+    use super::*;
+
+    /// With no embeddings provider configured, search embeds offline.
+    async fn api() -> Api {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.keep().join("settings.json"));
+        api.state.secrets = SecretBlob::with_store(
+            SecretStore {
+                label: "the fake store",
+                backend: MemoryBackend::empty(),
+            },
+            settings.clone(),
+        );
+        api.state.settings = settings;
+        sync_builtins(&api.state).await.unwrap();
+        api
+    }
+
+    async fn search(api: &Api, args: Value) -> Result<Value, String> {
+        let tools = meta_tools(&api.state, "s");
+        let search = tools
+            .iter()
+            .find(|t| t.spec().name == "search_tools")
+            .unwrap();
+        search
+            .execute(
+                args,
+                ToolContext {
+                    tool_call_id: "call-1".into(),
+                    messages: Arc::new(Vec::new()),
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn categories_of(result: &Value) -> Vec<&str> {
+        result["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["category"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn lists_a_categorys_tools_without_a_query() {
+        let api = api().await;
+        let result = search(&api, json!({ "category": "Browser" }))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = result["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"builtin:list_browser_tabs"), "{ids:?}");
+        assert!(categories_of(&result).iter().all(|c| *c == "browser"));
+        let names = result["categories"].as_array().unwrap();
+        assert!(names.contains(&json!("browser")) && names.contains(&json!("jira")));
+    }
+
+    #[tokio::test]
+    async fn ranks_only_within_the_category_given_with_a_query() {
+        let api = api().await;
+        let result = search(
+            &api,
+            json!({ "query": "read a web page", "category": "jira" }),
+        )
+        .await
+        .unwrap();
+        let categories = categories_of(&result);
+        assert!(!categories.is_empty());
+        assert!(categories.iter().all(|c| *c == "jira"), "{categories:?}");
+    }
+
+    #[tokio::test]
+    async fn names_the_categories_when_the_one_asked_for_has_no_tools() {
+        let api = api().await;
+        let result = search(&api, json!({ "category": "spreadsheets" }))
+            .await
+            .unwrap();
+        assert_eq!(result["results"], json!([]));
+        assert!(!result["categories"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_call_with_neither_a_query_nor_a_category() {
+        let api = api().await;
+        let err = search(&api, json!({ "query": "  " })).await.unwrap_err();
+        assert!(err.contains("give a query, a category, or both"), "{err}");
+    }
+}
+
 mod registry {
     use super::*;
 

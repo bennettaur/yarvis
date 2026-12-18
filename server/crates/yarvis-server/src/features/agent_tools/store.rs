@@ -419,13 +419,13 @@ pub async fn search_registry_in(
     search_registry_among(db, embedder, query, None, limit).await
 }
 
-/// [`search_registry_in`], ranking only the tools in `among` when given (one
+/// [`search_registry_in`], ranking only the tools in `only_ids` when given (one
 /// category's ids, for `search_tools`).
 pub async fn search_registry_among(
     db: &PgPool,
     embedder: &Embedder,
     query: &str,
-    among: Option<&[String]>,
+    only_ids: Option<&[String]>,
     limit: Option<i64>,
 ) -> Result<Vec<RegistryHit>, StoreError> {
     let vector = embedder.embed_query(query).await?;
@@ -437,7 +437,7 @@ pub async fn search_registry_among(
     )
     .bind(vector_literal(&vector))
     .bind(limit.unwrap_or(5))
-    .bind(among)
+    .bind(only_ids)
     .fetch_all(db)
     .await?;
     Ok(rows
