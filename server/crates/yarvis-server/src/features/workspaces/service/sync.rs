@@ -7,7 +7,8 @@ use serde::Serialize;
 use serde_json::json;
 use uuid::Uuid;
 use yarvis_git::{
-    MergeOutcome, branch_sync, fetch_remote, merge_base_into_worktree, push_branch, worktree_status,
+    MergeOutcome, branch_sync, fetch_remote, merge_base_into_worktree, push_branch, uses_lfs,
+    worktree_status,
 };
 
 use super::remote::{assert_safe_branch_name, error_text};
@@ -157,6 +158,7 @@ fn skipped(note: String) -> Progress {
 /// part-way through a merge, rebase or cherry-pick, or has something other
 /// than its own branch checked out: merging over those would entangle
 /// uncommitted work, or land the merge where the push wouldn't publish it. A
+/// repo that uses Git LFS is skipped too. A
 /// conflicted merge is left in the worktree for the agent session to resolve,
 /// and that repo isn't pushed.
 pub async fn sync_workspace_with_base(
@@ -296,6 +298,14 @@ async fn sync_one_repo(
             status.branch.as_deref().unwrap_or("a detached HEAD"),
             wr.branch
         )));
+    }
+    // The merge and push run with hooks and the LFS filter off, which would
+    // push LFS pointers without uploading the files behind them.
+    if uses_lfs(git, worktree, &wr.base_branch).await? {
+        return Ok(skipped(
+            "the repo uses Git LFS, which a sync can't handle safely; merge and push it from the workspace's session"
+                .into(),
+        ));
     }
     // Before the merge, so a name git could misread stops the sequence while
     // the worktree is untouched.

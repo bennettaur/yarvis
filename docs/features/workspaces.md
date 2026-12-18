@@ -753,8 +753,15 @@ A repo is skipped, with the reason reported, when its worktree:
 
 - has uncommitted changes,
 - is part-way through a merge, rebase, cherry-pick or revert,
-- isn't on the workspace's own branch, or
+- isn't on the workspace's own branch,
+- uses Git LFS (a `.gitattributes` on the branch or its base has `filter=lfs`),
+  or
 - hasn't finished provisioning.
+
+**No git hooks run** during the merge or the push. The agent can edit hook
+config in the worktree (for example `lefthook.yml`), and the sync runs outside
+its sandbox. CI is what checks a synced branch. Without hooks and the LFS
+filter a push can't upload LFS files, which is why LFS repos are skipped.
 
 **A branch you never pushed gets published by this.** It counts as ahead of a
 remote branch that doesn't exist yet.

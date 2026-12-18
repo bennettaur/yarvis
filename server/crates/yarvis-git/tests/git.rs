@@ -11,6 +11,22 @@ fn calls_eq(calls: &[Vec<String>], i: usize, expected: &[&str]) {
     assert_eq!(calls[i], strings(expected), "call {i}");
 }
 
+const NO_HOOKS_OR_LFS: [&str; 8] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.required=false",
+];
+
+/// `args` after the options that switch hooks and the LFS filter off.
+fn hardened(args: &[&str]) -> Vec<String> {
+    strings(&[&NO_HOOKS_OR_LFS[..], args].concat())
+}
+
 fn tempdir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("yarvis-wt-")
@@ -1345,6 +1361,29 @@ async fn keeps_a_path_containing_a_tab_whole() {
     );
 }
 
+async fn run_real_git(args: Vec<String>, opts: GitRunOptions) -> Result<GitRunResult, GitError> {
+    let mut argv = vec!["git".to_string()];
+    argv.extend(args);
+    let env = GIT_TEST_ENV
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let out = yarvis_git::exec::run(
+        &argv,
+        yarvis_git::exec::RunOptions {
+            cwd: opts.cwd,
+            env,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(GitRunResult {
+        stdout: out.stdout,
+        stderr: out.stderr,
+        exit_code: out.exit_code,
+    })
+}
+
 // listChangedFiles against a real repo
 
 /// The fake-runner tests above feed the parser hand-written fixtures, so they
@@ -1387,26 +1426,7 @@ async fn reports_a_cross_directory_rename_at_its_destination_not_as_a_compacted_
                 if args[0] == "merge-base" {
                     return Ok(stdout("HEAD\n"));
                 }
-                let mut argv = vec!["git".to_string()];
-                argv.extend(args);
-                let env = GIT_TEST_ENV
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_string()))
-                    .collect();
-                let out = yarvis_git::exec::run(
-                    &argv,
-                    yarvis_git::exec::RunOptions {
-                        cwd: opts.cwd,
-                        env,
-                        ..Default::default()
-                    },
-                )
-                .await?;
-                Ok(GitRunResult {
-                    stdout: out.stdout,
-                    stderr: out.stderr,
-                    exit_code: out.exit_code,
-                })
+                run_real_git(args, opts).await
             })
         }
     }
@@ -1695,10 +1715,9 @@ async fn merges_the_remote_base_branch_never_a_local_ref() {
             .unwrap(),
         MergeOutcome::Merged
     );
-    calls_eq(
-        &runner.calls(),
-        0,
-        &["merge", "--no-edit", "refs/remotes/origin/main"],
+    assert_eq!(
+        runner.calls()[0],
+        hardened(&["merge", "--no-edit", "refs/remotes/origin/main"])
     );
 }
 
@@ -1716,7 +1735,7 @@ async fn distinguishes_an_already_merged_base_from_a_real_merge() {
 #[tokio::test]
 async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
     let runner = FakeGitRunner::new(|args| match args[0].as_str() {
-        "merge" => exit(1, "Automatic merge failed"),
+        "-c" => exit(1, "Automatic merge failed"),
         "diff" => stdout("src/app.ts\nREADME.md\n"),
         _ => GitRunResult::default(),
     });
@@ -1740,7 +1759,7 @@ async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
 #[tokio::test]
 async fn fails_when_the_merge_failed_for_a_reason_other_than_conflicts() {
     let runner = FakeGitRunner::new(|args| {
-        if args[0] == "merge" {
+        if args.iter().any(|a| a == "merge") {
             return exit(128, "fatal: refusing to merge unrelated histories");
         }
         // No unmerged paths.
@@ -1764,10 +1783,9 @@ async fn pushes_the_branch_and_sets_it_as_upstream() {
     push_branch(&runner, Path::new("/wt"), "yarvis/fix-the-widget")
         .await
         .unwrap();
-    calls_eq(
-        &runner.calls(),
-        0,
-        &["push", "--set-upstream", "origin", "yarvis/fix-the-widget"],
+    assert_eq!(
+        runner.calls()[0],
+        hardened(&["push", "--set-upstream", "origin", "yarvis/fix-the-widget"])
     );
 }
 
@@ -1778,6 +1796,135 @@ async fn fails_with_gits_own_message_when_the_push_is_rejected() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("fetch first"), "{err}");
+}
+
+// the sync's merge and push against a real repo
+
+/// Real git without the server's hardening, which refuses the local path these
+/// tests use as their remote.
+struct LocalGit;
+
+impl GitRunner for LocalGit {
+    fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
+        Box::pin(run_real_git(args, opts))
+    }
+}
+
+fn commit_file(dir: &Path, path: &str, text: &str) {
+    std::fs::write(dir.join(path), text).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-qm", path]);
+}
+
+/// A clone on branch `feature`, one commit ahead of `origin/main` and one
+/// behind it, so a sync makes a merge commit and has something to push.
+/// `base_file` is what the base gained.
+fn diverged_clone(root: &Path, base_file: (&str, &str)) -> PathBuf {
+    let (origin, clone) = (root.join("origin.git"), root.join("clone"));
+    let origin_arg = origin.to_str().unwrap();
+    git(root, &["init", "-q", "--bare", "-b", "main", origin_arg]);
+    git(root, &["clone", "-q", origin_arg, "clone"]);
+    commit_file(&clone, "a.txt", "a");
+    git(&clone, &["push", "-q", "origin", "HEAD:main"]);
+    commit_file(&clone, base_file.0, base_file.1);
+    git(&clone, &["push", "-q", "origin", "HEAD:main"]);
+    git(&clone, &["switch", "-qc", "feature", "HEAD~1"]);
+    commit_file(&clone, "b.txt", "b");
+    clone
+}
+
+#[cfg(unix)]
+fn write_script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn merging_and_pushing_run_none_of_the_repos_hooks() {
+    let root = tempdir();
+    let clone = diverged_clone(root.path(), ("c.txt", "c"));
+    let ran = root.path().join("ran");
+    // A hook manager points git at a folder in the worktree, as husky does.
+    let hooks = clone.join(".husky");
+    std::fs::create_dir(&hooks).unwrap();
+    for hook in [
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-merge",
+        "reference-transaction",
+        "pre-push",
+    ] {
+        write_script(
+            &hooks.join(hook),
+            &format!("echo {hook} >> '{}'", ran.display()),
+        );
+    }
+    git(&clone, &["config", "core.hooksPath", ".husky"]);
+
+    assert_eq!(
+        merge_base_into_worktree(&LocalGit, &clone, "main")
+            .await
+            .unwrap(),
+        MergeOutcome::Merged
+    );
+    push_branch(&LocalGit, &clone, "feature").await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&ran).unwrap_or_default(), "");
+    assert_eq!(
+        git(&clone, &["rev-parse", "HEAD"]),
+        git(&clone, &["rev-parse", "refs/remotes/origin/feature"])
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn merging_doesnt_run_the_lfs_filter() {
+    let root = tempdir();
+    let clone = diverged_clone(root.path(), ("big.bin", "pointer"));
+    let ran = root.path().join("ran");
+    let filter = root.path().join("filter");
+    write_script(&filter, &format!("echo ran >> '{}'; cat", ran.display()));
+    git(
+        &clone,
+        &["config", "filter.lfs.smudge", filter.to_str().unwrap()],
+    );
+    // Untracked, so it's in force without being in either commit.
+    std::fs::write(clone.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+
+    merge_base_into_worktree(&LocalGit, &clone, "main")
+        .await
+        .unwrap();
+
+    assert!(clone.join("big.bin").exists());
+    assert!(!ran.exists());
+}
+
+#[tokio::test]
+async fn sees_lfs_turned_on_by_the_base_or_the_branch() {
+    let root = tempdir();
+    let clone = diverged_clone(root.path(), (".gitattributes", "*.bin filter=lfs\n"));
+    assert!(uses_lfs(&LocalGit, &clone, "main").await.unwrap());
+
+    std::fs::create_dir(clone.join("assets")).unwrap();
+    commit_file(&clone, "assets/.gitattributes", "*.png filter=lfs\n");
+    git(&clone, &["push", "-q", "origin", "HEAD:plain"]);
+    git(
+        &clone,
+        &["switch", "-qc", "other", "refs/remotes/origin/main~1"],
+    );
+    assert!(uses_lfs(&LocalGit, &clone, "plain").await.unwrap());
+}
+
+#[tokio::test]
+async fn sees_no_lfs_where_no_attributes_line_turns_it_on() {
+    let root = tempdir();
+    let clone = diverged_clone(root.path(), (".gitattributes", "# filter=lfs\n"));
+    assert!(!uses_lfs(&LocalGit, &clone, "main").await.unwrap());
+    // A base that doesn't exist is an error, not a repo without LFS.
+    assert!(uses_lfs(&LocalGit, &clone, "gone").await.is_err());
 }
 
 // diff record parsing

@@ -32,6 +32,8 @@ struct SyncScript {
     fetch_fails: bool,
     /// What a rejected push says; the push succeeds when unset.
     push_rejected: Option<&'static str>,
+    /// An attributes file turns the LFS filter on.
+    lfs: bool,
     /// The integrity check's `for-each-ref` fails, as on a corrupt clone.
     refs_unreadable: bool,
 }
@@ -55,7 +57,12 @@ fn sync_git(
             .iter()
             .find(|(fragment, _)| cwd.contains(fragment))
             .map_or(&fallback, |(_, script)| script);
-        let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or_default();
+        let arg = |i: usize| {
+            command_of(args)
+                .get(i)
+                .map(String::as_str)
+                .unwrap_or_default()
+        };
         let fail = |stderr: &str| exit(1, stderr);
         match arg(0) {
             "fetch" if script.fetch_fails => fail("could not read from remote"),
@@ -75,6 +82,7 @@ fn sync_git(
                     fail("")
                 }
             }
+            "grep" if !script.lfs => fail(""),
             "merge" => match &script.conflicts {
                 Some(_) => fail("Automatic merge failed"),
                 None => stdout("Merge made by the 'ort' strategy.\n"),
@@ -93,6 +101,14 @@ fn sync_git(
     }))
 }
 
+/// A git call's arguments from the subcommand on, past any `-c` options.
+fn command_of(mut args: &[String]) -> &[String] {
+    while args.first().is_some_and(|a| a == "-c") {
+        args = &args[2..];
+    }
+    args
+}
+
 fn script() -> SyncScript {
     SyncScript::default()
 }
@@ -103,7 +119,7 @@ async fn sync(ctx: &mut Ctx, git: &Arc<FakeGitRunner>, input: Value) -> Value {
 }
 
 fn any_call(git: &FakeGitRunner, command: &str) -> bool {
-    git.calls().iter().any(|c| c[0] == command)
+    git.calls().iter().any(|c| command_of(c)[0] == command)
 }
 
 /// The one repo of the one workspace a sync reported on.
@@ -138,6 +154,7 @@ mod sync {
         assert!(
             git.calls()
                 .iter()
+                .map(|c| command_of(c))
                 .any(|c| c[0] == "merge" && c[2] == "refs/remotes/origin/main")
         );
         assert!(any_call(&git, "push"));
@@ -171,6 +188,32 @@ mod sync {
         // The conflict is what the workspace's agent needs to resolve it.
         assert!(!git.calls().iter().any(|c| c.iter().any(|a| a == "--abort")));
         assert!(!any_call(&git, "push"));
+    }
+
+    #[tokio::test]
+    async fn skips_a_repo_that_uses_git_lfs() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Large files").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                lfs: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let result = sync(
+            &mut ctx,
+            &git,
+            json!({ "workspaceIds": [id], "push": true }),
+        )
+        .await;
+
+        let repo = only_repo(&result);
+        assert_eq!(repo["merge"], "skipped", "{result}");
+        assert!(note(repo).contains("Git LFS"), "{result}");
+        assert!(!any_call(&git, "merge") && !any_call(&git, "push"));
     }
 
     #[tokio::test]

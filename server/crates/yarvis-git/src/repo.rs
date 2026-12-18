@@ -319,6 +319,58 @@ pub enum MergeOutcome {
     },
 }
 
+/// Git options for commands the server runs outside a workspace agent's
+/// sandbox on files the agent can write. Hook managers read their commands from
+/// the worktree, so hooks are off. A branch's `.gitattributes` picks the
+/// filters, and git-lfs would fetch from a host the branch's `.lfsconfig` names,
+/// past the sandbox's network allowlist. Blank commands turn the filter off;
+/// `required=false` keeps the checkout from failing without it.
+const NO_HOOKS_OR_LFS: [&str; 8] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.required=false",
+];
+
+fn without_hooks_or_lfs<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    [&NO_HOOKS_OR_LFS[..], args].concat()
+}
+
+/// Whether the worktree's commit or the fetched base turns on the LFS filter in
+/// a `.gitattributes`.
+pub async fn uses_lfs(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+    base_branch: &str,
+) -> Result<bool, GitError> {
+    let base = remote_ref(base_branch);
+    let args = [
+        "grep",
+        "-q",
+        "-E",
+        "^[^#]*filter=lfs",
+        "HEAD",
+        &base,
+        "--",
+        // Matches the file in any folder.
+        "*.gitattributes",
+    ];
+    let result = probe(runner, &args, worktree_path).await?;
+    match result.exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        code => Err(GitError::Failed {
+            args: args.join(" "),
+            code,
+            stderr: result.stderr.trim().to_string(),
+        }),
+    }
+}
+
 /// Merges `origin/<base_branch>` into whatever the worktree has checked out.
 /// Fetch the base first or this merges a stale ref.
 ///
@@ -327,13 +379,16 @@ pub enum MergeOutcome {
 /// caller that wanted the branch untouched can check [`worktree_status`]
 /// first. A merge that fails for any other reason is an error, since only
 /// conflicts have a defined half-done state.
+///
+/// Hooks and the LFS filter are off, see [`NO_HOOKS_OR_LFS`].
 pub async fn merge_base_into_worktree(
     runner: &dyn GitRunner,
     worktree_path: &Path,
     base_branch: &str,
 ) -> Result<MergeOutcome, GitError> {
     let base = remote_ref(base_branch);
-    let result = probe(runner, &["merge", "--no-edit", &base], worktree_path).await?;
+    let args = without_hooks_or_lfs(&["merge", "--no-edit", &base]);
+    let result = probe(runner, &args, worktree_path).await?;
     if result.exit_code == 0 {
         // The hardened runner pins LC_ALL=C, so this message isn't translated.
         return Ok(
@@ -373,7 +428,8 @@ pub async fn merge_base_into_worktree(
     )))
 }
 
-/// Pushes the branch to origin and sets it as upstream.
+/// Pushes the branch to origin and sets it as upstream. No hooks run, so LFS
+/// objects aren't uploaded: check [`uses_lfs`] first.
 pub async fn push_branch(
     runner: &dyn GitRunner,
     worktree_path: &Path,
@@ -381,7 +437,7 @@ pub async fn push_branch(
 ) -> Result<(), GitError> {
     git(
         runner,
-        &["push", "--set-upstream", "origin", branch],
+        &without_hooks_or_lfs(&["push", "--set-upstream", "origin", branch]),
         Some(worktree_path),
         Some(NETWORK_TIMEOUT),
         None,
@@ -673,9 +729,8 @@ pub struct NewWorktreeBranch<'a> {
 }
 
 /// Creates a worktree at `worktree_path` on a new local branch, started from
-/// `origin/<start_point>`. The repo's hooks and the LFS filter are off: the
-/// checkout can be a branch an agent pushed, and a post-checkout hook driven
-/// by its files would run outside the agent's sandbox.
+/// `origin/<start_point>`. Hooks and the LFS filter are off, see
+/// [`NO_HOOKS_OR_LFS`]: the checkout can be a branch an agent pushed.
 pub async fn add_worktree_without_hooks(
     runner: &dyn GitRunner,
     primary_clone_path: &Path,
@@ -692,22 +747,7 @@ pub async fn add_worktree_without_hooks(
     .await?;
     let path = worktree_path.to_string_lossy();
     let start = remote_ref(new.start_point);
-    let mut args = vec![
-        "-c",
-        "core.hooksPath=/dev/null",
-        // A branch's .gitattributes picks the filters, and git-lfs would fetch
-        // from a host the branch's .lfsconfig names, past the sandbox's network
-        // allowlist. Blank commands turn the filter off; `required=false` keeps
-        // the checkout from failing without it.
-        "-c",
-        "filter.lfs.process=",
-        "-c",
-        "filter.lfs.smudge=",
-        "-c",
-        "filter.lfs.required=false",
-        "worktree",
-        "add",
-    ];
+    let mut args = without_hooks_or_lfs(&["worktree", "add"]);
     if new.track {
         args.push("--track");
     }
