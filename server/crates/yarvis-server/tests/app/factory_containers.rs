@@ -42,6 +42,8 @@ type Outcome = Box<dyn Fn(&str) -> (bool, String) + Send + Sync>;
 
 struct Fake {
     installed: bool,
+    /// Whether `container` is set to build with Rosetta.
+    build_rosetta: bool,
     builds: Mutex<Vec<Built>>,
     images: Mutex<HashSet<String>>,
     /// Held by each build until the test releases it, when set.
@@ -54,6 +56,7 @@ impl Fake {
     fn new() -> Self {
         Self {
             installed: true,
+            build_rosetta: false,
             builds: Mutex::default(),
             images: Mutex::default(),
             gate: None,
@@ -112,6 +115,10 @@ impl ContainerRunner for Fake {
                 }
                 (Program::Container, ["--version"]) => ok("container CLI version 1.7.1\n"),
                 (Program::Container, ["system", "status"]) => ok("apiserver is running\n"),
+                (Program::Container, ["system", "property", "list"]) => ok(&format!(
+                    "[build]\ncpus = 2\nrosetta = {}\n\n[machine]\ncpus = 9\n",
+                    self.build_rosetta
+                )),
                 (Program::Container, ["image", "inspect", tag]) => {
                     if self.images.lock().unwrap().contains(*tag) {
                         ok("[]")
@@ -672,4 +679,67 @@ async fn a_failed_check_says_nothing_of_the_remote_credentials() {
         .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert!(!body.to_string().contains("s3cr3tvalue"), "{body}");
+}
+
+#[tokio::test]
+async fn a_build_that_needs_rosetta_says_how_to_fix_it() {
+    let mut api = Api::new().await;
+    let fake = Arc::new(Fake::new());
+    *fake.outcome.lock().unwrap() = Box::new(|_| {
+        (
+            false,
+            "Error: Error Domain=VZErrorDomain Code=2 \"Rosetta is not installed\"\n".into(),
+        )
+    });
+    with_fake(&mut api, fake.clone());
+    api.call("POST", "/api/factory/containers/base/rebuild", None)
+        .await;
+    assert_eq!(settled(&api, "base").await["status"], "failed");
+    let error = output(&api, "base").await["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("softwareupdate --install-rosetta"),
+        "{error}"
+    );
+    assert!(error.contains("rosetta = false"), "{error}");
+}
+
+#[tokio::test]
+async fn a_runtime_set_to_use_a_missing_rosetta_says_how_to_fix_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for (rosetta_dir, ready) in [
+        (dir.path().join("missing"), false),
+        (dir.path().into(), true),
+    ] {
+        let mut api = Api::new().await;
+        let fake = Arc::new(Fake {
+            build_rosetta: true,
+            ..Fake::new()
+        });
+        with_fake(&mut api, fake.clone());
+        api.state.factory_containers = api
+            .state
+            .factory_containers
+            .clone()
+            .with_rosetta_dir(rosetta_dir);
+        let (_, body) = api.get("/api/factory/containers").await;
+        let problems = body["runtime"]["problems"].to_string();
+        assert_eq!(
+            !problems.contains("softwareupdate --install-rosetta"),
+            ready,
+            "{problems}"
+        );
+        let (status, _) = api
+            .call("POST", "/api/factory/containers/base/rebuild", None)
+            .await;
+        if ready {
+            assert_eq!(status, StatusCode::ACCEPTED);
+            settled(&api, "base").await;
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert!(fake.builds().is_empty());
+        }
+    }
 }

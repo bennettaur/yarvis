@@ -622,6 +622,11 @@ run them:
   [github.com/apple/container](https://github.com/apple/container), and its
   service running (`container system start`, from a terminal). Yarvis never
   installs it or starts the service;
+- Rosetta, which `container` uses for builds by default. Install it with
+  `softwareupdate --install-rosetta`, or turn it off: set `rosetta = false`
+  under `[build]` in `~/.config/container/config.toml`, then run
+  `container system stop` and `container system start`. Settings says
+  so when `container` is set to use it and it isn't installed;
 - Claude Code on the Mac, whose version the image installs, so a builder in
   the container behaves like one on the Mac.
 
@@ -662,8 +667,7 @@ Mac. A build stops after 50 minutes, and one whose server stopped mid-build
 is given up after 75 minutes. A failed rebuild keeps the last image it had.
 **Show build output** shows the end of the last build's output, with
 anything shaped like a credential removed; reading it needs a device with
-the admin scope. Whether stopping a build also stops the work in the
-build VM hasn't been checked against Apple's `container` yet.
+the admin scope. Stopping a build also stops the work in the build VM.
 
 ## Steps and reports
 

@@ -8,6 +8,7 @@ pub mod images;
 pub mod runner;
 pub mod store;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use yarvis_llm::error::redact_secrets;
 use self::build::{
     StartError, check_base, check_repo, runtime_status, start_base_rebuild, start_repo_rebuild,
 };
-use self::detect::RuntimeStatus;
+use self::detect::{ROSETTA_DIR, RuntimeStatus};
 use self::runner::{ContainerRunner, SystemRunner};
 use self::store::{BASE_KEY, image_output, list_images, repo_key};
 use crate::AppState;
@@ -40,6 +41,7 @@ const RUNTIME_CACHE_TTL: Duration = Duration::from_secs(10);
 pub struct State {
     runner: Arc<dyn ContainerRunner>,
     runtime: Arc<Mutex<Option<(Instant, RuntimeStatus)>>>,
+    rosetta_dir: PathBuf,
 }
 
 impl Default for State {
@@ -54,7 +56,18 @@ impl State {
         Self {
             runner,
             runtime: Arc::default(),
+            rosetta_dir: PathBuf::from(ROSETTA_DIR),
         }
+    }
+
+    /// The same state looking for Rosetta at `dir`. For tests.
+    pub fn with_rosetta_dir(mut self, dir: PathBuf) -> Self {
+        self.rosetta_dir = dir;
+        self
+    }
+
+    pub(crate) fn rosetta_dir(&self) -> &std::path::Path {
+        &self.rosetta_dir
     }
 
     pub fn runner(&self) -> &dyn ContainerRunner {

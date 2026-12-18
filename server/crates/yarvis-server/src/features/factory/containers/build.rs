@@ -16,7 +16,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::detect::{RuntimeStatus, detect};
+use super::detect::{ROSETTA_PROBLEM, RuntimeStatus, detect};
 use super::images::{
     BASE_CONTAINERFILE, FETCH_DEPS_SCRIPT, base_tag, layer_containerfile, layer_inputs, repo_tag,
 };
@@ -32,6 +32,10 @@ use crate::features::factory::pr_review::snapshot::{
 /// [`super::store::TAKEOVER_AFTER_SECS`].
 const BUILD_TIMEOUT: Duration = Duration::from_secs(50 * 60);
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the builder VM prints when `container` is set to use Rosetta, its
+/// default, and Rosetta isn't installed.
+const ROSETTA_MISSING: &str = "Rosetta is not installed";
 
 /// Why a rebuild or a check didn't start.
 #[derive(Debug)]
@@ -81,7 +85,8 @@ pub async fn runtime_status(state: &AppState) -> RuntimeStatus {
         return status;
     }
     let program = configured_claude_program(state).await;
-    let status = detect(containers.runner(), program).await;
+    let rosetta_installed = containers.rosetta_dir().exists();
+    let status = detect(containers.runner(), program, rosetta_installed).await;
     containers.cache_runtime(&status).await;
     status
 }
@@ -128,6 +133,8 @@ async fn container_build(
             let output = format!("{}{}", out.stdout, out.stderr);
             if out.success {
                 (Ok(()), output)
+            } else if output.contains(ROSETTA_MISSING) {
+                (Err(ROSETTA_PROBLEM.into()), output)
             } else {
                 (
                     Err("`container build` failed; its output is below".into()),

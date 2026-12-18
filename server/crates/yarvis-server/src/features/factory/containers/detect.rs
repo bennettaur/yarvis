@@ -1,5 +1,6 @@
 //! Whether this Mac can run container builders: Apple silicon, macOS 26 or
-//! later, the `container` CLI, and its system service running. Yarvis only
+//! later, the `container` CLI, its system service running, and Rosetta when
+//! `container` is set to build with it. Yarvis only
 //! reports what's missing. It never installs `container` or starts its
 //! service, which the user does once from a terminal.
 
@@ -15,6 +16,14 @@ use super::runner::{ContainerRunner, Invocation, Program};
 pub const MIN_MACOS_MAJOR: u32 = 26;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Where macOS installs Rosetta.
+pub const ROSETTA_DIR: &str = "/Library/Apple/usr/share/rosetta";
+
+pub const ROSETTA_PROBLEM: &str = "`container` is set to build with Rosetta, which isn't installed. \
+    Install it with `softwareupdate --install-rosetta`, or set `rosetta = false` under \
+    `[build]` in ~/.config/container/config.toml and run `container system stop` then \
+    `container system start`.";
 
 /// What Settings shows about the runtime. `problems` is empty when container
 /// builders can run here.
@@ -52,7 +61,12 @@ async fn probe(runner: &dyn ContainerRunner, program: Program, args: &[&str]) ->
 }
 
 /// Checks every requirement, each with its own short-lived program.
-pub async fn detect(runner: &dyn ContainerRunner, claude_program: String) -> RuntimeStatus {
+/// `rosetta_installed` says whether Rosetta is on this Mac.
+pub async fn detect(
+    runner: &dyn ContainerRunner,
+    claude_program: String,
+    rosetta_installed: bool,
+) -> RuntimeStatus {
     let (arch, macos, container, claude) = tokio::join!(
         probe(runner, Program::Uname, &["-m"]),
         probe(runner, Program::SwVers, &["-productVersion"]),
@@ -76,6 +90,12 @@ pub async fn detect(runner: &dyn ContainerRunner, claude_program: String) -> Run
             .await
             .is_ok_and(|out| out.success);
     let claude_version = claude.as_deref().and_then(parse_claude_version);
+    // The builder VM won't start when `container` wants Rosetta and it's missing.
+    let needs_rosetta = system_running
+        && !rosetta_installed
+        && probe(runner, Program::Container, &["system", "property", "list"])
+            .await
+            .is_some_and(|out| builds_with_rosetta(&out));
 
     let mut problems = Vec::new();
     if architecture.as_deref() != Some("arm64") {
@@ -97,6 +117,9 @@ pub async fn detect(runner: &dyn ContainerRunner, claude_program: String) -> Run
                 .to_string(),
         );
     }
+    if needs_rosetta {
+        problems.push(ROSETTA_PROBLEM.to_string());
+    }
     if claude_version.is_none() {
         problems.push(
             "Claude Code didn't report a plain version (such as 2.1.3), so the base image can't pin it."
@@ -111,6 +134,16 @@ pub async fn detect(runner: &dyn ContainerRunner, claude_program: String) -> Run
         claude_version,
         problems,
     }
+}
+
+/// Whether `container system property list`, which prints TOML, has
+/// `rosetta = true` under `[build]`. Output it can't read counts as no.
+fn builds_with_rosetta(properties: &str) -> bool {
+    properties
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| table.get("build")?.get("rosetta")?.as_bool())
+        .unwrap_or(false)
 }
 
 fn macos_supported(version: &str) -> bool {
@@ -143,6 +176,19 @@ pub fn is_plain_semver(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // `container system property list` from container 1.7.1, trimmed.
+    const PROPERTIES: &str = "[build]\ncpus = 2\nimage = \"ghcr.io/apple/container-builder-shim/builder:0.13.3\"\nmemory = \"2048mb\"\nrosetta = ROSETTA\n\n[container]\ncpus = 4\n\n[machine]\nhomeMount = \"rw\"\n";
+
+    #[test]
+    fn rosetta_is_read_from_the_build_properties() {
+        assert!(builds_with_rosetta(&PROPERTIES.replace("ROSETTA", "true")));
+        assert!(!builds_with_rosetta(
+            &PROPERTIES.replace("ROSETTA", "false")
+        ));
+        assert!(!builds_with_rosetta("[container]\nrosetta = true\n"));
+        assert!(!builds_with_rosetta("not toml ["));
+    }
 
     #[test]
     fn only_a_plain_claude_version_is_taken() {

@@ -94,9 +94,8 @@ async fn read_tail(stream: Option<impl AsyncRead + Unpin>) -> String {
     String::from_utf8_lossy(tail.make_contiguous()).into_owned()
 }
 
-/// Kills the program and everything it started. Whether killing the
-/// `container` CLI also stops a build running in its builder VM is
-/// unverified.
+/// Kills the program and everything it started. On container 1.7.1, killing
+/// the `container build` CLI also stops the build in its builder VM.
 fn kill_group(pid: Option<u32>) {
     let Some(pgid) = pid.and_then(|pid| i32::try_from(pid).ok()) else {
         return;

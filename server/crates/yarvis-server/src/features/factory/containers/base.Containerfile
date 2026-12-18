@@ -25,6 +25,10 @@ RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 
 RUN useradd --create-home --shell /bin/bash builder
+# Debian's /etc/profile resets PATH, so a login shell would lose the
+# builder's toolchains without this.
+RUN printf '%s\n' 'export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"' \
+        > /etc/profile.d/yarvis-path.sh
 USER builder
 ENV PATH=/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
