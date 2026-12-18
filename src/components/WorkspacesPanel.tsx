@@ -11,6 +11,7 @@ import {
   ptyExists,
   startClaudeSession,
 } from "../lib/pty";
+import { visitPlace } from "../lib/recentPlaces";
 import { createRepo, listRepoBranches, listRepos, type Repo } from "../lib/repos";
 import { primeCache, useCachedResource } from "../lib/resourceCache";
 import { BUILTIN_HARNESS_ID } from "../lib/settings";
@@ -260,6 +261,13 @@ export default function WorkspacesPanel({
     setViewedWorkspace(selectedId);
     return () => setViewedWorkspace(null);
   }, [selectedId]);
+
+  // Feeds the quick switcher's recent list and its "back to the previous one".
+  useEffect(() => {
+    if (!selectedId || creating) return;
+    visitPlace({ kind: "workspace", id: selectedId });
+    return () => visitPlace(null);
+  }, [selectedId, creating]);
 
   // Honor a cross-tab open request (Issues "Start work"): select the workspace.
   // Nothing about the kick-off rides along — the server holds the prompt on the
