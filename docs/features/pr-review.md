@@ -61,6 +61,11 @@ accepts:
 - `repo#123` (GitHub only), which is matched against your registered repos. If
   the name matches several owners, you are asked which one.
 
+**Recently viewed**, above the lists, holds the last 10 PRs you opened, newest
+first. It comes from the activity log, so PRs opened on your other devices show
+too. PRs from a provider that isn't set up are left out. Click the heading to
+fold it.
+
 Leaving the PRs tab and coming back puts you where you were: the same
 provider, the same list, and the same PR if you had one open. That also
 survives a restart.

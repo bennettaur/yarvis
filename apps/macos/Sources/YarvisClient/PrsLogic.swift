@@ -353,6 +353,30 @@ extension PrSummary {
     }
 }
 
+public let recentPrsLimit = 10
+
+/// The distinct PRs in `pr.viewed` events, which arrive newest first. A summary
+/// carries only ref, title and URL; the detail reads the rest from the ref.
+public func recentPrs(from events: [EventRecord]) -> [PrSummary] {
+    var seen = Set<String>()
+    var out: [PrSummary] = []
+    for event in events {
+        guard out.count < recentPrsLimit else { break }
+        guard let payload = event.payload, let ref = payload["ref"].flatMap(prRef),
+              let title = payload["title"]?.stringValue, let url = payload["url"]?.stringValue,
+              seen.insert(ref.key).inserted
+        else { continue }
+        out.append(PrSummary(ref: ref, title: title, url: url, author: "", draft: false,
+                             state: "", createdAt: "", updatedAt: ""))
+    }
+    return out
+}
+
+private func prRef(_ value: JSONValue) -> PrRef? {
+    guard let data = try? JSONEncoder().encode(value) else { return nil }
+    return try? JSONDecoder().decode(PrRef.self, from: data)
+}
+
 /// The file's page on the provider at `headSha`, from the PR's own link, or
 /// nil when the link isn't a PR page or the path has `.`/`..` segments.
 public func prFileURL(prUrl: String, provider: PrProvider, headSha: String, path: String) -> String? {

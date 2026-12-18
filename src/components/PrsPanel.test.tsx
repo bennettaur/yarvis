@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrsPlace } from "../lib/pr/panelState";
-import { firstPaintOf, mountForInteraction, renderToHtml } from "../test/render";
+import { firstPaintOf, mountForInteraction, renderToHtml, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrsPanel from "./PrsPanel";
 
@@ -36,6 +36,9 @@ const summaryOf = (raw: typeof MY_PR) => ({
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+/** The `pr.viewed` rows the event log answers with. */
+let recentEvents: unknown[] = [];
+
 /** UI event types posted during a render, so tests can assert on `pr.viewed`. */
 let recordedEvents: string[] = [];
 
@@ -70,6 +73,7 @@ stubSidecarApi({
   getDbHealth: async () => ({ configured: true, reachable: true }),
   sidecarFetch: async (path: string, init?: RequestInit) => {
     if (holdResponses) await holdResponses;
+    if (path.startsWith("/api/events?")) return json({ items: recentEvents, total: 0 });
     if (path === "/api/events") {
       recordedEvents.push(JSON.parse(String(init?.body)).type);
       return json({ ok: true });
@@ -159,9 +163,16 @@ const readPlace = (): PrsPlace => JSON.parse(localStorage.getItem(STORAGE_KEY) ?
 const LIST_NAV = "Needs review";
 
 describe("PrsPanel place", () => {
+  let mounted: Awaited<ReturnType<typeof mountForInteraction>> | null = null;
+  afterEach(() => {
+    mounted?.unmount();
+    mounted = null;
+  });
+
   beforeEach(() => {
     localStorage.clear();
     recordedEvents = [];
+    recentEvents = [];
     holdResponses = null;
     azureViewerBody = { error: "no pat" };
     githubViewerReply = null;
@@ -259,6 +270,21 @@ describe("PrsPanel place", () => {
     await renderToHtml(<PrsPanel />);
 
     expect(readPlace()).toEqual(place);
+  });
+
+  it("opens a recently viewed PR from the list view", async () => {
+    const viewed = { ...MY_PR, number: 31, title: "Split the tokenizer" };
+    recentEvents = [{ payload: summaryOf(viewed) }];
+    mounted = await mountForInteraction(<PrsPanel />);
+    expect(mounted.host.textContent).toContain("Recently viewed");
+
+    const row = [...mounted.host.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes(viewed.title),
+    );
+    row?.click();
+    await waitFor(() => !mounted?.host.textContent?.includes(LIST_NAV), "the detail view");
+
+    expect(recordedEvents).toContain("pr.viewed");
   });
 
   it("drops a remembered PR whose provider is no longer configured", async () => {

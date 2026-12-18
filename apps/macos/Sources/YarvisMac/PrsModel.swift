@@ -43,6 +43,9 @@ final class PrsModel {
     private(set) var reviewing: ReviewingList?
     private(set) var reviewingLoading = false
     private(set) var filterResults: [PrSummary]?
+    /// PRs opened lately on any device, newest first.
+    private(set) var recent: [PrSummary] = []
+    private(set) var recentError: String?
     /// A load running behind lists already on screen, or the first one.
     private(set) var refreshing = 0
     /// Why the lists didn't load.
@@ -95,6 +98,7 @@ final class PrsModel {
         if !githubProbing { probeGithub() }
         if !azureProbing { probeAzure() }
         reloadLists()
+        loadRecent()
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -256,6 +260,24 @@ final class PrsModel {
         Task { [client] in
             if let status = try? await client.prStatus(ref) { rowStatus[ref.key] = status }
         }
+    }
+
+    /// More events than PRs listed, since going back and forth logs the same PR repeatedly.
+    func loadRecent() {
+        Task { [client] in
+            do {
+                let page = try await client.events(types: ["pr.viewed"], search: nil, limit: 200, offset: 0)
+                let prs = recentPrs(from: page.items)
+                if recent != prs { recent = prs }
+                recentError = nil
+            } catch {
+                recentError = error.localizedDescription
+            }
+        }
+    }
+
+    var recentCollapsed = UserDefaults.standard.bool(forKey: "prs.recentCollapsed") {
+        didSet { UserDefaults.standard.set(recentCollapsed, forKey: "prs.recentCollapsed") }
     }
 
     func isCollapsed(_ repo: String) -> Bool { collapsedRepos.contains(repo) }

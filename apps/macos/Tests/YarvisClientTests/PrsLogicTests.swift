@@ -220,3 +220,26 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         #expect(PrsPlace.restored(from: try JSONEncoder().encode(unsafe)).selected == nil)
     }
 }
+
+@Suite struct RecentPrsTests {
+    private func viewed(_ number: Int, title: String) -> String {
+        #"{"id":"e","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"ref":{"provider":"github","owner":"o","repo":"api","number":\#(number)},"title":"\#(title)","url":"https://github.com/o/api/pull/\#(number)"}}"#
+    }
+
+    private func events(_ rows: [String]) throws -> [EventRecord] {
+        try JSONDecoder().decode([EventRecord].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+    }
+
+    @Test func listsEachPrOnceAtItsNewestView() throws {
+        let rows = [viewed(2, title: "Renamed"), viewed(1, title: "One"), viewed(2, title: "Old")]
+        #expect(try recentPrs(from: events(rows)).map(\.title) == ["Renamed", "One"])
+    }
+
+    @Test func keepsTheNewestFewAndSkipsUnreadableEvents() throws {
+        let bad = #"{"id":"b","type":"pr.viewed","occurredAt":"2026-12-01T00:00:00Z","payload":{"title":"no ref"}}"#
+        let rows = [bad] + (1...15).map { viewed($0, title: "PR \($0)") }
+        let prs = try recentPrs(from: events(rows))
+        #expect(prs.count == recentPrsLimit)
+        #expect(prs.first?.title == "PR 1")
+    }
+}
