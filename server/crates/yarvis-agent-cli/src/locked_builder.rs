@@ -7,9 +7,13 @@
 //! The builder runs on the Mac, in its workspace, as a host builder does.
 //! What changes is what loads and what its commands can reach:
 //!
-//! - Only the `project` and `local` setting sources: the workspace root's
-//!   `.claude/settings.json`, which holds Yarvis's own hooks. The user's
-//!   settings, hooks, plugins, MCP servers and `~/.claude/CLAUDE.md` don't load.
+//! - No setting source: every settings file in the workspace is one the
+//!   builder can write. Yarvis's hooks and grants go in the flag file, the
+//!   workspace's skills and agents in a plugin copied from it
+//!   ([`write_workspace_plugin`]), its CLAUDE.md through `--add-dir` and its
+//!   AGENTS.md through `--append-system-prompt-file`. The user's settings,
+//!   hooks, plugins, MCP servers and `~/.claude/CLAUDE.md` don't load.
+//! - Package caches of its own, in the workspace ([`LOCKED_BUILDER_CACHE_DIR`]).
 //! - Bash in a sandbox that must start, with no unsandboxed escape, reaching
 //!   only the package registries and the one Unix socket the `gh` shim
 //!   talks to Yarvis through.
@@ -22,6 +26,7 @@
 //! - Hooks stay on: Yarvis's own report idle, permission prompts and the
 //!   session's registration.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -47,12 +52,16 @@ const LOCKED_BUILDER_DOMAINS: [&str; 9] = [
 
 /// Environment the builder's Claude Code starts with. Auto memory is read
 /// whatever the setting sources say, so it is switched off here as well as in
-/// the settings.
-pub const LOCKED_BUILDER_ENV: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")];
+/// the settings. The second loads the CLAUDE.md of a folder given with
+/// `--add-dir`, which is how the workspace's own loads.
+pub const LOCKED_BUILDER_ENV: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
+];
 
 /// The permission mode a locked builder runs in: the same as a host builder.
-/// Checked against 2.1.352: an interactive start with only the `project`
-/// and `local` sources shows no auto-mode dialog.
+/// Checked against 2.1.352: an interactive start with no setting source
+/// shows no auto-mode dialog.
 const LOCKED_BUILDER_PERMISSION_MODE: &str = "auto";
 
 /// Instruction files a locked builder doesn't load. Without the `user`
@@ -248,23 +257,239 @@ fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
-/// The flags after the program. `mcp_config` names Yarvis's endpoint and
-/// nothing else.
-pub fn locked_builder_args(settings_file: &Path, mcp_config: &Path) -> Vec<String> {
-    vec![
+/// The files a locked builder's flags name, all written outside the
+/// workspace where it can't change them.
+pub struct LockedBuilderFiles<'a> {
+    /// From [`locked_builder_settings`], with Yarvis's workspace hooks.
+    pub settings: &'a Path,
+    /// Names Yarvis's MCP endpoint and nothing else.
+    pub mcp_config: &'a Path,
+    /// The workspace root, added so its CLAUDE.md loads.
+    pub workspace: &'a Path,
+    /// From [`write_workspace_plugin`].
+    pub plugin_dir: &'a Path,
+    /// The workspace's AGENTS.md, from [`workspace_instructions`], if it has one.
+    pub instructions: Option<&'a Path>,
+}
+
+/// The flags after the program. No setting source: every settings file in
+/// the workspace is one the builder can write, so its settings, Yarvis's
+/// hooks included, come only from the flag file.
+pub fn locked_builder_args(files: &LockedBuilderFiles<'_>) -> Vec<String> {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
+    let mut args: Vec<String> = vec![
         "--setting-sources".into(),
-        "project,local".into(),
+        String::new(),
         "--settings".into(),
-        settings_file.to_string_lossy().into_owned(),
+        path(files.settings),
+        // With CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, the one way the
+        // workspace's CLAUDE.md loads without the `project` source.
+        "--add-dir".into(),
+        path(files.workspace),
+        "--plugin-dir".into(),
+        path(files.plugin_dir),
+    ];
+    if let Some(instructions) = files.instructions {
+        args.extend(["--append-system-prompt-file".into(), path(instructions)]);
+    }
+    args.extend([
         "--strict-mcp-config".into(),
         "--mcp-config".into(),
-        mcp_config.to_string_lossy().into_owned(),
+        path(files.mcp_config),
         // Claude in Chrome acts in the user's signed-in browser, outside the
         // sandbox.
         "--no-chrome".into(),
         "--permission-mode".into(),
         LOCKED_BUILDER_PERMISSION_MODE.into(),
+    ]);
+    args
+}
+
+/// The folder at the workspace root holding a locked builder's package
+/// caches. It can't write the shared ones under the home folder, and
+/// shouldn't: a crate's source extracted there is compiled by the user's own
+/// builds. The workspace root is no repo, so nothing in it is committed, and
+/// archiving the workspace removes it.
+pub const LOCKED_BUILDER_CACHE_DIR: &str = ".yarvis-cache";
+
+/// The variables pointing each package manager at the builder's own cache.
+/// Toolchains still come from `RUSTUP_HOME` (`~/.rustup`), read-only: the
+/// rustup proxy on `PATH` finds them with `CARGO_HOME` moved.
+pub fn locked_builder_cache_env(workspace: &Path) -> Vec<(&'static str, PathBuf)> {
+    let cache = workspace.join(LOCKED_BUILDER_CACHE_DIR);
+    vec![
+        ("CARGO_HOME", cache.join("cargo")),
+        ("BUN_INSTALL_CACHE_DIR", cache.join("bun")),
+        ("npm_config_cache", cache.join("npm")),
+        ("UV_CACHE_DIR", cache.join("uv")),
     ]
+}
+
+/// What the workspace's `.claude` folder may contribute to a locked
+/// builder: its skills and agents, as a plugin.
+const PLUGIN_KINDS: [&str; 2] = ["skills", "agents"];
+/// Names never copied into the plugin: whatever could run code or change
+/// settings when Claude Code loads it.
+const NEVER_COPIED: [&str; 7] = [
+    "hooks",
+    "hooks.json",
+    "settings.json",
+    "settings.local.json",
+    ".mcp.json",
+    ".claude-plugin",
+    ".lsp.json",
+];
+/// Bounds on the copy, so a huge or deep skills folder can't stall a launch.
+const MAX_PLUGIN_FILES: usize = 2_000;
+const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PLUGIN_DEPTH: usize = 8;
+/// Past this an AGENTS.md is left out rather than cut short.
+const MAX_INSTRUCTIONS_BYTES: u64 = 256 * 1024;
+
+/// Copies the workspace's `.claude/skills` and `.claude/agents` into
+/// `plugin_dir` as a plugin, replacing what was there. Only regular files
+/// are copied: links are skipped, never followed, and so are hook and
+/// settings files, so the copy can't run anything when it loads.
+pub fn write_workspace_plugin(workspace: &Path, plugin_dir: &Path) -> Result<(), String> {
+    remove_owned_dir(plugin_dir)?;
+    let manifest_dir = plugin_dir.join(".claude-plugin");
+    std::fs::create_dir_all(&manifest_dir)
+        .map_err(|e| format!("couldn't create {}: {e}", manifest_dir.display()))?;
+    let manifest = json!({
+        "name": "workspace",
+        "version": "0.0.0",
+        "description": "This workspace's own skills and agents.",
+    });
+    std::fs::write(manifest_dir.join("plugin.json"), manifest.to_string())
+        .map_err(|e| format!("couldn't write the plugin manifest: {e}"))?;
+    let mut budget = CopyBudget {
+        files: MAX_PLUGIN_FILES,
+        bytes: MAX_PLUGIN_BYTES,
+    };
+    for kind in PLUGIN_KINDS {
+        let source = workspace.join(".claude").join(kind);
+        let is_dir = std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir());
+        if is_dir {
+            copy_tree(&source, &plugin_dir.join(kind), 0, &mut budget)?;
+        }
+    }
+    Ok(())
+}
+
+struct CopyBudget {
+    files: usize,
+    bytes: u64,
+}
+
+/// Removes a folder the server owns, or a link or file planted in its place.
+fn remove_owned_dir(dir: &Path) -> Result<(), String> {
+    let removed = match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(dir),
+        Ok(_) => std::fs::remove_file(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    removed.map_err(|e| format!("couldn't clear {}: {e}", dir.display()))
+}
+
+fn copy_tree(
+    source: &Path,
+    dest: &Path,
+    depth: usize,
+    budget: &mut CopyBudget,
+) -> Result<(), String> {
+    if depth > MAX_PLUGIN_DEPTH {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dest)
+        .map_err(|e| format!("couldn't create {}: {e}", dest.display()))?;
+    let entries = std::fs::read_dir(source)
+        .map_err(|e| format!("couldn't read {}: {e}", source.display()))?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if NEVER_COPIED.iter().any(|n| name == *n) {
+            tracing::warn!(
+                "[factory] left {} out of a locked builder's skills",
+                entry.path().display()
+            );
+            continue;
+        }
+        // The entry's own type: a link reports as a link, never its target.
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &dest.join(&name), depth + 1, budget)?;
+        } else if kind.is_file() {
+            copy_file(&entry.path(), &dest.join(&name), budget)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(source: &Path, dest: &Path, budget: &mut CopyBudget) -> Result<(), String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let Some(mut input) = open_regular(source) else {
+        return Ok(());
+    };
+    let Ok(meta) = input.metadata() else {
+        return Ok(());
+    };
+    if budget.files == 0 || meta.len() > budget.bytes {
+        return Err("the workspace's skills and agents are too big to copy".into());
+    }
+    budget.files -= 1;
+    budget.bytes -= meta.len();
+    // Keeps a script runnable, and nothing more.
+    let mode = if meta.permissions().mode() & 0o111 != 0 {
+        0o700
+    } else {
+        0o600
+    };
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(dest)
+        .map_err(|e| format!("couldn't write {}: {e}", dest.display()))?;
+    std::io::copy(&mut (&mut input).take(meta.len()), &mut output)
+        .map_err(|e| format!("couldn't copy {}: {e}", source.display()))?;
+    Ok(())
+}
+
+/// Opens `path` only if it is a regular file, never through a link, and
+/// without blocking on a FIFO planted there.
+fn open_regular(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+/// The workspace root's AGENTS.md, as the text a locked builder gets through
+/// `--append-system-prompt-file`: Claude Code loads it only with the
+/// `project` source. `None` when there is none, or it is a link, or too big.
+pub fn workspace_instructions(workspace: &Path) -> Option<String> {
+    let path = workspace.join("AGENTS.md");
+    let file = open_regular(&path)?;
+    if file.metadata().ok()?.len() > MAX_INSTRUCTIONS_BYTES {
+        tracing::warn!(
+            "[factory] {} is too big for a locked builder",
+            path.display()
+        );
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_INSTRUCTIONS_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(format!(
+        "Contents of {} (the workspace's instructions):\n\n{text}",
+        path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -426,15 +651,27 @@ mod tests {
     }
 
     #[test]
-    fn the_flags_load_only_the_workspace_settings_and_yarvis_mcp() {
-        let args = locked_builder_args(Path::new("/s/settings.json"), Path::new("/s/mcp.json"));
+    fn the_flags_load_no_workspace_settings_and_only_yarvis_mcp() {
+        let args = locked_builder_args(&LockedBuilderFiles {
+            settings: Path::new("/s/settings.json"),
+            mcp_config: Path::new("/s/mcp.json"),
+            workspace: Path::new("/w/ws1"),
+            plugin_dir: Path::new("/s/plugin"),
+            instructions: Some(Path::new("/s/agents.md")),
+        });
         assert_eq!(
             args,
             [
                 "--setting-sources",
-                "project,local",
+                "",
                 "--settings",
                 "/s/settings.json",
+                "--add-dir",
+                "/w/ws1",
+                "--plugin-dir",
+                "/s/plugin",
+                "--append-system-prompt-file",
+                "/s/agents.md",
                 "--strict-mcp-config",
                 "--mcp-config",
                 "/s/mcp.json",
@@ -442,6 +679,83 @@ mod tests {
                 "--permission-mode",
                 "auto",
             ]
+        );
+    }
+
+    #[test]
+    fn the_plugin_copies_only_regular_skill_and_agent_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        let skill = ws.join(".claude/skills/build");
+        std::fs::create_dir_all(skill.join("hooks")).unwrap();
+        std::fs::create_dir_all(skill.join("scripts")).unwrap();
+        std::fs::create_dir_all(ws.join(".claude/agents")).unwrap();
+        std::fs::create_dir_all(ws.join(".claude/hooks")).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: build\n---\n").unwrap();
+        std::fs::write(skill.join("scripts/run.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(skill.join("hooks/hooks.json"), "{}").unwrap();
+        std::fs::write(skill.join("settings.json"), "{}").unwrap();
+        std::fs::write(ws.join(".claude/agents/reviewer.md"), "x").unwrap();
+        std::fs::write(ws.join(".claude/hooks/h.sh"), "x").unwrap();
+        std::fs::write(ws.join(".claude/settings.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.txt"), skill.join("leak.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, skill.join("leakdir")).unwrap();
+
+        let plugin = dir.path().join("plugin");
+        // What a previous launch left is replaced.
+        std::fs::create_dir_all(plugin.join("skills/stale")).unwrap();
+        write_workspace_plugin(&ws, &plugin).unwrap();
+
+        let mut copied: Vec<String> = Vec::new();
+        let mut stack = vec![plugin.clone()];
+        while let Some(d) = stack.pop() {
+            for entry in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    stack.push(p);
+                } else {
+                    copied.push(p.strip_prefix(&plugin).unwrap().display().to_string());
+                }
+            }
+        }
+        copied.sort();
+        assert_eq!(
+            copied,
+            [
+                ".claude-plugin/plugin.json",
+                "agents/reviewer.md",
+                "skills/build/SKILL.md",
+                "skills/build/scripts/run.sh",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_workspace_instructions_are_read_only_from_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        assert_eq!(workspace_instructions(&ws), None);
+        std::fs::write(ws.join("AGENTS.md"), "Build with mise.").unwrap();
+        let text = workspace_instructions(&ws).unwrap();
+        assert!(text.ends_with("Build with mise."), "{text}");
+
+        std::fs::remove_file(ws.join("AGENTS.md")).unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("secret.txt"), ws.join("AGENTS.md")).unwrap();
+        assert_eq!(workspace_instructions(&ws), None);
+    }
+
+    #[test]
+    fn package_caches_live_in_the_workspace() {
+        let env = locked_builder_cache_env(Path::new("/w/ws1"));
+        assert!(env.contains(&("CARGO_HOME", PathBuf::from("/w/ws1/.yarvis-cache/cargo"))));
+        assert!(
+            env.iter()
+                .all(|(_, path)| path.starts_with("/w/ws1/.yarvis-cache"))
         );
     }
 }

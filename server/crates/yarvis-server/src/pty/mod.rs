@@ -943,6 +943,7 @@ impl PtyManager {
                     gh_socket: socket.path(),
                     server_program: &server_program,
                     readable: &readable,
+                    workspace_settings: &workspace.settings,
                     name,
                     remote_control,
                     resume,

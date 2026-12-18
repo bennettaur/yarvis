@@ -640,14 +640,17 @@ What it loads:
 
 - Not your user settings, hooks, MCP servers, plugins or skills, and not
   Claude Code's auto memory. Its only MCP server is Yarvis's.
-- The workspace's own `.claude` settings, hooks, skills and agents, as for
-  any session started there. Whatever those settings allow adds to the
-  limits below.
-- Instruction files: Claude Code walks up from the workspace folder and loads
-  each folder's `CLAUDE.md` and `AGENTS.md`, so the workspace's and its
-  repos' own files load. Yarvis excludes `~/.claude/CLAUDE.md`,
-  `~/.claude/rules/`, and every instruction file from the workspaces folder's
-  parent up to `/`, since those are yours.
+- No settings file from the workspace either, since the builder can write
+  them. Yarvis's own hooks and sandbox grants go in its settings file in
+  `factory-locked/<workspace>/` instead.
+- The workspace's skills and agents, copied at each start from its
+  `.claude/skills` and `.claude/agents` into a plugin in that same folder.
+  Only regular files are copied: links, hook files and settings files are
+  left out.
+- The workspace's own `CLAUDE.md`, and its `AGENTS.md`, which goes in as
+  part of the system prompt. Yarvis excludes `~/.claude/CLAUDE.md`,
+  `~/.claude/rules/`, and every instruction file from the workspaces
+  folder's parent up to `/`, links resolved, since those are yours.
 
 What its sandbox allows:
 
@@ -672,6 +675,14 @@ What its sandbox allows:
 - It writes only to its worktree, what its commits need in the repo's clone,
   and the temp folders Claude Code's sandbox always allows (`$TMPDIR` and
   `/private/tmp/claude-*`).
+- Its package downloads go to caches of its own in the workspace's
+  `.yarvis-cache` folder (cargo's registry, bun, npm and uv), never the
+  shared ones in your home folder, which your own builds read. Rust
+  toolchains still come from `~/.rustup`, read-only. Archiving the
+  workspace removes the caches.
+- Its sandbox is set when its session starts. A worktree it adds with
+  `add_worktree` can be edited at once, but git can commit there only
+  after the session restarts, and the tool says so.
 - One Unix socket: its own, which its `gh` reads GitHub through (see below).
   No other socket, so no SSH or 1Password agent, Docker or Postgres socket.
   No loopback either, so a dev server the build starts can't be reached from

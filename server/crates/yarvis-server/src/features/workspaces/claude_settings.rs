@@ -480,6 +480,23 @@ fn try_write_claude_settings(
     Ok(())
 }
 
+/// What Yarvis puts in the workspace's settings file (its hooks, the sandbox
+/// grants for the worktrees, the denied tools), built without reading the
+/// file. A locked builder reads no workspace settings, since it can write
+/// them, so it gets these in its own settings file instead.
+pub fn yarvis_workspace_settings(
+    detail: &WorkspaceForSettings,
+) -> Result<Map<String, Value>, String> {
+    let repos = sandbox_repos_of(detail);
+    for repo in &repos {
+        ensure_branch_ref_dirs(repo).map_err(|e| e.to_string())?;
+    }
+    let mut settings =
+        build_claude_settings(&detail.id, &Map::new(), &repos).map_err(|e| e.to_string())?;
+    add_denied_tools(&mut settings, &detail.denied_tools);
+    Ok(settings)
+}
+
 /// Adds `denied` to the settings' `permissions.deny`, keeping what is
 /// already there. Deny rules win over any allow rule, in any settings file.
 fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {

@@ -862,12 +862,17 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
         .fetch_one(api.db())
         .await
         .unwrap();
-    assert_eq!(
-        workspace_factory_builder(&api.state.db, workspace_id).await,
-        Ok(FactoryBuilder::Locked(LockedWorkspace {
-            clone_paths: vec![clone.into()],
-        }))
-    );
+    let Ok(FactoryBuilder::Locked(LockedWorkspace {
+        clone_paths,
+        settings,
+    })) = workspace_factory_builder(&api.state.db, workspace_id).await
+    else {
+        panic!("the workspace doesn't launch locked");
+    };
+    assert_eq!(clone_paths, vec![std::path::PathBuf::from(clone)]);
+    // Yarvis's hooks travel in the builder's own settings, since it loads
+    // none from the workspace.
+    assert!(settings["hooks"]["SessionStart"].is_array(), "{settings:?}");
 
     sqlx::query("UPDATE workspaces SET factory_builder_isolation = 'container' WHERE id = $1")
         .bind(workspace_id)

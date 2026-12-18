@@ -218,6 +218,24 @@ pub async fn add_extra_worktree(
         path,
         branch,
         started_from: format!("origin/{start_point}"),
+        note: locked_builder_note(state, workspace_id).await,
+    })
+}
+
+/// A locked builder's sandbox settings are fixed when its session starts,
+/// since Claude Code never reads its settings file again, and every start
+/// builds them afresh from the workspace's rows. So the git grants for a new
+/// worktree reach it only on its next start.
+async fn locked_builder_note(state: &AppState, workspace_id: Uuid) -> Option<String> {
+    let builder =
+        crate::features::factory::app_identity::workspace_factory_builder(&state.db, workspace_id)
+            .await
+            .ok()?;
+    matches!(builder, crate::pty::FactoryBuilder::Locked(_)).then(|| {
+        "This workspace's builder is locked, and its sandbox is set when its session \
+         starts. You can edit files in the new worktree now, but git can commit there \
+         only after the session restarts."
+            .to_string()
     })
 }
 

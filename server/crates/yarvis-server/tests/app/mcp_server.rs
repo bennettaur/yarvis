@@ -1080,6 +1080,7 @@ mod workspace {
                     path: "/ws/service-a-stack-2".into(),
                     branch: "stack-2".into(),
                     started_from: "origin/main".into(),
+                    note: None,
                 })
             })),
             ..FakeActions::default()

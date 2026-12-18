@@ -1247,7 +1247,7 @@ async fn an_agent_the_user_starts_in_a_locked_build_workspace_launches_locked() 
         "{report}"
     );
     assert!(
-        report.contains("--setting-sources project,local"),
+        report.contains("--setting-sources  --settings "),
         "the agent wasn't launched locked: {report}"
     );
     let socket = report.split('|').nth(1).unwrap_or_default();

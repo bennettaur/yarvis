@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_ENV, LockedBuilderPaths, locked_builder_args, locked_builder_settings,
+    LOCKED_BUILDER_ENV, LockedBuilderFiles, LockedBuilderPaths, locked_builder_args,
+    locked_builder_cache_env, locked_builder_settings, workspace_instructions,
+    write_workspace_plugin,
 };
 
 use super::gh_socket::GH_SOCKET_ENV;
@@ -44,6 +46,10 @@ pub struct LockedWorkspace {
     /// read them, since git reads the objects and config there; the rest of
     /// the home folder stays closed to them.
     pub clone_paths: Vec<PathBuf>,
+    /// What Yarvis would put in the workspace's settings file: its hooks and
+    /// the sandbox grants for the worktrees' git. They go in the builder's
+    /// own settings file, since it loads none from the workspace.
+    pub settings: Map<String, Value>,
 }
 
 /// The folder, beside `settings.json`, holding each locked builder's files
@@ -54,6 +60,8 @@ pub const LOCKED_BUILDER_DIR: &str = "factory-locked";
 const SETTINGS_FILE: &str = "settings.json";
 const MCP_FILE: &str = "mcp.json";
 const LAUNCH_FILE: &str = "launch.sh";
+const PLUGIN_DIR: &str = "plugin";
+const INSTRUCTIONS_FILE: &str = "agents.md";
 
 /// Everything a locked builder's Claude Code keeps from the terminal it
 /// starts in, besides its harness's plain variables. The launch runs under
@@ -162,6 +170,9 @@ pub(crate) struct LockedLaunch<'a> {
     /// What its commands may read outside the workspace and the
     /// toolchains: see [`yarvis_agent_cli::locked_builder::LockedBuilderPaths`].
     pub readable: &'a [PathBuf],
+    /// Yarvis's hooks and grants for the workspace: see
+    /// [`LockedWorkspace::settings`].
+    pub workspace_settings: &'a Map<String, Value>,
     pub name: &'a str,
     pub remote_control: bool,
     pub resume: Option<&'a str>,
@@ -180,19 +191,62 @@ pub(crate) fn write_locked_launch(
         .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
     check_locked_harness(harness)?;
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
-    let settings = locked_builder_settings(&LockedBuilderPaths {
+    let mut settings = locked_builder_settings(&LockedBuilderPaths {
         home: launch.home,
         workspace: launch.workspace,
         gh_socket: launch.gh_socket,
         server_program: launch.server_program,
         readable: launch.readable,
     });
+    merge_settings(
+        &mut settings,
+        &Value::Object(launch.workspace_settings.clone()),
+    );
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
-    let script = launch_script(&program, &settings_file, &mcp_file, harness, launch);
+    let plugin_dir = dir.join(PLUGIN_DIR);
+    write_workspace_plugin(launch.workspace, &plugin_dir)?;
+    let instructions = match workspace_instructions(launch.workspace) {
+        Some(text) => Some(write_review_file(&dir, INSTRUCTIONS_FILE, &text)?),
+        None => None,
+    };
+    let files = LockedBuilderFiles {
+        settings: &settings_file,
+        mcp_config: &mcp_file,
+        workspace: launch.workspace,
+        plugin_dir: &plugin_dir,
+        instructions: instructions.as_deref(),
+    };
+    let script = launch_script(&program, &files, harness, launch);
     let script_file = write_review_file(&dir, LAUNCH_FILE, &script)?;
     Ok(script_file)
+}
+
+/// Adds Yarvis's workspace settings to the locked ones. Objects merge,
+/// lists add the entries they lack (so both sets of hooks and grants stay),
+/// and where both set a plain value the locked one wins.
+fn merge_settings(locked: &mut Value, extra: &Value) {
+    match (locked, extra) {
+        (Value::Object(locked), Value::Object(extra)) => {
+            for (key, value) in extra {
+                match locked.get_mut(key) {
+                    Some(existing) => merge_settings(existing, value),
+                    None => {
+                        locked.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (Value::Array(locked), Value::Array(extra)) => {
+            for value in extra {
+                if !locked.contains(value) {
+                    locked.push(value.clone());
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `<base>/<workspace_id>`, created when missing, refused when it is a link.
@@ -215,8 +269,7 @@ fn locked_files_dir(base: &Path, workspace_id: &str) -> Result<PathBuf, String> 
 
 fn launch_script(
     program: &str,
-    settings_file: &Path,
-    mcp_file: &Path,
+    files: &LockedBuilderFiles<'_>,
     harness: &ResolvedHarness,
     launch: &LockedLaunch<'_>,
 ) -> String {
@@ -239,13 +292,20 @@ fn launch_script(
             .iter()
             .map(|(name, value)| format!("{name}={value}")),
     );
+    // After the passed variables, so these win over a `CARGO_HOME` the
+    // login shell or the harness set.
+    words.extend(
+        locked_builder_cache_env(launch.workspace)
+            .iter()
+            .map(|(name, path)| shell_single_quote(&format!("{name}={}", path.display()))),
+    );
     words.push(shell_single_quote(&format!(
         "{GH_SOCKET_ENV}={}",
         launch.gh_socket.display()
     )));
     words.push(program.into());
     words.extend(
-        locked_builder_args(settings_file, mcp_file)
+        locked_builder_args(files)
             .iter()
             .map(|arg| shell_single_quote(arg)),
     );
@@ -307,6 +367,7 @@ mod tests {
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
+                workspace_settings: &Map::new(),
                 name: "Fix it",
                 remote_control: false,
                 resume: None,
@@ -322,10 +383,12 @@ mod tests {
             )
         );
         assert!(!script.contains("GH_TOKEN"));
-        assert!(script.contains(
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' claude "
-        ));
-        assert!(script.contains("'--setting-sources' 'project,local'"));
+        assert!(script.contains(" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 "));
+        assert!(script.contains(" CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "));
+        assert!(script.contains(" 'CARGO_HOME=/Users/someone/w/ws1/.yarvis-cache/cargo' "));
+        assert!(script.contains(" 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' claude "));
+        assert!(script.contains("'--setting-sources' '' "));
+        assert!(script.contains("'--add-dir' '/Users/someone/w/ws1'"));
         assert!(script.contains("'--permission-mode' 'auto'"));
         assert!(!script.contains("bypassPermissions"));
         // The brief is one quoted argument.
@@ -360,6 +423,7 @@ mod tests {
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
+                workspace_settings: &Map::new(),
                 name: "x",
                 remote_control: false,
                 resume: Some("0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22"),
@@ -374,7 +438,7 @@ mod tests {
             ),
             "{script}"
         );
-        assert!(script.contains("'--setting-sources' 'project,local'"));
+        assert!(script.contains("'--setting-sources' '' "));
     }
 
     #[test]
@@ -390,6 +454,7 @@ mod tests {
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
+                workspace_settings: &Map::new(),
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -443,6 +508,7 @@ mod tests {
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
+                workspace_settings: &Map::new(),
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -456,5 +522,50 @@ mod tests {
             "{script}"
         );
         assert!(!script.contains("debug"), "{script}");
+    }
+
+    #[test]
+    fn the_workspace_hooks_and_grants_join_the_locked_settings() {
+        let base = tempfile::tempdir().unwrap();
+        let ws = "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11";
+        let workspace_settings = serde_json::json!({
+            "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "activity" }] }] },
+            "sandbox": {
+                "enabled": false,
+                "filesystem": { "allowWrite": ["/clone/.git/refs/heads/b"] },
+            },
+        });
+        write_locked_launch(
+            &harness("claude"),
+            &LockedLaunch {
+                base: base.path(),
+                workspace_id: ws,
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
+                workspace_settings: workspace_settings.as_object().unwrap(),
+                name: "x",
+                remote_control: false,
+                resume: None,
+                instruction: None,
+            },
+        )
+        .unwrap();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(base.path().join(ws).join(SETTINGS_FILE)).unwrap(),
+        )
+        .unwrap();
+        let pre_tool = settings["hooks"]["PreToolUse"].as_array().unwrap();
+        assert_eq!(pre_tool.len(), 2, "{pre_tool:?}");
+        assert_eq!(pre_tool[1]["hooks"][0]["command"], "activity");
+        assert_eq!(
+            settings["sandbox"]["filesystem"]["allowWrite"],
+            serde_json::json!(["/clone/.git/refs/heads/b"])
+        );
+        // A locked value the workspace's settings also set keeps the locked one.
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert!(settings["sandbox"]["filesystem"]["denyRead"].is_array());
     }
 }

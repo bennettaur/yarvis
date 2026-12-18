@@ -277,7 +277,8 @@ pub async fn workspace_factory_builder(
 }
 
 /// What a locked launch needs from the workspace's rows: its repos' clones,
-/// skipping removed repos as the sandbox grants do.
+/// skipping removed repos as the sandbox grants do, and what
+/// Yarvis would write into its settings file.
 async fn locked_workspace(
     db: &sqlx::PgPool,
     workspace_id: Uuid,
@@ -287,6 +288,9 @@ async fn locked_workspace(
         .map_err(|e| format!("couldn't read the locked builder's workspace: {e}"))?
         .ok_or("the locked builder's workspace doesn't exist")?;
     let view = crate::features::workspaces::service::session_side::settings_view(&detail);
+    let settings =
+        crate::features::workspaces::claude_settings::yarvis_workspace_settings(&view)
+            .map_err(|e| format!("couldn't build the locked builder's workspace settings: {e}"))?;
     let mut clone_paths: Vec<std::path::PathBuf> = view
         .repos
         .into_iter()
@@ -295,7 +299,10 @@ async fn locked_workspace(
         .collect();
     clone_paths.sort();
     clone_paths.dedup();
-    Ok(LockedWorkspace { clone_paths })
+    Ok(LockedWorkspace {
+        clone_paths,
+        settings,
+    })
 }
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only

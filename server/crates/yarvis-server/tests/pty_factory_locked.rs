@@ -123,7 +123,12 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
     let set_by_the_launch = [
         "HARNESS_PLAIN",
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
         "YARVIS_GH_SOCKET",
+        "CARGO_HOME",
+        "BUN_INSTALL_CACHE_DIR",
+        "npm_config_cache",
+        "UV_CACHE_DIR",
     ];
     for name in &names {
         assert!(
@@ -146,9 +151,11 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
     assert_eq!(
         args,
         format!(
-            "--setting-sources project,local --settings {} --strict-mcp-config --mcp-config {} \
-             --no-chrome --permission-mode auto Build the thing",
+            "--setting-sources  --settings {} --add-dir {} --plugin-dir {} --strict-mcp-config \
+             --mcp-config {} --no-chrome --permission-mode auto Build the thing",
             files.join("settings.json").display(),
+            server.dir.path().display(),
+            files.join("plugin").display(),
             files.join("mcp.json").display(),
         )
     );
