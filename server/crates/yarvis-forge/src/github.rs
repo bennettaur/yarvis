@@ -24,7 +24,7 @@ pub use client::{
     GitCommit, GithubClient, IssueCommentRef, IssueUpdate, NewPullRequest, POLL_BATCH_SIZE,
     PolledPr, PostedComment, PrFilesAtHead, PrNumberRef, PrReviewState, RepoIssuesFilter, RevertPr,
     ReviewCandidate, ReviewContribution, ReviewContributions, ReviewEvent, ReviewLineComment,
-    SubmittedReview, create_github_client,
+    SubmittedReview, create_github_client, has_every_label,
 };
 pub use endpoints::{GithubConfig, GithubEndpoints};
 pub use errors::{ClientError, FailureReason, GithubError, GraphqlErrorEntry};

@@ -28,6 +28,12 @@ const PAUSED_AT = "2026-12-13T10:00:00Z";
 describe("columnOf and waitingOn", () => {
   const cases: [string, Partial<FactoryRun>, BoardColumn, string][] = [
     ["queued", { status: "queued" }, "queued", "Waiting for a slot"],
+    [
+      "fed and waiting for Start",
+      { status: "queued", awaitingConfirm: true },
+      "queued",
+      "Waiting for you to start",
+    ],
     ["refining", { stage: "refine" }, "refine", "Planner writing criteria"],
     [
       "checking criteria",
@@ -90,6 +96,7 @@ describe("waitingOn", () => {
     ["pr_closed", "PR closed"],
     ["stream_dropped", "Ship stream gone"],
     ["pr_head_changed", "PR changed"],
+    ["fed_confirm", "Start fed ticket"],
     ["approve_pr", "Approve the PR"],
     ["app_pr_unpublished", "PR has commits the factory didn't publish"],
     ["app_checks_failed", "CI failed"],

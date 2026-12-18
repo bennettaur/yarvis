@@ -3,20 +3,24 @@
 //! after its PR was closed.
 
 use uuid::Uuid;
+use yarvis_forge::github::GithubClient;
 
+use super::config::get_factory_config;
 use super::engine::tick_soon;
+use super::feeder::file_start_request;
 use super::lines::current_lines;
 use super::notes::send_step_message_with;
 use super::protocol::RESUMED_PUBLISH;
 use super::protocol::send_to_session;
 use super::refine::stop_run_sessions;
+use super::requests::ring_for;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
-use super::store::{FactoryRun, NewRun, cancel_run, enqueue, set_paused};
+use super::store::{FactoryRun, FedSource, NewRun, cancel_run, enqueue_in, get_run, set_paused};
 use crate::AppState;
-use crate::factory_lines::LinePriority;
+use crate::factory_lines::{FactoryLine, LinePriority};
 use crate::features::github::github_client;
-use crate::features::workspaces::service::get_repo;
+use crate::features::workspaces::service::{Repo, get_repo};
 
 /// What to queue.
 pub struct QueueTicket<'a> {
@@ -79,6 +83,31 @@ pub async fn queue_ticket(
     let repo = get_repo(db, input.repo_id)
         .await?
         .ok_or_else(|| QueueError::Refused("repo not found".into()))?;
+    // Held to the range the line priorities map onto, so a request can't jump
+    // every line's queue.
+    let priority = input.priority.map_or_else(
+        || line.priority.run_priority(),
+        |p| {
+            p.clamp(
+                LinePriority::Low.run_priority(),
+                LinePriority::Urgent.run_priority(),
+            )
+        },
+    );
+    let run = queue_issue(state, line, &repo, number, priority).await?;
+    tick_soon(state);
+    Ok(run)
+}
+
+/// Copies an open issue and queues it on `line`. The caller has checked that
+/// the line builds in `repo`.
+async fn queue_issue(
+    state: &AppState,
+    line: &FactoryLine,
+    repo: &Repo,
+    number: i32,
+    priority: i32,
+) -> Result<FactoryRun, QueueError> {
     let github = github_client(state)
         .await
         .map_err(QueueError::Internal)?
@@ -90,6 +119,39 @@ pub async fn queue_ticket(
     if issue.summary.state != "open" {
         return Err(QueueError::Refused(format!("issue #{number} isn't open")));
     }
+    let copy = IssueCopy {
+        number,
+        title: &issue.summary.title,
+        body: &issue.body,
+        url: &issue.summary.url,
+    };
+    enqueue_copy(state, &github, line, repo, &copy, priority, None).await
+}
+
+/// The issue text a run is built from, copied when it is queued.
+pub(super) struct IssueCopy<'a> {
+    pub number: i32,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub url: &'a str,
+}
+
+/// Queues a copied issue on `line`: the one path for the user's queueing and
+/// the line's feeder (`fed`).
+pub(super) async fn enqueue_copy(
+    state: &AppState,
+    github: &GithubClient,
+    line: &FactoryLine,
+    repo: &Repo,
+    issue: &IssueCopy<'_>,
+    priority: i32,
+    fed: Option<FedSource<'_>>,
+) -> Result<FactoryRun, QueueError> {
+    let db = state
+        .db
+        .pool()
+        .map_err(|e| QueueError::Internal(e.to_string()))?;
+    let number = issue.number;
     // Snapshotted so a builder on a public repo is kept from the user's
     // memories. A failed read leaves it unknown, which counts as public.
     let repo_private = match github.repo_is_private(&repo.owner, &repo.repo).await {
@@ -103,38 +165,42 @@ pub async fn queue_ticket(
             None
         }
     };
-    let queued = enqueue(
-        db,
+    // A fed run's Start request goes in with it, so the run is never left
+    // waiting with nothing to start it.
+    let mut tx = db.begin().await?;
+    let queued = enqueue_in(
+        &mut tx,
         &NewRun {
-            repo_id: input.repo_id,
+            repo_id: repo.id,
             source_kind: "github_issue",
             source_number: number,
-            source_title: &issue.summary.title,
-            source_body: &issue.body,
-            source_url: &issue.summary.url,
-            // Held to the range the line priorities map onto, so a request
-            // can't jump every line's queue.
-            priority: input.priority.map_or_else(
-                || line.priority.run_priority(),
-                |p| {
-                    p.clamp(
-                        LinePriority::Low.run_priority(),
-                        LinePriority::Urgent.run_priority(),
-                    )
-                },
-            ),
+            source_title: issue.title,
+            source_body: issue.body,
+            source_url: issue.url,
+            priority,
             line,
             repo_private,
+            fed,
         },
     )
     .await?;
-    let Some(run) = queued else {
+    let Some(run_id) = queued else {
         return Err(QueueError::AlreadyQueued(format!(
             "issue #{number} is already queued, building or shipping its PR"
         )));
     };
-    tick_soon(state);
-    Ok(run)
+    let request = file_start_request(&mut tx, run_id).await?;
+    tx.commit().await?;
+    // While paused the request is filed but rings nothing; the page shows it.
+    let paused = get_factory_config(state).await.is_ok_and(|c| c.paused);
+    if let Some(request) = request
+        && !paused
+    {
+        ring_for(db, request).await;
+    }
+    get_run(db, run_id)
+        .await?
+        .ok_or_else(|| QueueError::Internal("the queued run is gone".into()))
 }
 
 /// Cancels a run that hasn't finished: the one path for the Factory page's

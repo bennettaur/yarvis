@@ -535,6 +535,32 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/notes.rs`). Notes count as read only once a send got through or
   the step they briefed started. What the tools read back from a run is
   fenced.
+  A line's feeder (`factory/feeder.rs`) queues issues with no model
+  involved, under static trust rules: authors by numeric id; no edit,
+  rename or required label by anyone else; no transferred or converted
+  issue (GraphQL's edit history and timeline, failing closed when it can't
+  read all of it); and not opened or edited by an unwatched turn through
+  `create_repo_issue` or `update_repo_issue`, which record origins by repo
+  id in `factory_created_issues` and `factory_issue_edits`
+  (`factory/created_issues.rs`), keeping the least trusted. A chat call is
+  trusted only when the user confirmed it or the turn read nothing
+  untrusted, and both tools ask before a chat call on a feeder repo. An
+  untrusted create writes a pending row first; an
+  untrusted edit is recorded before it is made, and not made when the
+  record fails. The feeder copies the text it checked, never re-reads it
+  (Queue again on a fed run re-queues that copy), never feeds an issue that
+  had a run on the line, and does nothing while the factory is paused. The
+  real control is the `fed_confirm` request: a line that confirms fed
+  tickets holds each one (`awaiting_confirm`) behind it, filed in the
+  enqueue's transaction and re-filed for any waiting run that lacks one,
+  and a line may turn it off only with a label filter. Its Start is
+  accepted only from the Factory page (`AnswerVia::FactoryPage`). Records
+  match every registered row with the repo's owner and name
+  (`SameRepo`) and GitHub's repo id; a chat turn reads its feeder repos once
+  (`ToolDeps::feeder_repos`), since a confirm check can't reach the database,
+  and a call on a repo fed since counts as unconfirmed. A lost create is
+  looked for by title, and otherwise holds issues with that title for a week. Fed briefs leave out
+  the issue URL and say the live issue is untrusted (`protocol::ticket_heading`).
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

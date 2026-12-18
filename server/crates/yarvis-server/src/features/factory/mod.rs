@@ -4,8 +4,10 @@
 
 pub mod app_identity;
 pub mod config;
+pub mod created_issues;
 pub mod criteria_review;
 pub mod engine;
+pub mod feeder;
 pub mod lines;
 pub mod notes;
 pub mod pr_review;
@@ -53,6 +55,26 @@ pub fn jobs() -> Vec<JobDefinition> {
                         "started {}, {} build(s) sent to PR review, {} failed",
                         summary.started, summary.built, summary.failed
                     )
+                });
+                Ok(JobResult {
+                    cursor: None,
+                    skipped: summary.is_empty(),
+                    detail,
+                })
+            }
+            .boxed()
+        }),
+        lease: None,
+    },
+    JobDefinition {
+        name: "factory-feeder".into(),
+        description: "Every 10 minutes, top up each factory line that has a feeder from its repo's open issues.".into(),
+        schedule: JobSchedule::Interval(feeder::FEED_EVERY),
+        run: Arc::new(|ctx| {
+            async move {
+                let summary = feeder::feed(&ctx.state).await?;
+                let detail = (!summary.is_empty()).then(|| {
+                    format!("fed {}, passed over {}", summary.fed, summary.skipped)
                 });
                 Ok(JobResult {
                     cursor: None,

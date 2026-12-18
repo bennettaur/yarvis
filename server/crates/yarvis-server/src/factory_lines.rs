@@ -37,6 +37,18 @@ pub const MAX_CRITERIA_REVIEW_ROUNDS: u32 = 5;
 /// the user decides. Each round is a builder turn and a review run.
 pub const MAX_FIX_ROUNDS: u32 = 5;
 
+/// The most tickets a feeder keeps waiting. Each is a copy of an issue that
+/// goes stale while it waits, and a line builds one at a time or a few.
+pub const MAX_KEEP_QUEUED: u32 = 10;
+
+/// The most authors a feeder trusts. The list is the user and maybe a
+/// co-maintainer; a long one is a sign it should be a different check.
+pub const MAX_FEEDER_AUTHORS: usize = 10;
+
+/// The most labels a feeder filters on, and the longest label GitHub allows.
+pub const MAX_FEEDER_LABELS: usize = 10;
+const MAX_LABEL_CHARS: usize = 50;
+
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
 
@@ -134,6 +146,37 @@ fn default_fix_rounds() -> u32 {
     DEFAULT_FIX_ROUNDS
 }
 
+fn default_confirm_fed() -> bool {
+    true
+}
+
+/// Where a feeder reads tickets from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FeederKind {
+    /// Open issues on one of the line's GitHub repos.
+    GithubIssues,
+}
+
+/// Keeps a line's queue topped up from a tracker, with no model involved.
+/// What it feeds becomes a builder's task, so who may have written it is
+/// narrowed here and checked again by the factory before each issue goes in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Feeder {
+    pub kind: FeederKind,
+    /// One of the line's registered repo ids.
+    pub repo: Uuid,
+    /// Numeric GitHub user ids, not logins: a login can be freed and taken
+    /// by someone else.
+    pub author_ids: Vec<u64>,
+    /// How many fed tickets the line keeps queued.
+    pub keep_queued: u32,
+    /// Only issues carrying every one of these labels. Empty means any.
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InFlight {
@@ -175,6 +218,13 @@ pub struct FactoryLine {
     /// Past that, the user decides. 0 sends the first fix verdict to them.
     #[serde(default = "default_fix_rounds")]
     pub fix_rounds: u32,
+    #[serde(default)]
+    pub feeder: Option<Feeder>,
+    /// Whether a fed ticket waits for the user to start it. On unless the
+    /// user turns it off, since a feeder can't tell who really wrote an issue
+    /// filed with their login.
+    #[serde(default = "default_confirm_fed")]
+    pub confirm_fed: bool,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -191,9 +241,22 @@ pub fn deserialize_lenient<'de, D: Deserializer<'de>>(
         entries
             .into_iter()
             .filter_map(|entry| serde_json::from_value(entry).ok())
+            .map(drop_invalid_feeder)
             .take(MAX_LINES)
             .collect(),
     ))
+}
+
+/// Saving validates a feeder, but a hand-edited file skips that, so a
+/// feeder that fails the rules is dropped on load rather than run.
+fn drop_invalid_feeder(mut line: FactoryLine) -> FactoryLine {
+    if let Some(feeder) = &line.feeder
+        && let Err(e) = validate_feeder(&line, feeder)
+    {
+        tracing::warn!("[factory] ignoring the {} line's feeder: {e}", line.id);
+        line.feeder = None;
+    }
+    line
 }
 
 pub fn is_valid_id(id: &str) -> bool {
@@ -277,6 +340,55 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
+        if let Some(feeder) = &line.feeder {
+            validate_feeder(line, feeder)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_feeder(line: &FactoryLine, feeder: &Feeder) -> Result<(), String> {
+    let id = &line.id;
+    if !line.repos.contains(&feeder.repo) {
+        return Err(format!(
+            "line \"{id}\": the feeder's repo has to be one of the line's repos"
+        ));
+    }
+    if feeder.author_ids.is_empty() || feeder.author_ids.len() > MAX_FEEDER_AUTHORS {
+        return Err(format!(
+            "line \"{id}\": the feeder needs between 1 and {MAX_FEEDER_AUTHORS} author ids"
+        ));
+    }
+    if feeder.author_ids.contains(&0) {
+        return Err(format!("line \"{id}\": 0 isn't a GitHub user id"));
+    }
+    if !(1..=MAX_KEEP_QUEUED).contains(&feeder.keep_queued) {
+        return Err(format!(
+            "line \"{id}\": the feeder keeps between 1 and {MAX_KEEP_QUEUED} tickets queued"
+        ));
+    }
+    if feeder.labels.len() > MAX_FEEDER_LABELS {
+        return Err(format!(
+            "line \"{id}\": the feeder filters on at most {MAX_FEEDER_LABELS} labels"
+        ));
+    }
+    for label in &feeder.labels {
+        let chars = label.chars().count();
+        if label.trim() != label
+            || !(1..=MAX_LABEL_CHARS).contains(&chars)
+            || label.chars().any(|c| c.is_control() || c == ',')
+        {
+            return Err(format!(
+                "line \"{id}\": \"{label}\" isn't a label: up to {MAX_LABEL_CHARS} characters, no commas"
+            ));
+        }
+    }
+    // With no Start to read each ticket first, the labels are the only thing
+    // the user picks: without them every issue the authors open gets built.
+    if !line.confirm_fed && feeder.labels.is_empty() {
+        return Err(format!(
+            "line \"{id}\": a feeder that starts tickets without asking needs at least one label"
+        ));
     }
     Ok(())
 }
@@ -297,6 +409,38 @@ mod tests {
             "inFlight": { "limit": 1, "mode": "hold" }
         }))
         .unwrap()
+    }
+
+    fn feeder() -> Feeder {
+        Feeder {
+            kind: FeederKind::GithubIssues,
+            repo: Uuid::nil(),
+            author_ids: vec![2670128],
+            keep_queued: 3,
+            labels: vec!["factory".into()],
+        }
+    }
+
+    #[test]
+    fn a_line_saved_before_feeders_has_none_and_confirms_fed_tickets() {
+        let line = line();
+        assert_eq!(line.feeder, None);
+        assert!(line.confirm_fed);
+    }
+
+    #[test]
+    fn a_feeder_on_one_of_the_line_s_repos_passes() {
+        let mut good = line();
+        good.feeder = Some(feeder());
+        validate_shape(&mut [good]).unwrap();
+        let parsed: Feeder = serde_json::from_value(json!({
+            "kind": "github-issues",
+            "repo": Uuid::nil(),
+            "authorIds": [2670128],
+            "keepQueued": 3
+        }))
+        .unwrap();
+        assert!(parsed.labels.is_empty());
     }
 
     #[test]
@@ -335,6 +479,106 @@ mod tests {
             (
                 "send a PR back at most 5 times",
                 Box::new(|l| l.fix_rounds = 6),
+            ),
+            (
+                "one of the line's repos",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        repo: Uuid::max(),
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "between 1 and 10 author ids",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        author_ids: vec![],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "0 isn't a GitHub user id",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        author_ids: vec![0],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "between 1 and 10 tickets queued",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        keep_queued: 11,
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec!["a,b".into()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "between 1 and 10 author ids",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        author_ids: (1..=11).collect(),
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "at most 10 labels",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: (0..11).map(|i| format!("l{i}")).collect(),
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec![" factory".into()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec!["fac\ttory".into()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "isn't a label",
+                Box::new(|l| {
+                    l.feeder = Some(Feeder {
+                        labels: vec![String::new()],
+                        ..feeder()
+                    })
+                }),
+            ),
+            (
+                "needs at least one label",
+                Box::new(|l| {
+                    l.confirm_fed = false;
+                    l.feeder = Some(Feeder {
+                        labels: vec![],
+                        ..feeder()
+                    })
+                }),
             ),
         ];
         for (message, edit) in cases {
@@ -381,5 +625,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(doc.lines.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stored_feeder_that_fails_the_rules_is_dropped_but_its_line_kept() {
+        #[derive(Deserialize)]
+        struct Doc {
+            #[serde(default, deserialize_with = "deserialize_lenient")]
+            lines: Option<Vec<FactoryLine>>,
+        }
+        let mut stored = line();
+        stored.confirm_fed = false;
+        stored.feeder = Some(Feeder {
+            labels: vec![],
+            ..feeder()
+        });
+        let mut good = line();
+        good.id = "good".into();
+        good.feeder = Some(feeder());
+        let doc: Doc = serde_json::from_value(json!({
+            "lines": [serde_json::to_value(stored).unwrap(), serde_json::to_value(good).unwrap()]
+        }))
+        .unwrap();
+        let lines = doc.lines.unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].feeder, None);
+        assert_eq!(lines[1].feeder, Some(feeder()));
     }
 }

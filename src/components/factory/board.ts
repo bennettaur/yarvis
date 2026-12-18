@@ -134,6 +134,7 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   pr_closed: "PR closed",
   stream_dropped: "Ship stream gone",
   pr_head_changed: "PR changed",
+  fed_confirm: "Start fed ticket",
   approve_pr: "Approve the PR",
   app_pr_unpublished: "PR has commits the factory didn't publish",
   app_checks_failed: "CI failed",
@@ -157,7 +158,8 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
   const round = fixRound(run);
   switch (columnOf(run)) {
     case "queued":
-      return "Waiting for a slot";
+      // Read off the run, so it shows even before its Start request is filed.
+      return run.awaitingConfirm ? "Waiting for you to start" : "Waiting for a slot";
     case "refine":
       return "Planner writing criteria";
     case "criteria_review":
