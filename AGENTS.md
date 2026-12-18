@@ -589,8 +589,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   drift.
   Each run built that way gets its own container (`containers/builder.rs`;
   nothing starts one yet, until the build is wired to it), started with
-  `--network none`, and every command in it runs as the
-  builder's numeric id. Git crosses only as bundles. A container run's
+  `--network none` and an init that reaps, and every command in it runs as
+  the builder's numeric id under a deadline inside the container too, since
+  killing `container exec` on the host leaves the command running there.
+  Git crosses only as bundles. A container run's
   publish reads nothing from the clone: the base and the published head
   come from the snapshot repo, and the builder's work from a bundle it
   writes. The server checks that bundle before git opens it

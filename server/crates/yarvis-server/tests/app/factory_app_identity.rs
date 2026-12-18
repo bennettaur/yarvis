@@ -3286,7 +3286,14 @@ impl ContainerRunner for InContainer {
                 args.remove(0);
             }
             assert_eq!(args[..2], ["--user", "1000:1000"], "{:?}", call.args);
-            let mut argv: Vec<String> = args[3..]
+            // The in-container deadline; the host has no such `timeout`.
+            assert_eq!(
+                args[3..6],
+                ["/usr/bin/timeout", "-s", "KILL"],
+                "{:?}",
+                call.args
+            );
+            let mut argv: Vec<String> = args[7..]
                 .iter()
                 .map(|arg| match arg.as_str() {
                     "/work/widget" => self.checkout.display().to_string(),

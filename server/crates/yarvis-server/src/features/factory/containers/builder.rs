@@ -99,6 +99,8 @@ fn run_args(new: &NewContainer<'_>) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "run".into(),
         "--detach".into(),
+        // An init as PID 1 reaps what an in-container deadline kills.
+        "--init".into(),
         "--name".into(),
         container_name(new.run_id),
     ];
@@ -175,15 +177,32 @@ pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// `container exec` arguments running `argv` as the builder.
-fn exec_args(container: &str, interactive: bool, argv: &[&str]) -> Vec<String> {
+/// The base image's GNU `timeout`, which kills a command's whole process
+/// tree inside the VM.
+const IN_CONTAINER_TIMEOUT: &str = "/usr/bin/timeout";
+
+/// A `container exec` running `argv` as the builder, stopped after
+/// `timeout` on both sides. Killing the `container exec` CLI on the host
+/// leaves the command running in the VM, so it also gets a deadline there.
+fn exec_in(container: &str, interactive: bool, timeout: Duration, argv: &[&str]) -> Invocation {
     let mut args = vec!["exec".to_string()];
     if interactive {
         args.push("--interactive".into());
     }
     args.extend(["--user".into(), BUILDER_ID.into(), container.into()]);
+    args.extend(
+        [IN_CONTAINER_TIMEOUT, "-s", "KILL"]
+            .map(String::from)
+            .into_iter()
+            .chain([timeout.as_secs().max(1).to_string()]),
+    );
     args.extend(argv.iter().map(|a| (*a).to_string()));
-    args
+    Invocation {
+        program: Program::Container,
+        args,
+        cwd: None,
+        timeout,
+    }
 }
 
 /// Runs `script` with `sh` in the container as the builder, with `args` as
@@ -200,12 +219,7 @@ async fn run_script(
     argv.extend_from_slice(args);
     let out = runner
         .run_piped(
-            Invocation {
-                program: Program::Container,
-                args: exec_args(container, true, &argv),
-                cwd: None,
-                timeout: GIT_TIMEOUT,
-            },
+            exec_in(container, true, GIT_TIMEOUT, &argv),
             Pipes {
                 stdin: Some(bundle.to_path_buf()),
                 stdout: None,
@@ -328,12 +342,7 @@ pub async fn read_build(
     ];
     let out = runner
         .run_piped(
-            Invocation {
-                program: Program::Container,
-                args: exec_args(&container_name(run_id), false, &argv),
-                cwd: None,
-                timeout: GIT_TIMEOUT,
-            },
+            exec_in(&container_name(run_id), false, GIT_TIMEOUT, &argv),
             Pipes {
                 stdin: None,
                 stdout: Some(OutputFile {
@@ -399,12 +408,7 @@ async fn copy_transcripts_to(
     let argv = ["tar", "-C", "/home/builder/.claude", "-cf", "-", "projects"];
     let copied = runner
         .run_piped(
-            Invocation {
-                program: Program::Container,
-                args: exec_args(&container_name(run_id), false, &argv),
-                cwd: None,
-                timeout: RUNTIME_TIMEOUT,
-            },
+            exec_in(&container_name(run_id), false, RUNTIME_TIMEOUT, &argv),
             Pipes {
                 stdin: None,
                 stdout: Some(OutputFile {
@@ -463,20 +467,25 @@ mod tests {
     }
 
     #[test]
-    fn every_exec_names_the_builder() {
-        let args = exec_args("c", true, &["git", "status"]);
+    fn every_exec_runs_as_the_builder_under_a_deadline_in_the_container() {
+        let call = exec_in("c", true, Duration::from_secs(90), &["git", "status"]);
         assert_eq!(
-            args,
+            call.args,
             [
                 "exec",
                 "--interactive",
                 "--user",
                 BUILDER_ID,
                 "c",
+                "/usr/bin/timeout",
+                "-s",
+                "KILL",
+                "90",
                 "git",
                 "status"
             ]
         );
+        assert_eq!(call.timeout, Duration::from_secs(90));
     }
 
     #[test]
@@ -532,12 +541,7 @@ mod real_container {
 
     async fn in_container(name: &str, script: &str) -> String {
         let out = SystemRunner
-            .run(Invocation {
-                program: Program::Container,
-                args: exec_args(name, false, &["sh", "-c", script]),
-                cwd: None,
-                timeout: GIT_TIMEOUT,
-            })
+            .run(exec_in(name, false, GIT_TIMEOUT, &["sh", "-c", script]))
             .await
             .unwrap();
         assert!(out.success, "{script}: {}", out.stderr);
@@ -553,6 +557,68 @@ mod real_container {
                 .args(["delete", "--force", "--", &self.0])
                 .output();
         }
+    }
+
+    /// The processes running in `name`, as their command lines.
+    async fn processes(name: &str) -> Vec<String> {
+        let list = in_container(
+            name,
+            r#"for p in /proc/[0-9]*; do tr "\0" " " < "$p/cmdline"; echo; done"#,
+        )
+        .await;
+        list.lines().map(str::to_string).collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the container CLI and a base image"]
+    async fn a_command_past_its_deadline_stops_inside_the_container_too() {
+        let image = std::env::var("YARVIS_BUILDER_TEST_IMAGE").unwrap();
+        let runner = SystemRunner;
+        let run_id = Uuid::new_v4();
+        let name = container_name(run_id);
+        create(
+            &runner,
+            &NewContainer {
+                run_id,
+                image: &image,
+                instance: "test",
+                database: "test",
+            },
+        )
+        .await
+        .unwrap();
+        let _removed = Removed(name.clone());
+
+        let result = runner
+            .run(exec_in(
+                &name,
+                false,
+                Duration::from_secs(2),
+                &["sh", "-c", "sh -c 'sleep 599'; true"],
+            ))
+            .await;
+        assert!(
+            result.as_ref().map_or(true, |out| !out.success),
+            "{result:?}"
+        );
+
+        let mut left = processes(&name).await;
+        for _ in 0..50 {
+            if !left.iter().any(|p| p.contains("sleep 599")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            left = processes(&name).await;
+        }
+        assert!(
+            !left.iter().any(|p| p.contains("sleep 599")),
+            "still running in the container: {left:?}"
+        );
+        // The init reaps what the deadline killed: no zombies stay behind.
+        assert!(
+            !left.iter().any(String::is_empty),
+            "a process with no command line, a zombie: {left:?}"
+        );
     }
 
     #[tokio::test]

@@ -82,7 +82,18 @@ impl ContainerRunner for Fake {
         Box::pin(async move {
             let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
             match args.as_slice() {
-                ["exec", "--user", "1000:1000", name, "tar", ..] => {
+                [
+                    "exec",
+                    "--user",
+                    "1000:1000",
+                    name,
+                    "/usr/bin/timeout",
+                    "-s",
+                    "KILL",
+                    _,
+                    "tar",
+                    ..,
+                ] => {
                     let OutputFile { path, .. } = pipes.stdout.expect("the archive goes to a file");
                     std::fs::write(path, format!("transcripts of {name}")).unwrap();
                     if self.tar_fails.contains(*name) {
