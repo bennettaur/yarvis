@@ -453,7 +453,7 @@ fn preserves_unrelated_top_level_keys_and_the_users_own_hooks_for_our_events() {
 #[test]
 fn replaces_the_flag_only_permission_hook_an_earlier_version_wrote() {
     let earlier = format!(
-        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/attention" -d '{{"workspaceId":"{WORKSPACE_ID}","kind":"permission"}}' || true"#
+        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/attention" -d '{{"workspaceId":"{WORKSPACE_ID}","kind":"permission"}}' || true"#
     );
     let settings = build(
         json!({ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": earlier }] }] } }),

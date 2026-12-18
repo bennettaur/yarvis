@@ -263,3 +263,16 @@ fn a_current_file_without_a_relay_is_left_alone() {
     ));
     assert_eq!(server_names(&read(root.path())), vec!["yarvis"]);
 }
+
+#[test]
+fn a_file_holding_only_the_users_own_servers_is_left_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let users = r#"{"mcpServers":{"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}"#;
+    std::fs::write(root.path().join(".mcp.json"), users).unwrap();
+
+    assert!(!refresh_mcp_config(root.path(), WORKSPACE_ID, None));
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(".mcp.json")).unwrap(),
+        users
+    );
+}

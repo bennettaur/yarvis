@@ -24,8 +24,8 @@ use crate::error::ApiError;
 /// and the channel relay to read.
 pub const PORT_ENV: &str = "YARVIS_SERVER_PORT";
 
-/// Set alongside [`PORT_ENV`] because a workspace's `.mcp.json` and hooks can
-/// still name it until the workspace is provisioned again.
+/// Set alongside [`PORT_ENV`] because a workspace's hooks can still name it
+/// until the workspace is provisioned again.
 pub const LEGACY_PORT_ENV: &str = "YARVIS_SIDECAR_PORT";
 
 /// The session listener's port, or none until it binds.

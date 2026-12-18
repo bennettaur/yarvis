@@ -239,10 +239,7 @@ session tells Yarvis which ones through the `X-Yarvis-Workspace` and
 `X-Yarvis-Session-Key` headers in the workspace's `.mcp.json`. The session key
 counts only alongside that terminal's own `X-Yarvis-Session-Token`, so a
 question can't pose as another terminal's. A client Yarvis didn't launch sends
-neither, so its questions show as "Claude session" with no workspace. A
-workspace whose `.mcp.json` predates the token header gets it the next time
-Yarvis provisions it, such as when a repo is added. Until then its questions
-show without a terminal, and don't open on their own.
+neither, so its questions show as "Claude session" with no workspace.
 
 ### Workspace review comments
 
