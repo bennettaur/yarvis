@@ -121,6 +121,7 @@ fn doesnt_hold_the_work_a_pass_asks_for_before_it_merges_a_pr_itself() {
         "Address the review feedback on PR acme/billing#12 and push.",
         "CI is failing on PR #12: fix it and push.",
         "Rebase the branch onto main, retarget its PR to main and push.",
+        "Rebase the branch onto main, retarget PR #13 to main and push.",
         "Resolve the merge conflicts on PR #12 and push.",
     ] {
         assert!(!is_merge_instruction(Some(instruction)), "{instruction}");
@@ -132,6 +133,13 @@ fn doesnt_hold_the_work_a_pass_asks_for_before_it_merges_a_pr_itself() {
             "{instruction}"
         );
     }
+}
+
+#[test]
+fn still_holds_a_stack_handoff_that_mentions_merging_a_named_pr() {
+    assert!(is_merge_instruction(Some(
+        "After the merge of #11, rebase onto main and push."
+    )));
 }
 
 #[test]
