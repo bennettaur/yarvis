@@ -19,11 +19,14 @@ use yarvis_server::AppState;
 use yarvis_server::features::mcp_server::actions::{
     ActionError, Backends, LinkPullRequestResult, WorkspaceActions,
 };
-use yarvis_server::features::mcp_server::tools::{AddWorktreeArgs, LinkPullRequestArgs, schemas};
+use yarvis_server::features::mcp_server::tools::{
+    AddWorktreeArgs, LinkPullRequestArgs, TrackCurrentBranchArgs, schemas,
+};
 use yarvis_server::features::mcp_server::{endpoint_router, endpoint_router_with};
 use yarvis_server::features::questions::contract::QuestionAnswer;
 use yarvis_server::features::questions::service::{QuestionReply, reply_to_question};
 use yarvis_server::features::workspaces::extra_worktree::AddExtraWorktreeResult;
+use yarvis_server::features::workspaces::service::TrackBranchResult;
 
 use crate::common::features::Api;
 
@@ -68,6 +71,15 @@ impl WorkspaceActions for FakeActions {
             .worktree_reply
             .as_ref()
             .expect("add_worktree not expected"))()
+    }
+
+    async fn track_current_branch(
+        &self,
+        _state: &AppState,
+        _workspace_id: Uuid,
+        _args: TrackCurrentBranchArgs,
+    ) -> Result<TrackBranchResult, ActionError> {
+        panic!("track_current_branch not expected")
     }
 }
 
@@ -698,6 +710,7 @@ mod endpoint {
         let mut ours = schemas();
         // The fixture has no add_worktree: its server had no proven terminal.
         ours.as_object_mut().unwrap().remove("add_worktree");
+        ours.as_object_mut().unwrap().remove("track_current_branch");
         fixture.as_object_mut().unwrap().remove("add_worktree");
         assert_eq!(ours, fixture);
     }

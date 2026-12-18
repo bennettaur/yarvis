@@ -1,4 +1,4 @@
-//! The two workspace tools that reach a provider or git. They sit behind a
+//! The workspace tools that reach a provider or git. They sit behind a
 //! trait so the endpoint's tests can run them without either.
 
 use std::sync::Arc;
@@ -9,12 +9,13 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::tools::{AddWorktreeArgs, LinkPullRequestArgs};
+use super::tools::{AddWorktreeArgs, LinkPullRequestArgs, TrackCurrentBranchArgs};
 use crate::AppState;
 use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
 use crate::features::workspaces::poller::{PrLinkError, link_workspace_pr};
 use crate::features::workspaces::service::{
-    ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
+    ExtraWorktreeError, TrackBranchError, TrackBranchResult, TrackRepo, add_extra_worktree,
+    find_ready_repo, get_workspace, ready_repo_folders, track_current_branch,
 };
 
 /// How a workspace action failed.
@@ -49,6 +50,13 @@ pub trait WorkspaceActions: Send + Sync {
         workspace_id: Uuid,
         args: AddWorktreeArgs,
     ) -> Result<AddExtraWorktreeResult, ActionError>;
+
+    async fn track_current_branch(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: TrackCurrentBranchArgs,
+    ) -> Result<TrackBranchResult, ActionError>;
 }
 
 /// What the endpoint is built with.
@@ -133,6 +141,20 @@ impl WorkspaceActions for LiveActions {
             .map_err(|e| match e {
                 ExtraWorktreeError::Refused(refusal) => ActionError::Refused(refusal.0),
                 ExtraWorktreeError::Failed(e) => ActionError::Failed(e.to_string()),
+            })
+    }
+
+    async fn track_current_branch(
+        &self,
+        state: &AppState,
+        workspace_id: Uuid,
+        args: TrackCurrentBranchArgs,
+    ) -> Result<TrackBranchResult, ActionError> {
+        track_current_branch(state, workspace_id, TrackRepo::Named(&args.repo))
+            .await
+            .map_err(|e| match e {
+                TrackBranchError::Refused(message) => ActionError::Refused(message),
+                TrackBranchError::Failed(e) => ActionError::Failed(e.to_string()),
             })
     }
 }

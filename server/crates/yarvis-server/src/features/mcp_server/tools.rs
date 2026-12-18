@@ -131,6 +131,13 @@ pub struct AddWorktreeArgs {
     pub base: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+pub struct TrackCurrentBranchArgs {
+    /// The repo's folder in the workspace, or its name
+    #[schemars(length(min = 1, max = MAX_NAME_LENGTH))]
+    pub repo: String,
+}
+
 /// What a caller needs to be offered a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -356,6 +363,26 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 read_only: false,
                 destructive: Some(false),
                 idempotent: Some(false),
+                open_world: true,
+            },
+            Needs::WorkspaceTerminal,
+        ),
+        def(
+            "track_current_branch",
+            "Track the checked-out branch",
+            [
+                "Make one of this workspace's repos track the branch its own worktree (the repo's folder in the workspace) has checked out, instead of the branch the workspace started on.",
+                "Call it after creating and checking out a new branch there, such as one stacked on the branch the workspace was given, so Yarvis shows the PR, diff and sync for the branch you are working on.",
+                "PRs linked from the previous branch are unlinked, and the workspace's branches are searched for PRs again.",
+                "Refused for a detached HEAD, the repo's base or default branch, and a branch another workspace uses.",
+                "Returns `previousBranch`, `branch`, `changed` and `unlinkedPrs`.",
+            ]
+            .join(" "),
+            input_schema::<TrackCurrentBranchArgs>(),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(true),
                 open_world: true,
             },
             Needs::WorkspaceTerminal,
