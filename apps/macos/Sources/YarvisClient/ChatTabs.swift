@@ -82,6 +82,34 @@ public struct ChatTabsState: Codable, Equatable, Sendable {
         }
     }
 
+    /// Closes every tab but `tabId` and brings it to the front. Returns the
+    /// closed tabs' ids so their turns can be stopped.
+    @discardableResult
+    public mutating func closeOthers(_ tabId: String) -> [String] {
+        guard let kept = tabs.first(where: { $0.id == tabId }) else { return [] }
+        let closed = tabs.map(\.id).filter { $0 != tabId }
+        tabs = [kept]
+        activeId = tabId
+        return closed
+    }
+
+    /// Moves a dragged tab next to `target`, before it or `after` it.
+    public mutating func move(_ tabId: String, onto target: String, after: Bool) {
+        guard tabId != target, tabs.contains(where: { $0.id == target }),
+              let from = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        let tab = tabs.remove(at: from)
+        let at = tabs.firstIndex { $0.id == target } ?? tabs.count
+        tabs.insert(tab, at: after ? at + 1 : at)
+    }
+
+    /// Focuses the tab `offset` places from the active one, wrapping around
+    /// the ends, for Ctrl-Tab and Ctrl-Shift-Tab.
+    public mutating func cycle(by offset: Int) {
+        guard let at = tabs.firstIndex(where: { $0.id == activeId }) else { return }
+        let count = tabs.count
+        activeId = tabs[((at + offset) % count + count) % count].id
+    }
+
     public mutating func setSession(_ tabId: String, _ sessionId: String?) {
         guard let i = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[i].sessionId = sessionId
@@ -93,6 +121,46 @@ public struct ChatTabsState: Codable, Equatable, Sendable {
 public func chatTabLabel(sessionId: String?, sessions: [ChatSession]) -> String {
     guard let sessionId else { return "New chat" }
     return sessions.first { $0.id == sessionId }?.title ?? "Untitled chat"
+}
+
+/// The Chats sidebar's search: sessions whose title holds every word of
+/// `query`, ignoring case. A blank query keeps them all.
+public func filterChatSessions(_ sessions: [ChatSession], query: String) -> [ChatSession] {
+    let words = query.lowercased().split(whereSeparator: \.isWhitespace)
+    guard !words.isEmpty else { return sessions }
+    return sessions.filter { s in
+        let title = (s.title ?? "Untitled chat").lowercased()
+        return words.allSatisfy { title.contains($0) }
+    }
+}
+
+// MARK: - Effort
+
+/// How hard a model thinks before answering, as the web's `effort.ts` and
+/// the server's `ReasoningEffort`. Nil means the provider's default.
+public enum ReasoningEffort: String, CaseIterable, Sendable {
+    case minimal, low, medium, high, xhigh
+
+    public var label: String {
+        switch self {
+        case .minimal: "Minimal"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        case .xhigh: "Extra high"
+        }
+    }
+
+    /// Tooltip for every effort picker.
+    public static let hint = "How hard the model thinks before it answers. Higher is slower and uses more tokens. "
+        + "Default leaves it to the provider."
+}
+
+/// Whether the catalogue tags this model `reasoning`, which is what offers an
+/// effort picker. The server ignores effort for any other model.
+public func modelTakesEffort(_ providers: [ProviderInfo], provider: String?, model: String?) -> Bool {
+    providers.first { $0.id == provider }?.models.first { $0.id == model }?
+        .capabilities.contains("reasoning") ?? false
 }
 
 // MARK: - Messages
