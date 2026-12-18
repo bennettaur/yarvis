@@ -12,7 +12,7 @@ use super::service::needs_no_review;
 use super::size_tier::{SizeTierThresholds, get_size_tier_config};
 use crate::AppState;
 use crate::features::github::github_client;
-use crate::features::github::reviewing::is_review_complete;
+use crate::features::github::reviewing::{is_merged_or_closed, is_review_complete};
 use crate::features::pr::guide_run::{GuideKickoff, GuideKickoffOptions, kick_off_guide};
 use crate::features::pr::start_review_tools::open_stack_refs;
 use crate::features::pr::types::PrRef;
@@ -161,8 +161,7 @@ impl PrepHooks for DefaultPrepHooks {
         &self,
         refs: &[PrRef],
     ) -> Result<Option<HashSet<String>>, String> {
-        self.involvement_keys(refs, |item| item.merged || item.summary.state == "closed")
-            .await
+        self.involvement_keys(refs, is_merged_or_closed).await
     }
 
     async fn is_registered(&self, pr: &PrRef) -> Result<bool, String> {

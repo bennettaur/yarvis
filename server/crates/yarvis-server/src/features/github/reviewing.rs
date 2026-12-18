@@ -110,10 +110,15 @@ pub async fn list_viewed_github_prs(
 /// latest verdict counts: an approval followed by a change request puts the
 /// viewer back on the hook.
 pub fn is_review_complete(item: &PrInvolvement) -> bool {
-    if item.merged || item.summary.state == "closed" {
+    if is_merged_or_closed(item) {
         return true;
     }
     item.my_review_states.last() == Some(&ReviewerState::Approved)
+}
+
+/// Out of the author's hands, whatever the viewer's review said.
+pub fn is_merged_or_closed(item: &PrInvolvement) -> bool {
+    item.merged || item.summary.state == "closed"
 }
 
 fn updated_at_millis(item: &PrInvolvement) -> i64 {
@@ -314,6 +319,24 @@ mod tests {
             state: Some("closed"),
             ..Default::default()
         })));
+    }
+
+    #[test]
+    fn merged_or_closed_ignores_the_viewers_approval() {
+        assert!(is_merged_or_closed(&involvement(Overrides {
+            merged: true,
+            state: Some("closed"),
+            ..Default::default()
+        })));
+        assert!(is_merged_or_closed(&involvement(Overrides {
+            state: Some("closed"),
+            ..Default::default()
+        })));
+        assert!(!is_merged_or_closed(&involvement(Overrides {
+            my_review_states: vec![ReviewerState::Approved],
+            ..Default::default()
+        })));
+        assert!(!is_merged_or_closed(&involvement(Overrides::default())));
     }
 
     #[test]

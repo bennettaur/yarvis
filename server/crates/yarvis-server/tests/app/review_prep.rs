@@ -100,21 +100,26 @@ pub(crate) struct FakeReview {
     remote_url: String,
     /// What `git status` answers in a checkout; `None` runs the real one.
     pub(crate) git_status: Arc<Mutex<Option<String>>>,
+    /// What `git rev-parse HEAD` answers in a checkout; `None` runs the real one.
+    pub(crate) git_head: Arc<Mutex<Option<String>>>,
     /// While true, every checkout waits before it fetches.
     checkouts_held: tokio::sync::watch::Sender<bool>,
 }
 
-/// Real git, except `status` when the test set what it answers.
+/// Real git, except `status` and `rev-parse` when the test set what they answer.
 struct FakeStatus {
     inner: Arc<dyn GitRunner>,
     status: Arc<Mutex<Option<String>>>,
+    head: Arc<Mutex<Option<String>>>,
 }
 
 impl GitRunner for FakeStatus {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
-        let answer = (args.first().map(String::as_str) == Some("status"))
-            .then(|| self.status.lock().unwrap().clone())
-            .flatten();
+        let answer = match args.first().map(String::as_str) {
+            Some("status") => self.status.lock().unwrap().clone(),
+            Some("rev-parse") => self.head.lock().unwrap().clone(),
+            _ => None,
+        };
         match answer {
             Some(stdout) => Box::pin(async move {
                 Ok(GitRunResult {
@@ -166,6 +171,7 @@ impl ReviewDeps for FakeReview {
         git.local = Arc::new(FakeStatus {
             inner: git.local.clone(),
             status: self.git_status.clone(),
+            head: self.git_head.clone(),
         });
         git
     }
@@ -257,6 +263,7 @@ pub(crate) struct FakeHooks {
     pub(crate) done: Mutex<Option<HashSet<String>>>,
     pub(crate) done_asked: Mutex<Vec<Vec<String>>>,
     pub(crate) merged_or_closed: Mutex<Option<HashSet<String>>>,
+    pub(crate) merged_or_closed_asked: Mutex<Vec<Vec<String>>>,
     pub(crate) unregistered: AtomicBool,
     /// A PR whose registration lookup fails.
     pub(crate) lookup_fails_for: Mutex<Option<i64>>,
@@ -276,6 +283,7 @@ impl Default for FakeHooks {
             done: Mutex::new(Some(HashSet::new())),
             done_asked: Mutex::default(),
             merged_or_closed: Mutex::new(Some(HashSet::new())),
+            merged_or_closed_asked: Mutex::default(),
             unregistered: AtomicBool::new(false),
             lookup_fails_for: Mutex::default(),
             joined: Mutex::default(),
@@ -331,8 +339,12 @@ impl PrepHooks for FakeHooks {
 
     async fn merged_or_closed_prs(
         &self,
-        _refs: &[PrRef],
+        refs: &[PrRef],
     ) -> Result<Option<HashSet<String>>, String> {
+        self.merged_or_closed_asked
+            .lock()
+            .unwrap()
+            .push(refs.iter().map(PrRef::key).collect());
         Ok(self.merged_or_closed.lock().unwrap().clone())
     }
 
@@ -393,6 +405,7 @@ impl PrepEnv {
         let review = Arc::new(FakeReview {
             remote_url: remote.url.clone(),
             git_status: Arc::default(),
+            git_head: Arc::default(),
             checkouts_held: tokio::sync::watch::Sender::new(false),
         });
         api.state.workspaces = WorkspacesState::with_root(root.path());
