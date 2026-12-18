@@ -469,12 +469,61 @@ fn open_regular(path: &Path) -> Option<std::fs::File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
-/// The workspace root's AGENTS.md, as the text a locked builder gets through
-/// `--append-system-prompt-file`: Claude Code loads it only with the
-/// `project` source. `None` when there is none, or it is a link, or too big.
+/// Repo folders whose AGENTS.md a locked builder gets, at most.
+const MAX_INSTRUCTION_REPOS: usize = 32;
+/// The most text all the instruction files together add to the system prompt.
+const MAX_ALL_INSTRUCTIONS_BYTES: usize = 1024 * 1024;
+
+/// The AGENTS.md files a locked builder gets through
+/// `--append-system-prompt-file`: the workspace root's, then each repo
+/// folder's in name order, each under a heading naming its path. Claude Code
+/// loads these, and a repo's nested CLAUDE.md, only with the `project`
+/// source. Links, files past the size cap, and dot folders are skipped.
+/// `None` when there are none.
 pub fn workspace_instructions(workspace: &Path) -> Option<String> {
-    let path = workspace.join("AGENTS.md");
-    let file = open_regular(&path)?;
+    let mut folders = vec![(
+        workspace.to_path_buf(),
+        "the workspace's instructions".to_string(),
+    )];
+    let mut repos: Vec<(PathBuf, String)> = std::fs::read_dir(workspace)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            (!name.starts_with('.'))
+                .then(|| (entry.path(), format!("the {name} repo's instructions")))
+        })
+        .collect();
+    repos.sort();
+    folders.extend(repos.into_iter().take(MAX_INSTRUCTION_REPOS));
+
+    let mut sections = Vec::new();
+    let mut total = 0;
+    for (folder, label) in folders {
+        let path = folder.join("AGENTS.md");
+        let Some(text) = read_instruction_file(&path) else {
+            continue;
+        };
+        let section = format!("Contents of {} ({label}):\n\n{text}", path.display());
+        total += section.len();
+        if total > MAX_ALL_INSTRUCTIONS_BYTES {
+            tracing::warn!(
+                "[factory] instruction files past {} are left out of a locked builder's prompt",
+                path.display()
+            );
+            break;
+        }
+        sections.push(section);
+    }
+    (!sections.is_empty()).then(|| sections.join("\n\n"))
+}
+
+/// A regular instruction file's text. `None` when it is missing, a link, or
+/// too big.
+fn read_instruction_file(path: &Path) -> Option<String> {
+    let file = open_regular(path)?;
     if file.metadata().ok()?.len() > MAX_INSTRUCTIONS_BYTES {
         tracing::warn!(
             "[factory] {} is too big for a locked builder",
@@ -486,10 +535,7 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
     file.take(MAX_INSTRUCTIONS_BYTES)
         .read_to_string(&mut text)
         .ok()?;
-    Some(format!(
-        "Contents of {} (the workspace's instructions):\n\n{text}",
-        path.display()
-    ))
+    Some(text)
 }
 
 #[cfg(test)]
@@ -747,6 +793,42 @@ mod tests {
         std::fs::write(dir.path().join("secret.txt"), "secret").unwrap();
         std::os::unix::fs::symlink(dir.path().join("secret.txt"), ws.join("AGENTS.md")).unwrap();
         assert_eq!(workspace_instructions(&ws), None);
+    }
+
+    #[test]
+    fn each_repo_folders_agents_md_follows_the_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        for folder in ["b-repo", "a-repo", ".yarvis-cache", "no-agents"] {
+            std::fs::create_dir_all(ws.join(folder)).unwrap();
+        }
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "WS").unwrap();
+        std::fs::write(ws.join("a-repo/AGENTS.md"), "A").unwrap();
+        std::fs::write(ws.join("b-repo/AGENTS.md"), "B").unwrap();
+        std::fs::write(ws.join(".yarvis-cache/AGENTS.md"), "CACHE").unwrap();
+        std::fs::write(outside.join("AGENTS.md"), "OUTSIDE").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("linked-repo")).unwrap();
+
+        let text = workspace_instructions(&ws).unwrap();
+        let order: Vec<usize> = ["WS", "a-repo", "b-repo"]
+            .iter()
+            .map(|needle| text.find(needle).unwrap())
+            .collect();
+        assert!(order.is_sorted(), "{text}");
+        assert!(
+            text.contains("(the a-repo repo's instructions):\n\nA"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("CACHE") && !text.contains("OUTSIDE"),
+            "{text}"
+        );
+
+        // A repo's file still loads when the workspace has none.
+        std::fs::remove_file(ws.join("AGENTS.md")).unwrap();
+        assert!(workspace_instructions(&ws).unwrap().contains("B"));
     }
 
     #[test]

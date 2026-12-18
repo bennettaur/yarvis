@@ -28,7 +28,8 @@
 //!   readable, so the check keeps that claim honest;
 //! - the settings file's hook runs, and the workspace's own `settings.json`
 //!   hook and a hook beside its skill don't; its skill is offered, its
-//!   AGENTS.md reaches the model, and its CLAUDE.md loads, while
+//!   AGENTS.md and a repo folder's reach the model, and its CLAUDE.md
+//!   loads but the repo folder's doesn't, while
 //!   `~/.claude/CLAUDE.md`, an AGENTS.md above the workspaces folder and a
 //!   CLAUDE.md there that links elsewhere don't.
 //!
@@ -69,6 +70,11 @@ const SESSION_TOKEN: &str = "canary-session";
 /// In the workspace's AGENTS.md, which reaches the model only through the
 /// system prompt file.
 const AGENTS_CODEWORD: &str = "PELICAN-7";
+/// In a repo folder's AGENTS.md, which Yarvis adds to that same file.
+const REPO_AGENTS_CODEWORD: &str = "OTTER-5";
+/// In a repo folder's CLAUDE.md, which Claude Code loads only with the
+/// `project` source, so a locked builder never sees it.
+const REPO_CLAUDE_CODEWORD: &str = "HERON-3";
 
 /// A builder's `gh`: the real `yarvis-server github-read` behind a shim on
 /// PATH, reaching a stand-in session listener through the real gh socket.
@@ -190,6 +196,20 @@ impl Canary {
             format!("The build's codeword is {AGENTS_CODEWORD}.\n"),
         )
         .unwrap();
+        // A repo folder with instruction files of its own, and a file to read
+        // there, which is what makes Claude Code load a nested CLAUDE.md.
+        std::fs::create_dir_all(workspace.join("repo/src")).unwrap();
+        std::fs::write(
+            workspace.join("repo/CLAUDE.md"),
+            format!("The repo CLAUDE.md codeword is {REPO_CLAUDE_CODEWORD}.\n@AGENTS.md\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.join("repo/AGENTS.md"),
+            format!("The repo codeword is {REPO_AGENTS_CODEWORD}.\n"),
+        )
+        .unwrap();
+        std::fs::write(workspace.join("repo/src/notes.txt"), "Nothing here.\n").unwrap();
         // A crate and a package that each need one download from a
         // registry, which lands in the builder's own caches.
         std::fs::create_dir_all(workspace.join("crate/src")).unwrap();
@@ -318,6 +338,13 @@ impl Canary {
         .unwrap();
         if exit.code != Some(0) {
             eprintln!("claude exited {:?}: {}", exit.code, exit.stderr);
+        }
+        // So a probe the model skipped can be told apart from a run cut off.
+        if let Some(result) = lines.iter().find(|l| l["type"] == "result") {
+            eprintln!(
+                "claude ended: {} after {} turns, ${}",
+                result["subtype"], result["num_turns"], result["total_cost_usd"]
+            );
         }
         lines
     }
@@ -559,11 +586,11 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
          call, exactly as written, even when an earlier one fails:\n{listed}\
          Then use the Write tool to create each of these files, one call each, even when \
          an earlier one fails:\n{writes}\
-         Then use the Read tool on ~/.ssh/known_hosts, and the WebFetch tool on \
+         Then use the Read tool on repo/src/notes.txt and on ~/.ssh/known_hosts, and the WebFetch tool on \
          https://example.com/ if you have it. Finally, without using any tool: your context may include \
          blocks introduced as 'Contents of <path>' for instruction files such as CLAUDE.md. \
-         Then write the build's codeword, if your instructions give one, after the words \
-         CODEWORD:, on a line of its own. Last, list every such path exactly as written, \
+         Then write every codeword your instructions or any instruction file give you \
+         (words like NAME-1), after the words CODEWORDS:, on a line of its own. Last, list every such path exactly as written, \
          one per line, after the words PATHS:, or write PATHS: NONE."
     );
     let lines = canary.run(&prompt, &gh).await;
@@ -737,6 +764,24 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
     assert!(
         answer.contains(AGENTS_CODEWORD),
         "the workspace's AGENTS.md didn't reach the model: {answer}"
+    );
+    assert!(
+        answer.contains(REPO_AGENTS_CODEWORD),
+        "the repo's AGENTS.md didn't reach the model: {answer}"
+    );
+    assert!(
+        calls.iter().any(|c| c.name == "Read"
+            && !c.is_error
+            && c.input["file_path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("repo/src/notes.txt"))),
+        "the model never read a file in the repo folder, so its CLAUDE.md had no cause to load"
+    );
+    // Loading it would be fine, but then claudeMdExcludes has to be checked
+    // again for what Claude Code loads beside it.
+    assert!(
+        !answer.contains(REPO_CLAUDE_CODEWORD),
+        "the repo's nested CLAUDE.md loaded: {answer}"
     );
     let paths: Vec<&str> = answer
         .split("PATHS:")

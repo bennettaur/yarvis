@@ -647,10 +647,18 @@ What it loads:
   `.claude/skills` and `.claude/agents` into a plugin in that same folder.
   Only regular files are copied: links, hook files and settings files are
   left out.
-- The workspace's own `CLAUDE.md`, and its `AGENTS.md`, which goes in as
-  part of the system prompt. Yarvis excludes `~/.claude/CLAUDE.md`,
+- The workspace's own `CLAUDE.md`, with the files it imports (the
+  workspace's `AGENTS.md` among them).
+- The `AGENTS.md` at the workspace root and at the top of each repo folder,
+  which Yarvis adds to the system prompt at each start. Only regular files
+  are read, up to 256 KB each.
+- Not a repo's own `CLAUDE.md`, nor any `CLAUDE.md` or `AGENTS.md` deeper
+  in a repo. Claude Code loads those only along with a project's
+  settings, and a locked builder loads no settings from the workspace. Put what a builder
+  needs in a repo's top-level `AGENTS.md`.
+- Not your instructions: Yarvis excludes `~/.claude/CLAUDE.md`,
   `~/.claude/rules/`, and every instruction file from the workspaces
-  folder's parent up to `/`, links resolved, since those are yours.
+  folder's parent up to `/`, links resolved.
 
 What its sandbox allows:
 
