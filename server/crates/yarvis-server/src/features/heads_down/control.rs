@@ -2,16 +2,18 @@
 //! it stops, shared by the page, the chat tools and the loop's scheduled stop
 //! so each does the same steps. Clearing out its old work lives here too.
 
-use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 
 use super::attention::dismiss_open_questions;
-use super::config::{disable_always_on, get_heads_down_config, is_hhmm};
+use super::config::{
+    disable_always_on, get_heads_down_config, heads_down_config_or_default, is_hhmm,
+};
 use super::hub::HeadsDownStreamEvent;
 use super::service::{
-    HeadsDownRun, StopAtChange, delete_all_messages, get_active_run, pause_run, resume_run,
-    set_stop_at, start_run, stop_run,
+    HeadsDownRun, StopAtChange, delete_all_messages, get_active_run, pass_limit_reached, pause_run,
+    resume_run, set_stop_at, start_run, stop_run,
 };
 use crate::AppState;
 use crate::features::jobs::store::{FinishJob, FinishStatus, claim_job, finish_job};
@@ -22,6 +24,10 @@ pub const NOT_RUNNING: &str = "heads-down mode isn't on";
 
 /// A stop time has to be ahead, or the run would stop the moment it starts.
 pub const STOP_TIME_PASSED: &str = "that stop time has already passed";
+
+const WAKE_WHILE_PAUSED: &str = "heads-down mode is paused; resume it instead";
+
+const WAKE_PAST_LIMIT: &str = "today's pass limit is reached";
 
 const CLEAR_WHILE_RUNNING: &str = "pause or stop heads-down mode before clearing";
 
@@ -182,6 +188,23 @@ pub async fn resume_heads_down(
     changed(state);
     state.heads_down.wake();
     Ok(Some(run))
+}
+
+/// Has the loop run a pass now instead of sleeping on. Refused when no pass
+/// could start, so the user isn't left waiting for one.
+pub async fn wake_heads_down(state: &AppState, db: &PgPool) -> Result<HeadsDownRun, ControlError> {
+    let run = get_active_run(db)
+        .await?
+        .ok_or(ControlError::Refused(NOT_RUNNING))?;
+    if run.paused_at.is_some() {
+        return Err(ControlError::Refused(WAKE_WHILE_PAUSED));
+    }
+    let config = heads_down_config_or_default(&state.settings).await;
+    if pass_limit_reached(db, &config, &Local::now()).await? {
+        return Err(ControlError::Refused(WAKE_PAST_LIMIT));
+    }
+    state.heads_down.wake();
+    Ok(run)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

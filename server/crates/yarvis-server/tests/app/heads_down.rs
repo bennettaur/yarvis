@@ -889,6 +889,35 @@ mod routes {
     }
 
     #[tokio::test]
+    async fn wakes_the_loop_on_request_only_when_a_pass_could_start() {
+        let api = Api::new().await;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        api.state
+            .heads_down
+            .set_wake_handler(Some(Arc::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })));
+        assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+
+        post(&api, "/start", Some(json!({}))).await;
+        wakes.store(0, Ordering::SeqCst);
+        assert_eq!(post(&api, "/wake", None).await.0, StatusCode::OK);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+        post(&api, "/pause", None).await;
+        assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+        post(&api, "/resume", None).await;
+
+        seed_finished_pass(api.db(), 30).await;
+        let limit = with(&valid(), json!({ "maxPassesPerDay": 1 }));
+        assert_eq!(put_config(&api, limit).await, StatusCode::OK);
+        wakes.store(0, Ordering::SeqCst);
+        assert_eq!(post(&api, "/wake", None).await.0, StatusCode::CONFLICT);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
     async fn shows_no_next_pass_when_the_run_stops_before_it() {
         let api = Api::new().await;
         let stop_at = iso(Utc::now() + Duration::minutes(10));

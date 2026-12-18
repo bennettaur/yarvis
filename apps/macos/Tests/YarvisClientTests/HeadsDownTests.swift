@@ -151,6 +151,17 @@ private var utc: Calendar {
         #expect(HeadsDownAgentState(state: .init(run: paused), working: true) == .sleeping)
     }
 
+    @Test func wakingIsOfferedOnlyWhenAPassCouldStart() {
+        #expect(canWakeHeadsDown(state: .init(run: run), working: false))
+        #expect(!canWakeHeadsDown(state: .init(run: run), working: true))
+        #expect(!canWakeHeadsDown(state: .init(run: nil), working: false))
+        var paused = run
+        paused.pausedAt = "x"
+        #expect(!canWakeHeadsDown(state: .init(run: paused), working: false))
+        #expect(!canWakeHeadsDown(state: .init(run: run, passesToday: 3, maxPassesPerDay: 3), working: false))
+        #expect(canWakeHeadsDown(state: .init(run: run, passesToday: 2, maxPassesPerDay: 3), working: false))
+    }
+
     @Test func aStopTimeIsTodayOrTomorrow() {
         let now = parseISODate("2026-11-24T12:30:00Z")!
         #expect(nextOccurrence("19:00", now: now, calendar: utc) == "2026-11-24T19:00:00Z")
@@ -627,6 +638,7 @@ private var utc: Calendar {
         try await c.stopHeadsDown()
         try await c.pauseHeadsDown()
         try await c.resumeHeadsDown()
+        try await c.wakeHeadsDown()
         try await c.clearHeadsDown()
         try await c.setHeadsDownStopAt(nil)
         _ = try await c.headsDownConfig()
@@ -652,6 +664,7 @@ private var utc: Calendar {
         let got = StubProtocol.recorded(id).map { "\($0.0.httpMethod ?? "") \($0.0.url?.path ?? "")" }
         #expect(got == [
             "GET \(hd)", "POST \(hd)/start", "POST \(hd)/stop", "POST \(hd)/pause", "POST \(hd)/resume",
+            "POST \(hd)/wake",
             "POST \(hd)/clear", "PUT \(hd)/stop-at", "GET \(hd)/config", "PUT \(hd)/config",
             "GET \(hd)/allowed-tools", "PUT \(hd)/allowed-tools/t", "GET \(hd)/routines", "POST \(hd)/routines/reload",
             "POST \(hd)/routines", "PUT \(hd)/routines/a/enabled", "DELETE \(hd)/routines/a",
