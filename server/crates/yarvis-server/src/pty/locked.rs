@@ -14,7 +14,7 @@ use yarvis_agent_cli::locked_builder::{
 
 use super::gh_socket::GH_SOCKET_ENV;
 use super::guards::{agent_launch_command, shell_single_quote};
-use super::review::{REVIEW_SESSION_UNSET_ENV, write_review_file};
+use super::review::write_review_file;
 use crate::features::workspaces::mcp_config::build_mcp_config;
 use crate::harness::{self, ResolvedHarness};
 
@@ -46,21 +46,84 @@ const SETTINGS_FILE: &str = "settings.json";
 const MCP_FILE: &str = "mcp.json";
 const LAUNCH_FILE: &str = "launch.sh";
 
-/// Yarvis's own variables, which the builder's hooks and its MCP entry
-/// expand, so they stay when the rest of the review session's list goes.
-const KEPT_YARVIS_ENV: [&str; 3] = [
+/// Everything a locked builder's Claude Code keeps from the terminal it
+/// starts in, besides its harness's plain variables. The launch runs under
+/// `env -i`, so whatever else the server or the login shell exported, a
+/// provider key or a token included, never reaches it. Each is passed only
+/// when set.
+pub const LOCKED_BUILDER_PASSED_ENV: &[&str] = &[
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TERM",
+    "TMPDIR",
+    // Taken after the login shell ran, so mise's tools are on it.
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_COLLATE",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LC_MONETARY",
+    "LC_NUMERIC",
+    "LC_TIME",
+    // Where cargo, rustup and mise keep their toolchains.
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_CACHE_DIR",
+    "MISE_STATE_DIR",
+    "MISE_SHELL",
+    // An app builder's `gh` and git setup (`factory_app_launch_line`).
+    "GH_CONFIG_DIR",
+    "GIT_TERMINAL_PROMPT",
+    "GIT_SSH_COMMAND",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_KEY_0",
+    "GIT_CONFIG_VALUE_0",
+    "GIT_CONFIG_KEY_1",
+    "GIT_CONFIG_VALUE_1",
+    // Yarvis's session variables, which its hooks and MCP entry expand.
+    "YARVIS_SIDECAR_PORT",
     "YARVIS_ATTENTION_TOKEN",
+    "YARVIS_SESSION_KEY",
     "YARVIS_SESSION_TOKEN",
     "YARVIS_MCP_TOKEN",
+    "YARVIS_WORKSPACE_ID",
+    "YARVIS_AGENT_HARNESS",
+    "YARVIS_AGENT_HARNESS_TOKEN",
 ];
 
-/// The variables a locked builder starts without: the credential variables
-/// a login shell may export.
-fn unset_env() -> impl Iterator<Item = &'static str> {
-    REVIEW_SESSION_UNSET_ENV
-        .iter()
-        .copied()
-        .filter(|var| !KEPT_YARVIS_ENV.contains(var))
+/// Refuses a harness a locked builder can't run as configured. It signs in
+/// with Claude Code's own login, so a harness with secret variables is
+/// refused rather than started without them, and a plain variable that
+/// would move its config or load code into it is refused as for a headless
+/// run.
+pub(crate) fn check_locked_harness(harness: &ResolvedHarness) -> Result<(), String> {
+    if !harness.secret_env.is_empty() {
+        return Err(format!(
+            "the harness \"{}\" has secret variables, which a locked factory builder doesn't \
+             take: it signs in with Claude Code's own login. Remove them from the harness, or \
+             build this line on the host",
+            harness.name
+        ));
+    }
+    for (name, _) in &harness.env {
+        let plain_name = name
+            .chars()
+            .next()
+            .is_some_and(|c| c == '_' || c.is_ascii_alphabetic())
+            && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
+        if !plain_name || harness::refused_in_headless_run(harness.kind, name) {
+            return Err(format!(
+                "the harness \"{}\" sets {name}, which a locked factory builder can't take",
+                harness.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The agent command's program alone. Its flags could widen what the
@@ -101,6 +164,7 @@ pub(crate) fn write_locked_launch(
 ) -> Result<PathBuf, String> {
     let program = claude_program(&harness.command)
         .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
+    check_locked_harness(harness)?;
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
     let settings = locked_builder_settings(launch.home, launch.workspace, launch.gh_socket);
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
@@ -136,10 +200,20 @@ fn launch_script(
     harness: &ResolvedHarness,
     launch: &LockedLaunch<'_>,
 ) -> String {
-    let mut words: Vec<String> = vec!["exec".into(), "env".into()];
-    for var in unset_env() {
-        words.extend(["-u".into(), var.into()]);
+    let mut words: Vec<String> = vec!["exec".into(), "env".into(), "-i".into()];
+    let mut passed: Vec<&str> = LOCKED_BUILDER_PASSED_ENV.to_vec();
+    for (name, _) in &harness.env {
+        if !passed.contains(&name.as_str()) {
+            passed.push(name);
+        }
     }
+    // Expanded by the script's shell: `NAME=value` when set, nothing when
+    // not. The names are checked plain (`check_locked_harness`).
+    words.extend(
+        passed
+            .iter()
+            .map(|name| format!("${{{name}+\"{name}=${name}\"}}")),
+    );
     words.extend(
         LOCKED_BUILDER_ENV
             .iter()
@@ -219,11 +293,13 @@ mod tests {
         )
         .unwrap();
         let script = std::fs::read_to_string(&script_file).unwrap();
-        assert!(script.starts_with("#!/bin/sh\nexec env -u ANTHROPIC_API_KEY"));
-        assert!(script.contains(" -u GH_TOKEN "));
-        for kept in KEPT_YARVIS_ENV {
-            assert!(!script.contains(&format!("-u {kept}")), "{kept}");
-        }
+        assert!(script.starts_with("#!/bin/sh\nexec env -i ${HOME+\"HOME=$HOME\"} "));
+        assert!(
+            script.contains(
+                " ${YARVIS_SESSION_TOKEN+\"YARVIS_SESSION_TOKEN=$YARVIS_SESSION_TOKEN\"} "
+            )
+        );
+        assert!(!script.contains("GH_TOKEN"));
         assert!(script.contains(
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' claude "
         ));
@@ -296,5 +372,61 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("runs Claude Code"), "{err}");
+    }
+
+    #[test]
+    fn a_harness_with_secrets_or_unsafe_variables_is_refused() {
+        let mut with_secret = harness("claude");
+        with_secret.secret_env = vec!["ANTHROPIC_API_KEY".into()];
+        let err = check_locked_harness(&with_secret).unwrap_err();
+        assert!(
+            err.contains("\"Claude Code\" has secret variables"),
+            "{err}"
+        );
+
+        for name in [
+            "NODE_OPTIONS",
+            "BUN_INSTALL",
+            "CLAUDE_CONFIG_DIR",
+            "A B",
+            "X$(id)",
+        ] {
+            let mut unsafe_env = harness("claude");
+            unsafe_env.env = vec![(name.into(), "1".into())];
+            let err = check_locked_harness(&unsafe_env).unwrap_err();
+            assert!(err.contains(&format!("sets {name}")), "{err}");
+        }
+
+        let mut plain = harness("claude");
+        plain.env = vec![("RUST_LOG".into(), "debug".into())];
+        assert_eq!(check_locked_harness(&plain), Ok(()));
+    }
+
+    #[test]
+    fn a_harness_s_plain_variables_are_passed_by_name() {
+        let base = tempfile::tempdir().unwrap();
+        let mut with_env = harness("claude");
+        with_env.env = vec![("RUST_LOG".into(), "debug".into())];
+        let script_file = write_locked_launch(
+            &with_env,
+            &LockedLaunch {
+                base: base.path(),
+                workspace_id: "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11",
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                name: "x",
+                remote_control: false,
+                resume: None,
+                instruction: None,
+            },
+        )
+        .unwrap();
+        let script = std::fs::read_to_string(&script_file).unwrap();
+        assert!(
+            script.contains(" ${RUST_LOG+\"RUST_LOG=$RUST_LOG\"} "),
+            "{script}"
+        );
+        assert!(!script.contains("debug"), "{script}");
     }
 }

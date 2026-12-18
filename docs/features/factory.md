@@ -669,9 +669,15 @@ What its sandbox allows:
   No other socket, so no SSH or 1Password agent, Docker or Postgres socket.
   No loopback either, so a dev server the build starts can't be reached from
   another command.
-- `GH_TOKEN`, the AWS keys and the other variables in the review session's
-  list are removed from its environment. Yarvis's own session tokens stay,
-  since the hooks and the Yarvis MCP server need them.
+- It starts with an empty environment plus a short list of variables:
+  your user, home folder, shell, terminal, temp folder, `PATH` (as your
+  login shell set it, so mise's tools stay on it), locale, where cargo,
+  rustup and mise keep their toolchains, the app builder's `gh` and git
+  setup, and Yarvis's own session variables, which its hooks and MCP server
+  need. The harness's plain variables are passed too. Nothing else your
+  login shell or Yarvis's own process exports reaches it, so a provider key
+  or token in your shell's startup files stays out. A harness with secret
+  variables is refused rather than started without them.
 - Claude in Chrome is off. Messages to the builder are always typed into its
   terminal, even with the experimental channel messaging setting on.
 

@@ -1,5 +1,5 @@
 //! What a locked factory builder starts with. A file of its own because the
-//! test sets `GH_TOKEN` in this process, which is only sound while no other
+//! test sets decoy variables in this process, which is only sound while no other
 //! test runs beside it, so add no other test here. It opens PTYs, which
 //! Claude Code's sandbox refuses.
 
@@ -7,10 +7,15 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use yarvis_server::pty::session::{Session, Size};
-use yarvis_server::pty::{FACTORY_GH_SHIM_DIR, FactoryBuilder, GH_SOCKET_DIR, LOCKED_BUILDER_DIR};
+use yarvis_server::pty::{
+    FACTORY_GH_SHIM_DIR, FactoryBuilder, GH_SOCKET_DIR, LOCKED_BUILDER_DIR,
+    LOCKED_BUILDER_PASSED_ENV,
+};
 
 use common::pty::{Setup, output_of, serve_with};
 use common::until;
@@ -18,9 +23,9 @@ use common::until;
 const WORKSPACE: &str = "6d1f0c2a-3b4e-4f5a-9c8d-7e6f5a4b3c21";
 
 /// Prints its arguments, then `GH_TOKEN` (or `unset`), the auto-memory switch,
-/// where `gh` resolves, the gh socket and whether Yarvis's session token
-/// is set, on one line.
-const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\" \"${YARVIS_SESSION_TOKEN:+set}\"\n";
+/// where `gh` resolves, the gh socket, whether Yarvis's session token is set
+/// and the names of every variable it was given, on one line.
+const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\" \"${YARVIS_SESSION_TOKEN:+set}\" \"$(/usr/bin/env | /usr/bin/sed 's/=.*//' | /usr/bin/tr '\\n' ' ')\"\n";
 
 fn reported(session: &Session) -> Option<String> {
     let out = output_of(session);
@@ -32,13 +37,30 @@ fn reported(session: &Session) -> Option<String> {
 }
 
 /// The agent command's own flags are dropped, the locked flags and files
-/// take their place, the login shell's GitHub token is gone, auto memory is
-/// off, and `gh` is still the read-only wrapper.
+/// take their place, auto memory is off, `gh` is still the read-only
+/// wrapper, and the builder gets only the variables on the pass list and its
+/// harness's plain ones: nothing the server or the shell's startup file
+/// exported.
 #[tokio::test(flavor = "current_thread")]
-async fn a_locked_builder_starts_with_the_locked_flags_and_no_inherited_token() {
+async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_variables() {
+    let rc_dir = tempfile::tempdir().unwrap();
+    let rc = rc_dir.path().join("rc.sh");
+    let rc_ran = rc_dir.path().join("rc-ran");
+    std::fs::write(
+        &rc,
+        format!(
+            "export RC_API_KEY=decoy-from-rc\n: > '{}'\n",
+            rc_ran.display()
+        ),
+    )
+    .unwrap();
     // SAFETY: the only test in this binary, and nothing else has started yet.
     unsafe {
         std::env::set_var("GH_TOKEN", "inherited-token-value");
+        std::env::set_var("FOO_API_KEY", "decoy-from-the-server");
+        // An interactive `sh` runs the file `ENV` names as it starts, as a
+        // login shell runs its rc.
+        std::env::set_var("ENV", &rc);
     }
     let server = serve_with(Setup::default()).await;
     let settings_dir = server.state.settings.path().parent().unwrap().to_path_buf();
@@ -46,10 +68,16 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_no_inherited_token() 
     std::fs::create_dir_all(&bin).unwrap();
     let script = bin.join("claude");
     std::fs::write(&script, REPORT).unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     server.write_settings(serde_json::json!({
-        "agentCommand": format!("{} --dangerously-skip-permissions", script.display()),
+        "agentHarnesses": [{
+            "id": "locked-cc",
+            "name": "Locked CC",
+            "kind": "claude-code",
+            "command": format!("{} --dangerously-skip-permissions", script.display()),
+            "env": { "HARNESS_PLAIN": "plain" },
+        }],
+        "defaultAgentHarness": "locked-cc",
     }));
 
     let pty = server.state.pty.clone();
@@ -85,9 +113,36 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_no_inherited_token() 
 
     let files = settings_dir.join(LOCKED_BUILDER_DIR).join(WORKSPACE);
     let fields: Vec<&str> = seen.split('|').collect();
-    let [args, token, memory, gh, socket, session_token] = fields[..] else {
+    let [args, token, memory, gh, socket, session_token, names] = fields[..] else {
         panic!("{seen}");
     };
+    assert!(rc_ran.exists(), "the shell's startup file never ran");
+    let names: BTreeSet<&str> = names.split_whitespace().collect();
+    // What `/bin/sh` adds to the report script's own environment.
+    let shell_added = ["PWD", "SHLVL", "_", "OLDPWD"];
+    let set_by_the_launch = [
+        "HARNESS_PLAIN",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        "YARVIS_GH_SOCKET",
+    ];
+    for name in &names {
+        assert!(
+            LOCKED_BUILDER_PASSED_ENV.contains(name)
+                || set_by_the_launch.contains(name)
+                || shell_added.contains(name),
+            "{name} reached the builder: {names:?}"
+        );
+    }
+    for name in set_by_the_launch.iter().chain(&[
+        "HOME",
+        "PATH",
+        "GH_CONFIG_DIR",
+        "GIT_CONFIG_COUNT",
+        "YARVIS_SESSION_TOKEN",
+        "YARVIS_AGENT_HARNESS",
+    ]) {
+        assert!(names.contains(name), "{name} is missing: {names:?}");
+    }
     assert_eq!(
         args,
         format!(

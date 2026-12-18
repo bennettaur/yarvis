@@ -56,7 +56,7 @@ use review::{
 use session::{Limits, Session, Size, Start, lock};
 
 pub use gh_socket::{GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket};
-pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR};
+pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV};
 
 /// Upper bound on per-session captured output, in bytes. Older output is
 /// dropped from the front once exceeded so memory stays bounded.
@@ -394,6 +394,12 @@ impl PtyManager {
         )
     }
 
+    /// The harness `requested` names, or the default.
+    fn resolve_harness(&self, requested: Option<&str>) -> Result<ResolvedHarness, String> {
+        let (builtin, stored, default_id) = self.harness_settings();
+        harness::resolve(builtin, &stored, default_id.as_deref(), requested)
+    }
+
     /// The harness a launch runs (`requested` when given, otherwise the
     /// default) and the full environment it gets: its plain variables plus its
     /// secret ones. The secrets are read here, at launch, so the secret store
@@ -402,8 +408,7 @@ impl PtyManager {
         &self,
         requested: Option<&str>,
     ) -> Result<(ResolvedHarness, Vec<(String, String)>), String> {
-        let (builtin, stored, default_id) = self.harness_settings();
-        let harness = harness::resolve(builtin, &stored, default_id.as_deref(), requested)?;
+        let harness = self.resolve_harness(requested)?;
         let mut env = harness.env.clone();
         if !harness.secret_env.is_empty() {
             let root = self.inner.secrets.read_root()?;
@@ -871,7 +876,16 @@ impl PtyManager {
         harness: Option<&str>,
         builder: FactoryBuilder,
     ) -> Result<(), String> {
-        let (harness, env) = self.launch_harness(harness)?;
+        // A locked builder refuses a harness with secrets before the store
+        // is read, so the refusal is the error it sees.
+        let (harness, env) = if builder == FactoryBuilder::Locked {
+            let harness = self.resolve_harness(harness)?;
+            locked::check_locked_harness(&harness)?;
+            let env = harness.env.clone();
+            (harness, env)
+        } else {
+            self.launch_harness(harness)?
+        };
         check_resume(harness.kind, resume)?;
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
