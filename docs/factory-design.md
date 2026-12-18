@@ -1105,8 +1105,8 @@ changes is what its Claude Code loads and what its sandbox lets through.
     sandbox blocks loopback, so the `gh` wrapper can't reach
     `/ingest/github-read` on the session listener's `127.0.0.1` port. Each
     locked builder session gets a Unix socket of its own instead,
-    `<settings folder>/gh/<random>.sock` (the folder `0700`, the socket
-    `0600`), removed when the session's shell exits. It serves only
+    `~/.yarvis/gh/<random>.sock`, beside `settings.json` (the folder
+    `0700`, the socket `0600`), removed when the session's shell exits. It serves only
     `POST /ingest/github-read`, only for that session's key, and passes each
     request to the session listener, where the attention-token, session-token
     and build checks run as for any other caller. Claude Code admits only the
