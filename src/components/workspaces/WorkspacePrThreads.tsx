@@ -16,16 +16,14 @@ import { useThreadActions } from "../pr/useThreadActions";
  * in its "Copy for Claude" text; it gets an empty list until they load.
  */
 export default function WorkspacePrThreads({
-  workspaceRepoId,
   prRef,
   label,
   onThreads,
 }: {
-  workspaceRepoId: string;
   prRef: PrRef;
   /** How the PR is named in the heading, e.g. `web #12`. */
   label: string;
-  onThreads: (workspaceRepoId: string, threads: ReviewThread[]) => void;
+  onThreads: (prRef: PrRef, threads: ReviewThread[]) => void;
 }) {
   const { data, error, loading, refreshing, refresh } = usePrDetail(prRef);
   const threads = useMemo(() => data?.reviewThreads ?? [], [data]);
@@ -33,8 +31,8 @@ export default function WorkspacePrThreads({
   const [showResolved, setShowResolved] = useState(false);
 
   useEffect(() => {
-    onThreads(workspaceRepoId, threads);
-  }, [workspaceRepoId, threads, onThreads]);
+    onThreads(prRef, threads);
+  }, [prRef, threads, onThreads]);
 
   const open = openPrThreads(threads);
   const resolved = threads.filter((t) => t.isResolved);
