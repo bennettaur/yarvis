@@ -183,15 +183,12 @@ issue, from a copy taken when you queue it. The differences:
   exists.
 - The PR doesn't say `Closes #…`, since there is no issue to close, and the
   workspace has no linked ticket.
-- The board and titles name it by repo, such as `widget description`, and
-  requests and bell items by the run's short id, never by its title.
+- The board, the run page, requests and bell items name it by repo and the
+  run's short id, such as `widget description 1a2b3c4d`, never by its title.
 - **Queue it again** on a description run whose PR was closed queues the same
   text again.
 
-The same description can be queued more than once. Something that queues
-descriptions for you can give each one a source key, such as a Slack
-thread's link, and a source with a run queued, building or shipping can't be
-queued again until that run ends.
+The same description can be queued more than once.
 
 Before the first build, trust your workspaces folder in Claude Code once: run
 `claude` in it and choose **Yes, I trust this folder**. Every build starts in a

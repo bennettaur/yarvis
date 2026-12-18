@@ -77,7 +77,7 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
     let queued = match (input.number, input.title.as_deref()) {
-        (Some(number), None) => {
+        (Some(number), None) if input.description.is_empty() => {
             queue_ticket(
                 &state,
                 QueueTicket {
@@ -106,7 +106,7 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
         }
         _ => {
             return Err(ApiError::bad_request(
-                "give an issue number or a description's title, not both",
+                "give either an issue number, or a title and description",
             ));
         }
     };

@@ -15,8 +15,6 @@ use uuid::Uuid;
 use super::app_identity::GithubIdentity;
 use super::steps::StepKind;
 use super::store::FactoryRun;
-#[cfg(test)]
-use super::store::SOURCE_DESCRIPTION;
 
 use crate::AppState;
 use crate::features::channel::send::channel_messaging_enabled;
@@ -387,6 +385,7 @@ pub fn not_on_published_message(published: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::SOURCE_DESCRIPTION;
     use super::*;
 
     #[test]

@@ -398,7 +398,7 @@ struct EnqueueInput {
     line_id: String,
     /// One of that line's repos as owner/name, from factory_queue
     repo: String,
-    /// The GitHub issue number. Give this or title, not both
+    /// The GitHub issue number. Give this, or title and description
     #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 2147483647_i64))]
     number: Option<i64>,
     /// For work with no GitHub issue: a one-line title for the ticket
@@ -441,16 +441,17 @@ fn factory_enqueue(state: AppState) -> Arc<dyn Tool> {
         move |input, _| {
             let state = state.clone();
             async move {
-                let number = match (input.number, input.title.as_deref()) {
-                    (Some(number), None) => Some(
-                        i32::try_from(number)
-                            .ok()
-                            .filter(|n| *n > 0)
-                            .ok_or_else(|| invalid("number must be a positive issue number"))?,
-                    ),
-                    (None, Some(_)) => None,
-                    _ => return Err(invalid("give number or title, not both")),
-                };
+                let (number, title) =
+                    match (input.number, input.title.as_deref()) {
+                        (Some(number), None) if input.description.is_none() => (
+                            Some(i32::try_from(number).ok().filter(|n| *n > 0).ok_or_else(
+                                || invalid("number must be a positive issue number"),
+                            )?),
+                            "",
+                        ),
+                        (None, Some(title)) => (None, title),
+                        _ => return Err(invalid("give either number, or title and description")),
+                    };
                 let repo_id = match line_repo(&state, &input.line_id, &input.repo).await {
                     Ok(id) => id,
                     Err(refusal) => return Ok(refusal),
@@ -474,7 +475,7 @@ fn factory_enqueue(state: AppState) -> Arc<dyn Tool> {
                             QueueDescription {
                                 line_id: &input.line_id,
                                 repo_id,
-                                title: input.title.as_deref().unwrap_or_default(),
+                                title,
                                 body: input.description.as_deref().unwrap_or_default(),
                                 source_key: None,
                                 priority: None,

@@ -23,6 +23,7 @@ use super::store::{
 use crate::AppState;
 use crate::factory_lines::{FactoryLine, LinePriority};
 use crate::features::github::github_client;
+use crate::features::web::extract::has_invisible_chars;
 use crate::features::workspaces::service::{Repo, get_repo};
 
 /// What to queue.
@@ -228,24 +229,35 @@ impl<'a> DescriptionCopy<'a> {
         body: &'a str,
         source_key: Option<&'a str>,
     ) -> Result<Self, QueueError> {
-        let refused = |why: &str| Err(QueueError::Refused(why.into()));
+        let refused = |why: String| Err(QueueError::Refused(why));
         let title = title.trim();
         if title.is_empty() {
-            return refused("a description needs a title");
+            return refused("a description needs a title".into());
         }
-        // The title names the workspace and the PR, so it stays one line.
-        if title.chars().any(char::is_control) {
-            return refused("a description's title must be one line");
+        // The title names the workspace and the PR, so it stays one line, and
+        // what the user sees in the approval is what the PR gets.
+        if title.chars().any(char::is_control) || has_invisible_chars(title) {
+            return refused("a description's title must be one line of visible text".into());
         }
         if title.chars().count() > MAX_DESCRIPTION_TITLE_CHARS {
-            return refused("a description's title is at most 256 characters");
+            return refused(format!(
+                "a description's title is at most {MAX_DESCRIPTION_TITLE_CHARS} characters"
+            ));
+        }
+        // Postgres text can't hold NUL.
+        if body.contains('\0') {
+            return refused("a description can't contain a NUL character".into());
         }
         if body.chars().count() > MAX_DESCRIPTION_BODY_CHARS {
-            return refused("a description is at most 65,536 characters");
+            return refused(format!(
+                "a description is at most {MAX_DESCRIPTION_BODY_CHARS} characters"
+            ));
         }
         let source_key = source_key.map(str::trim).filter(|k| !k.is_empty());
         if source_key.is_some_and(|k| k.chars().count() > MAX_SOURCE_KEY_CHARS) {
-            return refused("a description's source key is at most 500 characters");
+            return refused(format!(
+                "a description's source key is at most {MAX_SOURCE_KEY_CHARS} characters"
+            ));
         }
         Ok(Self {
             title,
@@ -453,4 +465,60 @@ pub fn pause_refusal(paused: bool) -> String {
         "not paused"
     };
     format!("no such run, it is finished or shipping, or it is {state}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refusal(title: &str, body: &str, key: Option<&str>) -> Option<String> {
+        match DescriptionCopy::checked(title, body, key) {
+            Ok(_) => None,
+            Err(QueueError::Refused(why)) => Some(why),
+            Err(other) => panic!("not a refusal: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_description_at_its_limits_is_accepted() {
+        let title = "t".repeat(MAX_DESCRIPTION_TITLE_CHARS);
+        let body = "b".repeat(MAX_DESCRIPTION_BODY_CHARS);
+        let key = "k".repeat(MAX_SOURCE_KEY_CHARS);
+        assert_eq!(refusal(&title, &body, Some(&key)), None);
+    }
+
+    #[test]
+    fn a_description_past_its_limits_is_refused() {
+        let long_title = "t".repeat(MAX_DESCRIPTION_TITLE_CHARS + 1);
+        let long_body = "b".repeat(MAX_DESCRIPTION_BODY_CHARS + 1);
+        let long_key = "k".repeat(MAX_SOURCE_KEY_CHARS + 1);
+        assert!(refusal(&long_title, "", None).unwrap().contains("256"));
+        assert!(
+            refusal("Fix it", &long_body, None)
+                .unwrap()
+                .contains("65536")
+        );
+        assert!(
+            refusal("Fix it", "", Some(&long_key))
+                .unwrap()
+                .contains("500")
+        );
+    }
+
+    #[test]
+    fn a_title_is_one_line_of_visible_text() {
+        assert!(refusal("  ", "", None).is_some());
+        assert!(refusal("Two\nlines", "", None).is_some());
+        assert!(refusal("Fix \u{202E}txt.exe", "", None).is_some());
+        assert!(refusal("Fix\u{200B}it", "", None).is_some());
+        let copy = DescriptionCopy::checked("  Fix it  ", "", Some("  ")).unwrap();
+        assert_eq!(copy.title, "Fix it");
+        assert_eq!(copy.source_key, None);
+    }
+
+    #[test]
+    fn a_body_with_nul_is_refused_but_newlines_and_tabs_are_fine() {
+        assert!(refusal("Fix it", "a\0b", None).is_some());
+        assert_eq!(refusal("Fix it", "line one\n\tline two", None), None);
+    }
 }

@@ -387,8 +387,7 @@ pub fn pr_title(run: &FactoryRun) -> String {
 
 /// The squash commit's headline and body when the engine merges PR
 /// `number`: the defused title with the PR number, then `Closes #<ticket>`
-/// for an issue
-/// and the defused subjects of the PR's commits. Given explicitly, so GitHub
+/// for an issue, and the defused subjects of the PR's commits. Given explicitly, so GitHub
 /// doesn't build the message from text the build wrote.
 pub fn merge_message(run: &FactoryRun, number: i64, subjects: &[String]) -> (String, String) {
     let headline = format!("{} (#{number})", pr_title(run));

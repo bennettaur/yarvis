@@ -1081,18 +1081,21 @@ async fn queue_again(
         requeue_description(state, &ended).await
     } else if ended.queued_by == "feeder" {
         requeue_fed(state, &ended).await
-    } else {
+    } else if let Some(number) = ended.source_number {
         queue_ticket(
             state,
             QueueTicket {
                 line_id: &line.id,
                 repo_id: ended.repo_id,
-                // An issue run always has a number; 0 is refused as not one.
-                number: ended.source_number.unwrap_or(0),
+                number,
                 priority: None,
             },
         )
         .await
+    } else {
+        Err(QueueError::Internal(
+            "an issue run has no issue number".into(),
+        ))
     };
     match queued {
         Ok(queued) => Ok(Answered::Requeued { run_id: queued.id }),

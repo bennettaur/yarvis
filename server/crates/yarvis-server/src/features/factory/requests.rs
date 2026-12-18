@@ -937,6 +937,16 @@ pub async fn answer_request(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_ticket_label_names_an_issue_or_a_description_by_its_short_id() {
+        let id: Uuid = "1a2b3c4d-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(ticket_label("acme", "widget", Some(7), id), "acme/widget#7");
+        assert_eq!(
+            ticket_label("acme", "widget", None, id),
+            "acme/widget description 1a2b3c4d"
+        );
+    }
+
     fn option(label: &str, recommended: bool) -> RequestOption {
         RequestOption {
             label: label.into(),

@@ -334,10 +334,15 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
   return runs;
 }
 
-/** A run's ticket in a few words: `widget#7`, or `widget description` when it has no issue. */
-export function ticketRef(run: { repoName: string; sourceNumber: number | null }): string {
-  return run.sourceNumber === null
-    ? `${run.repoName} description`
+/**
+ * A run's ticket in a few words: `widget#7`, or `widget description 1a2b3c4d`
+ * (the run's short id, as bell items name it) when it has no issue.
+ */
+export function ticketRef(
+  run: Pick<FactoryRun, "id" | "repoName" | "sourceKind" | "sourceNumber">,
+): string {
+  return run.sourceKind === "description"
+    ? `${run.repoName} description ${run.id.slice(0, 8)}`
     : `${run.repoName}#${run.sourceNumber}`;
 }
 

@@ -1,7 +1,6 @@
 -- Description runs: a ticket written in Yarvis rather than filed in a
 -- tracker, so it has no issue number or URL. source_key, when set, names
 -- where the description came from, so one source can't have two live runs.
--- Numbered 0142 to stay clear of 0141 on the builder-isolation branch.
 ALTER TABLE factory_runs
     ALTER COLUMN source_number DROP NOT NULL,
     ALTER COLUMN source_url DROP NOT NULL,

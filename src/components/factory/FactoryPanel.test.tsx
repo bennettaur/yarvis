@@ -450,13 +450,23 @@ describe("FactoryPanel", () => {
     unmount();
   });
 
-  it("names a description run by its repo, with no issue number", async () => {
-    runs = [run({ sourceKind: "description", sourceNumber: null, sourceUrl: null })];
+  it("names a description run by its repo and short id, with no issue number", async () => {
+    runs = [
+      run({
+        id: "1a2b3c4d-5e6f",
+        sourceKind: "description",
+        sourceNumber: null,
+        sourceUrl: null,
+      }),
+    ];
     lines = [line({})];
     const { host, unmount } = await mountForInteraction(
       createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
     );
-    await waitFor(() => host.textContent?.includes("widget description") ?? false, "the card");
+    await waitFor(
+      () => host.textContent?.includes("widget description 1a2b3c4d") ?? false,
+      "the card",
+    );
     expect(host.textContent).not.toContain("#null");
     unmount();
   });

@@ -1267,6 +1267,7 @@ async fn the_enqueue_route_takes_an_issue_or_a_description_not_both() {
     let repo = repo.to_string();
     for body in [
         json!({ "lineId": "main", "repoId": repo, "number": 5, "title": "Both" }),
+        json!({ "lineId": "main", "repoId": repo, "number": 5, "description": "Lost text" }),
         json!({ "lineId": "main", "repoId": repo }),
         json!({ "lineId": "main", "repoId": repo, "title": "   " }),
         json!({ "lineId": "main", "repoId": repo, "title": "Two\nlines" }),
@@ -1276,7 +1277,13 @@ async fn the_enqueue_route_takes_an_issue_or_a_description_not_both() {
             .call("POST", "/api/factory/runs", Some(body.clone()))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body} -> {reply}");
+        assert!(reply["error"].is_string(), "{body} -> {reply}");
     }
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM factory_runs")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
 }
 
 #[tokio::test]
@@ -1347,10 +1354,26 @@ async fn the_assistant_queues_a_description() {
         .unwrap();
     let ticket = queued["queued"]["ticket"].as_str().unwrap();
     assert!(ticket.starts_with("acme/widget description "), "{queued}");
-    let both = json!({ "lineId": "main", "repo": "acme/widget", "number": 5, "title": "x" });
-    assert!(
-        call_factory_tool(&api, "factory_enqueue", both)
+    let (kind, title, body): (String, String, String) =
+        sqlx::query_as("SELECT source_kind, source_title, source_body FROM factory_runs")
+            .fetch_one(api.db())
             .await
-            .is_err()
-    );
+            .unwrap();
+    assert_eq!(kind, "description");
+    assert_eq!(title, "Add a dark theme");
+    assert_eq!(body, "People read at night.");
+    // The run's title never names it in the app's own words.
+    assert!(!ticket.contains("dark theme"), "{ticket}");
+    for refused in [
+        json!({ "lineId": "main", "repo": "acme/widget", "number": 5, "title": "x" }),
+        json!({ "lineId": "main", "repo": "acme/widget", "number": 5, "description": "x" }),
+        json!({ "lineId": "main", "repo": "acme/widget" }),
+    ] {
+        assert!(
+            call_factory_tool(&api, "factory_enqueue", refused.clone())
+                .await
+                .is_err(),
+            "{refused}"
+        );
+    }
 }
