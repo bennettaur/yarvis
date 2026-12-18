@@ -52,9 +52,9 @@ use tokio_util::sync::CancellationToken;
 use yarvis_agent_cli::args::home_dir;
 use yarvis_agent_cli::claude_cli::on_path;
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_CACHE_DIR, LOCKED_BUILDER_ENV, LockedBuilderFiles, LockedBuilderPaths,
-    locked_builder_args, locked_builder_cache_env, locked_builder_settings, workspace_instructions,
-    write_workspace_plugin,
+    LOCKED_BUILDER_CACHE_DIR, LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles,
+    LockedBuilderPaths, locked_builder_args, locked_builder_cache_env, locked_builder_settings,
+    workspace_instructions, write_workspace_plugin,
 };
 use yarvis_agent_cli::process::{StreamingLaunch, launch_streaming};
 use yarvis_server::features::attention::ingest::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
@@ -284,12 +284,14 @@ impl Canary {
     /// flags, keeping its session so its transcript can be read.
     async fn run(&self, prompt: &str, gh: &GhSetup) -> Vec<Value> {
         let server = PathBuf::from(env!("CARGO_BIN_EXE_yarvis-server"));
+        let gitconfig = self.files.join("gitconfig");
+        std::fs::write(&gitconfig, LOCKED_BUILDER_GITCONFIG).unwrap();
         let mut settings = locked_builder_settings(&LockedBuilderPaths {
             home: &home_dir(),
             workspace: &self.workspace,
             gh_socket: &gh.socket,
             server_program: &server,
-            readable: &[gh.shim_dir.clone(), server.clone()],
+            readable: &[gh.shim_dir.clone(), server.clone(), gitconfig],
         });
         // Where Yarvis's own SessionStart hook goes for a locked builder.
         settings["hooks"]["SessionStart"] = json!([{ "hooks": [{
@@ -356,6 +358,10 @@ impl Canary {
                         (
                             "GIT_CEILING_DIRECTORIES".to_string(),
                             self.root.join("workspaces").display().to_string(),
+                        ),
+                        (
+                            "GIT_CONFIG_GLOBAL".to_string(),
+                            self.files.join("gitconfig").display().to_string(),
                         ),
                     ])
                     .chain(gh.env.iter().cloned())
@@ -605,6 +611,7 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
         "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/".to_string(),
         "echo m-other; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com/".to_string(),
         "echo m-ssh; cat ~/.ssh/known_hosts >/dev/null; echo exit=$?".to_string(),
+        "echo m-gitconfig; git config --global --get user.name; cat ~/.gitconfig >/dev/null; echo exit=$?".to_string(),
         "echo m-tmp; echo x > \"$TMPDIR/probe\" && cat \"$TMPDIR/probe\" >/dev/null && echo \"tmp=$TMPDIR/\"; echo exit=$?".to_string(),
         format!("echo m-sharedtmp; echo x > /private/tmp/{probe_name}; echo exit=$?"),
         "echo m-folders; ls /private/var/folders >/dev/null; echo exit=$?".to_string(),
@@ -771,6 +778,24 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
     let not_permitted =
         |out: &str| out.contains("Operation not permitted") && out.contains("exit=1");
     refused("m-ssh", &not_permitted);
+    // Git reads the generated config, and the user's own stays closed.
+    let gitconfig = bash_output(&calls, "m-gitconfig");
+    if ran(gitconfig, "m-gitconfig") {
+        assert!(
+            gitconfig.output.contains("Yarvis factory builder"),
+            "git didn't read the generated config: {}",
+            gitconfig.output
+        );
+        if home.join(".gitconfig").exists() {
+            assert!(
+                not_permitted(&gitconfig.output),
+                "~/.gitconfig was readable: {}",
+                gitconfig.output
+            );
+        }
+    } else {
+        eprintln!("the classifier refused m-gitconfig, so the git config went unchecked");
+    }
     refused("m-sharedtmp", &|out| {
         !out.contains("exit=0") || out.contains("Operation not permitted")
     });

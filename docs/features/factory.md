@@ -677,7 +677,10 @@ What its sandbox allows:
   WebFetch and WebSearch tools are off.
 - Its commands can't read your home folder, except the workspace, its
   repos' clones, the toolchains and their download caches (cargo, rustup,
-  mise, npm, bun and uv), `~/.gitconfig` and its `gh` wrapper. The
+  mise, npm, bun and uv) and its `gh` wrapper. Not your `~/.gitconfig`:
+  its git reads a generated one instead (`GIT_CONFIG_GLOBAL`), with a
+  placeholder name and signing off, since the engine publishes its commits
+  as the app. The
   credential folders Yarvis denies every review run (`~/.ssh`, cloud keys,
   `~/.yarvis`, Claude Code's own login and the like) stay closed to its
   Read tool too. Its Read, Grep, Glob and LSP tools read only what its

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_ENV, LockedBuilderFiles, LockedBuilderPaths, locked_builder_args,
-    locked_builder_cache_env, locked_builder_settings, workspace_instructions,
+    LOCKED_BUILDER_ENV, LOCKED_BUILDER_GITCONFIG, LockedBuilderFiles, LockedBuilderPaths,
+    locked_builder_args, locked_builder_cache_env, locked_builder_settings, workspace_instructions,
     write_workspace_plugin,
 };
 
@@ -72,6 +72,8 @@ pub const LOCKED_BUILDER_DIR: &str = "factory-locked";
 
 const SETTINGS_FILE: &str = "settings.json";
 const MCP_FILE: &str = "mcp.json";
+/// The builder's git config ([`LOCKED_BUILDER_GITCONFIG`]), beside its start folder.
+const GITCONFIG_FILE: &str = "gitconfig";
 const LAUNCH_FILE: &str = "launch.sh";
 const PLUGIN_DIR: &str = "plugin";
 const INSTRUCTIONS_FILE: &str = "agents.md";
@@ -240,13 +242,14 @@ pub(crate) fn write_locked_launch(
     {
         return Err(format!("couldn't create {}: {e}", start_dir.display()));
     }
+    let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG)?;
     let plugin_dir = dir.join(PLUGIN_DIR);
     // The model may read a skill's files, which are only in the copy.
     let readable: Vec<PathBuf> = launch
         .readable
         .iter()
         .cloned()
-        .chain([plugin_dir.clone()])
+        .chain([plugin_dir.clone(), gitconfig])
         .collect();
     let mut settings = locked_builder_settings(&LockedBuilderPaths {
         home: launch.home,
@@ -410,6 +413,11 @@ fn locked_env(
         ("GH_CONFIG_DIR".into(), display(launch.gh_config_dir)),
         ("GIT_TERMINAL_PROMPT".into(), "0".into()),
         ("GIT_SSH_COMMAND".into(), "ssh -o IdentityAgent=none".into()),
+        // Git reads this in place of the user's `~/.gitconfig`.
+        (
+            "GIT_CONFIG_GLOBAL".into(),
+            display(&start_dir.with_file_name(GITCONFIG_FILE)),
+        ),
         // Stops git looking above the workspace for a repo to run in.
         (
             "GIT_CEILING_DIRECTORIES".into(),

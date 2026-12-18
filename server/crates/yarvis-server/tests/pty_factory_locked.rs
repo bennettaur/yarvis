@@ -137,6 +137,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         "GH_CONFIG_DIR",
         "GIT_TERMINAL_PROMPT",
         "GIT_SSH_COMMAND",
+        "GIT_CONFIG_GLOBAL",
         "GIT_CEILING_DIRECTORIES",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_KEY_0",

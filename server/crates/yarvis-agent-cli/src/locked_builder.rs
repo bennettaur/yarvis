@@ -127,7 +127,7 @@ fn with_links_resolved(path: &Path) -> Vec<PathBuf> {
 /// Folders under the home folder a locked builder's commands may read,
 /// besides its workspace: the toolchains and their download caches, and git's
 /// own config. The rest of the home folder is denied to them.
-const READABLE_HOME_PATHS: [&str; 11] = [
+const READABLE_HOME_PATHS: [&str; 10] = [
     ".cargo/bin",
     ".cargo/registry",
     ".cargo/git",
@@ -140,8 +140,14 @@ const READABLE_HOME_PATHS: [&str; 11] = [
     ".npm",
     ".bun",
     ".cache/uv",
-    ".gitconfig",
 ];
+
+/// The git config a locked builder's git reads instead of the user's
+/// (`GIT_CONFIG_GLOBAL`), which may hold credential helpers, aliases that run
+/// programs, or signing set up for the user's own key. Its commits are
+/// published by the engine under the app's name, so the identity here only
+/// has to let `git commit` run.
+pub const LOCKED_BUILDER_GITCONFIG: &str = "[user]\n\tname = Yarvis factory builder\n\temail = factory-builder@yarvis.invalid\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n";
 
 /// How long Claude Code waits for a guard hook. A hook that times out lets
 /// the call through, as any non-2 exit does, so this is set well above what
@@ -851,10 +857,11 @@ mod tests {
             "/Users/someone/w/ws1",
             "/Users/someone/w/.repos/r",
             "/Users/someone/.cargo/registry",
-            "/Users/someone/.gitconfig",
         ] {
             assert!(allow_read.contains(&path), "{path}: {allow_read:?}");
         }
+        // The user's git config is theirs: the builder gets a generated one.
+        assert!(!allow_read.contains(&"/Users/someone/.gitconfig"));
         // Not the whole of ~/.cargo, which holds the registry login.
         assert!(!allow_read.contains(&"/Users/someone/.cargo"));
     }
