@@ -328,7 +328,7 @@ have, and it can't remove one.
 ### Sessions Yarvis launches need no setup
 
 When Yarvis provisions a workspace, it writes a `.mcp.json` at the workspace
-root. That file points at `${YARVIS_SIDECAR_PORT}` with an
+root. That file points at `${YARVIS_SERVER_PORT}` with an
 `Authorization: Bearer ${YARVIS_MCP_TOKEN}` header. The server puts both
 variables into the session's shell, so the file on disk holds no secret. It
 also sends an `X-Yarvis-Workspace` header with the workspace id, which isn't a
@@ -337,13 +337,20 @@ from the terminal's `YARVIS_SESSION_KEY`, with an `X-Yarvis-Session-Token` from
 `YARVIS_SESSION_TOKEN` to prove it, so a question shows up against the right
 terminal.
 
+A Claude Code session you start in the workspace from some other terminal
+has neither variable, so the `yarvis` server shows as failed to connect. See
+[Other clients](#other-clients) to connect it.
+
 Claude Code asks you to approve the project's MCP server the first time it sees
 it.
 
 Two caveats:
 
 - A workspace created by an older version of Yarvis gets the file the next
-  time it is provisioned.
+  time it is provisioned. An out-of-date `yarvis` entry is rewritten when the
+  server starts.
+- Terminals also get `YARVIS_SIDECAR_PORT`, the same port under an older name,
+  for hooks that still use it.
 - Only sessions the app can navigate to get the variables: a workspace's agent
   session, and workspace or Terminal-tab panes. These are the same sessions
   that can raise an attention item.

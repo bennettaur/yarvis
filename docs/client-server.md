@@ -109,8 +109,9 @@ The routes that agent sessions, their hooks, the channel relay and the browser
 host call take scoped tokens rather than a device token, so none of them is
 served on the main listener, which may face the network. They are on a second
 listener on 127.0.0.1, which refuses a `Host` that isn't `127.0.0.1` or
-`localhost`. Sessions find it through `YARVIS_SIDECAR_PORT`, the name existing
-hooks and `.mcp.json` files already use. The tokens come from
+`localhost`. Sessions find it through `YARVIS_SERVER_PORT`. They also get the
+same port as `YARVIS_SIDECAR_PORT`, which a workspace's hooks and `.mcp.json`
+can still name. The tokens come from
 `src/session_tokens.rs`, one random set per server process.
 
 The features act on PTY sessions only through `Core`

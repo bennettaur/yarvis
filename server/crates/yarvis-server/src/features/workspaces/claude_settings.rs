@@ -97,13 +97,13 @@ pub fn attention_hook_command(
         kind.as_str()
     );
     Ok(format!(
-        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/attention" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -d {body} >/dev/null 2>&1 || true"#
+        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/attention" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -d {body} >/dev/null 2>&1 || true"#
     ))
 }
 
 /// Stops before curl unless every Yarvis variable is set: outside a Yarvis
 /// terminal curl would read the bare `127.0.0.1:` as port 80.
-const REQUIRE_SESSION_ENV: &str = r#"{ [ -n "${YARVIS_SIDECAR_PORT}" ] && [ -n "${YARVIS_ATTENTION_TOKEN}" ] && [ -n "${YARVIS_SESSION_KEY}" ] && [ -n "${YARVIS_SESSION_TOKEN}" ]; } || { cat >/dev/null; exit 0; }; "#;
+const REQUIRE_SESSION_ENV: &str = r#"{ [ -n "${YARVIS_SERVER_PORT}" ] && [ -n "${YARVIS_ATTENTION_TOKEN}" ] && [ -n "${YARVIS_SESSION_KEY}" ] && [ -n "${YARVIS_SESSION_TOKEN}" ]; } || { cat >/dev/null; exit 0; }; "#;
 
 fn session_headers() -> String {
     format!(
@@ -123,7 +123,7 @@ pub fn permission_hook_command(workspace_id: &str) -> Result<String, UnsafeHookV
     // stalled server still ends in the empty "no decision" output.
     let max_time = PERMISSION_HOOK_TIMEOUT.as_secs() - 5;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m {max_time} -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/permission" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- 2>/dev/null || true"#,
         session_headers()
     ))
 }
@@ -135,7 +135,7 @@ pub fn permission_hook_command(workspace_id: &str) -> Result<String, UnsafeHookV
 pub fn permission_settled_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/permission/settled" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/permission/settled" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" -H 'X-Yarvis-Workspace-Id: {workspace_id}' {}--data-binary @- >/dev/null 2>&1 || true"#,
         session_headers()
     ))
 }
@@ -150,7 +150,7 @@ pub fn permission_settled_hook_command(workspace_id: &str) -> Result<String, Uns
 pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"if [ -n "${{YARVIS_SESSION_KEY}}" ] && [ -n "${{YARVIS_SESSION_TOKEN}}" ]; then curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/agent-session?workspaceId={workspace_id}&pid=${{PPID}}&harness=${{YARVIS_AGENT_HARNESS}}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" {}-H "{HARNESS_TOKEN_HEADER_NAME}: ${{YARVIS_AGENT_HARNESS_TOKEN}}" -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"#,
+        r#"if [ -n "${{YARVIS_SESSION_KEY}}" ] && [ -n "${{YARVIS_SESSION_TOKEN}}" ]; then curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/agent-session?workspaceId={workspace_id}&pid=${{PPID}}&harness=${{YARVIS_AGENT_HARNESS}}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" {}-H "{HARNESS_TOKEN_HEADER_NAME}: ${{YARVIS_AGENT_HARNESS_TOKEN}}" -H "Content-Type: application/json" --data-binary @- >/dev/null 2>&1; else cat >/dev/null 2>&1; fi; true"#,
         session_headers()
     ))
 }
@@ -161,7 +161,7 @@ pub fn agent_session_hook_command(workspace_id: &str) -> Result<String, UnsafeHo
 pub fn activity_hook_command(workspace_id: &str) -> Result<String, UnsafeHookValue> {
     assert_shell_safe(&[workspace_id])?;
     Ok(format!(
-        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
+        r#"{REQUIRE_SESSION_ENV}curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/activity?workspaceId={workspace_id}" -H "Authorization: Bearer ${{YARVIS_ATTENTION_TOKEN}}" -H "Content-Type: application/json" {}--data-binary @- >/dev/null 2>&1 || true"#,
         session_headers()
     ))
 }

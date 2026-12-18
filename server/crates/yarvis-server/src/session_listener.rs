@@ -5,8 +5,7 @@
 //! token, so none of them is served on the main listener, which may face the
 //! network.
 //!
-//! Sessions find it through `YARVIS_SIDECAR_PORT`, the name the hooks and
-//! `.mcp.json` files in existing workspaces already use.
+//! Sessions find it through [`PORT_ENV`].
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -20,6 +19,14 @@ use tokio::net::TcpListener;
 
 use crate::AppState;
 use crate::error::ApiError;
+
+/// Carries the listener's port into each session, for the hooks, `.mcp.json`
+/// and the channel relay to read.
+pub const PORT_ENV: &str = "YARVIS_SERVER_PORT";
+
+/// Set alongside [`PORT_ENV`] because a workspace's `.mcp.json` and hooks can
+/// still name it until the workspace is provisioned again.
+pub const LEGACY_PORT_ENV: &str = "YARVIS_SIDECAR_PORT";
 
 /// The session listener's port, or none until it binds.
 #[derive(Clone, Default)]

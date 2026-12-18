@@ -159,7 +159,7 @@ async fn falls_back_to_the_workspace_claude_key_outside_a_yarvis_pty() {
 fn reads_the_port_and_token_from_the_environment_not_from_disk() {
     let command =
         attention_hook_command(WORKSPACE_ID, &fallback(), AttentionHookKind::Idle).unwrap();
-    assert!(command.contains("${YARVIS_SIDECAR_PORT}"));
+    assert!(command.contains("${YARVIS_SERVER_PORT}"));
     assert!(command.contains("${YARVIS_ATTENTION_TOKEN}"));
 }
 
@@ -167,7 +167,7 @@ fn reads_the_port_and_token_from_the_environment_not_from_disk() {
 
 fn session_env(port: u16) -> HashMap<&'static str, String> {
     HashMap::from([
-        ("YARVIS_SIDECAR_PORT", port.to_string()),
+        ("YARVIS_SERVER_PORT", port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "scoped".to_string()),
         ("YARVIS_SESSION_KEY", format!("ws:{WORKSPACE_ID}/t1/p1")),
         ("YARVIS_SESSION_TOKEN", "pty-token".to_string()),
@@ -219,7 +219,7 @@ async fn prints_nothing_and_exits_cleanly_when_the_server_refuses() {
 #[tokio::test]
 async fn prints_nothing_without_a_session_variable_without_calling_anything() {
     for unset in [
-        "YARVIS_SIDECAR_PORT",
+        "YARVIS_SERVER_PORT",
         "YARVIS_SESSION_KEY",
         "YARVIS_SESSION_TOKEN",
     ] {
@@ -270,7 +270,7 @@ fn session_start_input() -> Value {
 async fn run_registration_hook(env: &[(&'static str, &str)]) -> (HookServer, i32) {
     let server = HookServer::start(StatusCode::NO_CONTENT, None).await;
     let mut vars = HashMap::from([
-        ("YARVIS_SIDECAR_PORT", server.port.to_string()),
+        ("YARVIS_SERVER_PORT", server.port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "tok".to_string()),
         ("YARVIS_SESSION_TOKEN", "session-tok".to_string()),
     ]);
@@ -339,7 +339,7 @@ fn refuses_to_embed_a_workspace_id_the_shell_would_scan() {
 async fn run_activity_hook(env: &[(&'static str, &str)]) -> HookServer {
     let server = HookServer::start(StatusCode::NO_CONTENT, None).await;
     let mut vars = HashMap::from([
-        ("YARVIS_SIDECAR_PORT", server.port.to_string()),
+        ("YARVIS_SERVER_PORT", server.port.to_string()),
         ("YARVIS_ATTENTION_TOKEN", "tok".to_string()),
     ]);
     vars.extend(env.iter().map(|(k, v)| (*k, v.to_string())));
@@ -453,7 +453,7 @@ fn preserves_unrelated_top_level_keys_and_the_users_own_hooks_for_our_events() {
 #[test]
 fn replaces_the_flag_only_permission_hook_an_earlier_version_wrote() {
     let earlier = format!(
-        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SIDECAR_PORT}}/ingest/attention" -d '{{"workspaceId":"{WORKSPACE_ID}","kind":"permission"}}' || true"#
+        r#"cat >/dev/null 2>&1; curl -sf -m 5 -X POST "http://127.0.0.1:${{YARVIS_SERVER_PORT}}/ingest/attention" -d '{{"workspaceId":"{WORKSPACE_ID}","kind":"permission"}}' || true"#
     );
     let settings = build(
         json!({ "hooks": { "PermissionRequest": [{ "hooks": [{ "type": "command", "command": earlier }] }] } }),

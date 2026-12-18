@@ -64,11 +64,11 @@ pub fn write_mcp_config(root: &Path, workspace_id: Uuid, channel_messaging: bool
     mcp_config::write_mcp_config(root, &workspace_id.to_string(), relay.as_ref());
 }
 
-/// Points the channel relay in each open workspace's `.mcp.json` at this
-/// server, for files an earlier release wrote (or this server at another
-/// path), and drops it where channel messaging is off. Runs before
-/// sessions resume, since a resumed session reads the file as it starts.
-pub async fn refresh_channel_relays(state: &AppState) -> Result<usize, String> {
+/// Brings each open workspace's `.mcp.json` up to date: files an earlier
+/// release wrote, a channel relay naming this server at another path, and a
+/// relay left in while channel messaging is off. Runs before sessions resume,
+/// since a resumed session reads the file as it starts.
+pub async fn refresh_mcp_configs(state: &AppState) -> Result<usize, String> {
     let relay = if crate::features::channel::channel_messaging_enabled(state) {
         Some(current_relay_command().map_err(|e| e.to_string())?)
     } else {
@@ -83,7 +83,7 @@ pub async fn refresh_channel_relays(state: &AppState) -> Result<usize, String> {
     tokio::task::spawn_blocking(move || {
         rows.iter()
             .filter(|(id, root)| {
-                mcp_config::refresh_channel_relay(Path::new(root), &id.to_string(), relay.as_ref())
+                mcp_config::refresh_mcp_config(Path::new(root), &id.to_string(), relay.as_ref())
             })
             .count()
     })
