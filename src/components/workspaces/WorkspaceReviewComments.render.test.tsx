@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { PrDetail, ReviewThread } from "../../lib/pr/types";
 import type { ReviewComment } from "../../lib/workspaceReview";
 import type { WorkspaceRepoDetail } from "../../lib/workspaces";
-import { mountForInteraction } from "../../test/render";
+import { resetPrCache, stubPrCache } from "../../test/prFiles";
+import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../test/reviewCommentsApi";
 
 /**
@@ -133,5 +135,99 @@ describe("WorkspaceReviewComments", () => {
     const host = await mount((repoId, path) => opened.push(`${repoId}:${path}`));
     await clickButton(host, "src/a.ts:4");
     expect(opened).toEqual(["wr-1:src/a.ts"]);
+  });
+});
+
+const prThread = (over: Partial<ReviewThread> = {}): ReviewThread => ({
+  id: "t-1",
+  path: "src/b.ts",
+  line: 40,
+  side: "RIGHT",
+  isResolved: false,
+  isOutdated: false,
+  canReply: false,
+  canResolve: false,
+  canUnresolve: false,
+  comments: [{ id: "rc-1", author: "octocat", body: "Handle the null case.", createdAt: "" }],
+  ...over,
+});
+
+const REPO_WITH_PR = {
+  id: "wr-1",
+  repo: { name: "web", owner: "acme", repo: "web", cloneUrl: "https://github.com/acme/web.git" },
+  pr: { prNumber: 12 },
+} as unknown as WorkspaceRepoDetail;
+
+describe("WorkspaceReviewComments with a pull request", () => {
+  let detailRefs: string[] = [];
+
+  beforeEach(() => {
+    detailRefs = [];
+    // One object for every render, as the real cache hands back: a fresh one
+    // each time would read as new threads on every render.
+    const detail = {
+      reviewThreads: [
+        prThread(),
+        prThread({
+          id: "t-2",
+          isResolved: true,
+          comments: [{ id: "rc-2", author: "hubot", body: "Fixed already.", createdAt: "" }],
+        }),
+      ],
+      conversation: [{ id: "cv-1", author: "lint-bot", body: "Looks fine.", createdAt: "" }],
+    } as PrDetail;
+    stubPrCache({
+      usePrDetail: (ref) => {
+        if (ref) detailRefs.push(JSON.stringify(ref));
+        return {
+          data: detail,
+          error: null,
+          loading: false,
+          refreshing: false,
+          refresh: async () => {},
+        };
+      },
+    });
+  });
+
+  afterAll(resetPrCache);
+
+  const mountWithPr = async () => {
+    const mounted = await mountForInteraction(
+      <WorkspaceReviewComments
+        workspaceId="ws-review-comments-pr"
+        repos={[REPO_WITH_PR]}
+        onOpenFile={() => {}}
+      />,
+    );
+    unmount = mounted.unmount;
+    return mounted.host;
+  };
+
+  it("reads the PR's threads from the provider under the local comments", async () => {
+    const host = await mountWithPr();
+    expect(detailRefs).toContain(
+      JSON.stringify({ provider: "github", owner: "acme", repo: "web", number: 12 }),
+    );
+    expect(host.textContent).toContain("web #12");
+    expect(host.textContent).toContain("Handle the null case.");
+    expect(host.textContent).toContain("Looks fine.");
+    // The resolved thread waits behind a toggle.
+    expect(host.textContent).not.toContain("Fixed already.");
+    await clickButton(host, "Show 1 resolved");
+    expect(host.textContent).toContain("Fixed already.");
+  });
+
+  it("offers the copy for open PR threads alone, unless they're left out", async () => {
+    stored = [];
+    const host = await mountWithPr();
+    const copyButton = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Copy"));
+    await waitFor(() => copyButton()?.disabled === false);
+
+    const include = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(include?.checked).toBe(true);
+    include?.click();
+    await waitFor(() => copyButton()?.disabled === true);
   });
 });
