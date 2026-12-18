@@ -2,16 +2,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test"
 import type { PrDetail, ReviewThread } from "../../lib/pr/types";
 import type { ReviewComment } from "../../lib/workspaceReview";
 import type { WorkspaceRepoDetail } from "../../lib/workspaces";
+import { clipboardWrites, resetClipboardWrites } from "../../test/clipboard";
 import { resetPrCache, stubPrCache } from "../../test/prFiles";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../test/reviewCommentsApi";
 
 /**
- * The clipboard itself is left alone here: `src/test/clipboard.ts` owns the
- * `@tauri-apps/api/core` mock for the run, and a second suite claiming it would
- * take the command out from under that one. What the copy button hands over is
- * `formatReviewComments`, covered in `lib/workspaceReview.test.ts`; this suite
- * checks when it is offered at all.
+ * The exact copied text is `formatReviewComments`, covered in
+ * `lib/workspaceReview.test.ts`. This suite checks when the copy is offered,
+ * and, through `src/test/clipboard.ts`'s recording stub, which comments it hands over.
  */
 let stored: ReviewComment[] = [];
 const patched: { id: string; resolved?: boolean }[] = [];
@@ -192,10 +191,15 @@ describe("WorkspaceReviewComments with a pull request", () => {
 
   afterAll(resetPrCache);
 
-  const mountWithPr = async () => {
+  beforeEach(resetClipboardWrites);
+
+  // Each test takes its own workspace id: `useReviewComments` caches comments
+  // per id for the whole run, so a shared one would start a test with the
+  // previous test's comments.
+  const mountWithPr = async (workspaceId: string) => {
     const mounted = await mountForInteraction(
       <WorkspaceReviewComments
-        workspaceId="ws-review-comments-pr"
+        workspaceId={workspaceId}
         repos={[REPO_WITH_PR]}
         onOpenFile={() => {}}
       />,
@@ -203,9 +207,11 @@ describe("WorkspaceReviewComments with a pull request", () => {
     unmount = mounted.unmount;
     return mounted.host;
   };
+  const copyButton = (host: HTMLElement) =>
+    [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Copy"));
 
   it("reads the PR's threads from the provider under the local comments", async () => {
-    const host = await mountWithPr();
+    const host = await mountWithPr("ws-review-comments-pr-1");
     expect(detailRefs).toContain(
       JSON.stringify({ provider: "github", owner: "acme", repo: "web", number: 12 }),
     );
@@ -214,20 +220,49 @@ describe("WorkspaceReviewComments with a pull request", () => {
     expect(host.textContent).toContain("Looks fine.");
     // The resolved thread waits behind a toggle.
     expect(host.textContent).not.toContain("Fixed already.");
-    await clickButton(host, "Show 1 resolved");
-    expect(host.textContent).toContain("Fixed already.");
+    const toggle = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent === "Show 1 resolved",
+    );
+    toggle?.click();
+    await waitFor(() => host.textContent?.includes("Fixed already.") ?? false, "resolved thread");
   });
 
-  it("offers the copy for open PR threads alone, unless they're left out", async () => {
+  it("copies the open PR threads after the local comments", async () => {
+    const host = await mountWithPr("ws-review-comments-pr-2");
+    await waitFor(() => host.textContent?.includes("Rename this.") ?? false, "local comment");
+    copyButton(host)?.click();
+    await waitFor(() => clipboardWrites().length === 1, "a clipboard write");
+    const text = clipboardWrites()[0] ?? "";
+    expect(text).toContain("Rename this.");
+    expect(text).toContain("web #12 · src/b.ts:40");
+    expect(text).toContain("Handle the null case.");
+    expect(text).not.toContain("Fixed already.");
+    expect(text).not.toContain("Looks fine.");
+  });
+
+  it("leaves the PR threads out of the copy once unticked", async () => {
+    const host = await mountWithPr("ws-review-comments-pr-3");
+    await waitFor(() => host.textContent?.includes("Rename this.") ?? false, "local comment");
+    host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    await waitFor(
+      () => host.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked === false,
+      "the box unticked",
+    );
+    copyButton(host)?.click();
+    await waitFor(() => clipboardWrites().length === 1, "a clipboard write");
+    expect(clipboardWrites()[0]).toContain("Rename this.");
+    expect(clipboardWrites()[0]).not.toContain("Handle the null case.");
+  });
+
+  it("enables Copy for PR threads alone, and disables it when they're left out", async () => {
     stored = [];
-    const host = await mountWithPr();
-    const copyButton = () =>
-      [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Copy"));
-    await waitFor(() => copyButton()?.disabled === false);
+    const host = await mountWithPr("ws-review-comments-pr-4");
+    await waitFor(() => host.textContent?.includes("0 open") ?? false, "the empty local list");
+    await waitFor(() => copyButton(host)?.disabled === false, "Copy enabled");
 
     const include = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
     expect(include?.checked).toBe(true);
     include?.click();
-    await waitFor(() => copyButton()?.disabled === true);
+    await waitFor(() => copyButton(host)?.disabled === true, "Copy disabled");
   });
 });
