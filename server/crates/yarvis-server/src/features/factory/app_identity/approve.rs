@@ -39,6 +39,7 @@ use crate::AppState;
 use crate::features::factory::engine::tick_soon;
 use crate::features::factory::notes::send_step_message;
 use crate::features::factory::protocol::app_merge_fix_message;
+use crate::features::factory::publish_scan::{HeldSecrets, scan};
 use crate::features::factory::refine::stop_run_sessions;
 use crate::features::factory::requests::{
     APPROVE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
@@ -1086,6 +1087,17 @@ async fn merge_now(
         .await
         .map_err(|e| e.to_string())?;
     let (headline, body) = merge_message(run, number, &subjects);
+    let held = HeldSecrets::read(state, run).await?;
+    if let Some(finding) = scan("the merge message", headline.as_bytes(), &held)
+        .or_else(|| scan("the merge message", body.as_bytes(), &held))
+    {
+        let why = format!(
+            "The factory's merge message for PR #{number} holds {}",
+            finding.message()
+        );
+        ask_about_blocked_merge(db, run, MergeBlock::Stuck(why)).await;
+        return Ok(());
+    }
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
     let Some(locked) = lock_and_get_run(&mut tx, run.id)
         .await
@@ -1127,7 +1139,6 @@ async fn merge_now(
                 .map_err(|e| e.to_string())?;
             tx.commit().await.map_err(|e| e.to_string())?;
             clear_request_bells(db, &cancelled.unwrap_or_default()).await;
-            let _ = state;
             Ok(())
         }
         Err(e) => {
