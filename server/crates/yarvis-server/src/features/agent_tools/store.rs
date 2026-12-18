@@ -416,14 +416,28 @@ pub async fn search_registry_in(
     query: &str,
     limit: Option<i64>,
 ) -> Result<Vec<RegistryHit>, StoreError> {
+    search_registry_among(db, embedder, query, None, limit).await
+}
+
+/// [`search_registry_in`], ranking only the tools in `among` when given (one
+/// category's ids, for `search_tools`).
+pub async fn search_registry_among(
+    db: &PgPool,
+    embedder: &Embedder,
+    query: &str,
+    among: Option<&[String]>,
+    limit: Option<i64>,
+) -> Result<Vec<RegistryHit>, StoreError> {
     let vector = embedder.embed_query(query).await?;
     let rows: Vec<(String, String, String, Option<Uuid>, String, f64)> = sqlx::query_as(
         "SELECT id, name, source::text, server_id, description, embedding <=> $1::vector AS distance \
          FROM agent_tools WHERE policy = 'search' AND embedding IS NOT NULL \
+         AND ($3::text[] IS NULL OR id = ANY($3)) \
          ORDER BY distance LIMIT $2",
     )
     .bind(vector_literal(&vector))
     .bind(limit.unwrap_or(5))
+    .bind(among)
     .fetch_all(db)
     .await?;
     Ok(rows

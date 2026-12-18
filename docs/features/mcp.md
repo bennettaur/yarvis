@@ -94,7 +94,10 @@ How the tool is offered:
 
 - **Always.** Kept in the assistant's context on every turn.
 - **Search.** Found on demand. The assistant searches for it and mounts it when
-  a turn needs it.
+  a turn needs it. It can search by category as well as by what it wants to
+  do: a built-in's category is its area (`browser`, `jira`, `workspaces`,
+  `prReview` and so on), and an MCP tool's is its server's name. When it mounts
+  a tool, it is told the other tools in that category it hasn't mounted yet.
 - **Disabled.** Hidden from the assistant.
 
 Whether it needs approval:
