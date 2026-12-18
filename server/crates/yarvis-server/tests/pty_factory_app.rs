@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use yarvis_server::pty::session::{Session, Size};
-use yarvis_server::pty::{FACTORY_GH_CONFIG_DIR, FACTORY_GH_SHIM_DIR, GITHUB_CREDENTIAL_ARG};
+use yarvis_server::pty::{FACTORY_GH_CONFIG_DIR, FACTORY_GH_SHIM_DIR, GITHUB_READ_ARG};
 
 use common::pty::{Setup, output_of, serve_with};
 use common::until;
@@ -101,7 +101,7 @@ async fn an_app_builder_starts_with_the_wrapper_and_none_of_the_users_github_acc
     let shim = std::fs::read_to_string(shim_dir.join("gh")).unwrap();
     assert!(shim.starts_with("#!/bin/sh\nexec "), "{shim}");
     assert!(
-        shim.contains(&format!(" {GITHUB_CREDENTIAL_ARG} \"$@\"")),
+        shim.contains(&format!(" {GITHUB_READ_ARG} \"$@\"")),
         "{shim}"
     );
     assert!(is_empty_dir(&config_dir));

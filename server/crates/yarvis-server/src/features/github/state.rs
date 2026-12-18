@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use yarvis_forge::github::app::{AppJwtSigner, InstallationToken};
 use yarvis_forge::github::{GithubConfig, GithubEndpoints};
 use yarvis_forge::rest::Transport;
+use yarvis_git::{GhRunner, GitRunner};
 
 use super::auth_routes::DeviceFlow;
 
@@ -31,6 +32,9 @@ struct Inner {
     /// The factory's GitHub App installation tokens, by what they are for,
     /// reused until shortly before they expire.
     app_tokens: Mutex<HashMap<String, InstallationToken>>,
+    /// What runs `gh` for a factory builder's reads in place of the real one.
+    /// Tests only, since the real `gh` would call GitHub.
+    read_gh: OnceLock<Arc<dyn GitRunner>>,
 }
 
 impl Inner {
@@ -42,6 +46,7 @@ impl Inner {
             jira_transport: None,
             app_signer: None,
             app_tokens: Mutex::new(HashMap::new()),
+            read_gh: OnceLock::new(),
         }
     }
 }
@@ -78,6 +83,20 @@ impl State {
     /// The signer set in place of the stored GitHub App key, in tests.
     pub fn app_signer(&self) -> Option<Arc<dyn AppJwtSigner>> {
         self.0.app_signer.clone()
+    }
+
+    /// What runs `gh` for a factory builder's read, with `token`.
+    pub fn read_gh(&self, token: &str) -> Arc<dyn GitRunner> {
+        match self.0.read_gh.get() {
+            Some(fake) => fake.clone(),
+            None => Arc::new(GhRunner::new(Some(token))),
+        }
+    }
+
+    /// For tests: a factory builder's reads run through `runner`.
+    #[doc(hidden)]
+    pub fn set_read_gh(&self, runner: Arc<dyn GitRunner>) {
+        let _ = self.0.read_gh.set(runner);
     }
 
     /// The factory's GitHub App token saved under `key`, when it has at least

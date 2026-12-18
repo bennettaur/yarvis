@@ -13,6 +13,7 @@
 //! can't carry (an executable bit, a symlink, a submodule, a file over the
 //! caps, anything under `.github/workflows/`) is refused.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use sha1::Digest;
@@ -28,6 +29,7 @@ use crate::features::workspaces::integrity::{check_before_write, describe_findin
 
 use super::{app_bot_login, claim_run, engine_client, release_run};
 use crate::AppState;
+use crate::features::factory::publish_scan::{HeldSecrets, scan, scan_changed};
 use crate::features::factory::store::{FactoryRun, get_run, record_event};
 
 /// The most files one hand-off may change.
@@ -194,6 +196,7 @@ async fn load_target(db: &PgPool, run: &FactoryRun) -> Result<Target, PublishErr
 pub struct RawChange {
     pub src_mode: String,
     pub dst_mode: String,
+    pub src_sha: String,
     pub dst_sha: String,
     /// `A`, `M`, `D` or `T` (renames and copies are off).
     pub status: char,
@@ -209,7 +212,7 @@ pub fn parse_raw_diff(out: &[u8]) -> Result<Vec<RawChange>, PublishError> {
     while let Some(meta) = fields.next() {
         let meta = std::str::from_utf8(meta).map_err(|_| failed("git's diff wasn't text"))?;
         let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
-        let [src_mode, dst_mode, _src_sha, dst_sha, status] = parts[..] else {
+        let [src_mode, dst_mode, src_sha, dst_sha, status] = parts[..] else {
             return Err(failed(format!(
                 "git's diff had an odd line: {}",
                 shown(meta)
@@ -223,6 +226,7 @@ pub fn parse_raw_diff(out: &[u8]) -> Result<Vec<RawChange>, PublishError> {
         changes.push(RawChange {
             src_mode: src_mode.to_string(),
             dst_mode: dst_mode.to_string(),
+            src_sha: src_sha.to_string(),
             dst_sha: dst_sha.to_string(),
             status: status.chars().next().unwrap_or('?'),
             path: path.to_string(),
@@ -801,6 +805,105 @@ async fn read_contents(
     parse_batch(&out, &wanted)
 }
 
+/// The contents before the change of each modified file, by path, for the
+/// secret scan. A file past [`MAX_FILE_BYTES`] before is left out, so every
+/// line of its new version is scanned.
+async fn read_old_contents(
+    clone: &Path,
+    changes: &[RawChange],
+) -> Result<HashMap<String, Vec<u8>>, PublishError> {
+    let modified: Vec<&RawChange> = changes
+        .iter()
+        .filter(|c| {
+            matches!(c.status, 'M' | 'T')
+                && [REGULAR_FILE, EXECUTABLE_FILE].contains(&c.src_mode.as_str())
+        })
+        .collect();
+    if modified.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list: String = modified
+        .iter()
+        .map(|c| format!("{}\n", c.src_sha))
+        .collect();
+    let checked = git_pinned_bytes(
+        clone,
+        &["cat-file", "--batch-check"],
+        Some(list.into_bytes()),
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    let small: Vec<&RawChange> = String::from_utf8_lossy(&checked)
+        .lines()
+        .zip(&modified)
+        .filter(|(line, _)| {
+            line.split(' ')
+                .nth(2)
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_some_and(|size| size <= MAX_FILE_BYTES)
+        })
+        .map(|(_, change)| *change)
+        .collect();
+    if small.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let list: String = small.iter().map(|c| format!("{}\n", c.src_sha)).collect();
+    let out = git_pinned_bytes(
+        clone,
+        &["cat-file", "--batch"],
+        Some(list.into_bytes()),
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    let objects = split_batch(&out)?;
+    if objects.len() != small.len() {
+        return Err(failed(
+            "git gave a different number of files than asked for",
+        ));
+    }
+    let mut old = HashMap::new();
+    for (object, change) in objects.iter().zip(&small) {
+        if object.sha != change.src_sha || object.kind != "blob" {
+            return Err(failed(format!(
+                "git gave the wrong object for {}",
+                shown(&change.path)
+            )));
+        }
+        old.insert(change.path.clone(), object.content.to_vec());
+    }
+    Ok(old)
+}
+
+/// Refuses the publish when a commit's files or message carry a credential.
+fn check_for_secrets(
+    additions: &[(String, Vec<u8>)],
+    old: &HashMap<String, Vec<u8>>,
+    message: &[(&str, &str)],
+    held: &HeldSecrets,
+) -> Result<(), PublishError> {
+    let finding = additions
+        .iter()
+        .find_map(|(path, content)| {
+            scan_changed(
+                &shown(path),
+                content,
+                old.get(path).map(Vec::as_slice),
+                held,
+            )
+        })
+        .or_else(|| {
+            message
+                .iter()
+                .find_map(|(place, text)| scan(place, text.as_bytes(), held))
+        });
+    match finding {
+        Some(finding) => Err(PublishError::Refused(finding.message())),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a file over [`MAX_FILE_BYTES`] or a total over
 /// [`MAX_TOTAL_BYTES`].
 fn check_sizes<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> Result<(), PublishError> {
@@ -1016,6 +1119,20 @@ async fn publish_claimed(
     summary: &str,
 ) -> Result<Published, PublishError> {
     let mut target = load_target(db, run).await?;
+    // Checked before anything goes to GitHub, since every path below can
+    // open the PR.
+    let held = HeldSecrets::read(state, run)
+        .await
+        .map_err(PublishError::Failed)?;
+    check_for_secrets(
+        &[],
+        &HashMap::new(),
+        &[
+            ("the PR title", &pr_title(run)),
+            ("the PR body", &pr_body(run, summary)),
+        ],
+        &held,
+    )?;
     target.bot_login = app_bot_login(state, &target.owner, &target.repo)
         .await
         .map_err(PublishError::Failed)?;
@@ -1084,6 +1201,38 @@ async fn publish_claimed(
     check_changes(&changes)?;
     verify_history(&target.quarantine, &parent, &head).await?;
 
+    let additions = read_contents(&target.quarantine, &changes).await?;
+    let deletions: Vec<String> = changes
+        .iter()
+        .filter(|c| c.status == 'D')
+        .map(|c| c.path.clone())
+        .collect();
+    let range = format!("{parent}..{head}");
+    let max = format!("--max-count={MAX_SUBJECTS}");
+    let log = git_pinned_bytes(
+        &target.quarantine,
+        &["log", "--format=%s%x00", "--reverse", &max, &range],
+        None,
+        None,
+    )
+    .await
+    .map_err(failed)?;
+    let subjects: Vec<String> = log
+        .split(|b| *b == 0)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    let (headline, body) = commit_message(&subjects, &run.source_title);
+    let old = read_old_contents(&target.quarantine, &changes).await?;
+    check_for_secrets(
+        &additions,
+        &old,
+        &[
+            ("the commit message", &headline),
+            ("the commit message", &body),
+        ],
+        &held,
+    )?;
+
     // The first hand-off creates the PR branch at the fork point. A branch
     // somewhere else is either an earlier publish that wasn't recorded, or
     // someone else's commits.
@@ -1114,28 +1263,6 @@ async fn publish_claimed(
         }
         Some(_) => {}
     }
-
-    let additions = read_contents(&target.quarantine, &changes).await?;
-    let deletions: Vec<String> = changes
-        .iter()
-        .filter(|c| c.status == 'D')
-        .map(|c| c.path.clone())
-        .collect();
-    let range = format!("{parent}..{head}");
-    let max = format!("--max-count={MAX_SUBJECTS}");
-    let log = git_pinned_bytes(
-        &target.quarantine,
-        &["log", "--format=%s%x00", "--reverse", &max, &range],
-        None,
-        None,
-    )
-    .await
-    .map_err(failed)?;
-    let subjects: Vec<String> = log
-        .split(|b| *b == 0)
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect();
-    let (headline, body) = commit_message(&subjects, &run.source_title);
 
     let committed = github
         .create_commit_on_branch(&CommitOnBranch {
@@ -1306,6 +1433,7 @@ mod tests {
         RawChange {
             src_mode: src.into(),
             dst_mode: dst.into(),
+            src_sha: "a".into(),
             dst_sha: "b".into(),
             status,
             path: path.into(),
