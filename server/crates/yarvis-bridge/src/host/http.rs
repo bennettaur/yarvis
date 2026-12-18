@@ -256,6 +256,15 @@ async fn read_body(
     }
 }
 
+/// Refuses a config whose credentials can't be sent as headers, so a bad
+/// secret fails the bridge's start instead of each request.
+pub(super) fn check_config(config: &HostConfig) -> Result<(), String> {
+    let session = &config.session;
+    forwarded_headers(&HeaderMap::new(), &session.mcp_headers)?;
+    forwarded_headers(&HeaderMap::new(), &session.ingest_headers)?;
+    model_headers(&HeaderMap::new(), &config.model.credential).map(|_| ())
+}
+
 /// The container's headers, less the dropped ones, plus `added`.
 fn forwarded_headers(from: &HeaderMap, added: &[(String, String)]) -> Result<HeaderMap, String> {
     let mut headers = from.clone();

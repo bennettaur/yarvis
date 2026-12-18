@@ -57,6 +57,9 @@ pub struct Incoming {
 struct Inbound {
     data: Vec<u8>,
     fin: bool,
+    /// Bytes received and not yet credited back: buffered here, or taken by
+    /// the receive pump and on their way to the user. The window bounds it.
+    outstanding: usize,
 }
 
 struct StreamState {
@@ -212,6 +215,7 @@ async fn receive_pump(
                 };
                 discarding = written.is_err();
             }
+            lock(&inbound.0).outstanding -= data.len();
             let credit = Frame::Window {
                 stream: id,
                 credit: data.len() as u32,
@@ -310,6 +314,14 @@ impl Mux {
     }
 }
 
+struct ResetOnDrop(Arc<Shared>);
+
+impl Drop for ResetOnDrop {
+    fn drop(&mut self) {
+        self.0.reset_all();
+    }
+}
+
 /// The writer's two queues: see [`Shared`].
 struct Outgoing {
     frames: mpsc::Receiver<Frame>,
@@ -329,6 +341,8 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    // Every stream ends with the mux, even when its task is aborted.
+    let _reset = ResetOnDrop(shared.clone());
     let writing = write_frames(writer, outgoing);
     let reader = BufReader::with_capacity(READ_BUFFER, reader);
     let reading = read_frames(&shared, role, reader, incoming, ready);
@@ -336,7 +350,6 @@ where
         result = reading => result,
         result = writing => result.map_err(FrameError::Io),
     };
-    shared.reset_all();
     match result {
         Err(FrameError::Closed) => Ok(()),
         other => other,
@@ -439,11 +452,12 @@ async fn read_frames<R: AsyncRead + Unpin>(
                 if inbound.fin {
                     return Err(FrameError::Invalid(format!("data after fin on {stream}")));
                 }
-                if inbound.data.len() + data.len() > WINDOW {
+                if inbound.outstanding + data.len() > WINDOW {
                     return Err(FrameError::Invalid(format!(
                         "stream {stream} sent past its window"
                     )));
                 }
+                inbound.outstanding += data.len();
                 inbound.data.extend_from_slice(&data);
                 drop(inbound);
                 state.inbound.1.notify_one();
@@ -566,6 +580,61 @@ mod tests {
         }
     }
 
+    /// What the host makes of a hello followed by `frames`.
+    async fn host_answer(frames: Vec<Frame>) -> Result<(), FrameError> {
+        let (container_io, host_io) = duplex(1024 * 1024);
+        let (host_read, host_write) = tokio::io::split(host_io);
+        let host = Mux::start(host_read, host_write, Role::Host);
+        let (_, mut raw) = tokio::io::split(container_io);
+        let mut bytes = Vec::new();
+        Frame::Hello { version: VERSION }.encode(&mut bytes);
+        for frame in frames {
+            frame.encode(&mut bytes);
+        }
+        raw.write_all(&bytes).await.unwrap();
+        host.done.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_host_refuses_a_peer_that_breaks_the_protocol() {
+        let open = |stream| Frame::Open {
+            stream,
+            channel: Channel::Session,
+        };
+        let cases = vec![
+            (vec![open(2), open(2)], "reused"),
+            (vec![open(2), open(1)], "reused"),
+            (
+                vec![
+                    open(1),
+                    Frame::Window {
+                        stream: 1,
+                        credit: MAX_CREDIT as u32,
+                    },
+                ],
+                "too much credit",
+            ),
+            (
+                vec![
+                    open(1),
+                    Frame::Fin { stream: 1 },
+                    Frame::Data {
+                        stream: 1,
+                        data: vec![1],
+                    },
+                ],
+                "data after fin",
+            ),
+            (vec![Frame::Hello { version: VERSION }], "unexpected hello"),
+        ];
+        for (frames, expected) in cases {
+            match host_answer(frames).await {
+                Err(FrameError::Invalid(why)) => assert!(why.contains(expected), "{why}"),
+                other => panic!("{expected}: {other:?}"),
+            }
+        }
+    }
+
     #[tokio::test]
     async fn the_host_needs_a_hello_first_and_the_right_version() {
         for first in [
@@ -602,7 +671,27 @@ mod tests {
         // The reset ends it with nothing to read.
         refused.read_to_end(&mut buf).await.unwrap();
         assert!(buf.is_empty());
+        // Once the held streams close on both sides, their slots free up.
         drop(held);
+        tokio::spawn(async move {
+            while let Some(mut incoming) = host.incoming.recv().await {
+                let _ = incoming.stream.write_all(b"pong").await;
+                let _ = incoming.stream.shutdown().await;
+            }
+        });
+        let reopened = async {
+            loop {
+                let mut stream = container.opener.open(Channel::Session).await.unwrap();
+                let mut buf = Vec::new();
+                stream.read_to_end(&mut buf).await.unwrap();
+                if buf == b"pong" {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), reopened)
+            .await
+            .expect("a slot should free up once the held streams close");
     }
 
     #[tokio::test]

@@ -204,7 +204,10 @@ pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
         Ok(host) => host,
         Err(why) => return answer(&mut stream, "403 Forbidden", &why).await,
     };
-    let addresses = match policy.resolver.resolve(&host, HTTPS_PORT).await {
+    let resolved = tokio::time::timeout(STEP_TIMEOUT, policy.resolver.resolve(&host, HTTPS_PORT))
+        .await
+        .unwrap_or_else(|_| Err(std::io::Error::other("the lookup timed out")));
+    let addresses = match resolved {
         Ok(addresses) => addresses,
         Err(e) => {
             return answer(

@@ -7,8 +7,8 @@ ARG RUSTUP_INIT_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af
 
 # The Yarvis bridge (server/crates/yarvis-bridge), built from the sources
 # Yarvis puts in the build folder, with the toolchain pinned and the
-# lockfile enforced.
-# debian:bookworm-slim, the multi-arch index as of 2026-11-24.
+# lockfile enforced. Both stages start from debian:bookworm-slim, the
+# multi-arch index as of 2026-11-24.
 FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS bridge
 ARG RUSTUP_VERSION
 ARG RUSTUP_INIT_SHA256

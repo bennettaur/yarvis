@@ -431,18 +431,20 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
 /// builder's prompts there with no credential of its own.
 fn validate_local_model(line: &FactoryLine) -> Result<(), String> {
     let id = &line.id;
-    match (&line.container_credential, &line.local_model_url) {
-        (ContainerCredential::Local, None) => Err(format!(
-            "line \"{id}\": a local model credential needs the model server's URL"
-        )),
-        (_, Some(url)) => is_loopback_model_url(url).then_some(()).ok_or_else(|| {
-            format!(
-                "line \"{id}\": the local model URL must be http or https on localhost, \
-                 127.0.0.1 or [::1], with no user, query or fragment"
-            )
-        }),
-        _ => Ok(()),
+    if let Some(url) = &line.local_model_url
+        && !is_loopback_model_url(url)
+    {
+        return Err(format!(
+            "line \"{id}\": the local model URL must be http or https on localhost, \
+             127.0.0.1 or [::1], with no user, query or fragment"
+        ));
     }
+    if line.container_credential == ContainerCredential::Local && line.local_model_url.is_none() {
+        return Err(format!(
+            "line \"{id}\": a local model credential needs the model server's URL"
+        ));
+    }
+    Ok(())
 }
 
 pub fn is_loopback_model_url(raw: &str) -> bool {

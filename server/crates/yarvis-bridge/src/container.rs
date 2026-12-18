@@ -20,6 +20,8 @@ pub struct Ports {
     pub proxy: u16,
 }
 
+const ACCEPT_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Large enough that a bulk transfer fills each frame.
 pub const COPY_BUFFER: usize = 64 * 1024;
 
@@ -97,8 +99,15 @@ where
         let opener = mux.opener.clone();
         accepting.push(tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    continue;
+                let mut socket = match listener.accept().await {
+                    Ok((socket, _)) => socket,
+                    // Out of file descriptors, say: retrying at once would
+                    // spin.
+                    Err(e) => {
+                        eprintln!("yarvis bridge: couldn't accept a connection: {e}");
+                        tokio::time::sleep(ACCEPT_RETRY).await;
+                        continue;
+                    }
                 };
                 let opener = opener.clone();
                 tokio::spawn(async move {

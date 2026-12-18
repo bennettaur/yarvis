@@ -11,13 +11,23 @@ use std::sync::Arc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 pub use egress::{EgressPolicy, PublicDns, REGISTRY_HOSTS, Resolve, ResolveFuture};
 pub use http::{ModelCredential, ModelUpstream, SessionUpstream};
 
 use crate::frame::{Channel, FrameError};
 use crate::mux::{Mux, Role};
+
+struct AbortOnDrop([AbortHandle; 2]);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
 
 pub struct HostConfig {
     pub session: SessionUpstream,
@@ -39,6 +49,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    http::check_config(&config)?;
     let clients = http::Clients::new()?;
     let config = Arc::new(config);
     let Mux {
@@ -61,12 +72,12 @@ where
             }
         }
     });
+    // Aborting this task stops the mux and the accept loop with it.
+    let stop = AbortOnDrop([done.abort_handle(), accepting.abort_handle()]);
     let done = tokio::spawn(async move {
-        let result = done
-            .await
-            .unwrap_or_else(|e| Err(FrameError::Invalid(format!("the bridge stopped: {e}"))));
-        accepting.abort();
-        result
+        let _stop = stop;
+        done.await
+            .unwrap_or_else(|e| Err(FrameError::Invalid(format!("the bridge stopped: {e}"))))
     });
     Ok(Running { ready, done })
 }

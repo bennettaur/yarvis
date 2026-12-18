@@ -109,8 +109,12 @@ fn short_hash(parts: &[&str]) -> String {
 }
 
 pub fn base_tag(claude_version: &str) -> String {
+    tag_with_bridge(claude_version, &BRIDGE_SOURCES)
+}
+
+fn tag_with_bridge(claude_version: &str, sources: &[(&str, &str)]) -> String {
     let mut parts = vec![BASE_CONTAINERFILE, claude_version];
-    for (path, text) in &BRIDGE_SOURCES {
+    for (path, text) in sources {
         parts.push(path);
         parts.push(text);
     }
@@ -311,6 +315,46 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The image builds the bridge without its `host` feature, which no
+    /// workspace build does, so a container-side file left off the list
+    /// would only fail at `container build`.
+    #[test]
+    fn the_image_gets_every_container_side_source_file() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../yarvis-bridge/src");
+        let mut on_disk: Vec<String> = std::fs::read_dir(&src)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".rs"))
+            .map(|name| format!("src/{name}"))
+            .collect();
+        on_disk.sort();
+        let mut embedded: Vec<String> = BRIDGE_SOURCES
+            .iter()
+            .map(|(path, _)| path.to_string())
+            .filter(|path| path.starts_with("src/"))
+            .collect();
+        embedded.sort();
+        assert_eq!(embedded, on_disk);
+        // Everything else lives under `host/`, behind the feature.
+        let lib = BRIDGE_SOURCES[2].1;
+        for line in lib.lines().filter(|l| l.starts_with("pub mod ")) {
+            let name = line.trim_start_matches("pub mod ").trim_end_matches(';');
+            if name == "host" {
+                continue;
+            }
+            assert!(on_disk.contains(&format!("src/{name}.rs")), "{name}");
+        }
+        assert!(lib.contains("#[cfg(feature = \"host\")]\npub mod host;"));
+    }
+
+    #[test]
+    fn the_base_tag_follows_the_bridge_sources() {
+        let mut changed = BRIDGE_SOURCES;
+        changed[3].1 = "fn main() {}";
+        assert_eq!(base_tag("2.1.3"), tag_with_bridge("2.1.3", &BRIDGE_SOURCES));
+        assert_ne!(base_tag("2.1.3"), tag_with_bridge("2.1.3", &changed));
     }
 
     #[test]

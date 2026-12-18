@@ -39,16 +39,23 @@ const MAX_LOGGED_LINES: usize = 50;
 pub struct BridgeHandle {
     child: Option<Child>,
     done: JoinHandle<Result<(), FrameError>>,
+    /// What `done` ended with, kept since a finished task can't be awaited again.
+    outcome: Option<Result<(), String>>,
 }
 
 impl BridgeHandle {
     /// Waits until the pipe closes: the container stopped, the container end
     /// exited, or it broke the protocol.
     pub async fn wait(&mut self) -> Result<(), String> {
-        let result = (&mut self.done)
-            .await
-            .map_err(|e| format!("the bridge stopped: {e}"))?;
-        result.map_err(|e| format!("the bridge closed: {e}"))
+        if let Some(outcome) = &self.outcome {
+            return outcome.clone();
+        }
+        let outcome = match (&mut self.done).await {
+            Ok(result) => result.map_err(|e| format!("the bridge closed: {e}")),
+            Err(e) => Err(format!("the bridge stopped: {e}")),
+        };
+        self.outcome = Some(outcome.clone());
+        outcome
     }
 
     pub fn is_finished(&self) -> bool {
@@ -148,6 +155,7 @@ where
     let handle = BridgeHandle {
         child,
         done: running.done,
+        outcome: None,
     };
     match tokio::time::timeout(READY_TIMEOUT, running.ready).await {
         Ok(Ok(())) => Ok(handle),
@@ -429,17 +437,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lines_key_comes_from_the_secret_store() {
-        let key = format!("test-{}", Uuid::new_v4());
-        let state = app(&json!({ API_KEY_SECRET: key }).to_string());
+    async fn each_credential_comes_from_its_own_secret() {
+        let key = format!("key-{}", Uuid::new_v4());
+        let token = format!("token-{}", Uuid::new_v4());
+        let state = app(&json!({ API_KEY_SECRET: key, OAUTH_TOKEN_SECRET: token }).to_string());
         state.session_port.set(1);
         let (run, step) = run_and_step(line("apiKey", None));
         let config = host_config(&state, &run, &step).await.unwrap();
         assert_eq!(config.model.base_url, ANTHROPIC_API);
         assert!(matches!(config.model.credential, ModelCredential::ApiKey(k) if k == key));
         let (run, step) = run_and_step(line("oauthToken", None));
-        let error = host_config(&state, &run, &step).await.err().unwrap();
-        assert!(error.contains(OAUTH_TOKEN_SECRET), "{error}");
+        let config = host_config(&state, &run, &step).await.unwrap();
+        assert!(matches!(config.model.credential, ModelCredential::OAuthToken(t) if t == token));
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_blank_secret_fails_the_bridge() {
+        let state = app(&json!({ API_KEY_SECRET: "  " }).to_string());
+        state.session_port.set(1);
+        for (credential, secret) in [
+            ("apiKey", API_KEY_SECRET),
+            ("oauthToken", OAUTH_TOKEN_SECRET),
+        ] {
+            let (run, step) = run_and_step(line(credential, None));
+            let error = host_config(&state, &run, &step).await.err().unwrap();
+            assert!(error.contains(secret), "{error}");
+        }
     }
 
     #[tokio::test]

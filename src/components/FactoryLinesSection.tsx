@@ -8,6 +8,7 @@ import {
   BUILTIN_HARNESS_ID,
   type BuilderIsolation,
   CONTAINER_CREDENTIAL_LABEL,
+  CONTAINER_CREDENTIALS,
   type ContainerCredential,
   type FactoryLine,
   type FactoryLineFeeder,
@@ -183,7 +184,7 @@ function LineEditor({
             }}
             className={inputClass}
           >
-            {(["apiKey", "oauthToken", "local"] as const).map((credential) => (
+            {CONTAINER_CREDENTIALS.map((credential) => (
               <option key={credential} value={credential}>
                 {CONTAINER_CREDENTIAL_LABEL[credential]}
               </option>

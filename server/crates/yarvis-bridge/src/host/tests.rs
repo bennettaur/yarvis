@@ -28,6 +28,11 @@ type Log = Arc<Mutex<Vec<Seen>>>;
 
 /// An HTTP server that records each request and answers `reply`.
 async fn stub(reply: &'static str) -> (u16, Log) {
+    stub_status(200, reply).await
+}
+
+/// [`stub`], answering with `status`.
+async fn stub_status(status: u16, reply: &'static str) -> (u16, Log) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let log: Log = Arc::default();
@@ -59,6 +64,7 @@ async fn stub(reply: &'static str) -> (u16, Log) {
                         response
                             .headers_mut()
                             .insert("set-cookie", "planted=1".parse().unwrap());
+                        *response.status_mut() = ::http::StatusCode::from_u16(status).unwrap();
                         Ok::<_, Infallible>(response)
                     }
                 });
@@ -75,6 +81,7 @@ struct Bridge {
     session: u16,
     model: u16,
     proxy: u16,
+    done: tokio::task::JoinHandle<Result<(), crate::frame::FrameError>>,
 }
 
 async fn bridge(config: HostConfig) -> Bridge {
@@ -95,6 +102,7 @@ async fn bridge(config: HostConfig) -> Bridge {
         .collect();
     tokio::spawn(container::serve(container_read, container_write, listeners));
     let running = start(host_read, host_write, config).unwrap();
+    let done = running.done;
     tokio::time::timeout(Duration::from_secs(5), running.ready)
         .await
         .unwrap()
@@ -103,6 +111,7 @@ async fn bridge(config: HostConfig) -> Bridge {
         session: ports[0],
         model: ports[1],
         proxy: ports[2],
+        done,
     }
 }
 
@@ -491,4 +500,98 @@ async fn a_model_body_declared_past_the_cap_is_refused_unread() {
         .unwrap();
     assert!(status_line(&mut socket).await.starts_with("HTTP/1.1 413"));
     assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_gh_shim_fails_when_yarvis_refuses_or_errs() {
+    for (status, reply) in [(500, r#"{"error":"gh failed"}"#), (403, "refused")] {
+        let (upstream, _) = stub_status(status, reply).await;
+        let ends = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+        assert_eq!(
+            crate::gh::run(vec!["pr".into()], ends.session).await,
+            1,
+            "{status}"
+        );
+    }
+}
+
+/// A resolver whose every lookup fails.
+struct Unresolvable;
+
+impl Resolve for Unresolvable {
+    fn resolve<'a>(&'a self, _: &'a str, _: u16) -> ResolveFuture<'a> {
+        Box::pin(async { Err(std::io::Error::other("no such host")) })
+    }
+}
+
+#[tokio::test]
+async fn a_registry_that_doesnt_resolve_gets_a_502() {
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["pypi.org".into()],
+        resolver: Arc::new(Unresolvable),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let (mut socket, head) = connect_through(bridge.proxy, "pypi.org:443").await;
+    assert!(head.starts_with("HTTP/1.1 502"), "{head}");
+    let mut body = String::new();
+    socket.read_to_string(&mut body).await.unwrap();
+    assert!(body.contains("couldn't resolve"), "{body}");
+}
+
+#[tokio::test]
+async fn a_tunnel_whose_tls_names_no_host_is_cut() {
+    let (address, received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["static.crates.io".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    let (mut socket, head) = connect_through(bridge.proxy, "static.crates.io:443").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    // rustls sends no server name for an address.
+    socket
+        .write_all(&super::sni::tests::client_hello("10.0.0.1"))
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    let _ = socket.read_to_end(&mut rest).await;
+    assert!(rest.is_empty());
+    assert_eq!(received.await.unwrap(), Vec::<u8>::new());
+}
+
+#[tokio::test]
+async fn the_public_resolver_refuses_a_name_on_this_machine() {
+    assert!(PublicDns.resolve("localhost", 443).await.is_err());
+}
+
+#[tokio::test]
+async fn a_credential_that_cant_be_a_header_fails_the_start() {
+    let (_, host_io) = tokio::io::duplex(1024);
+    let (read, write) = tokio::io::split(host_io);
+    let model = ModelUpstream {
+        base_url: "http://127.0.0.1:9".into(),
+        credential: ModelCredential::ApiKey("two\nlines".into()),
+    };
+    assert!(start(read, write, config(1, model, EgressPolicy::registries())).is_err());
+}
+
+#[tokio::test]
+async fn stopping_the_host_end_closes_the_containers_connections() {
+    // A session upstream that never answers keeps the connection open.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap().port();
+    let bridge = bridge(config(upstream, no_model(), EgressPolicy::registries())).await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.session))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}")
+        .await
+        .unwrap();
+    let _held = listener.accept().await.unwrap();
+    bridge.done.abort();
+    let mut rest = Vec::new();
+    let closed = tokio::time::timeout(Duration::from_secs(10), socket.read_to_end(&mut rest)).await;
+    assert!(closed.is_ok(), "the connection outlived the bridge");
+    assert!(rest.is_empty());
 }

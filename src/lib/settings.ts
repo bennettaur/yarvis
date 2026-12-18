@@ -152,6 +152,12 @@ export interface FactoryLine {
 /** Mirrors the server's `ContainerCredential`. */
 export type ContainerCredential = "apiKey" | "oauthToken" | "local";
 
+export const CONTAINER_CREDENTIALS: readonly ContainerCredential[] = [
+  "apiKey",
+  "oauthToken",
+  "local",
+];
+
 export const CONTAINER_CREDENTIAL_LABEL: Record<ContainerCredential, string> = {
   apiKey: "API key (factory_anthropic_api_key)",
   oauthToken: "Claude subscription (factory_claude_oauth_token, not yet verified)",

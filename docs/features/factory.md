@@ -734,6 +734,10 @@ from it as hostile and lets through only:
   - **A model server on this Mac**: the line's **Local model URL**, which
     must be `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`. No
     credential is added.
+
+  Request bodies are capped at 32 MB. A line set to a local server can't be
+  saved without its URL, and a build whose line names a secret that isn't set
+  fails to start its bridge, saying which secret to add.
 - **The package registries**, through `HTTPS_PROXY`: crates.io
   (`crates.io`, `index.crates.io`, `static.crates.io`), npm
   (`registry.npmjs.org`), PyPI (`pypi.org`, `files.pythonhosted.org`),

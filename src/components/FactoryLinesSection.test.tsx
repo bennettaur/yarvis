@@ -208,6 +208,30 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
+  it("shows a saved local line's URL, and drops it when the credential changes", async () => {
+    stored.factoryLines = [
+      { ...SAVED, containerCredential: "local", localModelUrl: "http://localhost:1234" },
+    ];
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const url = () => host.querySelector<HTMLInputElement>("[aria-label='Local model URL']");
+    await waitFor(() => url()?.value === "http://localhost:1234", "the saved URL");
+    const select = host.querySelector<HTMLSelectElement>(
+      "[aria-label='Container model credential']",
+    );
+    if (!select) throw new Error("no credential picker");
+    select.value = "apiKey";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => url() === null, "the URL field to go");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.containerCredential).toBe("apiKey");
+    expect(saved.lines[0]?.localModelUrl ?? null).toBeNull();
+    unmount();
+  });
+
   it("offers only the host builder until the other modes can build", async () => {
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
     await waitFor(
