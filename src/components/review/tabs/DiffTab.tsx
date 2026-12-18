@@ -291,7 +291,12 @@ function ChangedFileDiff({
         </span>
       </div>
       {(mustRead || notes.length > 0) && (
-        <ReportNotes reason={mustRead?.reason} notes={notes} onJump={reveal.jump} />
+        <ReportNotes
+          purpose={mustRead?.purpose}
+          reason={mustRead?.reason}
+          notes={notes}
+          onJump={reveal.jump}
+        />
       )}
       {drafts.data && (
         <DraftsBar
@@ -321,16 +326,19 @@ function ChangedFileDiff({
  * the diff.
  */
 function ReportNotes({
+  purpose,
   reason,
   notes,
   onJump,
 }: {
+  purpose?: string;
   reason?: string;
   notes: FileNote[];
   onJump: (line: number) => void;
 }) {
   return (
     <div className="space-y-0.5 border-b border-amber-900/60 bg-amber-950/30 px-3 py-1 text-xs text-amber-200">
+      {purpose && <div>What it does: {purpose}</div>}
       {reason && <div>{reason}</div>}
       {notes.length > 0 && (
         <ul className="space-y-0.5">

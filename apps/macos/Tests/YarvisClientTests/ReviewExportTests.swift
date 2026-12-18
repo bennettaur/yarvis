@@ -123,6 +123,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         var report = VerificationReport()
         report.mustRead = [VerificationMustRead(path: "db.ts", reason: "Migrations", lines: LineRange(start: 3, end: 9),
                                                 flags: [.init(note: "Drops a column", line: 5)])]
+        report.mustRead?[0].purpose = "Adds the cache table."
         report.changeMap = VerificationChangeMap(intent: "Cache", themes: [
             ChangeTheme(title: "Logo", description: "Swaps it", risk: "low", cohesion: "outlier", question: "Why here?",
                         files: [.init(path: "logo.svg", lines: nil)]),
@@ -131,7 +132,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
             VerificationClaim(claim: "Expires", source: "ABC-1", status: "missing", evidence: "No TTL.", path: "c.ts", line: 2),
         ], gaps: [])
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
-        #expect(md.contains("### Must read\n\n- `db.ts:3-9`: Migrations\n  - Looks off (line 5): Drops a column"))
+        #expect(md.contains("### Must read\n\n- `db.ts:3-9`: Migrations What it does: Adds the cache table.\n  - Looks off (line 5): Drops a column"))
         #expect(md.contains("- **Logo** (outlier, low risk)\n  > Swaps it\n  > Files: `logo.svg`\n  > Question for the author: Why here?"))
         #expect(md.contains("In no theme: `x.md`"))
         #expect(md.contains("- **[missing] Expires** (from ABC-1) (`c.ts:2`)\n  > No TTL."))

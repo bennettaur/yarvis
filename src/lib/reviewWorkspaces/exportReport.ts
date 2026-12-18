@@ -181,8 +181,9 @@ function summarySection(report: VerificationReport): string | null {
         const where = f.line ? ` (line ${f.line})` : "";
         return `\n  - Looks off${where}: ${oneLine(f.note)}`;
       });
+      const purpose = m.purpose ? ` What it does: ${oneLine(m.purpose)}` : "";
       const why = m.why ? ` Why: ${oneLine(m.why)}` : "";
-      return `- ${code(`${m.path}${lineRangeSuffix(m.lines)}`)}: ${oneLine(m.reason)}${why}${flags.join("")}`;
+      return `- ${code(`${m.path}${lineRangeSuffix(m.lines)}`)}: ${oneLine(m.reason)}${purpose}${why}${flags.join("")}`;
     });
     parts.push(`### Must read\n\n${mustRead.join("\n")}`);
   }
