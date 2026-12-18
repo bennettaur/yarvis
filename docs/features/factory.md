@@ -849,6 +849,8 @@ what the old one left in the container is ended and a new one started, and
 the session carries on its conversation. A container that's gone is made
 again from the last commit the factory published (or the base branch), and
 the session starts over on the brief, so work it hadn't published is lost.
+So is a container left half-made, without its checkout, by a server that
+stopped while making it.
 After three restarts in an hour the run fails instead. Only the app instance
 that started a build restarts it.
 

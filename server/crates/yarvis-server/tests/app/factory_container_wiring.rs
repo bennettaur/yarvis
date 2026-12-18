@@ -11,10 +11,14 @@ use serde_json::json;
 use uuid::Uuid;
 use yarvis_server::features::core::{Core, SpawnAgentSession, SpawnContainerSession};
 use yarvis_server::features::factory::containers::State as ContainerState;
-use yarvis_server::features::factory::containers::builder::container_name;
+use yarvis_server::features::factory::containers::builder::{container_name, database_id};
+use yarvis_server::features::factory::containers::reconcile::reconcile;
 use yarvis_server::features::factory::containers::runner::{
-    ContainerRunner, Invocation, Output, RunFuture,
+    ContainerRunner, Invocation, Output, Pipes, RunFuture,
 };
+use yarvis_server::features::factory::steps::{StepKind, start_step};
+
+use crate::common::until;
 use yarvis_server::features::workspaces::State as Workspaces;
 use yarvis_server::features::workspaces::agent_sessions::find_resumable_with;
 use yarvis_server::features::workspaces::service::{
@@ -365,6 +369,108 @@ async fn a_container_session_starts_only_for_its_runs_container_build() {
                 .contains("isn't that run's container build"),
             "{refused}"
         );
+    }
+}
+
+/// Lists one running build container and records every other call, which
+/// fails: enough to see what the keep-alive decides to do with it.
+struct Listing {
+    name: String,
+    labels: serde_json::Value,
+    calls: Mutex<Vec<String>>,
+}
+
+impl ContainerRunner for Listing {
+    fn run(&self, call: Invocation) -> RunFuture<'_> {
+        self.calls.lock().unwrap().push(call.args.join(" "));
+        Box::pin(async move {
+            Ok(Output {
+                success: false,
+                stdout: String::new(),
+                stderr: "not in this test".into(),
+            })
+        })
+    }
+
+    fn run_piped(&self, call: Invocation, pipes: Pipes) -> RunFuture<'_> {
+        let listing = call.args.first().is_some_and(|a| a == "list");
+        if !listing {
+            return self.run(call);
+        }
+        Box::pin(async move {
+            let item = json!([{
+                "configuration": { "id": self.name, "labels": self.labels },
+                "status": { "state": "running" },
+            }]);
+            let path = pipes.stdout.expect("the list goes to a file").path;
+            std::fs::write(path, item.to_string()).unwrap();
+            Ok(Output {
+                success: true,
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_running_container_never_seeded_is_made_again_not_resumed() {
+    for seeded in [false, true] {
+        let (mut api, _root) = api().await;
+        let repo = add_repo(&api).await;
+        let workspace = container_workspace(&api, repo).await;
+        let run = container_run(&api, repo, workspace.id).await;
+        sqlx::query(
+            "UPDATE factory_runs SET builder_instance = $2,
+                    container_seeded_at = CASE WHEN $3 THEN now() END
+             WHERE id = $1",
+        )
+        .bind(run)
+        .bind(&api.state.instance.name)
+        .bind(seeded)
+        .execute(api.db())
+        .await
+        .unwrap();
+        let mut conn = api.db().acquire().await.unwrap();
+        start_step(&mut conn, run, StepKind::Build, workspace.id)
+            .await
+            .unwrap();
+        drop(conn);
+        let listing = Arc::new(Listing {
+            name: container_name(run),
+            labels: json!({
+                "yarvis.factory": "1",
+                "yarvis.run": run.to_string(),
+                "yarvis.instance": api.state.instance.name,
+                "yarvis.database": database_id(api.db()).await.unwrap(),
+            }),
+            calls: Mutex::new(Vec::new()),
+        });
+        api.state.factory_containers = ContainerState::with_runner(listing.clone());
+
+        reconcile(&api.state, api.db()).await.unwrap();
+        let removal = format!("delete --force -- {}", container_name(run));
+        // Either way the keep-alive acts: it removes the half-made container,
+        // or for a seeded one goes straight to restarting the bridge, whose
+        // first step is ending what the old one left (an exec).
+        let calls = until("the keep-alive to act on the container", || async {
+            let calls = listing.calls.lock().unwrap().clone();
+            calls
+                .iter()
+                .any(|c| *c == removal || c.starts_with("exec "))
+                .then_some(calls)
+        })
+        .await;
+        assert_eq!(calls.contains(&removal), !seeded, "{calls:?}");
+        if !seeded {
+            assert!(
+                calls
+                    .iter()
+                    .take_while(|c| **c != removal)
+                    .all(|c| !c.starts_with("exec ")),
+                "removed before anything runs in it: {calls:?}"
+            );
+        }
     }
 }
 

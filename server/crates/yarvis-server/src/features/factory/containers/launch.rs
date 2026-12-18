@@ -223,6 +223,7 @@ async fn bring_up(
     let image = layer_image(state, db, run.repo_id).await?;
     let database = database_id(db).await?;
     let runner = state.factory_containers.runner();
+    set_seeded(db, run.id, false).await?;
     builder::create(
         runner,
         &NewContainer {
@@ -241,7 +242,22 @@ async fn bring_up(
         std::fs::write(&file, contents).map_err(|e| e.to_string())?;
         builder::write_file(runner, run.id, &path, &file).await?;
     }
-    Ok(())
+    set_seeded(db, run.id, true).await
+}
+
+/// Records whether the run's container has its checkout and home folder.
+async fn set_seeded(db: &PgPool, run_id: Uuid, seeded: bool) -> Result<(), String> {
+    sqlx::query(
+        "UPDATE factory_runs
+         SET container_seeded_at = CASE WHEN $2 THEN now() END
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .bind(seeded)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// The repo's layer image once it's ready, building it first if it isn't.
@@ -434,6 +450,8 @@ pub enum Seen {
 struct Owned {
     id: Uuid,
     workspace_id: Uuid,
+    /// Whether its container got its checkout and home folder.
+    seeded: bool,
 }
 
 /// Keeps this instance's container builds going: for each run whose build
@@ -451,7 +469,7 @@ pub async fn keep_alive(
     containers: &HashMap<Uuid, Seen>,
 ) -> Result<(), String> {
     let owned: Vec<Owned> = sqlx::query_as(
-        "SELECT f.id, f.workspace_id
+        "SELECT f.id, f.workspace_id, f.container_seeded_at IS NOT NULL AS seeded
          FROM factory_runs f
          JOIN workspaces w ON w.id = f.workspace_id
          WHERE f.builder_isolation = 'container' AND f.builder_instance = $1
@@ -471,7 +489,7 @@ pub async fn keep_alive(
             continue;
         };
         let (bridge_alive, session_alive) = liveness(state, &run).await;
-        if seen == Seen::Running && bridge_alive && session_alive {
+        if seen == Seen::Running && run.seeded && bridge_alive && session_alive {
             continue;
         }
         let (state, db) = (state.clone(), db.clone());
@@ -530,6 +548,27 @@ async fn keep_run_alive(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let runner = state.factory_containers.runner();
+    let mut seen = seen;
+    if seen != Seen::Missing && !owned.seeded {
+        // Made but never seeded: resuming would start Claude Code with no
+        // checkout, so it goes, and is made again.
+        tracing::warn!(
+            "[factory] removing run {}'s half-made build container",
+            run.id
+        );
+        let old = state
+            .factory_containers
+            .live
+            .bridges
+            .lock()
+            .await
+            .remove(&run.id);
+        if let Some(old) = old {
+            old.stop().await;
+        }
+        builder::remove(runner, &container_name(run.id)).await?;
+        seen = Seen::Missing;
+    }
     match seen {
         Seen::Missing => {
             tracing::warn!(
