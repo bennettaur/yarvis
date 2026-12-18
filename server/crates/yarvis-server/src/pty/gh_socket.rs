@@ -59,8 +59,9 @@ impl Drop for GhReadSocket {
     }
 }
 
+/// Where a socket's reads go: its session's listener, for that session only.
 #[derive(Clone)]
-struct Forward {
+struct SessionListener {
     port: u16,
     session_key: Arc<str>,
     client: reqwest::Client,
@@ -93,7 +94,14 @@ pub fn open(base: &Path, port: u16, session_key: &str) -> Result<GhReadSocket, S
             path.display()
         ));
     }
-    let listener = {
+    // Built before the bind, so a failure here leaves no socket file behind.
+    yarvis_llm::http::ensure_crypto_provider();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(FORWARD_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let socket = {
         let _entered = runtime.enter();
         tokio::net::UnixListener::bind(&path)
             .map_err(|e| format!("couldn't listen on {}: {e}", path.display()))?
@@ -102,21 +110,15 @@ pub fn open(base: &Path, port: u16, session_key: &str) -> Result<GhReadSocket, S
         let _ = std::fs::remove_file(&path);
         return Err(format!("couldn't restrict {}: {e}", path.display()));
     }
-    yarvis_llm::http::ensure_crypto_provider();
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(FORWARD_TIMEOUT)
-        .build()
-        .map_err(|e| e.to_string())?;
     let app = Router::new()
         .route("/ingest/github-read", post(forward))
-        .with_state(Forward {
+        .with_state(SessionListener {
             port,
             session_key: session_key.into(),
             client,
         });
     let task = runtime.spawn(async move {
-        if let Err(e) = axum::serve(listener, app).await {
+        if let Err(e) = axum::serve(socket, app).await {
             tracing::warn!("[factory] a builder's gh socket stopped: {e}");
         }
     });
@@ -127,19 +129,26 @@ fn refused(status: StatusCode, why: &str) -> Response {
     (status, axum::Json(json!({ "error": why }))).into_response()
 }
 
-async fn forward(State(to): State<Forward>, headers: HeaderMap, body: Bytes) -> Response {
+async fn forward(
+    State(listener): State<SessionListener>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let key = headers
         .get(SESSION_KEY_HEADER)
         .and_then(|v| v.to_str().ok());
-    if key != Some(&*to.session_key) {
+    if key != Some(&*listener.session_key) {
         return refused(
             StatusCode::FORBIDDEN,
             "this socket serves only the session it was made for",
         );
     }
-    let mut request = to
+    let mut request = listener
         .client
-        .post(format!("http://127.0.0.1:{}/ingest/github-read", to.port))
+        .post(format!(
+            "http://127.0.0.1:{}/ingest/github-read",
+            listener.port
+        ))
         .body(body);
     for name in FORWARDED_HEADERS {
         if let Some(value) = headers.get(name) {

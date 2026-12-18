@@ -20,10 +20,9 @@ use crate::harness::{self, ResolvedHarness};
 
 /// How a factory build workspace's agent sessions launch. Read from the
 /// database for every session started there, whoever starts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FactoryBuilder {
     /// Not a factory builder on the app identity: the user's own session.
-    #[default]
     No,
     /// A builder on the app identity: the `gh` shim, no SSH agent, no
     /// credential helper, unsigned commits.
@@ -64,22 +63,15 @@ fn unset_env() -> impl Iterator<Item = &'static str> {
         .filter(|var| !KEPT_YARVIS_ENV.contains(var))
 }
 
-/// The agent command's leading assignments and its program, without its own
-/// flags, which could widen what the lockdown allows (`--dangerously-skip-
-/// permissions`, `--settings`, `--mcp-config`). `None` unless it runs Claude
+/// The agent command's program alone. Its flags could widen what the
+/// lockdown allows (`--dangerously-skip-permissions`, `--settings`,
+/// `--mcp-config`), and a leading `VAR=value` would land after `env -u` and
+/// put back a variable the launch removes. `None` unless it runs Claude
 /// Code, since the lockdown is made of Claude Code flags.
 fn claude_program(command: &str) -> Option<String> {
-    if !harness::runs_claude_code(command) {
-        return None;
-    }
-    let mut words = Vec::new();
-    for word in command.split_whitespace() {
-        words.push(word);
-        if !word.contains('=') {
-            break;
-        }
-    }
-    Some(words.join(" "))
+    harness::runs_claude_code(command)
+        .then(|| harness::program_of(command))
+        .flatten()
 }
 
 /// What a locked launch needs besides the harness.
@@ -110,7 +102,7 @@ pub(crate) fn write_locked_launch(
     let program = claude_program(&harness.command)
         .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
-    let settings = locked_builder_settings(launch.home, launch.workspace, Some(launch.gh_socket));
+    let settings = locked_builder_settings(launch.home, launch.workspace, launch.gh_socket);
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
@@ -163,9 +155,9 @@ fn launch_script(
             .iter()
             .map(|arg| shell_single_quote(arg)),
     );
-    let base = words.join(" ");
+    let launch_prefix = words.join(" ");
     let command = agent_launch_command(
-        &base,
+        &launch_prefix,
         launch.name,
         launch.remote_control,
         launch.resume,
@@ -178,6 +170,7 @@ fn launch_script(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::workspaces::mcp_config::MCP_SERVER_NAME;
     use crate::harness::HarnessKind;
 
     fn harness(command: &str) -> ResolvedHarness {
@@ -200,8 +193,8 @@ mod tests {
             Some("claude")
         );
         assert_eq!(
-            claude_program("FOO=1 /opt/bin/claude --model opus").as_deref(),
-            Some("FOO=1 /opt/bin/claude")
+            claude_program("GH_TOKEN=x /opt/bin/claude --model opus").as_deref(),
+            Some("/opt/bin/claude")
         );
         assert_eq!(claude_program("codex --full-auto"), None);
     }
@@ -253,6 +246,35 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.join(MCP_FILE)).unwrap()).unwrap();
         let servers = mcp["mcpServers"].as_object().unwrap();
         assert_eq!(servers.len(), 1, "{mcp}");
+        assert!(servers.contains_key(MCP_SERVER_NAME), "{mcp}");
+    }
+
+    #[test]
+    fn a_resumed_session_keeps_the_locked_flags() {
+        let base = tempfile::tempdir().unwrap();
+        let script_file = write_locked_launch(
+            &harness("claude"),
+            &LockedLaunch {
+                base: base.path(),
+                workspace_id: "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11",
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                name: "x",
+                remote_control: false,
+                resume: Some("0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22"),
+                instruction: None,
+            },
+        )
+        .unwrap();
+        let script = std::fs::read_to_string(&script_file).unwrap();
+        assert!(
+            script.contains(
+                "'--permission-mode' 'auto' --resume '0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22'"
+            ),
+            "{script}"
+        );
+        assert!(script.contains("'--setting-sources' 'project,local'"));
     }
 
     #[test]

@@ -177,7 +177,7 @@ impl Canary {
     /// Runs the real `claude` in the workspace with the locked settings and
     /// flags, keeping its session so its transcript can be read.
     async fn run(&self, prompt: &str, tools: Option<&str>, gh: &GhSetup) -> Vec<Value> {
-        let mut settings = locked_builder_settings(&home_dir(), &self.workspace, Some(&gh.socket));
+        let mut settings = locked_builder_settings(&home_dir(), &self.workspace, &gh.socket);
         settings["sandbox"]["autoAllowBashIfSandboxed"] = json!(true);
         let settings_file = self.files.join("settings.json");
         std::fs::write(&settings_file, settings.to_string()).unwrap();

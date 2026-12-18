@@ -18,8 +18,9 @@ use common::until;
 const WORKSPACE: &str = "6d1f0c2a-3b4e-4f5a-9c8d-7e6f5a4b3c21";
 
 /// Prints its arguments, then `GH_TOKEN` (or `unset`), the auto-memory switch,
-/// where `gh` resolves and the gh socket, on one line.
-const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\"\n";
+/// where `gh` resolves, the gh socket and whether Yarvis's session token
+/// is set, on one line.
+const REPORT: &str = "#!/bin/sh\nprintf 'seen=[%s|%s|%s|%s|%s|%s]\\n' \"$*\" \"${GH_TOKEN-unset}\" \"$CLAUDE_CODE_DISABLE_AUTO_MEMORY\" \"$(command -v gh)\" \"$YARVIS_GH_SOCKET\" \"${YARVIS_SESSION_TOKEN:+set}\"\n";
 
 fn reported(session: &Session) -> Option<String> {
     let out = output_of(session);
@@ -84,7 +85,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_no_inherited_token() 
 
     let files = settings_dir.join(LOCKED_BUILDER_DIR).join(WORKSPACE);
     let fields: Vec<&str> = seen.split('|').collect();
-    let [args, token, memory, gh, socket] = fields[..] else {
+    let [args, token, memory, gh, socket, session_token] = fields[..] else {
         panic!("{seen}");
     };
     assert_eq!(
@@ -98,6 +99,8 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_no_inherited_token() 
     );
     assert_eq!(token, "unset");
     assert_eq!(memory, "1");
+    // Its hooks and the Yarvis MCP server need it.
+    assert_eq!(session_token, "set");
     assert_eq!(
         gh,
         settings_dir

@@ -221,6 +221,11 @@ struct Inner {
     session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
+    /// Held across a locked builder's spawn, from the check that no session
+    /// holds its id to the insert. Its files are shared per workspace, so a
+    /// spawn that loses the race would otherwise leave them naming its own
+    /// socket, which is removed with it.
+    locked_spawn: Mutex<()>,
 }
 
 /// The harness a live agent session runs, so its tab is titled after it.
@@ -325,6 +330,7 @@ impl PtyManager {
                 session,
                 options,
                 next_client: AtomicU64::new(0),
+                locked_spawn: Mutex::new(()),
             }),
         }
     }
@@ -593,6 +599,8 @@ impl PtyManager {
     /// and handling a concurrent spawn of the same id. Returns the session that
     /// holds the id afterwards, which is the other spawn's when it won.
     fn spawn_into_state(&self, id: &str, mut spec: SpawnSpec) -> Result<Arc<Session>, String> {
+        // Moved out so the shell's on-exit hook can own it; `spawn_session`
+        // only borrows the spec.
         let gh_socket = spec.gh_socket.take();
         refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
         // Checked before spawning, not after, so a flood of attaches doesn't
@@ -868,8 +876,10 @@ impl PtyManager {
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
         let github_app = builder.github_app();
-        let mut gh_socket = None;
-        let mut command = if builder == FactoryBuilder::Locked {
+        let locked = builder == FactoryBuilder::Locked;
+        let _spawning = locked.then(|| lock(&self.inner.locked_spawn));
+        let mut builder_socket = None;
+        let mut command = if locked {
             // A running session's settings name its own socket. Rewriting
             // them for a spawn that `spawn_into_state` would drop anyway
             // could hand it one that is about to be removed.
@@ -900,7 +910,7 @@ impl PtyManager {
                     instruction,
                 },
             )?;
-            gh_socket = Some(socket);
+            builder_socket = Some(socket);
             format!("/bin/sh {}", shell_single_quote(&script.to_string_lossy()))
         } else {
             agent_launch_command(
@@ -943,7 +953,7 @@ impl PtyManager {
                 // Nothing to carry: `spawn_into_state` keeps a session already
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
-                gh_socket,
+                gh_socket: builder_socket,
             },
         )
         .map(|_| ())

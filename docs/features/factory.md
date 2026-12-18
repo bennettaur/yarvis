@@ -632,8 +632,8 @@ Yarvis brings back after a restart or that you open from the Workspaces page.
 ### Locked builders
 
 A locked builder is Claude Code, started by Yarvis with its own settings file
-in place of yours. The line's harness has to be Claude Code; its program is
-used, and its own flags are dropped. It signs in with the Claude login on your
+in place of yours. The line's harness has to be Claude Code; only its program
+is used, without its flags or any `VAR=value` before it. It signs in with the Claude login on your
 Mac: no API key goes into its environment.
 
 What it loads:
@@ -641,7 +641,8 @@ What it loads:
 - Not your user settings, hooks, MCP servers, plugins or skills, and not
   Claude Code's auto memory. Its only MCP server is Yarvis's.
 - The workspace's own `.claude` settings, hooks, skills and agents, as for
-  any session started there.
+  any session started there. Whatever those settings allow adds to the
+  limits below.
 - Instruction files: Claude Code walks up from the workspace folder and loads
   each folder's `CLAUDE.md` and `AGENTS.md`, so the workspace's and its
   repos' own files load. Yarvis excludes `~/.claude/CLAUDE.md`,
@@ -671,25 +672,26 @@ What its sandbox allows:
 - `GH_TOKEN`, the AWS keys and the other variables in the review session's
   list are removed from its environment. Yarvis's own session tokens stay,
   since the hooks and the Yarvis MCP server need them.
-- Claude in Chrome is off. The channel isn't used: Yarvis types into a
-  locked builder's terminal.
+- Claude in Chrome is off. Messages to the builder are always typed into its
+  terminal, even with the experimental channel messaging setting on.
 
 Its `gh` is the same read-only wrapper as any app builder's. Since the
 sandbox blocks loopback, it reaches Yarvis through a Unix socket made for that
-session in `~/.yarvis/gh/` (only you can open the folder), which is removed
-when the session's shell exits. The socket takes `gh` reads from that session
-only and hands them to Yarvis, which checks them as it does any builder's.
+session in the `gh` folder beside `settings.json` (`~/.yarvis/gh/` by default;
+only you can open it), which is removed when the session's shell exits. The
+socket takes `gh` reads from that session only and hands them to Yarvis,
+which checks them as it does any builder's. The builder's settings file and
+launch script are in `factory-locked/<workspace>/` in the same folder.
 
-It still can't be trusted the way a container can:
-
-- The sandbox doesn't block the login Keychain, so a command can read what's
-  in it, such as `gh`'s GitHub login. With GitHub's hosts blocked it can't use
-  a GitHub token directly, but anything a registry accepts on upload (a
-  published package) is a way out.
+It still can't be trusted the way a container can. The sandbox doesn't block
+the login Keychain, so a command can read what's in it, such as `gh`'s GitHub
+login. With GitHub's hosts blocked it can't use a GitHub token directly, but
+anything a registry accepts on upload (a published package) is a way out.
 
 `yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
-against the real Claude Code CLI. It is ignored by default; run it with
-`cargo test --test locked_builder_canary -- --ignored`.
+against the real Claude Code CLI. It is ignored by default; run it from the
+repo root with
+`cargo test --manifest-path server/Cargo.toml -p yarvis-server --test locked_builder_canary -- --ignored`.
 
 Shortly after a run ends, the factory records its numbers once, so the modes
 can be compared later, and the run's page shows them under **Metrics**:

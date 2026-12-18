@@ -214,10 +214,10 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 
 /// Whether `workspace_id` is the build workspace of a run that builds with
 /// the app identity, whatever the run's status, so every agent session in it
-/// gets the read-only `gh` and unsigned commits. The workspace's own flag is
-/// set when the factory creates it, so this holds before the run row names
-/// it. An error when it can't be told, so the caller refuses to launch rather
-/// than hand a builder the user's `gh`.
+/// gets the read-only `gh` and unsigned commits. See
+/// [`workspace_factory_builder`], which also says whether it is locked. An
+/// error when it can't be told, so the caller refuses to launch rather than
+/// hand a builder the user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
     workspace_factory_builder(&state.db, workspace_id)
         .await
@@ -225,8 +225,9 @@ pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bo
 }
 
 /// How an agent session in `workspace_id` launches: as the user's own, as an
-/// app builder, or as a locked one. Like [`builder_uses_app`], it reads both
-/// the workspace's own columns and any run that built there, and refuses
+/// app builder, or as a locked one. It reads both the workspace's own
+/// columns, set when the factory creates it, and any run that built there,
+/// and refuses
 /// when it can't be told, or when the recorded isolation is one this build
 /// can't launch, rather than start a builder less isolated than its run.
 /// On the database alone, for the core, which holds no `AppState`.
@@ -260,6 +261,8 @@ pub async fn workspace_factory_builder(
     for mode in &modes {
         match BuilderIsolation::parse(mode) {
             Some(BuilderIsolation::Host) => {}
+            // Locked replaces App: `isolation::resolve` refuses a locked
+            // build on a repo that doesn't build as the app.
             Some(BuilderIsolation::Locked) => builder = FactoryBuilder::Locked,
             _ => {
                 return Err(format!(

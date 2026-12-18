@@ -102,14 +102,15 @@ async fn a_host_build_records_its_mode() {
 }
 
 #[tokio::test]
-async fn a_floor_this_build_cannot_honour_fails_the_run_before_its_workspace() {
+async fn a_locked_floor_on_a_repo_that_builds_as_the_user_fails_the_run_before_its_workspace() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
     tick(&api.state).await.unwrap();
-    // Raised behind the route's back, as a newer build of the app could.
+    // Raised behind the route's back: locked needs the app identity, which
+    // this repo doesn't use.
     sqlx::query("UPDATE repos SET min_builder_isolation = 'locked' WHERE id = $1")
         .bind(repo)
         .execute(api.db())
@@ -144,7 +145,8 @@ async fn a_refused_build_fails_only_its_own_run() {
     let first = queue(&api, locked, 3).await;
     let second = queue(&api, open, 4).await;
     tick(&api.state).await.unwrap();
-    // Raised behind the route's back, as a newer build of the app could.
+    // Raised behind the route's back. Locked needs the app identity, which
+    // neither repo uses.
     sqlx::query("UPDATE repos SET min_builder_isolation = 'locked' WHERE id = $1")
         .bind(locked)
         .execute(api.db())

@@ -523,6 +523,15 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   lets the engine merge through the app, and only once a check passed on the
   approved commit, none failed or is pending, GitHub reports the merge
   clean, and the base branch has required status checks.
+  How a build workspace's agent session launches (the user's own, an app
+  builder, or a locked one) is read from the database on every start and
+  resume, whoever starts it (`app_identity::workspace_factory_builder`), and
+  an isolation this build can't launch refuses the start. A locked
+  builder's sandbox blocks loopback, so its `gh` reaches the session
+  listener through a Unix socket of its own (`pty/gh_socket.rs`), the one
+  socket its sandbox allows. It serves only `/ingest/github-read`, only for
+  that session's key, and forwards only the listed headers; a new route or
+  header there owes the same narrowing.
   The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
   built-in family, not MCP tools. Queueing, answering, abandoning, notes and
   pausing are `Confirm::Always`, since a gate is the user's decision, and

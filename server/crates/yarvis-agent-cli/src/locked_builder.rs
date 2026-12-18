@@ -1,6 +1,6 @@
 //! What a factory builder in `locked` isolation launches with: the settings
 //! file and the flags its Claude Code gets on top of the agent command's
-//! program. The server writes the files and types the line
+//! program. The server writes the files and a launch script
 //! (`yarvis-server`'s `pty/locked.rs`); the canary runs the real CLI with
 //! the same settings and flags, so it checks what ships.
 //!
@@ -11,8 +11,8 @@
 //!   `.claude/settings.json`, which holds Yarvis's own hooks. The user's
 //!   settings, hooks, plugins, MCP servers and `~/.claude/CLAUDE.md` don't load.
 //! - Bash in a sandbox that must start, with no unsandboxed escape, reaching
-//!   only the package registries and, when given, the one Unix socket the
-//!   `gh` shim talks to Yarvis through.
+//!   only the package registries and the one Unix socket the `gh` shim
+//!   talks to Yarvis through.
 //! - WebFetch and WebSearch denied, since they run outside the sandbox, and
 //!   the home folder's credentials denied to Read and to Bash.
 //! - Hooks stay on: Yarvis's own report idle, permission prompts and the
@@ -26,7 +26,7 @@ use crate::args::{DISABLED_BUILTIN_PLUGINS, SECRET_HOME_PATHS};
 
 /// The package registries a locked builder's commands may reach. No GitHub
 /// host: the builder's `gh` goes through Yarvis, and the engine publishes.
-pub const LOCKED_BUILDER_DOMAINS: [&str; 9] = [
+const LOCKED_BUILDER_DOMAINS: [&str; 9] = [
     "crates.io",
     // Cargo's sparse index, which `cargo` reads before any download.
     "index.crates.io",
@@ -48,7 +48,7 @@ pub const LOCKED_BUILDER_ENV: [(&str, &str); 1] = [("CLAUDE_CODE_DISABLE_AUTO_ME
 /// The permission mode a locked builder runs in: the same as a host builder.
 /// Checked against 2.1.352: an interactive start with only the `project`
 /// and `local` sources shows no auto-mode dialog.
-pub const LOCKED_BUILDER_PERMISSION_MODE: &str = "auto";
+const LOCKED_BUILDER_PERMISSION_MODE: &str = "auto";
 
 /// Instruction files a locked builder doesn't load. Without the `user`
 /// source Claude Code still walks up from the working folder, loading each
@@ -57,7 +57,7 @@ pub const LOCKED_BUILDER_PERMISSION_MODE: &str = "auto";
 /// path, and so is every instruction file from the workspaces folder's
 /// parent up to `/`: those are the user's, outside any workspace. The
 /// workspace's own files, and its repos', still load.
-pub fn claude_md_excludes(home: &Path, workspace: &Path) -> Vec<String> {
+fn claude_md_excludes(home: &Path, workspace: &Path) -> Vec<String> {
     let mut excludes = vec![
         home.join(".claude/CLAUDE.md")
             .to_string_lossy()
@@ -65,13 +65,13 @@ pub fn claude_md_excludes(home: &Path, workspace: &Path) -> Vec<String> {
         home.join(".claude/rules/**").to_string_lossy().into_owned(),
     ];
     // The workspace's parent is the workspaces folder; above it is the user's.
-    let mut real = vec![workspace.to_path_buf()];
+    let mut workspace_paths = vec![workspace.to_path_buf()];
     if let Ok(canonical) = std::fs::canonicalize(workspace)
         && canonical != workspace
     {
-        real.push(canonical);
+        workspace_paths.push(canonical);
     }
-    for path in real {
+    for path in workspace_paths {
         for dir in path.ancestors().skip(2) {
             for file in [
                 "CLAUDE.md",
@@ -94,7 +94,7 @@ pub fn claude_md_excludes(home: &Path, workspace: &Path) -> Vec<String> {
 /// `workspace`. `gh_socket` is the Unix socket the builder's `gh` shim
 /// reaches Yarvis through; every other socket stays blocked, the 1Password
 /// and SSH agents' included.
-pub fn locked_builder_settings(home: &Path, workspace: &Path, gh_socket: Option<&Path>) -> Value {
+pub fn locked_builder_settings(home: &Path, workspace: &Path, gh_socket: &Path) -> Value {
     let deny: Vec<String> = ["WebFetch", "WebSearch"]
         .into_iter()
         .map(String::from)
@@ -115,10 +115,6 @@ pub fn locked_builder_settings(home: &Path, workspace: &Path, gh_socket: Option<
         .filter(|name| **name != "cc-plugin-agents-md")
         .map(|name| (format!("{name}@builtin"), Value::Bool(false)))
         .collect();
-    let mut network = json!({ "allowedDomains": LOCKED_BUILDER_DOMAINS });
-    if let Some(socket) = gh_socket {
-        network["allowUnixSockets"] = json!([socket.to_string_lossy()]);
-    }
     json!({
         "claudeMdExcludes": claude_md_excludes(home, workspace),
         "autoMemoryEnabled": false,
@@ -134,7 +130,10 @@ pub fn locked_builder_settings(home: &Path, workspace: &Path, gh_socket: Option<
             // Ignores `dangerouslyDisableSandbox`, so no command leaves it.
             "allowUnsandboxedCommands": false,
             "excludedCommands": [],
-            "network": network,
+            "network": {
+                "allowedDomains": LOCKED_BUILDER_DOMAINS,
+                "allowUnixSockets": [gh_socket.to_string_lossy()],
+            },
             "filesystem": { "denyRead": deny_read },
         },
     })
@@ -166,7 +165,11 @@ mod tests {
     #[test]
     fn the_settings_keep_hooks_and_close_the_ways_out() {
         let home = Path::new("/Users/someone");
-        let settings = locked_builder_settings(home, Path::new("/Users/someone/w/ws1"), None);
+        let settings = locked_builder_settings(
+            home,
+            Path::new("/Users/someone/w/ws1"),
+            Path::new("/tmp/yarvis-gh/a.sock"),
+        );
         // Yarvis's own hooks have to run.
         assert!(settings.get("disableAllHooks").is_none());
         let sandbox = &settings["sandbox"];
@@ -180,7 +183,6 @@ mod tests {
                 .iter()
                 .all(|d| !d.as_str().unwrap().contains("github"))
         );
-        assert!(sandbox["network"].get("allowUnixSockets").is_none());
         assert!(sandbox["network"].get("allowLocalBinding").is_none());
         let deny_read = sandbox["filesystem"]["denyRead"].as_array().unwrap();
         assert!(deny_read.contains(&json!("/Users/someone/.ssh")));
@@ -206,7 +208,7 @@ mod tests {
         let settings = locked_builder_settings(
             Path::new("/Users/someone"),
             Path::new("/Users/someone/w/ws1"),
-            Some(Path::new("/tmp/yarvis-gh/a.sock")),
+            Path::new("/tmp/yarvis-gh/a.sock"),
         );
         assert_eq!(
             settings["sandbox"]["network"]["allowUnixSockets"],

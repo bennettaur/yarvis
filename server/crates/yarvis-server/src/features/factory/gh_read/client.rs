@@ -71,20 +71,20 @@ pub async fn run() -> i32 {
     };
     // Loopback or a socket only: a proxy set in the session's environment
     // never sees the session's tokens.
-    let builder = reqwest::Client::builder()
+    let client_builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(REQUEST_TIMEOUT);
-    let (url, builder) = match &env.target {
+    let (url, client_builder) = match &env.target {
         Target::Port(port) => (
             format!("http://127.0.0.1:{port}/ingest/github-read"),
-            builder,
+            client_builder,
         ),
         Target::Socket(path) => (
             "http://localhost/ingest/github-read".to_string(),
-            builder.unix_socket(path.as_path()),
+            client_builder.unix_socket(path.as_path()),
         ),
     };
-    let client = match builder.build() {
+    let client = match client_builder.build() {
         Ok(client) => client,
         Err(e) => {
             eprintln!("gh (Yarvis): couldn't reach Yarvis: {e}");

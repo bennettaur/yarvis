@@ -294,7 +294,7 @@ pub fn headless_run_env(
 
 /// The executable a command line runs, past any leading `VAR=value`
 /// assignments.
-fn program_of(command: &str) -> Option<String> {
+pub(crate) fn program_of(command: &str) -> Option<String> {
     command
         .split_whitespace()
         .find(|word| !word.contains('='))
