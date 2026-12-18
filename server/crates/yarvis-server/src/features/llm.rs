@@ -186,6 +186,10 @@ pub async fn extend_saved_catalog(
     provider_id: String,
     models: Vec<ModelInfo>,
 ) -> Result<(), SectionError> {
+    // Leaves a rename or a URL edit independent of the catalogue section.
+    if models.is_empty() {
+        return Ok(());
+    }
     settings
         .with_section_async::<ProviderModelsSection, _, _>(PROVIDER_MODELS_KEY, move |current| {
             let mut section = current.unwrap_or_default();

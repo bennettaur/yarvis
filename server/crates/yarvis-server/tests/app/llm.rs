@@ -168,6 +168,45 @@ mod model_catalog {
     }
 
     #[tokio::test]
+    async fn keeps_the_catalogue_tags_of_a_model_later_added_to_the_provider() {
+        let env = env().await;
+        let (_, created) = env
+            .api
+            .call(
+                "POST",
+                "/api/custom-providers",
+                Some(json!({
+                    "name": "litellm",
+                    "baseUrl": "https://litellm.example.com/v1",
+                    "apiKind": "openai",
+                })),
+            )
+            .await;
+        let id = created["id"].as_str().unwrap();
+        put(
+            &env,
+            json!({
+                "providerId": format!("custom:{id}"),
+                "modelId": "whisper",
+                "capabilities": ["stt"],
+                "compactAtTokens": 90_000,
+            }),
+        )
+        .await;
+        env.api
+            .call(
+                "PATCH",
+                &format!("/api/custom-providers/{id}"),
+                Some(json!({ "models": ["whisper"] })),
+            )
+            .await;
+        let (_, list) = env.api.get("/api/model-catalog").await;
+        assert_eq!(list["models"].as_array().unwrap().len(), 1);
+        assert_eq!(list["models"][0]["capabilities"], json!(["stt"]));
+        assert_eq!(list["models"][0]["compactAtTokens"], 90_000);
+    }
+
+    #[tokio::test]
     async fn adds_a_system_one_model_to_the_saved_catalogue_as_a_decision_model() {
         let env = env().await;
         let (_, created) = env
