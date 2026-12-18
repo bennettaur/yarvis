@@ -43,16 +43,21 @@ describe("pollWhileVisible", () => {
 
   it("resumes when the page is shown after a run ended while hidden", async () => {
     let runs = 0;
+    let finished = 0;
     stop = pollWhileVisible(async () => {
       runs++;
+      // Hidden during a run that a timer started, the case that used to stall.
+      if (runs === 3) setHidden(true);
+      await Promise.resolve();
+      finished++;
     }, 5);
-    // Hidden before the first run finishes, so it schedules nothing.
-    setHidden(true);
+    await waitFor(() => finished === 3, "the run that hides the page to end");
+    // Nothing can be waited on to prove no run was scheduled, so give it a few intervals.
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(runs).toBe(1);
+    expect(runs).toBe(3);
 
     setHidden(false);
-    await waitFor(() => runs >= 3, "polling to resume");
+    await waitFor(() => runs >= 5, "polling to resume");
   });
 
   it("doesn't start a second loop when shown during a run", async () => {
@@ -86,8 +91,10 @@ describe("pollWhileVisible", () => {
     const end = pollWhileVisible(async () => {
       runs++;
     }, 5);
+    await waitFor(() => runs >= 2, "a scheduled run");
     end();
+    const stoppedAt = runs;
     await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(runs).toBe(1);
+    expect(runs).toBe(stoppedAt);
   });
 });

@@ -1,7 +1,8 @@
 /**
  * Runs `tick` repeatedly, `intervalMs` after each run finishes, so a slow run
- * never overlaps the next. Pauses while the page is hidden, so a backgrounded
- * app isn't hitting the server, and runs at once when it is shown again.
+ * never overlaps the next. A run that ends while the page is hidden schedules
+ * no other, so a backgrounded app isn't hitting the server, and showing the
+ * page again runs at once unless a run is already scheduled or in flight.
  *
  * `tick` reports its own errors; one that throws is ignored and the loop goes
  * on. With `immediate: false` the first run waits one interval, for a caller
@@ -24,10 +25,9 @@ export function pollWhileVisible(
     try {
       await tick();
     } catch {
-      // The tick owns its error handling; a throw must not end the loop.
-    } finally {
-      running = false;
+      // Swallowed so one failed run can't end the loop; callers report their own errors.
     }
+    running = false;
     if (live && !document.hidden) timer = setTimeout(run, intervalMs);
   };
 
