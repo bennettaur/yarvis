@@ -116,7 +116,7 @@ private struct HeadsDownMergeAlertSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            FittedScrollView(maxHeight: sheetBodyMaxHeight) {
+            FittedScrollView(maxHeight: sheetBodyMaxHeight()) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 4) {

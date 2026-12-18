@@ -1,33 +1,10 @@
-import AppKit
 import SwiftUI
 import YarvisClient
 
 /// How long an answer sheet ignores clicks and keys after it shows a prompt,
 /// so a click or a Return meant for whatever was under it can't answer it.
+/// The sheet can open, or move to the next set, without the user clicking it.
 private let answerSheetArmingDelay: Duration = .seconds(1)
-
-/// The most a sheet's scrolling body may take: 85% of the screen, as the web
-/// caps its dialogs, less room for the sheet's header and footer.
-@MainActor
-var sheetBodyMaxHeight: CGFloat {
-    let screen = NSScreen.main?.visibleFrame.height ?? 800
-    return max(200, screen * 0.85 - 200)
-}
-
-/// A vertical scroll view as tall as its content, up to `maxHeight`, so a
-/// short sheet stays compact and a long one scrolls instead of being cut off.
-struct FittedScrollView<Content: View>: View {
-    var maxHeight: CGFloat
-    @ViewBuilder var content: Content
-    @State private var contentHeight: CGFloat = 0
-
-    var body: some View {
-        ScrollView {
-            content.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
-        }
-        .frame(height: min(contentHeight, maxHeight))
-    }
-}
 
 /// Answers a question or a permission prompt behind an attention item. A
 /// session's `ask_user` questions are walked one set at a time, oldest first,
@@ -53,10 +30,12 @@ struct AnswerSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding()
             Divider()
-            FittedScrollView(maxHeight: sheetBodyMaxHeight) {
+            FittedScrollView(maxHeight: sheetBodyMaxHeight()) {
                 VStack(alignment: .leading, spacing: 14) { content }
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // The body too, as the web marks it inert: a stray click
+                    // shouldn't tick an option the user never read.
                     .armedAfterAppearing(id: armingKey, delay: answerSheetArmingDelay)
             }
             Divider()
@@ -76,7 +55,9 @@ struct AnswerSheet: View {
                 }
                 Text(permission?.workspaceName ?? item.title).font(.headline).lineLimit(2)
                 if let task = current?.context.task {
-                    Text(task).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    // Capped: the header sits outside the scrolling body, so a
+                    // long task would push the buttons off screen.
+                    Text(task).font(.callout).foregroundStyle(.secondary).lineLimit(3).help(task)
                 }
             }
             Spacer()
@@ -123,7 +104,7 @@ struct AnswerSheet: View {
                           text: $denyMessage)
                     .accessibilityLabel("Tell Claude what to do instead")
                     .disabled(busy)
-                    .armedAfterAppearing(id: permission.id, delay: answerSheetArmingDelay)
+                    .armedAfterAppearing(id: armingKey, delay: answerSheetArmingDelay)
             }
             HStack {
                 Button("Go to session") { model.goToSession(item) }
@@ -143,9 +124,7 @@ struct AnswerSheet: View {
             if let asked = askedQuestions {
                 Button("Skip") { answer(permission, .deny(message: denyMessage)) }
                 Button("Send answers") {
-                    answer(permission, .answer(Dictionary(asked.indices.map { i in
-                        (asked[i].question, (drafts[i] ?? QuestionDraft()).combinedText)
-                    }, uniquingKeysWith: { first, _ in first })))
+                    answer(permission, .answer(QuestionDraft.answersByQuestion(asked, drafts)))
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!QuestionDraft.allAnswered(drafts, count: asked.count))
@@ -189,9 +168,9 @@ struct AnswerSheet: View {
 
     /// Shows what the session has waiting now. Drafts reset only when the set
     /// on screen changes, so a failed send keeps what the user typed.
-    private func show(_ loaded: [AgentQuestion]) {
-        if loaded.first?.id != questions.first?.id { drafts = [:] }
-        questions = loaded
+    private func show(_ waiting: [AgentQuestion]) {
+        if waiting.first?.id != questions.first?.id { drafts = [:] }
+        questions = waiting
     }
 
     private func answer(_ request: PermissionRequest, _ decision: PermissionDecision) {
@@ -205,11 +184,14 @@ struct AnswerSheet: View {
                     if try await !client.answerPermission(id: request.id, decision) { throw Gone() }
                 }
                 model.markAnswered(item)
-                // The user asked for the terminal, so take them to it.
-                if decision == .terminal { model.goToSession(item) }
+            } catch is Gone where decision == .terminal {
+                // Timed out, so the prompt is in the terminal anyway.
             } catch {
                 self.error = error.localizedDescription
+                return
             }
+            // The user asked for the terminal, so take them to it.
+            if decision == .terminal { model.goToSession(item) }
         }
     }
 
@@ -218,7 +200,7 @@ struct AnswerSheet: View {
     /// sheet closes once nothing is left.
     private func reply(_ send: @escaping @Sendable (YarvisClient) async throws -> Void) {
         // Signed out while the sheet was open: there's nothing to answer with.
-        guard let client = app.client else { return }
+        guard let client = app.client, let sentId = current?.id else { return }
         busy = true
         error = nil
         Task {
@@ -233,6 +215,9 @@ struct AnswerSheet: View {
                 let remaining = try await client.questions(for: item)
                 if remaining.isEmpty { model.markAnswered(item) } else { show(remaining) }
             } catch {
+                // The reply went through, so don't leave the answered set up to send again.
+                show(questions.filter { $0.id != sentId })
+                if questions.isEmpty { model.markAnswered(item) }
                 self.error = error.localizedDescription
             }
         }
@@ -290,7 +275,7 @@ private struct QuestionList: View {
     }
 }
 
-struct QuestionFields: View {
+private struct QuestionFields: View {
     let item: QuestionItem
     @Binding var draft: QuestionDraft
 

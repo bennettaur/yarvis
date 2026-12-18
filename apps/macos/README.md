@@ -379,13 +379,14 @@ Native:
   workspace marks its items read, except questions and permission prompts,
   which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
-  form), dismiss an item or a whole group, or open it. The answer sheet
-  scrolls when a question is long, walks a session's waiting question sets
-  one at a time ("N waiting"), enables Send answers only once every question
-  is answered, warns against typing secrets, has Go to session, and ignores
-  clicks and keys for a second after it shows a prompt, as on the web. Opening goes to the chat thread,
+  form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, or to the web UI. New items post a
   macOS notification from the wrapped app.
+- **Answer sheet.** As on the web, it scrolls when a question is long, walks
+  a session's waiting question sets one at a time ("N waiting"), enables
+  Send answers only once every question is answered, warns against typing
+  secrets, has Go to session, and ignores clicks and keys for a second after
+  it shows a prompt.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane and the inline repo creator; voice in

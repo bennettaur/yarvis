@@ -27,8 +27,20 @@ public struct QuestionDraft: Sendable, Equatable {
     }
 
     /// True when every one of `count` questions has an answer, the web's
-    /// `canSend`. `drafts` is keyed by question index; a missing key is unanswered.
+    /// `canSend` (`src/components/attention/QuestionDialog.tsx`). `drafts` is
+    /// keyed by question index; a missing key is unanswered. An empty set is
+    /// never sendable.
     public static func allAnswered(_ drafts: [Int: QuestionDraft], count: Int) -> Bool {
         count > 0 && (0..<count).allSatisfy { drafts[$0]?.isAnswered == true }
+    }
+
+    /// An AskUserQuestion prompt's answers, keyed by question text, as Claude
+    /// Code expects. Two questions with the same text keep the first's answer.
+    public static func answersByQuestion(_ questions: [QuestionItem], _ drafts: [Int: QuestionDraft]) -> [String: String] {
+        var answers: [String: String] = [:]
+        for (i, q) in questions.enumerated() where answers[q.question] == nil {
+            answers[q.question] = (drafts[i] ?? QuestionDraft()).combinedText
+        }
+        return answers
     }
 }
