@@ -13,14 +13,19 @@ use yarvis_git::{GitError, git_pinned, git_pinned_bytes};
 /// The most of a bundle's header read. A real one is a few lines; one
 /// prerequisite per boundary commit.
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
+/// The most prerequisites a bundle may name. Each costs a git run to check,
+/// and a builder's branch has one boundary commit, or a few after a merge.
+const MAX_PREREQUISITES: usize = 64;
+/// For the fetch: the first carries the whole of a builder's work.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8 * 60);
 
 /// What a bundle's header says it holds.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Header {
+#[derive(Debug)]
+struct Header {
     /// Commits the receiving repo must have already.
-    pub prerequisites: Vec<String>,
+    prerequisites: Vec<String>,
     /// `(object id, ref name)` pairs.
-    pub refs: Vec<(String, String)>,
+    refs: Vec<(String, String)>,
 }
 
 fn is_object_id(s: &str) -> bool {
@@ -32,7 +37,7 @@ fn is_object_id(s: &str) -> bool {
 /// Parses the text before a bundle's pack: the signature, any v3
 /// capabilities, the prerequisites and the refs, ended by an empty line.
 /// Only SHA-1 bundles without a filter are accepted.
-pub fn parse_header(bytes: &[u8]) -> Result<Header, String> {
+fn parse_header(bytes: &[u8]) -> Result<Header, String> {
     let end = bytes
         .windows(2)
         .position(|w| w == b"\n\n")
@@ -42,7 +47,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, String> {
     let v3 = match lines.next() {
         Some("# v2 git bundle") => false,
         Some("# v3 git bundle") => true,
-        _ => return Err("the file isn't a git bundle git makes".into()),
+        _ => return Err("the file isn't a git bundle".into()),
     };
     let mut header = Header {
         prerequisites: Vec::new(),
@@ -52,7 +57,7 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, String> {
         if let Some(capability) = line.strip_prefix('@') {
             if !v3 || capability != "object-format=sha1" || !header.refs.is_empty() {
                 return Err(format!(
-                    "the bundle has a capability git isn't given: {line:?}"
+                    "the bundle declares a capability that isn't allowed: {line:?}"
                 ));
             }
         } else if let Some(rest) = line.strip_prefix('-') {
@@ -60,13 +65,16 @@ pub fn parse_header(bytes: &[u8]) -> Result<Header, String> {
             if !is_object_id(id) || !header.refs.is_empty() {
                 return Err("the bundle lists a prerequisite that isn't a commit id".into());
             }
+            if header.prerequisites.len() == MAX_PREREQUISITES {
+                return Err("the bundle names more prerequisites than a branch has".into());
+            }
             header.prerequisites.push(id.to_string());
         } else {
             let (id, name) = line
                 .split_once(' ')
                 .ok_or("the bundle's header has a line that isn't a ref")?;
             if !is_object_id(id) {
-                return Err("the bundle lists a ref that isn't a commit id".into());
+                return Err("the bundle lists a ref that isn't an object id".into());
             }
             header.refs.push((id.to_string(), name.to_string()));
         }
@@ -155,7 +163,7 @@ pub async fn fetch_build(
             &refspec,
         ],
         None,
-        Some(super::builder::BUNDLE_FETCH_TIMEOUT),
+        Some(FETCH_TIMEOUT),
     )
     .await
     .map(|_| ())

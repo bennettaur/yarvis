@@ -4,12 +4,11 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::Stdio;
 use std::time::Duration;
-
-use std::os::unix::fs::OpenOptionsExt;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -65,9 +64,16 @@ pub type RunFuture<'a> = Pin<Box<dyn Future<Output = Result<Output, String>> + S
 pub struct Pipes {
     /// Fed to the program's stdin.
     pub stdin: Option<PathBuf>,
-    /// Gets the program's stdout. It must not exist yet, and the program is
-    /// stopped once it writes more than the limit.
-    pub stdout: Option<(PathBuf, u64)>,
+    /// Gets the program's stdout.
+    pub stdout: Option<OutputFile>,
+}
+
+/// A file a program's stdout goes to. It must not exist yet, and the
+/// program is stopped once it writes more than `max_bytes`.
+#[derive(Debug, Clone)]
+pub struct OutputFile {
+    pub path: PathBuf,
+    pub max_bytes: u64,
 }
 
 /// Starts a program and waits for it. `Err` means it couldn't run or timed
@@ -170,7 +176,7 @@ async fn write_capped(
 }
 
 impl SystemRunner {
-    async fn start(invocation: Invocation, pipes: Pipes) -> Result<Output, String> {
+    async fn run_with_pipes(invocation: Invocation, pipes: Pipes) -> Result<Output, String> {
         let name = invocation.program.executable().to_string();
         let mut command = Command::new(&name);
         let stdin = match &pipes.stdin {
@@ -205,10 +211,10 @@ impl SystemRunner {
         })?;
         let pid = child.id();
         let stdout = match pipes.stdout {
-            Some((path, limit)) => tokio::spawn({
+            Some(OutputFile { path, max_bytes }) => tokio::spawn({
                 let stream = child.stdout.take();
                 async move {
-                    write_capped(stream, path, limit)
+                    write_capped(stream, path, max_bytes)
                         .await
                         .map(|()| String::new())
                 }
@@ -219,6 +225,7 @@ impl SystemRunner {
             }),
         };
         let stderr = tokio::spawn(read_tail(child.stderr.take()));
+        let readers = [stdout.abort_handle(), stderr.abort_handle()];
         let waited = async {
             let stdout = stdout
                 .await
@@ -229,33 +236,34 @@ impl SystemRunner {
             if stdout.is_err() {
                 kill_group(pid);
             }
-            (child.wait().await, stdout)
+            (child.wait().await, stdout, stderr.await.unwrap_or_default())
         };
-        let (status, stdout) = match tokio::time::timeout(invocation.timeout, waited).await {
-            Ok((status, stdout)) => (
-                status.map_err(|e| format!("couldn't wait for `{name}`: {e}"))?,
-                stdout?,
-            ),
+        match tokio::time::timeout(invocation.timeout, waited).await {
+            Ok((status, stdout, stderr)) => Ok(Output {
+                success: status
+                    .map_err(|e| format!("couldn't wait for `{name}`: {e}"))?
+                    .success(),
+                stdout: stdout?,
+                stderr,
+            }),
             Err(_) => {
+                // Stopped means gone: nothing is left running or writing.
                 kill_group(pid);
-                return Err(format!("`{name}` didn't finish in time and was stopped"));
+                readers.iter().for_each(tokio::task::AbortHandle::abort);
+                let _ = child.wait().await;
+                Err(format!("`{name}` didn't finish in time and was stopped"))
             }
-        };
-        Ok(Output {
-            success: status.success(),
-            stdout,
-            stderr: stderr.await.unwrap_or_default(),
-        })
+        }
     }
 }
 
 impl ContainerRunner for SystemRunner {
     fn run(&self, invocation: Invocation) -> RunFuture<'_> {
-        Box::pin(Self::start(invocation, Pipes::default()))
+        Box::pin(Self::run_with_pipes(invocation, Pipes::default()))
     }
 
     fn run_piped(&self, invocation: Invocation, pipes: Pipes) -> RunFuture<'_> {
-        Box::pin(Self::start(invocation, pipes))
+        Box::pin(Self::run_with_pipes(invocation, pipes))
     }
 }
 
@@ -313,7 +321,10 @@ mod tests {
                 shell("cat"),
                 Pipes {
                     stdin: Some(input),
-                    stdout: Some((output.clone(), 1024)),
+                    stdout: Some(OutputFile {
+                        path: output.clone(),
+                        max_bytes: 1024,
+                    }),
                 },
             )
             .await
@@ -332,7 +343,10 @@ mod tests {
                 shell("yes"),
                 Pipes {
                     stdin: None,
-                    stdout: Some((dir.path().join("out"), 1024 * 1024)),
+                    stdout: Some(OutputFile {
+                        path: dir.path().join("out"),
+                        max_bytes: 1024 * 1024,
+                    }),
                 },
             )
             .await
@@ -353,7 +367,10 @@ mod tests {
                 shell("echo replaced"),
                 Pipes {
                     stdin: None,
-                    stdout: Some((link, 1024)),
+                    stdout: Some(OutputFile {
+                        path: link,
+                        max_bytes: 1024,
+                    }),
                 },
             )
             .await

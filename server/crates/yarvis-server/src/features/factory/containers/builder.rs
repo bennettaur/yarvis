@@ -14,7 +14,7 @@ use std::time::Duration;
 use uuid::Uuid;
 use yarvis_bridge::image::BUILDER_ID;
 
-use super::runner::{ContainerRunner, Invocation, Output, Pipes, Program};
+use super::runner::{ContainerRunner, Invocation, Output, OutputFile, Pipes, Program};
 use crate::AppState;
 
 /// Labels on every build container. `container ls` lists them all, and the
@@ -24,23 +24,22 @@ pub const LABEL_RUN: &str = "yarvis.run";
 pub const LABEL_INSTANCE: &str = "yarvis.instance";
 pub const LABEL_DATABASE: &str = "yarvis.database";
 
-/// The runtime's defaults (4 CPUs, 1 GiB) run a Rust build out of memory.
+/// What each build container gets. The runtime's own default of 1 GiB runs
+/// a Rust build out of memory.
 const BUILDER_CPUS: &str = "4";
 const BUILDER_MEMORY: &str = "8g";
 
-/// For starting, removing and listing containers.
+/// For starting and removing a container, and copying transcripts out.
 const RUNTIME_TIMEOUT: Duration = Duration::from_secs(120);
 /// For git in the container: the first bundle in carries the repo's whole
 /// history.
 const GIT_TIMEOUT: Duration = Duration::from_secs(8 * 60);
-/// For fetching a bundle read out of the container into the quarantine repo.
-pub const BUNDLE_FETCH_TIMEOUT: Duration = GIT_TIMEOUT;
 
 /// The most a bundle read out of the container may hold.
-pub const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
 /// The most of the builder's Claude Code transcripts kept when the container
 /// goes.
-pub const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
 /// How much of the builder's stderr reaches a log line or an error.
 const MAX_SHOWN_STDERR: usize = 600;
 
@@ -132,7 +131,11 @@ fn run_args(new: &NewContainer<'_>) -> Vec<String> {
     args
 }
 
-async fn runtime(runner: &dyn ContainerRunner, args: Vec<String>) -> Result<Output, String> {
+/// Runs the `container` CLI with `args`, for the runtime's own commands.
+async fn run_container_cli(
+    runner: &dyn ContainerRunner,
+    args: Vec<String>,
+) -> Result<Output, String> {
     runner
         .run(Invocation {
             program: Program::Container,
@@ -145,7 +148,7 @@ async fn runtime(runner: &dyn ContainerRunner, args: Vec<String>) -> Result<Outp
 
 /// Starts run `new.run_id`'s container.
 pub async fn create(runner: &dyn ContainerRunner, new: &NewContainer<'_>) -> Result<(), String> {
-    let out = runtime(runner, run_args(new)).await?;
+    let out = run_container_cli(runner, run_args(new)).await?;
     if !out.success {
         return Err(format!(
             "the build container didn't start: {}",
@@ -155,9 +158,10 @@ pub async fn create(runner: &dyn ContainerRunner, new: &NewContainer<'_>) -> Res
     Ok(())
 }
 
-/// Removes a build container, running or not.
+/// Removes a build container, running or not. No `container clean` after:
+/// on container 1.7.1 it acts only on running containers.
 pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), String> {
-    let out = runtime(
+    let out = run_container_cli(
         runner,
         vec!["delete".into(), "--force".into(), "--".into(), name.into()],
     )
@@ -172,9 +176,9 @@ pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), Stri
 }
 
 /// `container exec` arguments running `argv` as the builder.
-fn exec_args(container: &str, stdin: bool, argv: &[&str]) -> Vec<String> {
+fn exec_args(container: &str, interactive: bool, argv: &[&str]) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
-    if stdin {
+    if interactive {
         args.push("--interactive".into());
     }
     args.extend(["--user".into(), BUILDER_ID.into(), container.into()]);
@@ -276,8 +280,8 @@ pub async fn follow_published(
     repo: &str,
     incoming: Incoming<'_>,
     branch: &str,
-    published: &str,
     built: &str,
+    published: &str,
 ) -> Result<(), String> {
     let dir = checkout_dir(repo)?;
     run_script(
@@ -332,7 +336,10 @@ pub async fn read_build(
             },
             Pipes {
                 stdin: None,
-                stdout: Some((dest.to_path_buf(), MAX_BUNDLE_BYTES)),
+                stdout: Some(OutputFile {
+                    path: dest.to_path_buf(),
+                    max_bytes: MAX_BUNDLE_BYTES,
+                }),
             },
         )
         .await
@@ -366,7 +373,9 @@ pub fn transcript_archive(state: &AppState, run_id: Uuid) -> PathBuf {
 
 /// Copies the builder's Claude Code transcripts out as a tar archive to
 /// [`transcript_archive`], replacing an earlier copy. The archive is kept
-/// as it came and never unpacked, since its paths are the builder's.
+/// as it came and never unpacked, since its paths are the builder's. It
+/// needs the container running: a stopped one (after a reboot, say) keeps
+/// its transcripts to itself.
 pub async fn copy_transcripts(
     state: &AppState,
     runner: &dyn ContainerRunner,
@@ -375,21 +384,18 @@ pub async fn copy_transcripts(
     copy_transcripts_to(runner, run_id, &transcript_archive(state, run_id)).await
 }
 
-/// [`copy_transcripts`] to `dest`.
+/// [`copy_transcripts`] to `dest`. The archive is written under a name of
+/// its own and renamed into place, so two copies at once never leave a
+/// half-written one, or delete the other's.
 async fn copy_transcripts_to(
     runner: &dyn ContainerRunner,
     run_id: Uuid,
     dest: &Path,
 ) -> Result<(), String> {
-    let dest = dest.to_path_buf();
     let folder = dest.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)
         .map_err(|e| format!("couldn't make {}: {e}", folder.display()))?;
-    match std::fs::remove_file(&dest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("couldn't replace {}: {e}", dest.display())),
-    }
+    let partial = folder.join(format!(".{run_id}.{}.partial", Uuid::new_v4()));
     let argv = ["tar", "-C", "/home/builder/.claude", "-cf", "-", "projects"];
     let copied = runner
         .run_piped(
@@ -401,17 +407,23 @@ async fn copy_transcripts_to(
             },
             Pipes {
                 stdin: None,
-                stdout: Some((dest.clone(), MAX_TRANSCRIPT_BYTES)),
+                stdout: Some(OutputFile {
+                    path: partial.clone(),
+                    max_bytes: MAX_TRANSCRIPT_BYTES,
+                }),
             },
         )
         .await;
-    let failed = match copied {
-        Ok(out) if out.success => return Ok(()),
+    let reason = match copied {
+        Ok(out) if out.success => {
+            return std::fs::rename(&partial, dest)
+                .map_err(|e| format!("couldn't keep the transcripts: {e}"));
+        }
         Ok(out) => shown_stderr(&out.stderr),
         Err(e) => e,
     };
-    let _ = std::fs::remove_file(&dest);
-    Err(format!("couldn't copy the transcripts out: {failed}"))
+    let _ = std::fs::remove_file(&partial);
+    Err(format!("couldn't copy the transcripts out: {reason}"))
 }
 
 /// This database's id, which build containers carry so a server on another
@@ -693,8 +705,8 @@ mod real_container {
                 bundle_ref: "refs/factory/published",
             },
             "factory-1",
-            &published,
             &built,
+            &published,
         )
         .await
         .unwrap();

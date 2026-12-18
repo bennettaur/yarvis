@@ -525,7 +525,7 @@ async fn launch(
         target_branch: &target_branch,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
-        repo_lock: format!("factory-snapshot:{}", run.repo_id),
+        repo_lock: snapshot::snapshot_lock(run.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;
     let app_flag =

@@ -517,7 +517,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`factory/app_identity/`) there is no ship stream: the engine publishes
   the builder's commits as the bot, read from a bare repo it keeps per run
   (`factory/quarantine/`, filled from the clone through `upload-pack` so
-  every object is hashed again), the same reviewer reads them, and a
+  every object is hashed again, or for a container run from the snapshot
+  repo and the builder's checked bundle, as below), the same reviewer
+  reads them, and a
   pass asks the user to approve the commit the review passed, which must be
   the one the engine published. Only that approval, submitted from Yarvis,
   lets the engine merge through the app, and only once a check passed on the
@@ -585,8 +587,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`),
-  started with `--network none`, and every command in it runs as the
+  Each run built that way gets its own container (`containers/builder.rs`;
+  nothing starts one yet, until the build is wired to it), started with
+  `--network none`, and every command in it runs as the
   builder's numeric id. Git crosses only as bundles. A container run's
   publish reads nothing from the clone: the base and the published head
   come from the snapshot repo, and the builder's work from a bundle it
@@ -595,11 +598,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   outside the quarantine repo's base or published history. Then come
   `git bundle verify` and a fetch with `fsckObjects` on. Treat everything a
   container prints, its exit status included, as the builder's word. The
-  factory's tick removes a container once its run ends or its workspace is
-  archived (`containers/reconcile.rs`), after copying its transcripts out
-  into a capped archive that is never unpacked. It touches only containers
-  labelled with this database's id, and another instance's in-flight
-  containers only once that instance hasn't ticked for a day.
+  factory's tick removes a container once its run ends, its workspace is
+  archived or it belongs to no run (`containers/reconcile.rs`), after
+  copying its transcripts out of a running one into a capped archive that
+  is never unpacked. It touches only containers labelled with this
+  database's id (a database restored from another's dump shares it), and
+  another instance's in-flight containers only once that instance's
+  heartbeat, which every instance writes each minute, is a day old.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

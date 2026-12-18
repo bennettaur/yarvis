@@ -37,6 +37,11 @@ const EXPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// review fails rather than read part of it.
 const MAX_EXPORT_BYTES: u64 = 512 * 1024 * 1024;
 
+/// The lock every fetch into `repo_id`'s snapshot repo holds.
+pub fn snapshot_lock(repo_id: uuid::Uuid) -> String {
+    format!("factory-snapshot:{repo_id}")
+}
+
 /// The server-owned bare repo the factory reviews `repo_id`'s PRs from,
 /// beside `settings.json` like the server's other state. Its git data is the
 /// folder's `.git`, so the runner's symlink scan covers it.

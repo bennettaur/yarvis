@@ -6,10 +6,10 @@
 //! belongs to no run is removed, after the builder's transcripts are copied
 //! out. A container whose run is still in flight is kept, waiting on the
 //! user or not, since its bridge and session live in the instance that made
-//! it. The exception is an instance that hasn't ticked for
-//! [`ORPHAN_AFTER`]: its containers are taken as orphaned and removed the
-//! same way, so a server that's gone for good doesn't leave them running.
-//! Containers from another database are never touched.
+//! it. The exception is an instance whose heartbeat ([`record_heartbeat`])
+//! is older than [`ORPHAN_AFTER`]: its containers are taken as orphaned and
+//! removed the same way, so a server that's gone for good doesn't leave
+//! them running. Containers from another database are never touched.
 
 use std::collections::HashMap;
 
@@ -19,29 +19,41 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::builder::{
-    LABEL_DATABASE, LABEL_FACTORY, LABEL_INSTANCE, LABEL_RUN, copy_transcripts, database_id,
-    remove, shown_stderr,
+    LABEL_DATABASE, LABEL_FACTORY, LABEL_INSTANCE, LABEL_RUN, container_name, copy_transcripts,
+    database_id, remove, shown_stderr, transcript_archive,
 };
 use super::runner::{Invocation, Program};
 use crate::AppState;
 use crate::features::factory::store::record_event;
 
-/// How long an instance may go without a tick before its in-flight
-/// containers count as orphaned. Long enough for a laptop that was shut
-/// for a night.
-pub const ORPHAN_AFTER: chrono::Duration = chrono::Duration::hours(24);
+/// How long an instance may go unseen before its in-flight containers count
+/// as orphaned. Long enough for a laptop that was shut for a night.
+const ORPHAN_AFTER: chrono::Duration = chrono::Duration::hours(24);
 
+/// Listing is read-only and quick, so a runtime that takes longer is hung.
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A container `container list` showed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listed {
-    pub name: String,
-    pub labels: HashMap<String, String>,
+#[derive(Debug)]
+struct ListedContainer {
+    name: String,
+    labels: HashMap<String, String>,
+}
+
+impl ListedContainer {
+    fn label(&self, key: &str) -> Option<&str> {
+        self.labels.get(key).map(String::as_str)
+    }
+
+    /// The run its label names, when the label is a run id.
+    fn run_id(&self) -> Option<Uuid> {
+        self.label(LABEL_RUN)
+            .and_then(|id| Uuid::parse_str(id).ok())
+    }
 }
 
 /// Reads `container list --all --format json`.
-pub fn parse_list(json: &str) -> Result<Vec<Listed>, String> {
+fn parse_list(json: &str) -> Result<Vec<ListedContainer>, String> {
     let items: Vec<Value> =
         serde_json::from_str(json).map_err(|e| format!("couldn't read the container list: {e}"))?;
     Ok(items
@@ -59,36 +71,39 @@ pub fn parse_list(json: &str) -> Result<Vec<Listed>, String> {
                         .collect()
                 })
                 .unwrap_or_default();
-            Some(Listed { name, labels })
+            Some(ListedContainer { name, labels })
         })
         .collect())
 }
 
 /// What the reconcile knows of a container's run.
 #[derive(Debug, Clone)]
-pub struct RunState {
-    pub status: String,
+struct RunState {
+    status: String,
     /// Whether the run's build workspace is archived or being archived.
-    pub archived: bool,
+    archived: bool,
 }
 
 /// Why a container goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Removal {
+enum Removal {
     NoRun,
     Ended,
     Archived,
-    /// Its instance hasn't ticked for [`ORPHAN_AFTER`].
+    /// Its instance hasn't been seen for [`ORPHAN_AFTER`].
     Orphaned,
 }
 
 impl Removal {
-    fn reason(self) -> &'static str {
+    fn reason(self) -> String {
         match self {
-            Self::NoRun => "it belongs to no run",
-            Self::Ended => "its run ended",
-            Self::Archived => "its workspace was archived",
-            Self::Orphaned => "the instance that made it hasn't run for a day",
+            Self::NoRun => "it belongs to no run".into(),
+            Self::Ended => "its run ended".into(),
+            Self::Archived => "its workspace was archived".into(),
+            Self::Orphaned => format!(
+                "the instance that made it hasn't been seen for {} hours",
+                ORPHAN_AFTER.num_hours()
+            ),
         }
     }
 }
@@ -98,13 +113,14 @@ fn in_flight(status: &str) -> bool {
     matches!(status, "queued" | "building" | "pr_open")
 }
 
-/// What happens to a container of `run`, labelled with `instance`, seen by
-/// the instance `own` at `now`.
-pub fn fate(
+/// Why a container of `run`, labelled with `instance`, goes, as seen by
+/// `own_instance` at `now`; `None` keeps it. `last_seen` is each instance's
+/// heartbeat.
+fn removal_for(
     run: Option<&RunState>,
     instance: Option<&str>,
-    own: &str,
-    ticks: &HashMap<String, DateTime<Utc>>,
+    own_instance: &str,
+    last_seen: &HashMap<String, DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Option<Removal> {
     let Some(run) = run else {
@@ -117,29 +133,33 @@ pub fn fate(
         return Some(Removal::Archived);
     }
     let alive = match instance {
-        Some(instance) if instance == own => true,
-        Some(instance) => ticks
+        Some(instance) if instance == own_instance => true,
+        Some(instance) => last_seen
             .get(instance)
-            .is_some_and(|last| now - *last < ORPHAN_AFTER),
+            .is_some_and(|seen| now - *seen < ORPHAN_AFTER),
         None => false,
     };
     (!alive).then_some(Removal::Orphaned)
 }
 
-/// Records that `instance` ran the tick now.
-async fn record_tick(db: &PgPool, instance: &str) -> Result<(), sqlx::Error> {
+/// Records that this instance is running, on this database. Every instance
+/// writes it each minute, lease or not.
+pub async fn record_heartbeat(state: &AppState) -> Result<(), String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
     sqlx::query(
-        "INSERT INTO factory_instance_ticks (instance, last_tick_at) VALUES ($1, now())
-         ON CONFLICT (instance) DO UPDATE SET last_tick_at = EXCLUDED.last_tick_at",
+        "INSERT INTO factory_instance_heartbeats (instance, database_id, last_seen)
+         SELECT $1, id, now() FROM factory_database_id
+         ON CONFLICT (instance, database_id) DO UPDATE SET last_seen = EXCLUDED.last_seen",
     )
-    .bind(instance)
+    .bind(&state.instance.name)
     .execute(db)
     .await
     .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// The build containers on this machine that carry this database's id.
-async fn list_ours(state: &AppState, database: &str) -> Result<Vec<Listed>, String> {
+async fn list_ours(state: &AppState, database: &str) -> Result<Vec<ListedContainer>, String> {
     let out = state
         .factory_containers
         .runner()
@@ -161,26 +181,50 @@ async fn list_ours(state: &AppState, database: &str) -> Result<Vec<Listed>, Stri
     Ok(parse_list(&out.stdout)?
         .into_iter()
         .filter(|c| {
-            c.labels.get(LABEL_FACTORY).map(String::as_str) == Some("1")
-                && c.labels.get(LABEL_DATABASE).map(String::as_str) == Some(database)
+            c.label(LABEL_FACTORY) == Some("1") && c.label(LABEL_DATABASE) == Some(database)
         })
         .collect())
+}
+
+async fn load_runs(db: &PgPool, run_ids: &[Uuid]) -> Result<HashMap<Uuid, RunState>, String> {
+    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT r.id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
+         FROM factory_runs r LEFT JOIN workspaces w ON w.id = r.workspace_id
+         WHERE r.id = ANY($1)",
+    )
+    .bind(run_ids)
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, status, archived)| (id, RunState { status, archived }))
+        .collect())
+}
+
+async fn load_heartbeats(db: &PgPool) -> Result<HashMap<String, DateTime<Utc>>, String> {
+    let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT h.instance, h.last_seen FROM factory_instance_heartbeats h
+         JOIN factory_database_id d ON d.id = h.database_id",
+    )
+    .fetch_all(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Brings the machine's build containers in step with their runs. Returns
 /// how many it removed.
 pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
-    let own = state.instance.name.as_str();
-    record_tick(db, own).await.map_err(|e| e.to_string())?;
     // A database that never built in a container has nothing to look for,
     // and most machines have no `container` to ask.
-    let ever: bool = sqlx::query_scalar(
+    let ever_built_in_container: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM factory_runs WHERE builder_isolation = 'container')",
     )
     .fetch_one(db)
     .await
     .map_err(|e| e.to_string())?;
-    if !ever {
+    if !ever_built_in_container {
         return Ok(0);
     }
     let database = database_id(db).await?;
@@ -188,64 +232,45 @@ pub async fn reconcile(state: &AppState, db: &PgPool) -> Result<usize, String> {
     if containers.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<Uuid> = containers
+    let run_ids: Vec<Uuid> = containers
         .iter()
-        .filter_map(|c| {
-            c.labels
-                .get(LABEL_RUN)
-                .and_then(|id| Uuid::parse_str(id).ok())
-        })
+        .filter_map(ListedContainer::run_id)
         .collect();
-    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
-        "SELECT r.id, r.status, COALESCE(w.status IN ('archiving', 'archived'), false)
-         FROM factory_runs r LEFT JOIN workspaces w ON w.id = r.workspace_id
-         WHERE r.id = ANY($1)",
-    )
-    .bind(&ids)
-    .fetch_all(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    let runs: HashMap<Uuid, RunState> = rows
-        .into_iter()
-        .map(|(id, status, archived)| (id, RunState { status, archived }))
-        .collect();
-    let ticks: HashMap<String, DateTime<Utc>> =
-        sqlx::query_as("SELECT instance, last_tick_at FROM factory_instance_ticks")
-            .fetch_all(db)
-            .await
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .collect();
+    let runs = load_runs(db, &run_ids).await?;
+    let last_seen = load_heartbeats(db).await?;
+    let own_instance = state.instance.name.as_str();
     let now = Utc::now();
     let runner = state.factory_containers.runner();
     let mut removed = 0;
     for container in containers {
-        let run_id = container
-            .labels
-            .get(LABEL_RUN)
-            .and_then(|id| Uuid::parse_str(id).ok());
+        let run_id = container.run_id();
         let run = run_id.and_then(|id| runs.get(&id));
-        let instance = container.labels.get(LABEL_INSTANCE).map(String::as_str);
-        let Some(removal) = fate(run, instance, own, &ticks, now) else {
+        let instance = container.label(LABEL_INSTANCE);
+        let Some(removal) = removal_for(run, instance, own_instance, &last_seen, now) else {
             continue;
         };
+        let reason = removal.reason();
         if removal == Removal::Orphaned {
             tracing::warn!(
-                "[factory] removing build container {}: {}",
-                container.name,
-                removal.reason()
+                "[factory] removing build container {}: {reason}",
+                container.name
             );
         } else {
             tracing::info!(
-                "[factory] removing build container {}: {}",
-                container.name,
-                removal.reason()
+                "[factory] removing build container {}: {reason}",
+                container.name
             );
         }
-        // Only a container whose name is its run's gets its transcripts
-        // kept, so a label can't point the copy at another run's archive.
-        if let Some(run_id) = run_id
-            .filter(|id| run.is_some() && container.name == super::builder::container_name(*id))
+        // Transcripts are kept for a known run only, and only from the
+        // container named for it, so a label can't point the copy at
+        // another run's archive. One copy is enough: a container whose
+        // removal keeps failing isn't copied every minute.
+        let keeps_transcripts = run_id.filter(|id| {
+            run.is_some()
+                && container.name == container_name(*id)
+                && !transcript_archive(state, *id).exists()
+        });
+        if let Some(run_id) = keeps_transcripts
             && let Err(e) = copy_transcripts(state, runner, run_id).await
         {
             tracing::warn!("[factory] {e}");
@@ -282,15 +307,15 @@ mod tests {
 
     #[test]
     fn a_container_goes_with_its_run_or_its_workspace() {
-        let ticks = HashMap::new();
+        let seen = HashMap::new();
         let now = Utc::now();
         assert_eq!(
-            fate(None, Some("main"), "main", &ticks, now),
+            removal_for(None, Some("main"), "main", &seen, now),
             Some(Removal::NoRun)
         );
         for ended in ["merged", "closed", "handed_off", "failed", "cancelled"] {
             assert_eq!(
-                fate(Some(&running(ended)), Some("main"), "main", &ticks, now),
+                removal_for(Some(&running(ended)), Some("main"), "main", &seen, now),
                 Some(Removal::Ended),
                 "{ended}"
             );
@@ -300,21 +325,15 @@ mod tests {
             archived: true,
         };
         assert_eq!(
-            fate(Some(&archived), Some("main"), "main", &ticks, now),
+            removal_for(Some(&archived), Some("main"), "main", &seen, now),
             Some(Removal::Archived)
         );
         assert_eq!(
-            fate(
-                Some(&running("building")),
-                Some("main"),
-                "main",
-                &ticks,
-                now
-            ),
+            removal_for(Some(&running("building")), Some("main"), "main", &seen, now),
             None
         );
         assert_eq!(
-            fate(Some(&running("pr_open")), Some("main"), "main", &ticks, now),
+            removal_for(Some(&running("pr_open")), Some("main"), "main", &seen, now),
             None
         );
     }
@@ -322,21 +341,24 @@ mod tests {
     #[test]
     fn another_instances_container_goes_only_once_that_instance_is_gone_a_day() {
         let now = Utc::now();
-        let mut ticks = HashMap::new();
-        ticks.insert("dev".to_string(), now - chrono::Duration::hours(23));
-        ticks.insert("old".to_string(), now - chrono::Duration::hours(25));
+        let mut seen = HashMap::new();
+        seen.insert("dev".to_string(), now - chrono::Duration::hours(23));
+        seen.insert("old".to_string(), now - chrono::Duration::hours(25));
         let run = running("building");
-        assert_eq!(fate(Some(&run), Some("dev"), "main", &ticks, now), None);
         assert_eq!(
-            fate(Some(&run), Some("old"), "main", &ticks, now),
+            removal_for(Some(&run), Some("dev"), "main", &seen, now),
+            None
+        );
+        assert_eq!(
+            removal_for(Some(&run), Some("old"), "main", &seen, now),
             Some(Removal::Orphaned)
         );
         assert_eq!(
-            fate(Some(&run), Some("never"), "main", &ticks, now),
+            removal_for(Some(&run), Some("never"), "main", &seen, now),
             Some(Removal::Orphaned)
         );
         assert_eq!(
-            fate(Some(&run), None, "main", &ticks, now),
+            removal_for(Some(&run), None, "main", &seen, now),
             Some(Removal::Orphaned)
         );
     }

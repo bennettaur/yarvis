@@ -1,8 +1,8 @@
 //! The container runtime container builders run in: detecting Apple's
 //! `container` CLI, building the base image and each repo's layer, the
 //! bridge a builder's container reaches Yarvis through, and each run's build
-//! container, from its first bundle in to its removal. Nothing starts a
-//! builder session in one yet.
+//! container, from its first bundle in to its removal. No builder session
+//! runs in one: the build doesn't start a container.
 
 pub mod bridge;
 pub mod build;

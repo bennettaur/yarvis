@@ -1,8 +1,9 @@
 //! Tests for the reconcile that keeps build containers in step with their
-//! runs. `container` is a fake ([`Fake`]) that lists the containers a test
-//! sets up and records what is copied out and removed.
+//! runs, and the heartbeat it reads. `container` is a fake ([`Fake`]) that
+//! lists the containers a test sets up and records what is copied out and
+//! removed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -11,9 +12,9 @@ use yarvis_server::features::factory::containers::State;
 use yarvis_server::features::factory::containers::builder::{
     container_name, database_id, transcript_archive,
 };
-use yarvis_server::features::factory::containers::reconcile::reconcile;
+use yarvis_server::features::factory::containers::reconcile::{reconcile, record_heartbeat};
 use yarvis_server::features::factory::containers::runner::{
-    ContainerRunner, Invocation, Output, Pipes, Program, RunFuture,
+    ContainerRunner, Invocation, Output, OutputFile, Pipes, Program, RunFuture,
 };
 
 use crate::common::features::Api;
@@ -23,6 +24,10 @@ use crate::factory::{add_repo, queue};
 struct Fake {
     /// What `container list` shows: name and labels.
     listed: Vec<(String, HashMap<String, String>)>,
+    /// Containers whose transcript copy fails.
+    tar_fails: HashSet<String>,
+    /// Containers whose removal fails.
+    delete_fails: HashSet<String>,
     lists: Mutex<usize>,
     removed: Mutex<Vec<String>>,
     /// Containers whose transcripts were copied out.
@@ -34,6 +39,14 @@ fn ok(stdout: String) -> Result<Output, String> {
         success: true,
         stdout,
         stderr: String::new(),
+    })
+}
+
+fn failed(stderr: &str) -> Result<Output, String> {
+    Ok(Output {
+        success: false,
+        stdout: String::new(),
+        stderr: stderr.into(),
     })
 }
 
@@ -54,6 +67,9 @@ impl ContainerRunner for Fake {
                     ok(Value::Array(items).to_string())
                 }
                 (Program::Container, ["delete", "--force", "--", name]) => {
+                    if self.delete_fails.contains(*name) {
+                        return failed("the runtime is busy");
+                    }
                     self.removed.lock().unwrap().push(name.to_string());
                     ok(String::new())
                 }
@@ -67,8 +83,11 @@ impl ContainerRunner for Fake {
             let args: Vec<&str> = call.args.iter().map(String::as_str).collect();
             match args.as_slice() {
                 ["exec", "--user", "1000:1000", name, "tar", ..] => {
-                    let (path, _) = pipes.stdout.expect("the archive goes to a file");
+                    let OutputFile { path, .. } = pipes.stdout.expect("the archive goes to a file");
                     std::fs::write(path, format!("transcripts of {name}")).unwrap();
+                    if self.tar_fails.contains(*name) {
+                        return failed("tar: projects: Cannot stat");
+                    }
                     self.copied.lock().unwrap().push(name.to_string());
                     ok(String::new())
                 }
@@ -101,16 +120,41 @@ async fn container_run(api: &Api, repo: Uuid, number: i32, status: &str) -> Uuid
     run.id
 }
 
-async fn ticked(api: &Api, instance: &str, hours_ago: i32) {
+/// Gives `run` a build workspace in `status`.
+async fn with_workspace(api: &Api, run: Uuid, status: &str) {
+    let workspace = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO factory_instance_ticks (instance, last_tick_at)
-         VALUES ($1, now() - make_interval(hours => $2))",
+        "INSERT INTO workspaces (id, name, slug, status, root_path)
+         VALUES ($1, 'build', $1::text, $2::workspace_status, '/tmp/build')",
+    )
+    .bind(workspace)
+    .bind(status)
+    .execute(api.db())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE factory_runs SET workspace_id = $2 WHERE id = $1")
+        .bind(run)
+        .bind(workspace)
+        .execute(api.db())
+        .await
+        .unwrap();
+}
+
+async fn seen(api: &Api, instance: &str, hours_ago: i32) {
+    sqlx::query(
+        "INSERT INTO factory_instance_heartbeats (instance, database_id, last_seen)
+         SELECT $1, id, now() - make_interval(hours => $2) FROM factory_database_id",
     )
     .bind(instance)
     .bind(hours_ago)
     .execute(api.db())
     .await
     .unwrap();
+}
+
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
 }
 
 #[tokio::test]
@@ -123,23 +167,34 @@ async fn the_reconcile_removes_the_containers_whose_runs_are_done_with_them() {
     let gone = container_run(&api, repo, 3, "building").await;
     let elsewhere = container_run(&api, repo, 4, "pr_open").await;
     let failed = container_run(&api, repo, 5, "failed").await;
+    let archived = container_run(&api, repo, 6, "building").await;
+    let archiving = container_run(&api, repo, 7, "building").await;
+    let live_workspace = container_run(&api, repo, 8, "building").await;
+    with_workspace(&api, archived, "archived").await;
+    with_workspace(&api, archiving, "archiving").await;
+    with_workspace(&api, live_workspace, "active").await;
     let unknown = Uuid::new_v4();
-    ticked(&api, "gone", 48).await;
-    ticked(&api, "dev", 1).await;
+    seen(&api, "gone", 48).await;
+    seen(&api, "dev", 1).await;
     let db_id = database_id(api.db()).await.unwrap();
-    let name = |id: Uuid| container_name(id);
+    let ours = |run: Uuid, instance: &str| {
+        (
+            container_name(run),
+            labels(&run.to_string(), instance, &db_id),
+        )
+    };
     let mut not_factory = labels(&building.to_string(), &own, &db_id);
     not_factory.remove("yarvis.factory");
     let fake = Arc::new(Fake {
         listed: vec![
-            (name(merged), labels(&merged.to_string(), &own, &db_id)),
-            (name(building), labels(&building.to_string(), &own, &db_id)),
-            (name(gone), labels(&gone.to_string(), "gone", &db_id)),
-            (
-                name(elsewhere),
-                labels(&elsewhere.to_string(), "dev", &db_id),
-            ),
-            (name(unknown), labels(&unknown.to_string(), &own, &db_id)),
+            ours(merged, &own),
+            ours(building, &own),
+            ours(gone, "gone"),
+            ours(elsewhere, "dev"),
+            ours(unknown, &own),
+            ours(archived, &own),
+            ours(archiving, &own),
+            ours(live_workspace, &own),
             // Another database's container, for a run this one has ended.
             (
                 "theirs".into(),
@@ -148,6 +203,7 @@ async fn the_reconcile_removes_the_containers_whose_runs_are_done_with_them() {
             ("plain".into(), not_factory),
             // A label naming a run, on a container not named for it.
             ("impostor".into(), labels(&failed.to_string(), &own, &db_id)),
+            ("garbled".into(), labels("not-a-run", &own, &db_id)),
         ],
         ..Fake::default()
     });
@@ -155,37 +211,106 @@ async fn the_reconcile_removes_the_containers_whose_runs_are_done_with_them() {
 
     let removed = reconcile(&api.state, api.db()).await.unwrap();
 
-    let mut gone_names = fake.removed.lock().unwrap().clone();
-    gone_names.sort();
-    let mut expected = vec![
-        name(merged),
-        name(gone),
-        name(unknown),
-        "impostor".to_string(),
-    ];
-    expected.sort();
-    assert_eq!(gone_names, expected);
-    assert_eq!(removed, 4);
+    assert_eq!(
+        sorted(fake.removed.lock().unwrap().clone()),
+        sorted(vec![
+            container_name(merged),
+            container_name(gone),
+            container_name(unknown),
+            container_name(archived),
+            container_name(archiving),
+            "impostor".into(),
+            "garbled".into(),
+        ])
+    );
+    assert_eq!(removed, 7);
     // Transcripts come out of a container named for a known run only.
-    let mut copied = fake.copied.lock().unwrap().clone();
-    copied.sort();
-    let mut expected_copies = vec![name(merged), name(gone)];
-    expected_copies.sort();
-    assert_eq!(copied, expected_copies);
+    assert_eq!(
+        sorted(fake.copied.lock().unwrap().clone()),
+        sorted(vec![
+            container_name(merged),
+            container_name(gone),
+            container_name(archived),
+            container_name(archiving),
+        ])
+    );
     let archive = transcript_archive(&api.state, merged);
     assert_eq!(
         std::fs::read_to_string(&archive).unwrap(),
-        format!("transcripts of {}", name(merged))
+        format!("transcripts of {}", container_name(merged))
     );
-    let last: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM factory_instance_ticks
-         WHERE instance = $1 AND last_tick_at > now() - interval '1 minute'",
+}
+
+#[tokio::test]
+async fn a_failed_copy_or_removal_is_recorded_and_the_rest_go_on() {
+    let mut api = Api::new().await;
+    let repo = add_repo(&api).await;
+    let own = api.state.instance.name.clone();
+    let lost = container_run(&api, repo, 1, "merged").await;
+    let stuck = container_run(&api, repo, 2, "merged").await;
+    let fine = container_run(&api, repo, 3, "merged").await;
+    let db_id = database_id(api.db()).await.unwrap();
+    let ours = |run: Uuid| (container_name(run), labels(&run.to_string(), &own, &db_id));
+    let fake = Arc::new(Fake {
+        listed: vec![ours(lost), ours(stuck), ours(fine)],
+        tar_fails: HashSet::from([container_name(lost)]),
+        delete_fails: HashSet::from([container_name(stuck)]),
+        ..Fake::default()
+    });
+    api.state.factory_containers = State::with_runner(fake.clone());
+
+    assert_eq!(reconcile(&api.state, api.db()).await.unwrap(), 2);
+
+    assert_eq!(
+        sorted(fake.removed.lock().unwrap().clone()),
+        sorted(vec![container_name(lost), container_name(fine)])
+    );
+    // The failed copy leaves no archive, half-written or not.
+    assert!(!transcript_archive(&api.state, lost).exists());
+    let leftovers: Vec<_> =
+        std::fs::read_dir(transcript_archive(&api.state, lost).parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".partial"))
+            .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    let events: Vec<Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM factory_events WHERE kind = 'transcripts_not_kept'")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
+    assert_eq!(events, [lost]);
+
+    // The container that wouldn't go is tried again, but not copied again.
+    reconcile(&api.state, api.db()).await.unwrap();
+    let copies = fake.copied.lock().unwrap().clone();
+    assert_eq!(
+        copies
+            .iter()
+            .filter(|n| **n == container_name(stuck))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn every_instance_writes_its_own_heartbeat() {
+    let api = Api::new().await;
+    let own = api.state.instance.name.clone();
+    seen(&api, &own, 48).await;
+
+    record_heartbeat(&api.state).await.unwrap();
+
+    let fresh: bool = sqlx::query_scalar(
+        "SELECT last_seen > now() - interval '1 minute' FROM factory_instance_heartbeats
+         WHERE instance = $1",
     )
     .bind(&own)
     .fetch_one(api.db())
     .await
     .unwrap();
-    assert_eq!(last, 1, "the tick is recorded");
+    assert!(fresh, "the old heartbeat is replaced");
 }
 
 #[tokio::test]

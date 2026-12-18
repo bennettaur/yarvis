@@ -1287,11 +1287,7 @@ async fn publish_claimed(
                     shown(&target.branch)
                 )));
             }
-            let built = Built {
-                head: &head,
-                parent: &parent,
-            };
-            return finish_publish(state, &github, &target, run, summary, built, remote).await;
+            return finish_publish(state, &github, &target, run, summary, &head, remote).await;
         }
         Some(_) => {}
     }
@@ -1320,18 +1316,7 @@ async fn publish_claimed(
             )));
         }
     };
-    let built = Built {
-        head: &head,
-        parent: &parent,
-    };
-    finish_publish(state, &github, &target, run, summary, built, &published).await
-}
-
-/// The builder's head a publish read, and the commit its change went on.
-#[derive(Clone, Copy)]
-struct Built<'a> {
-    head: &'a str,
-    parent: &'a str,
+    finish_publish(state, &github, &target, run, summary, &head, &published).await
 }
 
 /// Records `published`, moves the builder's branch onto it, and opens the PR
@@ -1342,9 +1327,10 @@ async fn finish_publish(
     target: &Target,
     run: &FactoryRun,
     summary: &str,
-    built: Built<'_>,
+    head: &str,
     published: &str,
 ) -> Result<Published, PublishError> {
+    // The pool publish_claimed got; asking again can't fail.
     let db = state.db.pool().map_err(failed)?;
     if !record_published(db, run, target, published).await? {
         return published_meanwhile(db, github, target, run, summary)
@@ -1353,24 +1339,10 @@ async fn finish_publish(
     }
     match &target.container {
         Some(source) => {
-            let followed = container_build::follow_published(
-                state,
-                target,
-                source,
-                run.id,
-                built.head,
-                published,
-                built.parent,
-            )
-            .await;
-            if let Err(e) = followed {
-                tracing::warn!(
-                    "[factory] couldn't move the builder's branch in its container to the published commit: {e}"
-                );
-                let _ = record_event(db, run.id, "local_sync_failed", Some(&e)).await;
-            }
+            container_build::follow_published(state, db, target, source, run.id, head, published)
+                .await
         }
-        None => follow_published(target, run.id, db, built.head, published).await,
+        None => follow_published(target, run.id, db, head, published).await,
     }
     let (pr_number, pr_url) = ensure_pr(db, github, target, run, summary).await?;
     Ok(Published {
