@@ -19,6 +19,8 @@ let scrollbackToReturn: number[] = [];
  * bytes it carries; set it higher to model a capture the core has trimmed. */
 let endOffsetToReturn: number | null = null;
 const writes: string[] = [];
+/** Session lifecycle calls, in the order the panel made them. */
+const sessionCalls: string[] = [];
 let resizeCalls = 0;
 let ptyOutput: ((chunk: PtyOutput) => void) | null = null;
 /** Runs inside the attachPty stub, standing in for output the reader thread
@@ -27,6 +29,7 @@ let emitDuringAttach: (() => void) | null = null;
 
 stubPtyApi({
   attachPty: async () => {
+    sessionCalls.push("attach");
     emitDuringAttach?.();
     return {
       scrollback: scrollbackToReturn,
@@ -39,7 +42,9 @@ stubPtyApi({
   resizePty: async () => {
     resizeCalls += 1;
   },
-  killPty: async () => {},
+  killPty: async () => {
+    sessionCalls.push("kill");
+  },
   onPtyOutput: async (_id: string, cb: (chunk: PtyOutput) => void) => {
     ptyOutput = cb;
     return () => {};
@@ -56,13 +61,14 @@ const { default: TerminalPanel } = await import("./TerminalPanel");
 async function mountSettled(
   element: ReactElement,
   settleMs = 120,
-): Promise<{ screen: () => string; unmount: () => void }> {
+): Promise<{ host: HTMLElement; screen: () => string; unmount: () => void }> {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   root.render(element);
   await new Promise((resolve) => setTimeout(resolve, settleMs));
   return {
+    host,
     // xterm renders its rows into the DOM, so the text on screen is what the
     // user would see — the symptom these tests are about.
     screen: () => host.textContent ?? "",
@@ -77,6 +83,7 @@ beforeEach(() => {
   scrollbackToReturn = [];
   endOffsetToReturn = null;
   writes.length = 0;
+  sessionCalls.length = 0;
   resizeCalls = 0;
   ptyOutput = null;
   emitDuringAttach = null;
@@ -135,6 +142,24 @@ describe("TerminalPanel scrollback replay", () => {
 
     // A fresh spawn is never gated, so the one-shot command reaches the PTY.
     expect(writes.join("")).toContain("echo hello\r");
+  });
+});
+
+describe("TerminalPanel restart", () => {
+  it("kills the session, attaches a fresh one and runs the initial command again", async () => {
+    const { host, unmount } = await mountSettled(
+      createElement(TerminalPanel, { sessionId: "tab:restart", initialCommand: "echo hello" }),
+    );
+    try {
+      host.querySelector<HTMLButtonElement>('button[title^="Kill the shell"]')?.click();
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      expect(sessionCalls).toEqual(["attach", "kill", "attach"]);
+      expect(writes.filter((w) => w === "echo hello\r")).toHaveLength(2);
+      expect(host.querySelectorAll(".xterm")).toHaveLength(1);
+    } finally {
+      unmount();
+    }
   });
 });
 
