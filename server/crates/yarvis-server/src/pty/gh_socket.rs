@@ -125,6 +125,33 @@ pub fn open(base: &Path, port: u16, session_key: &str) -> Result<GhReadSocket, S
     Ok(GhReadSocket { path, task })
 }
 
+/// Removes the sockets in `<base>/gh` nothing listens on: those a server
+/// that crashed or was killed left behind. Every instance sharing the folder
+/// keeps its own sockets there, so one is removed only when connecting to it
+/// is refused, never because this server didn't make it. Returns how many.
+pub fn sweep_stale(base: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(base.join(GH_SOCKET_DIR)) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_socket = entry.file_type().is_ok_and(|t| {
+            use std::os::unix::fs::FileTypeExt;
+            t.is_socket()
+        });
+        if !is_socket || path.extension().is_none_or(|ext| ext != "sock") {
+            continue;
+        }
+        let refused = std::os::unix::net::UnixStream::connect(&path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused);
+        if refused && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn refused(status: StatusCode, why: &str) -> Response {
     (status, axum::Json(json!({ "error": why }))).into_response()
 }
@@ -258,5 +285,24 @@ mod tests {
 
         drop(socket);
         assert!(!path.exists(), "the socket outlived its session");
+    }
+
+    #[tokio::test]
+    async fn the_sweep_removes_only_sockets_nothing_listens_on() {
+        let base = tempfile::tempdir().unwrap();
+        let live = open(base.path(), echo_listener().await, "ws-claude:abc").unwrap();
+        let dir = base.path().join(GH_SOCKET_DIR);
+        // A std listener leaves its file behind when dropped, as a crashed
+        // server does.
+        let stale = dir.join("stale.sock");
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let not_a_socket = dir.join("note.sock");
+        std::fs::write(&not_a_socket, "x").unwrap();
+
+        assert_eq!(sweep_stale(base.path()), 1);
+        assert!(!stale.exists());
+        assert!(live.path().exists());
+        assert!(not_a_socket.exists());
+        assert_eq!(sweep_stale(&base.path().join("missing")), 0);
     }
 }

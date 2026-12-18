@@ -6,6 +6,7 @@ pub mod args;
 pub mod claude_cli;
 pub mod events;
 pub mod locked_builder;
+pub mod locked_edit_guard;
 pub mod opencode;
 pub mod pi;
 pub mod plugins;

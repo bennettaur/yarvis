@@ -659,9 +659,16 @@ What its sandbox allows:
   (`pypi.org`, `files.pythonhosted.org`), `bun.sh`, `static.rust-lang.org`
   and `sh.rustup.rs`. Not GitHub, so `git push` and `git fetch` fail. The
   WebFetch and WebSearch tools are off.
-- It can't read the credential folders Yarvis denies every review run
-  (`~/.ssh`, cloud keys, `~/.yarvis`, Claude Code's own login and the like).
-  The rest of your home folder stays readable.
+- Its commands can't read your home folder, except the workspace, its
+  repos' clones, the toolchains and their download caches (cargo, rustup,
+  mise, npm, bun and uv), `~/.gitconfig` and its `gh` wrapper. The
+  credential folders Yarvis denies every review run (`~/.ssh`, cloud keys,
+  `~/.yarvis`, Claude Code's own login and the like) stay closed to its
+  Read tool too.
+- Its Edit and Write tools work only inside the workspace, and never on its
+  `.claude` folder: a hook checks each file, links resolved, before the
+  tool runs. Deny rules also keep them off `~/.claude`, your shell and git
+  startup files, `~/Library/LaunchAgents` and `~/.yarvis`.
 - It writes only to its worktree, what its commits need in the repo's clone,
   and the temp folders Claude Code's sandbox always allows (`$TMPDIR` and
   `/private/tmp/claude-*`).
@@ -680,11 +687,15 @@ What its sandbox allows:
   variables is refused rather than started without them.
 - Claude in Chrome is off. Messages to the builder are always typed into its
   terminal, even with the experimental channel messaging setting on.
+- Remote Control works as for any session, if you start it with Remote
+  Control on: you can then drive the builder from claude.ai, with the same
+  limits.
 
 Its `gh` is the same read-only wrapper as any app builder's. Since the
 sandbox blocks loopback, it reaches Yarvis through a Unix socket made for that
 session in the `gh` folder beside `settings.json` (`~/.yarvis/gh/` by default;
-only you can open it), which is removed when the session's shell exits. The
+only you can open it), which is removed when the session's shell exits.
+Yarvis removes any a crashed server left there when it starts. The
 socket takes `gh` reads from that session only and hands them to Yarvis,
 which checks them as it does any builder's. The builder's settings file and
 launch script are in `factory-locked/<workspace>/` in the same folder.
@@ -695,7 +706,7 @@ login. With GitHub's hosts blocked it can't use a GitHub token directly, but
 anything a registry accepts on upload (a published package) is a way out.
 
 `yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
-against the real Claude Code CLI. It is ignored by default; run it from the
+against the real Claude Code CLI, in the builder's auto mode. It is ignored by default; run it from the
 repo root with
 `cargo test --manifest-path server/Cargo.toml -p yarvis-server --test locked_builder_canary -- --ignored`.
 

@@ -55,8 +55,11 @@ use review::{
 };
 use session::{Limits, Session, Size, Start, lock};
 
-pub use gh_socket::{GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket};
-pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV};
+pub use gh_socket::{
+    GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket,
+    sweep_stale as sweep_stale_gh_sockets,
+};
+pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR, LOCKED_BUILDER_PASSED_ENV, LockedWorkspace};
 
 /// Upper bound on per-session captured output, in bytes. Older output is
 /// dropped from the front once exceeded so memory stays bounded.
@@ -878,7 +881,11 @@ impl PtyManager {
     ) -> Result<(), String> {
         // A locked builder refuses a harness with secrets before the store
         // is read, so the refusal is the error it sees.
-        let (harness, env) = if builder == FactoryBuilder::Locked {
+        let locked = match &builder {
+            FactoryBuilder::Locked(workspace) => Some(workspace),
+            _ => None,
+        };
+        let (harness, env) = if locked.is_some() {
             let harness = self.resolve_harness(harness)?;
             locked::check_locked_harness(&harness)?;
             let env = harness.env.clone();
@@ -890,10 +897,15 @@ impl PtyManager {
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
         let github_app = builder.github_app();
-        let locked = builder == FactoryBuilder::Locked;
-        let _spawning = locked.then(|| lock(&self.inner.locked_spawn));
+        let _spawning = locked.is_some().then(|| lock(&self.inner.locked_spawn));
+        // Written first, since a locked builder's settings let it read them.
+        let gh_shim = if github_app {
+            Some(self.write_factory_gh_shim()?)
+        } else {
+            None
+        };
         let mut builder_socket = None;
-        let mut command = if locked {
+        let mut command = if let Some(workspace) = locked {
             // A running session's settings name its own socket. Rewriting
             // them for a spawn that `spawn_into_state` would drop anyway
             // could hand it one that is about to be removed.
@@ -910,6 +922,17 @@ impl PtyManager {
                 "Yarvis's session listener isn't up, so a locked builder's gh couldn't reach it",
             )?;
             let socket = gh_socket::open(settings_dir, port, &id)?;
+            let server_program = std::env::current_exe()
+                .map_err(|e| format!("couldn't find the server binary: {e}"))?;
+            let (shim_dir, gh_config_dir) = gh_shim
+                .clone()
+                .ok_or("a locked builder is always an app builder")?;
+            let readable: Vec<PathBuf> = workspace
+                .clone_paths
+                .iter()
+                .cloned()
+                .chain([shim_dir, gh_config_dir, server_program.clone()])
+                .collect();
             let script = locked::write_locked_launch(
                 &harness,
                 &locked::LockedLaunch {
@@ -918,6 +941,8 @@ impl PtyManager {
                     home: &yarvis_agent_cli::args::home_dir(),
                     workspace: Path::new(&cwd),
                     gh_socket: socket.path(),
+                    server_program: &server_program,
+                    readable: &readable,
                     name,
                     remote_control,
                     resume,
@@ -936,8 +961,7 @@ impl PtyManager {
                 harness.prompt_args.as_deref(),
             )
         };
-        if github_app {
-            let (shim_dir, gh_config_dir) = self.write_factory_gh_shim()?;
+        if let Some((shim_dir, gh_config_dir)) = gh_shim {
             command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
             // macOS drops what passes 1024 bytes of a line typed before the
             // shell's editor starts, which would lose the agent command.

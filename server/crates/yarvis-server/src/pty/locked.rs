@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use yarvis_agent_cli::locked_builder::{
-    LOCKED_BUILDER_ENV, locked_builder_args, locked_builder_settings,
+    LOCKED_BUILDER_ENV, LockedBuilderPaths, locked_builder_args, locked_builder_settings,
 };
 
 use super::gh_socket::GH_SOCKET_ENV;
@@ -20,7 +20,7 @@ use crate::harness::{self, ResolvedHarness};
 
 /// How a factory build workspace's agent sessions launch. Read from the
 /// database for every session started there, whoever starts it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FactoryBuilder {
     /// Not a factory builder on the app identity: the user's own session.
     No,
@@ -28,13 +28,22 @@ pub enum FactoryBuilder {
     /// credential helper, unsigned commits.
     App,
     /// All of `App`, plus the locked launch in this module.
-    Locked,
+    Locked(LockedWorkspace),
 }
 
 impl FactoryBuilder {
-    pub fn github_app(self) -> bool {
-        self != Self::No
+    pub fn github_app(&self) -> bool {
+        *self != Self::No
     }
+}
+
+/// What a locked launch reads from the workspace's rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockedWorkspace {
+    /// The clones its worktrees share a git folder with. Its commands may
+    /// read them, since git reads the objects and config there; the rest of
+    /// the home folder stays closed to them.
+    pub clone_paths: Vec<PathBuf>,
 }
 
 /// The folder, beside `settings.json`, holding each locked builder's files
@@ -148,6 +157,11 @@ pub(crate) struct LockedLaunch<'a> {
     /// The Unix socket its `gh` reaches Yarvis through: the one socket its
     /// sandbox lets it connect to.
     pub gh_socket: &'a Path,
+    /// This server's binary, which runs its edit guard and its `gh`.
+    pub server_program: &'a Path,
+    /// What its commands may read outside the workspace and the
+    /// toolchains: see [`yarvis_agent_cli::locked_builder::LockedBuilderPaths`].
+    pub readable: &'a [PathBuf],
     pub name: &'a str,
     pub remote_control: bool,
     pub resume: Option<&'a str>,
@@ -166,7 +180,13 @@ pub(crate) fn write_locked_launch(
         .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
     check_locked_harness(harness)?;
     let dir = locked_files_dir(launch.base, launch.workspace_id)?;
-    let settings = locked_builder_settings(launch.home, launch.workspace, launch.gh_socket);
+    let settings = locked_builder_settings(&LockedBuilderPaths {
+        home: launch.home,
+        workspace: launch.workspace,
+        gh_socket: launch.gh_socket,
+        server_program: launch.server_program,
+        readable: launch.readable,
+    });
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
@@ -285,6 +305,8 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
                 name: "Fix it",
                 remote_control: false,
                 resume: None,
@@ -336,6 +358,8 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
                 name: "x",
                 remote_control: false,
                 resume: Some("0b7c4a1e-2f7d-4c1a-9e55-3a1f4b1b6c22"),
@@ -364,6 +388,8 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
                 name: "x",
                 remote_control: false,
                 resume: None,
@@ -415,6 +441,8 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
                 name: "x",
                 remote_control: false,
                 resume: None,

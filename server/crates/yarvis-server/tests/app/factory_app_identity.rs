@@ -37,7 +37,7 @@ use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
 use yarvis_server::features::workspaces::poller::seed_workspace_pr;
-use yarvis_server::pty::FactoryBuilder;
+use yarvis_server::pty::{FactoryBuilder, LockedWorkspace};
 use yarvis_server::settings::TextField;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
@@ -856,9 +856,17 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
         recorded,
         (Some("locked".to_string()), Some("locked".to_string()))
     );
+    // Its commands may read the repo's clone, which its worktree's git uses.
+    let (clone,): (String,) = sqlx::query_as("SELECT primary_clone_path FROM repos WHERE id = $1")
+        .bind(repo_id)
+        .fetch_one(api.db())
+        .await
+        .unwrap();
     assert_eq!(
         workspace_factory_builder(&api.state.db, workspace_id).await,
-        Ok(FactoryBuilder::Locked)
+        Ok(FactoryBuilder::Locked(LockedWorkspace {
+            clone_paths: vec![clone.into()],
+        }))
     );
 
     sqlx::query("UPDATE workspaces SET factory_builder_isolation = 'container' WHERE id = $1")

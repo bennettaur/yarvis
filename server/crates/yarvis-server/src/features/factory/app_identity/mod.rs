@@ -47,7 +47,7 @@ use yarvis_forge::github::{GithubClient, create_github_client};
 
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
-use crate::pty::FactoryBuilder;
+use crate::pty::{FactoryBuilder, LockedWorkspace};
 use crate::secret_blob::secret_from_root;
 
 /// The secrets blob key holding the app's private key, as a PEM.
@@ -221,7 +221,7 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
     workspace_factory_builder(&state.db, workspace_id)
         .await
-        .map(FactoryBuilder::github_app)
+        .map(|builder| builder.github_app())
 }
 
 /// How an agent session in `workspace_id` launches: as the user's own, as an
@@ -263,7 +263,9 @@ pub async fn workspace_factory_builder(
             Some(BuilderIsolation::Host) => {}
             // Locked replaces App: `isolation::resolve` refuses a locked
             // build on a repo that doesn't build as the app.
-            Some(BuilderIsolation::Locked) => builder = FactoryBuilder::Locked,
+            Some(BuilderIsolation::Locked) => {
+                builder = FactoryBuilder::Locked(locked_workspace(db, workspace_id).await?);
+            }
             _ => {
                 return Err(format!(
                     "this workspace's builder isolation \"{mode}\" isn't one this build can launch"
@@ -272,6 +274,28 @@ pub async fn workspace_factory_builder(
         }
     }
     Ok(builder)
+}
+
+/// What a locked launch needs from the workspace's rows: its repos' clones,
+/// skipping removed repos as the sandbox grants do.
+async fn locked_workspace(
+    db: &sqlx::PgPool,
+    workspace_id: Uuid,
+) -> Result<LockedWorkspace, String> {
+    let detail = crate::features::workspaces::service::get_workspace(db, workspace_id)
+        .await
+        .map_err(|e| format!("couldn't read the locked builder's workspace: {e}"))?
+        .ok_or("the locked builder's workspace doesn't exist")?;
+    let view = crate::features::workspaces::service::session_side::settings_view(&detail);
+    let mut clone_paths: Vec<std::path::PathBuf> = view
+        .repos
+        .into_iter()
+        .filter(|repo| repo.status != "removed")
+        .map(|repo| repo.primary_clone_path)
+        .collect();
+    clone_paths.sort();
+    clone_paths.dedup();
+    Ok(LockedWorkspace { clone_paths })
 }
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only

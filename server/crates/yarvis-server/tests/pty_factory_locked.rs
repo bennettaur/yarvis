@@ -14,7 +14,7 @@ use std::sync::Arc;
 use yarvis_server::pty::session::{Session, Size};
 use yarvis_server::pty::{
     FACTORY_GH_SHIM_DIR, FactoryBuilder, GH_SOCKET_DIR, LOCKED_BUILDER_DIR,
-    LOCKED_BUILDER_PASSED_ENV,
+    LOCKED_BUILDER_PASSED_ENV, LockedWorkspace,
 };
 
 use common::pty::{Setup, output_of, serve_with};
@@ -91,7 +91,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
             None,
             Some("Build the thing"),
             None,
-            FactoryBuilder::Locked,
+            FactoryBuilder::Locked(LockedWorkspace::default()),
         )?;
         pty.attach_or_spawn(
             &format!("ws-claude:{WORKSPACE}"),
@@ -169,6 +169,22 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         serde_json::from_str(&std::fs::read_to_string(files.join("settings.json")).unwrap())
             .unwrap();
     assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+    // Its file tools go through the edit guard, and its commands can read
+    // the gh shim, which sits in the folder they can't otherwise read.
+    let guard = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(guard.contains(" locked-edit-guard "), "{guard}");
+    assert!(guard.ends_with(" || exit 2"), "{guard}");
+    let shim_dir = settings_dir.join("bin").join(FACTORY_GH_SHIM_DIR);
+    assert!(
+        settings["sandbox"]["filesystem"]["allowRead"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(shim_dir.display().to_string())),
+        "{}",
+        settings["sandbox"]["filesystem"]
+    );
 
     // Its own gh socket, the only one its sandbox may reach, which goes
     // away with the session.
