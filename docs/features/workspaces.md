@@ -453,6 +453,11 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
+few words of its name, a repo name or a PR number. Press Cmd+K then Enter
+straight away to go back to the workspace you had open before. See
+[the quick switcher](keyboard-shortcuts.md#quick-switcher).
+
 Each row shows the workspace's status and a badge for each pull request linked
 to it. A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
