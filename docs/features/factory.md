@@ -32,7 +32,8 @@ Every ticket is queued on a line. A line is a named profile that says:
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
 - how its builders are isolated from your credentials (**Builder isolation**;
-  see [Builder isolation](#builder-isolation)). Only **Host** exists for now.
+  see [Builder isolation](#builder-isolation)). **Host** and **Locked** build
+  today.
 - whether it feeds itself from a repo's open issues (see
   [Feeding a line from GitHub issues](#feeding-a-line-from-github-issues)).
 
@@ -132,9 +133,9 @@ Those rules can't catch everything that runs with your GitHub login. An issue
 a builder session opens or edits with its own `gh issue create` or `gh issue
 edit` on a host-mode workspace is filed as you, and isn't one of Yarvis's
 tools, so it passes. A session using your GitHub login could have written any
-fed ticket. Builders in the planned locked and container modes, and on repos
-that use the factory's own GitHub App, can't open issues as you, which narrows
-this.
+fed ticket. Locked builders, those in the planned container mode, and those
+on repos that use the factory's own GitHub App, can't open issues as you,
+which narrows this.
 
 That is why **Ask me before building each fed ticket** is on unless you turn
 it off, and is the real control. Each fed ticket then waits on the Factory page
@@ -609,20 +610,86 @@ branch protection and rulesets).
 
 A line's **Builder isolation** says how far its builders are kept from your
 credentials. **Host**, the default, is the builder described above: your own
-Claude Code on your Mac. Two more modes are planned. **Locked** will run
-Claude Code's sandbox locked down, without your user settings. **Container**
-will run the builder in a Linux VM with nothing of yours inside it. Settings
-lists both, but refuses them until they can build.
+Claude Code on your Mac. **Locked** runs Claude Code with its sandbox locked
+down and without your user settings (see [Locked builders](#locked-builders)).
+**Container** is planned: it will run the builder in a Linux VM with nothing
+of yours inside it. Settings lists it, but refuses it until it can build.
 
 A repo can set a floor, **Least builder isolation**, so it never builds less
 isolated than that, whatever line its ticket is on. A run uses the stricter of
 its line's mode and its repo's floor. **Builds on Linux** says the repo builds
 and tests in a Linux container; the factory will refuse container builds on a
-repo without it. Both new modes will need the repo to build as the GitHub App,
-since a locked or container builder can't push.
+repo without it. Locked and container builds need the repo to build as the
+GitHub App, since those builders can't push.
 
 The mode is fixed when the build starts, and the run's page shows it. A run
-whose mode can't build fails before its workspace is made, saying why.
+whose mode can't build fails before its workspace is made, saying why. So
+does a run whose saved line settings this build of Yarvis can't read, rather
+than building with the defaults. The build workspace records the mode too, so
+every session started in it is launched the same way, including one that
+Yarvis brings back after a restart or that you open from the Workspaces page.
+
+### Locked builders
+
+A locked builder is Claude Code, started by Yarvis with its own settings file
+in place of yours. The line's harness has to be Claude Code; its program is
+used, and its own flags are dropped. It signs in with the Claude login on your
+Mac: no API key goes into its environment.
+
+What it loads:
+
+- Not your user settings, hooks, MCP servers, plugins or skills, and not
+  Claude Code's auto memory. Its only MCP server is Yarvis's.
+- The workspace's own `.claude` settings, hooks, skills and agents, as for
+  any session started there.
+- Instruction files: Claude Code walks up from the workspace folder and loads
+  each folder's `CLAUDE.md` and `AGENTS.md`, so the workspace's and its
+  repos' own files load. Yarvis excludes `~/.claude/CLAUDE.md`,
+  `~/.claude/rules/`, and every instruction file from the workspaces folder's
+  parent up to `/`, since those are yours.
+
+What its sandbox allows:
+
+- Every command runs in the sandbox. None can ask to leave it, and none is
+  approved without the sandbox. It runs in Claude Code's **auto** permission
+  mode.
+- The network reaches only the package registries: crates.io (and
+  `index.crates.io` and `static.crates.io`), `registry.npmjs.org`, PyPI
+  (`pypi.org`, `files.pythonhosted.org`), `bun.sh`, `static.rust-lang.org`
+  and `sh.rustup.rs`. Not GitHub, so `git push` and `git fetch` fail. The
+  WebFetch and WebSearch tools are off.
+- It can't read the credential folders Yarvis denies every review run
+  (`~/.ssh`, cloud keys, `~/.yarvis`, Claude Code's own login and the like).
+  The rest of your home folder stays readable.
+- It writes only to its worktree, what its commits need in the repo's clone,
+  and the temp folders Claude Code's sandbox always allows (`$TMPDIR` and
+  `/private/tmp/claude-*`).
+- One Unix socket: its own, which its `gh` reads GitHub through (see below).
+  No other socket, so no SSH or 1Password agent, Docker or Postgres socket.
+  No loopback either, so a dev server the build starts can't be reached from
+  another command.
+- `GH_TOKEN`, the AWS keys and the other variables in the review session's
+  list are removed from its environment. Yarvis's own session tokens stay,
+  since the hooks and the Yarvis MCP server need them.
+- Claude in Chrome is off. The channel isn't used: Yarvis types into a
+  locked builder's terminal.
+
+Its `gh` is the same read-only wrapper as any app builder's. Since the
+sandbox blocks loopback, it reaches Yarvis through a Unix socket made for that
+session in `~/.yarvis/gh/` (only you can open the folder), which is removed
+when the session's shell exits. The socket takes `gh` reads from that session
+only and hands them to Yarvis, which checks them as it does any builder's.
+
+It still can't be trusted the way a container can:
+
+- The sandbox doesn't block the login Keychain, so a command can read what's
+  in it, such as `gh`'s GitHub login. With GitHub's hosts blocked it can't use
+  a GitHub token directly, but anything a registry accepts on upload (a
+  published package) is a way out.
+
+`yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
+against the real Claude Code CLI. It is ignored by default; run it with
+`cargo test --test locked_builder_canary -- --ignored`.
 
 Shortly after a run ends, the factory records its numbers once, so the modes
 can be compared later, and the run's page shows them under **Metrics**:

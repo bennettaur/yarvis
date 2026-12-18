@@ -344,11 +344,11 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
         .await
         .map_err(|e| format!("couldn't record the run's GitHub identity: {e}"))?;
     // Fails the run on a mode it can't build with, before any workspace.
-    match snapshot_isolation(db, run.id, run.line_config.as_ref(), identity).await {
-        Ok(_) => {}
+    let isolation = match snapshot_isolation(db, run.id, run.line_config.as_ref(), identity).await {
+        Ok(mode) => mode,
         Err(IsolationError::Refused(reason)) => return Ok(Started::Refused(reason)),
         Err(IsolationError::Failed(e)) => return Err(e),
-    }
+    };
     let (brief, notes_through) = brief_with_notes(db, run.id, builder_brief(run, &notes, identity))
         .await
         .map_err(|e| format!("couldn't read the run's notes: {e}"))?;
@@ -363,6 +363,7 @@ async fn start_build(state: &AppState, run: &FactoryRun) -> Result<Started, Stri
             // default when the user has since stopped allowing it.
             harness: run.line().map(|line| line.harness),
             factory_app_builder: identity == GithubIdentity::App,
+            factory_builder_isolation: Some(isolation),
             denied_tools: match identity {
                 GithubIdentity::App => BUILDER_DENIED_READS.map(String::from).into(),
                 GithubIdentity::User => Vec::new(),

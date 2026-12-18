@@ -148,11 +148,11 @@ export interface FactoryLine {
 export type BuilderIsolation = "host" | "locked" | "container";
 
 /** The modes the server accepts yet; the others are refused on save. */
-export const AVAILABLE_BUILDER_ISOLATION: readonly BuilderIsolation[] = ["host"];
+export const AVAILABLE_BUILDER_ISOLATION: readonly BuilderIsolation[] = ["host", "locked"];
 
 export const BUILDER_ISOLATION_LABEL: Record<BuilderIsolation, string> = {
   host: "Host: runs as you",
-  locked: "Locked: Claude Code's sandbox, locked down (not yet)",
+  locked: "Locked: Claude Code's sandbox, locked down",
   container: "Container: a Linux VM (not yet)",
 };
 

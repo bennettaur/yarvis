@@ -46,6 +46,8 @@ use yarvis_forge::github::app::{
 use yarvis_forge::github::{GithubClient, create_github_client};
 
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
+use crate::pty::FactoryBuilder;
 use crate::secret_blob::secret_from_root;
 
 /// The secrets blob key holding the app's private key, as a PEM.
@@ -217,28 +219,56 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 /// it. An error when it can't be told, so the caller refuses to launch rather
 /// than hand a builder the user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
-    workspace_builds_as_app(&state.db, workspace_id).await
+    workspace_factory_builder(&state.db, workspace_id)
+        .await
+        .map(FactoryBuilder::github_app)
 }
 
-/// [`builder_uses_app`] on the database alone, for the core, which holds no
-/// `AppState`.
-pub async fn workspace_builds_as_app(
+/// How an agent session in `workspace_id` launches: as the user's own, as an
+/// app builder, or as a locked one. Like [`builder_uses_app`], it reads both
+/// the workspace's own columns and any run that built there, and refuses
+/// when it can't be told, or when the recorded isolation is one this build
+/// can't launch, rather than start a builder less isolated than its run.
+/// On the database alone, for the core, which holds no `AppState`.
+pub async fn workspace_factory_builder(
     db: &yarvis_db::Db,
     workspace_id: Uuid,
-) -> Result<bool, String> {
-    let refused = |e: String| {
-        format!("couldn't tell whether this workspace builds as the factory's GitHub App: {e}")
-    };
+) -> Result<FactoryBuilder, String> {
+    let refused =
+        |e: String| format!("couldn't tell how this workspace's factory builder launches: {e}");
     let db = db.pool().map_err(|e| refused(e.to_string()))?;
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
-             OR EXISTS (SELECT 1 FROM factory_runs
-                        WHERE workspace_id = $1 AND github_identity = 'app')",
+    let (app, modes): (bool, Vec<String>) = sqlx::query_as(
+        "SELECT
+             EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
+               OR EXISTS (SELECT 1 FROM factory_runs
+                          WHERE workspace_id = $1 AND github_identity = 'app'),
+             ARRAY(SELECT factory_builder_isolation FROM workspaces
+                   WHERE id = $1 AND factory_builder_isolation IS NOT NULL
+                   UNION
+                   SELECT builder_isolation FROM factory_runs
+                   WHERE workspace_id = $1 AND builder_isolation IS NOT NULL)",
     )
     .bind(workspace_id)
     .fetch_one(db)
     .await
-    .map_err(|e| refused(e.to_string()))
+    .map_err(|e| refused(e.to_string()))?;
+    let mut builder = if app {
+        FactoryBuilder::App
+    } else {
+        FactoryBuilder::No
+    };
+    for mode in &modes {
+        match BuilderIsolation::parse(mode) {
+            Some(BuilderIsolation::Host) => {}
+            Some(BuilderIsolation::Locked) => builder = FactoryBuilder::Locked,
+            _ => {
+                return Err(format!(
+                    "this workspace's builder isolation \"{mode}\" isn't one this build can launch"
+                ));
+            }
+        }
+    }
+    Ok(builder)
 }
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only

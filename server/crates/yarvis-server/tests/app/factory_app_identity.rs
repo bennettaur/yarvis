@@ -23,7 +23,9 @@ use yarvis_git::runner::{exit, stdout};
 use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build,
 };
-use yarvis_server::features::factory::app_identity::{BUILDER_DENIED_READS, builder_uses_app};
+use yarvis_server::features::factory::app_identity::{
+    BUILDER_DENIED_READS, builder_uses_app, workspace_factory_builder,
+};
 use yarvis_server::features::factory::engine::tick;
 use yarvis_server::features::factory::protocol::{APP_BRIEF_REPORTING, not_on_published_message};
 use yarvis_server::features::factory::queue::nudge_paused_publish;
@@ -35,6 +37,7 @@ use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::session_router;
 use yarvis_server::features::workspaces::State;
 use yarvis_server::features::workspaces::poller::seed_workspace_pr;
+use yarvis_server::pty::FactoryBuilder;
 use yarvis_server::settings::TextField;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
@@ -814,6 +817,59 @@ async fn a_build_on_a_user_repo_keeps_the_users_identity() {
         Some("user")
     );
     assert!(!builder_uses_app(&api.state, workspace_id).await.unwrap());
+}
+
+/// A repo whose floor is `locked` builds locked: the run and its workspace
+/// both record it, so every session there launches locked, whoever starts
+/// it. A mode this build can't launch is refused rather than launched less
+/// isolated.
+#[tokio::test]
+async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
+    let (mut api, _fake) = setup_with(Some("ghp_user"), Forge::new).await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    api.state
+        .settings
+        .set_text_field(TextField::FactoryGithubAppClientId, Some("Iv1.test".into()))
+        .unwrap();
+    let repo_id = add_repo(&api).await;
+    let (status, body) = api
+        .call(
+            "PATCH",
+            &format!("/api/repos/{repo_id}"),
+            Some(json!({ "githubIdentity": "app", "minBuilderIsolation": "locked" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let queued = queue(&api, repo_id, 7).await;
+    let workspace_id = tick_to_build(&api, queued.id).await;
+
+    let recorded: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT f.builder_isolation, w.factory_builder_isolation
+         FROM factory_runs f JOIN workspaces w ON w.id = f.workspace_id WHERE f.id = $1",
+    )
+    .bind(queued.id)
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        (Some("locked".to_string()), Some("locked".to_string()))
+    );
+    assert_eq!(
+        workspace_factory_builder(&api.state.db, workspace_id).await,
+        Ok(FactoryBuilder::Locked)
+    );
+
+    sqlx::query("UPDATE workspaces SET factory_builder_isolation = 'container' WHERE id = $1")
+        .bind(workspace_id)
+        .execute(api.db())
+        .await
+        .unwrap();
+    let err = workspace_factory_builder(&api.state.db, workspace_id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("\"container\""), "{err}");
 }
 
 #[tokio::test]

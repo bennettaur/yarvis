@@ -13,7 +13,9 @@
 
 pub mod core;
 mod env;
+mod gh_socket;
 mod guards;
+mod locked;
 pub mod process;
 mod review;
 pub mod session;
@@ -52,6 +54,9 @@ use review::{
     review_files_dir, review_launch_command, review_settings_with_dirs, write_review_file,
 };
 use session::{Limits, Session, Size, Start, lock};
+
+pub use gh_socket::{GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket};
+pub use locked::{FactoryBuilder, LOCKED_BUILDER_DIR};
 
 /// Upper bound on per-session captured output, in bytes. Older output is
 /// dropped from the front once exceeded so memory stays bounded.
@@ -155,6 +160,8 @@ struct SpawnSpec {
     /// client resuming from the dead session's last offset carries on into
     /// the new one rather than being told it lost bytes.
     start_offset: u64,
+    /// A locked builder's `gh` socket, kept open until the shell exits.
+    gh_socket: Option<gh_socket::GhReadSocket>,
 }
 
 /// What an agent session's spawn needs from its harness.
@@ -452,7 +459,12 @@ impl PtyManager {
 
     /// Spawns a shell in a new PTY. It opens in `spec.cwd` when given (e.g. a
     /// workspace folder), otherwise in `$HOME`.
-    fn spawn_session(&self, id: &str, spec: &SpawnSpec) -> Result<Arc<Session>, String> {
+    fn spawn_session(
+        &self,
+        id: &str,
+        spec: &SpawnSpec,
+        gh_socket: Option<gh_socket::GhReadSocket>,
+    ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(spec.size.pty())
             .map_err(|e| e.to_string())?;
@@ -554,6 +566,8 @@ impl PtyManager {
                     client_queue: self.inner.options.client_queue,
                 },
                 on_exit: Box::new(move |session, code| {
+                    // The builder's gh socket goes with its shell.
+                    drop(gh_socket);
                     // A spawn that lost a race for its id never held it, so its
                     // exit says nothing about the session clients see there.
                     let held = manager.upgrade().is_some_and(|inner| {
@@ -578,7 +592,8 @@ impl PtyManager {
     /// Spawns a session and inserts it under `id`, enforcing the session cap
     /// and handling a concurrent spawn of the same id. Returns the session that
     /// holds the id afterwards, which is the other spawn's when it won.
-    fn spawn_into_state(&self, id: &str, spec: SpawnSpec) -> Result<Arc<Session>, String> {
+    fn spawn_into_state(&self, id: &str, mut spec: SpawnSpec) -> Result<Arc<Session>, String> {
+        let gh_socket = spec.gh_socket.take();
         refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
         // Checked before spawning, not after, so a flood of attaches doesn't
         // briefly hold more shells than the cap allows.
@@ -592,7 +607,7 @@ impl PtyManager {
 
         // Spawned outside the lock: openpty, spawn and the threads do real I/O
         // and would otherwise block every other PTY call meanwhile.
-        let session = self.spawn_session(id, &spec)?;
+        let session = self.spawn_session(id, &spec, gh_socket)?;
 
         let mut sessions = lock(&self.inner.sessions);
         if let Some(winner) = sessions.get(id) {
@@ -706,6 +721,7 @@ impl PtyManager {
                 no_ssh_agent: false,
                 agent: None,
                 start_offset,
+                gh_socket: None,
             },
         )
     }
@@ -832,8 +848,9 @@ impl PtyManager {
     /// that names no saved harness is refused rather than replaced by the
     /// default.
     ///
-    /// `github_app` marks a factory builder on a repo that uses the GitHub App
-    /// identity: see [`factory_app_launch_line`].
+    /// `builder` marks a factory builder on a repo that uses the GitHub App
+    /// identity, which gets [`factory_app_launch_line`], and a locked one,
+    /// whose Claude Code also starts locked down (`locked.rs`).
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_claude_session(
         &self,
@@ -844,20 +861,57 @@ impl PtyManager {
         resume: Option<&str>,
         instruction: Option<&str>,
         harness: Option<&str>,
-        github_app: bool,
+        builder: FactoryBuilder,
     ) -> Result<(), String> {
         let (harness, env) = self.launch_harness(harness)?;
         check_resume(harness.kind, resume)?;
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
-        let mut command = agent_launch_command(
-            &harness.command,
-            name,
-            remote_control,
-            resume,
-            instruction,
-            harness.prompt_args.as_deref(),
-        );
+        let github_app = builder.github_app();
+        let mut gh_socket = None;
+        let mut command = if builder == FactoryBuilder::Locked {
+            // A running session's settings name its own socket. Rewriting
+            // them for a spawn that `spawn_into_state` would drop anyway
+            // could hand it one that is about to be removed.
+            if self.exists(&id) {
+                return Ok(());
+            }
+            let settings_dir = self
+                .inner
+                .settings
+                .path()
+                .parent()
+                .ok_or("the settings file has no folder")?;
+            let port = self.inner.session.port.get().ok_or(
+                "Yarvis's session listener isn't up, so a locked builder's gh couldn't reach it",
+            )?;
+            let socket = gh_socket::open(settings_dir, port, &id)?;
+            let script = locked::write_locked_launch(
+                &harness,
+                &locked::LockedLaunch {
+                    base: &settings_dir.join(LOCKED_BUILDER_DIR),
+                    workspace_id,
+                    home: &yarvis_agent_cli::args::home_dir(),
+                    workspace: Path::new(&cwd),
+                    gh_socket: socket.path(),
+                    name,
+                    remote_control,
+                    resume,
+                    instruction,
+                },
+            )?;
+            gh_socket = Some(socket);
+            format!("/bin/sh {}", shell_single_quote(&script.to_string_lossy()))
+        } else {
+            agent_launch_command(
+                &harness.command,
+                name,
+                remote_control,
+                resume,
+                instruction,
+                harness.prompt_args.as_deref(),
+            )
+        };
         if github_app {
             let (shim_dir, gh_config_dir) = self.write_factory_gh_shim()?;
             command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
@@ -889,6 +943,7 @@ impl PtyManager {
                 // Nothing to carry: `spawn_into_state` keeps a session already
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
+                gh_socket,
             },
         )
         .map(|_| ())
@@ -955,6 +1010,7 @@ impl PtyManager {
                 strip_provider_secrets: true,
                 no_ssh_agent: false,
                 start_offset,
+                gh_socket: None,
                 agent: None,
             },
         )

@@ -6,10 +6,11 @@
 //! A line that doesn't parse is skipped, so a format change undercounts
 //! rather than failing the run's metrics.
 //!
-//! Hosts the sandbox's network proxy refused are not counted. The transcript
-//! doesn't keep the sandbox's violation report, and the proxy's refusal text
-//! has no real sample to pin a fixture to yet. Add it with the locked mode,
-//! whose network allowlist is what that count would measure.
+//! Hosts the sandbox's network proxy refused are not counted.
+//! `fixtures/locked_builder_session.jsonl` is a real locked builder's session,
+//! scrubbed, with such refusals in it: a refused command's line lists the
+//! hosts in `sandboxViolations`, and its output ends in a
+//! `<sandbox_violations>` block.
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read};
@@ -369,6 +370,16 @@ mod tests {
             }
         );
         assert_eq!(tally.transcripts, 1);
+    }
+
+    #[test]
+    fn reads_a_real_locked_builder_session() {
+        let tally = tally_of(include_str!("fixtures/locked_builder_session.jsonl"));
+        assert_eq!(tally.transcripts, 1);
+        assert!(tally.usage.output > 0);
+        // `~/.ssh` and the write outside the workspace.
+        assert_eq!(tally.sandbox_denials, 2);
+        assert_eq!(tally.first_commit_at, None);
     }
 
     #[test]

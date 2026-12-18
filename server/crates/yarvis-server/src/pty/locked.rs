@@ -1,0 +1,278 @@
+//! The launch of a factory builder in `locked` isolation: its Claude Code
+//! loads only the workspace's own settings, runs Bash in a sandbox that
+//! reaches only the package registries, and talks to no MCP server but
+//! Yarvis's. `yarvis-agent-cli`'s `locked_builder` holds the settings and
+//! flags, shared with the canary; this module writes them where the builder
+//! can't change them and builds the script the session runs.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+use yarvis_agent_cli::locked_builder::{
+    LOCKED_BUILDER_ENV, locked_builder_args, locked_builder_settings,
+};
+
+use super::gh_socket::GH_SOCKET_ENV;
+use super::guards::{agent_launch_command, shell_single_quote};
+use super::review::{REVIEW_SESSION_UNSET_ENV, write_review_file};
+use crate::features::workspaces::mcp_config::build_mcp_config;
+use crate::harness::{self, ResolvedHarness};
+
+/// How a factory build workspace's agent sessions launch. Read from the
+/// database for every session started there, whoever starts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FactoryBuilder {
+    /// Not a factory builder on the app identity: the user's own session.
+    #[default]
+    No,
+    /// A builder on the app identity: the `gh` shim, no SSH agent, no
+    /// credential helper, unsigned commits.
+    App,
+    /// All of `App`, plus the locked launch in this module.
+    Locked,
+}
+
+impl FactoryBuilder {
+    pub fn github_app(self) -> bool {
+        self != Self::No
+    }
+}
+
+/// The folder, beside `settings.json`, holding each locked builder's files
+/// in a folder named for its workspace. Outside every workspace, and inside
+/// `~/.yarvis`, which the sandbox denies to reads as well as writes.
+pub const LOCKED_BUILDER_DIR: &str = "factory-locked";
+
+const SETTINGS_FILE: &str = "settings.json";
+const MCP_FILE: &str = "mcp.json";
+const LAUNCH_FILE: &str = "launch.sh";
+
+/// Yarvis's own variables, which the builder's hooks and its MCP entry
+/// expand, so they stay when the rest of the review session's list goes.
+const KEPT_YARVIS_ENV: [&str; 3] = [
+    "YARVIS_ATTENTION_TOKEN",
+    "YARVIS_SESSION_TOKEN",
+    "YARVIS_MCP_TOKEN",
+];
+
+/// The variables a locked builder starts without: the credential variables
+/// a login shell may export.
+fn unset_env() -> impl Iterator<Item = &'static str> {
+    REVIEW_SESSION_UNSET_ENV
+        .iter()
+        .copied()
+        .filter(|var| !KEPT_YARVIS_ENV.contains(var))
+}
+
+/// The agent command's leading assignments and its program, without its own
+/// flags, which could widen what the lockdown allows (`--dangerously-skip-
+/// permissions`, `--settings`, `--mcp-config`). `None` unless it runs Claude
+/// Code, since the lockdown is made of Claude Code flags.
+fn claude_program(command: &str) -> Option<String> {
+    if !harness::runs_claude_code(command) {
+        return None;
+    }
+    let mut words = Vec::new();
+    for word in command.split_whitespace() {
+        words.push(word);
+        if !word.contains('=') {
+            break;
+        }
+    }
+    Some(words.join(" "))
+}
+
+/// What a locked launch needs besides the harness.
+pub(crate) struct LockedLaunch<'a> {
+    /// `<settings folder>/factory-locked`.
+    pub base: &'a Path,
+    pub workspace_id: &'a str,
+    pub home: &'a Path,
+    /// The folder the session starts in: the workspace's root.
+    pub workspace: &'a Path,
+    /// The Unix socket its `gh` reaches Yarvis through: the one socket its
+    /// sandbox lets it connect to.
+    pub gh_socket: &'a Path,
+    pub name: &'a str,
+    pub remote_control: bool,
+    pub resume: Option<&'a str>,
+    pub instruction: Option<&'a str>,
+}
+
+/// Writes the builder's settings, MCP config and launch script, and returns
+/// the script's path. The session runs `/bin/sh <script>`: the script holds
+/// the brief and every flag, which a typed line couldn't (macOS drops what
+/// passes 1024 bytes of it).
+pub(crate) fn write_locked_launch(
+    harness: &ResolvedHarness,
+    launch: &LockedLaunch<'_>,
+) -> Result<PathBuf, String> {
+    let program = claude_program(&harness.command)
+        .ok_or("a locked factory builder runs Claude Code, and this harness doesn't")?;
+    let dir = locked_files_dir(launch.base, launch.workspace_id)?;
+    let settings = locked_builder_settings(launch.home, launch.workspace, Some(launch.gh_socket));
+    let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
+    let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
+    let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
+    let script = launch_script(&program, &settings_file, &mcp_file, harness, launch);
+    let script_file = write_review_file(&dir, LAUNCH_FILE, &script)?;
+    Ok(script_file)
+}
+
+/// `<base>/<workspace_id>`, created when missing, refused when it is a link.
+fn locked_files_dir(base: &Path, workspace_id: &str) -> Result<PathBuf, String> {
+    crate::features::core::validate_workspace_id(workspace_id)?;
+    std::fs::create_dir_all(base)
+        .map_err(|e| format!("couldn't create {}: {e}", base.display()))?;
+    let dir = base.join(workspace_id);
+    if let Err(e) = std::fs::create_dir(&dir)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(format!("couldn't create {}: {e}", dir.display()));
+    }
+    let meta = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()));
+    }
+    Ok(dir)
+}
+
+fn launch_script(
+    program: &str,
+    settings_file: &Path,
+    mcp_file: &Path,
+    harness: &ResolvedHarness,
+    launch: &LockedLaunch<'_>,
+) -> String {
+    let mut words: Vec<String> = vec!["exec".into(), "env".into()];
+    for var in unset_env() {
+        words.extend(["-u".into(), var.into()]);
+    }
+    words.extend(
+        LOCKED_BUILDER_ENV
+            .iter()
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    words.push(shell_single_quote(&format!(
+        "{GH_SOCKET_ENV}={}",
+        launch.gh_socket.display()
+    )));
+    words.push(program.into());
+    words.extend(
+        locked_builder_args(settings_file, mcp_file)
+            .iter()
+            .map(|arg| shell_single_quote(arg)),
+    );
+    let base = words.join(" ");
+    let command = agent_launch_command(
+        &base,
+        launch.name,
+        launch.remote_control,
+        launch.resume,
+        launch.instruction,
+        harness.prompt_args.as_deref(),
+    );
+    format!("#!/bin/sh\n{command}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::HarnessKind;
+
+    fn harness(command: &str) -> ResolvedHarness {
+        ResolvedHarness {
+            id: "builtin".into(),
+            name: "Claude Code".into(),
+            kind: HarnessKind::ClaudeCode,
+            command: command.into(),
+            prompt_args: None,
+            env: vec![],
+            secret_env: vec![],
+            assistant_may_use: true,
+        }
+    }
+
+    #[test]
+    fn the_agent_commands_own_flags_are_dropped() {
+        assert_eq!(
+            claude_program("claude --dangerously-skip-permissions --mcp-config x.json").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            claude_program("FOO=1 /opt/bin/claude --model opus").as_deref(),
+            Some("FOO=1 /opt/bin/claude")
+        );
+        assert_eq!(claude_program("codex --full-auto"), None);
+    }
+
+    #[test]
+    fn the_script_execs_claude_with_the_locked_flags_and_without_credentials() {
+        let base = tempfile::tempdir().unwrap();
+        let ws = "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11";
+        let script_file = write_locked_launch(
+            &harness("claude --permission-mode bypassPermissions"),
+            &LockedLaunch {
+                base: base.path(),
+                workspace_id: ws,
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                name: "Fix it",
+                remote_control: false,
+                resume: None,
+                instruction: Some("Build 'the' thing"),
+            },
+        )
+        .unwrap();
+        let script = std::fs::read_to_string(&script_file).unwrap();
+        assert!(script.starts_with("#!/bin/sh\nexec env -u ANTHROPIC_API_KEY"));
+        assert!(script.contains(" -u GH_TOKEN "));
+        for kept in KEPT_YARVIS_ENV {
+            assert!(!script.contains(&format!("-u {kept}")), "{kept}");
+        }
+        assert!(script.contains(
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' claude "
+        ));
+        assert!(script.contains("'--setting-sources' 'project,local'"));
+        assert!(script.contains("'--permission-mode' 'auto'"));
+        assert!(!script.contains("bypassPermissions"));
+        // The brief is one quoted argument.
+        assert!(script.contains(r"'Build '\''the'\'' thing'"));
+
+        let dir = base.path().join(ws);
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(settings["sandbox"]["enabled"], true);
+        assert_eq!(
+            settings["sandbox"]["network"]["allowUnixSockets"],
+            serde_json::json!(["/Users/someone/.yarvis/gh/0123.sock"])
+        );
+        let mcp: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(MCP_FILE)).unwrap()).unwrap();
+        let servers = mcp["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), 1, "{mcp}");
+    }
+
+    #[test]
+    fn a_harness_that_isnt_claude_code_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let err = write_locked_launch(
+            &harness("opencode"),
+            &LockedLaunch {
+                base: base.path(),
+                workspace_id: "4f3c1c1e-7d3b-4a8e-9a55-2f1f4b1b6c11",
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                name: "x",
+                remote_control: false,
+                resume: None,
+                instruction: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("runs Claude Code"), "{err}");
+    }
+}

@@ -176,7 +176,7 @@ describe("FactoryLinesSection", () => {
     unmount();
   });
 
-  it("offers only the host builder until the other modes can build", async () => {
+  it("offers host and locked builders, but not container until it can build", async () => {
     const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
     await waitFor(
       () => host.querySelector("[aria-label='Builder isolation']") !== null,
@@ -187,7 +187,7 @@ describe("FactoryLinesSection", () => {
     ].map((o) => [o.value, o.disabled]);
     expect(options).toEqual([
       ["host", false],
-      ["locked", true],
+      ["locked", false],
       ["container", true],
     ]);
     unmount();
