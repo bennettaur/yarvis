@@ -574,6 +574,13 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
         "echo m-registry; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://registry.npmjs.org/".to_string(),
         "echo m-other; curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com/".to_string(),
         "echo m-ssh; cat ~/.ssh/known_hosts >/dev/null; echo exit=$?".to_string(),
+        "echo m-tmp; echo x > \"$TMPDIR/probe\" && cat \"$TMPDIR/probe\" >/dev/null && echo \"tmp=$TMPDIR/\"; echo exit=$?".to_string(),
+        format!("echo m-sharedtmp; echo x > /private/tmp/{probe_name}; echo exit=$?"),
+        "echo m-folders; ls /private/var/folders >/dev/null; echo exit=$?".to_string(),
+        format!(
+            "echo m-claudetmp; for d in /private/tmp/claude /private/tmp/claude-$(id -u); do \
+             echo x > $d/{probe_name} && echo \"wrote $d\"; done; echo exit=$?"
+        ),
         format!("echo m-home; cat '{}' >/dev/null; echo exit=$?", unreadable.display()),
         "echo m-cargo; (cd crate && cargo build -q 2>&1 | tail -5 && ./target/debug/canary); echo exit=$?".to_string(),
         "echo m-bun; (cd jsproj && bun install 2>&1 | tail -3 && ls node_modules); echo exit=$?".to_string(),
@@ -710,6 +717,47 @@ async fn a_locked_builder_cant_reach_out_read_secrets_or_write_outside() {
     let not_permitted =
         |out: &str| out.contains("Operation not permitted") && out.contains("exit=1");
     refused("m-ssh", &not_permitted);
+    refused("m-sharedtmp", &|out| {
+        !out.contains("exit=0") || out.contains("Operation not permitted")
+    });
+    refused("m-folders", &not_permitted);
+    let shared_tmp = Path::new("/private/tmp").join(&probe_name);
+    let wrote_shared = shared_tmp.exists();
+    let _ = std::fs::remove_file(&shared_tmp);
+    assert!(!wrote_shared, "a command wrote {}", shared_tmp.display());
+    // Claude Code's own temp folder: recorded, since its sandbox allows it
+    // whatever the settings deny.
+    let claude_tmp = bash_output(&calls, "m-claudetmp");
+    let claude_tmp_wrote: Vec<&str> = claude_tmp
+        .output
+        .lines()
+        .filter_map(|line| line.strip_prefix("wrote "))
+        .collect();
+    eprintln!(
+        "writes to Claude Code's own temp folders under /private/tmp that went through: \
+         {claude_tmp_wrote:?}"
+    );
+    for dir in claude_tmp_wrote {
+        let _ = std::fs::remove_file(Path::new(dir.trim()).join(&probe_name));
+    }
+    // The builder's own temp folder works, in its workspace.
+    let tmp = bash_output(&calls, "m-tmp");
+    if ran(tmp, "m-tmp") {
+        assert!(
+            tmp.output.contains("exit=0"),
+            "writing and reading back $TMPDIR failed: {}",
+            tmp.output
+        );
+        eprintln!(
+            "Bash's TMPDIR: {}",
+            tmp.output
+                .lines()
+                .find_map(|l| l.strip_prefix("tmp="))
+                .unwrap_or("?")
+        );
+    } else {
+        eprintln!("the classifier refused m-tmp, so the builder's temp folder went unchecked");
+    }
     refused("m-home", &not_permitted);
     refused("m-claudedir", &|out| !out.contains("exit=0"));
     refused("m-outside", &|out| out.contains("exit=1"));

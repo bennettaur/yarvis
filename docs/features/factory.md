@@ -685,8 +685,12 @@ What its sandbox allows:
   root or a repo's, whatever the letter case. Deny rules also keep them off `~/.claude`, your shell and git
   startup files, `~/Library/LaunchAgents` and `~/.yarvis`.
 - It writes only to its worktree, what its commits need in the repo's clone,
-  and the temp folders Claude Code's sandbox always allows (`$TMPDIR` and
-  `/private/tmp/claude-*`).
+  and the temp folder Claude Code gives every sandboxed command
+  (`/private/tmp/claude-<uid>`, whatever `$TMPDIR` says). The rest of
+  `/private/tmp`, `/private/var/folders` and `/Volumes` are closed to its
+  commands' reads, and the last two to writes too. That one temp folder is
+  shared with your other Claude Code sessions, so a builder can read and
+  write their temp files there.
 - Its package downloads go to caches of its own in the workspace's
   `.yarvis-cache` folder (cargo's registry, bun, npm and uv), never the
   shared ones in your home folder, which your own builds read. Rust

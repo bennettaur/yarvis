@@ -143,6 +143,24 @@ const READABLE_HOME_PATHS: [&str; 11] = [
     ".gitconfig",
 ];
 
+/// Folders every process on the Mac shares, which hold other programs' temp
+/// files and mounted disks. Denied to a locked builder's commands for reads.
+const SHARED_FOLDERS: [&str; 3] = ["/private/tmp", "/private/var/folders", "/Volumes"];
+
+/// The folder Claude Code gives each sandboxed Bash command as `$TMPDIR`,
+/// whatever the environment says (checked against 2.1.352).
+fn claude_code_tmp() -> String {
+    // SAFETY: getuid has no preconditions and can't fail.
+    format!("/private/tmp/claude-{}", unsafe { libc::getuid() })
+}
+
+/// The shared folders also denied for writes. Not `/private/tmp`: Claude Code
+/// points every Bash command's `$TMPDIR` at `/private/tmp/claude-<uid>` and
+/// writes its cwd file there through the command's own shell, so denying it
+/// breaks every Bash call. That folder is shared with the user's other Claude
+/// Code sessions, and is the one shared folder its commands can read and write.
+const UNWRITABLE_SHARED_FOLDERS: [&str; 2] = ["/private/var/folders", "/Volumes"];
+
 /// Files outside its workspace a locked builder's Edit and Write tools are
 /// refused even if the edit guard fails: the user's shell and git startup
 /// files, launch agents, Claude Code's config and Yarvis's.
@@ -201,6 +219,7 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
     // by name, so an allowed folder above one never re-opens it.
     let deny_read: Vec<String> = std::iter::once(home.to_path_buf())
         .chain(SECRET_HOME_PATHS.iter().map(|p| home.join(p)))
+        .chain(SHARED_FOLDERS.iter().map(PathBuf::from))
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let allow_read: Vec<String> = workspaces
@@ -209,6 +228,14 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
         .chain(READABLE_HOME_PATHS.iter().map(|p| home.join(p)))
         .chain(paths.readable.iter().cloned())
         .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    // Claude Code points every Bash command's `$TMPDIR` here, so commands
+    // must read back what they write. The read tools aren't given it: it
+    // also holds the user's other sessions' temp files.
+    let sandbox_allow_read: Vec<String> = allow_read
+        .iter()
+        .cloned()
+        .chain([claude_code_tmp()])
         .collect();
     let guard = format!(
         "{} {} {} || exit 2",
@@ -261,7 +288,11 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
                 "allowedDomains": LOCKED_BUILDER_DOMAINS,
                 "allowUnixSockets": [paths.gh_socket.to_string_lossy()],
             },
-            "filesystem": { "denyRead": deny_read, "allowRead": allow_read },
+            "filesystem": {
+                "denyRead": deny_read,
+                "allowRead": sandbox_allow_read,
+                "denyWrite": UNWRITABLE_SHARED_FOLDERS,
+            },
         },
     })
 }
@@ -650,7 +681,8 @@ mod tests {
             hook["hooks"][0]["command"],
             r"'/Applications/Yarvis.app/yarvis-server' locked-edit-guard '/Users/someone/w/it'\''s' || exit 2"
         );
-        // The read tools get the roots Bash's sandbox may read, and no more.
+        // The read tools get the roots Bash's sandbox may read, and no more,
+        // bar Claude Code's shared temp folder.
         let read_hook = &settings["hooks"]["PreToolUse"][1];
         assert_eq!(read_hook["matcher"], "Read|Grep|Glob|LSP");
         let command = read_hook["hooks"][0]["command"].as_str().unwrap();
@@ -658,8 +690,17 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|root| shell_quote(root.as_str().unwrap()))
+            .map(|root| root.as_str().unwrap())
+            .filter(|root| *root != claude_code_tmp())
+            .map(shell_quote)
             .collect();
+        assert_eq!(
+            roots.len() + 1,
+            settings["sandbox"]["filesystem"]["allowRead"]
+                .as_array()
+                .unwrap()
+                .len()
+        );
         assert_eq!(
             command,
             format!(
