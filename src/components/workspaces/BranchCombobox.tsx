@@ -37,7 +37,7 @@ export default function BranchCombobox({
   onChange: (value: string) => void;
 }) {
   // False until the user types, so reopening on a picked branch lists them all.
-  const [typed, setTyped] = useState(false);
+  const [hasTyped, setHasTyped] = useState(false);
   const [open, setOpen] = useState(false);
   // -1 highlights nothing, so Enter keeps what was typed.
   const [highlight, setHighlight] = useState(-1);
@@ -48,8 +48,8 @@ export default function BranchCombobox({
   const listShown = open && Array.isArray(branches);
 
   const options = useMemo(
-    () => filterBranches(branches, typed ? value : ""),
-    [branches, typed, value],
+    () => filterBranches(branches, hasTyped ? value : ""),
+    [branches, hasTyped, value],
   );
 
   // Scroll the highlighted option into view when keyboard navigation moves it
@@ -61,13 +61,13 @@ export default function BranchCombobox({
 
   const openList = () => {
     setOpen(true);
-    setTyped(false);
+    setHasTyped(false);
     setHighlight(-1);
   };
 
   const commit = (next: string) => {
     onChange(next);
-    setTyped(false);
+    setHasTyped(false);
     setOpen(false);
   };
 
@@ -76,10 +76,11 @@ export default function BranchCombobox({
       openList();
       return;
     }
-    if (e.key === "ArrowDown") {
+    // A hidden list takes no highlight, or Enter would pick a row once it arrives.
+    if (e.key === "ArrowDown" && listShown) {
       e.preventDefault();
       setHighlight((index) => Math.min(index + 1, options.length - 1));
-    } else if (e.key === "ArrowUp") {
+    } else if (e.key === "ArrowUp" && listShown) {
       e.preventDefault();
       setHighlight((index) => Math.max(index - 1, 0));
     } else if (e.key === "Enter") {
@@ -93,7 +94,7 @@ export default function BranchCombobox({
   };
 
   // filterBranches always prepends the "New branch" reset, so a lone option
-  // means the query matched none of the available branches.
+  // means the search matched none of the available branches.
   const noMatches = options.length === 1;
 
   return (
@@ -114,7 +115,7 @@ export default function BranchCombobox({
         onBlur={() => setOpen(false)}
         onChange={(e) => {
           onChange(e.target.value);
-          setTyped(true);
+          setHasTyped(true);
           setOpen(true);
           setHighlight(-1);
         }}

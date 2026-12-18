@@ -175,6 +175,7 @@ struct NewWorkspaceView: View {
 private struct RepoPickRow: View {
     @Bindable var model: NewWorkspaceModel
     let repo: Repo
+
     var body: some View {
         HStack(spacing: 8) {
             Toggle(isOn: Binding(get: { model.ticked.contains(repo.id) }, set: { _ in model.toggle(repo) })) {

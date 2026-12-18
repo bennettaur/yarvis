@@ -41,11 +41,14 @@ describe("BranchCombobox typing", () => {
   /** Mounts the field holding its own value, as the form does. */
   async function mountField(list: string[] | "loading") {
     const committed: string[] = [];
+    let arrive: (next: string[]) => void = () => {};
     function Field() {
       const [value, setValue] = useState("");
+      const [shown, setShown] = useState(list);
+      arrive = setShown;
       return (
         <BranchCombobox
-          branches={list}
+          branches={shown}
           value={value}
           onChange={(next) => {
             committed.push(next);
@@ -57,7 +60,12 @@ describe("BranchCombobox typing", () => {
     const mounted = await mountForInteraction(<Field />);
     unmount = mounted.unmount;
     const input = mounted.host.querySelector("input")!;
-    return { input, committed, host: mounted.host };
+    return {
+      input,
+      committed,
+      host: mounted.host,
+      arrive: (next: string[]) => flushSync(() => arrive(next)),
+    };
   }
 
   const press = (input: HTMLInputElement, key: string) =>
@@ -93,14 +101,34 @@ describe("BranchCombobox typing", () => {
     expect(input.value).toBe("feature/logout");
   });
 
+  it("lists every branch when reopened on a picked one", async () => {
+    const { input, host } = await mountField(branches);
+    input.focus();
+    flushSync(() => typeInto(input, "logout"));
+    const option = host.querySelectorAll('[role="option"]')[1]!;
+    flushSync(() => {
+      option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    });
+    expect(input.value).toBe("feature/logout");
+    flushSync(() => input.blur());
+    flushSync(() => input.focus());
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(branches.length + 1);
+  });
+
   it("takes typed text while branches are still loading", async () => {
-    const { input, host } = await mountField("loading");
+    const { input, host, arrive } = await mountField("loading");
     input.focus();
     flushSync(() => typeInto(input, "pasted"));
     press(input, "ArrowDown");
     press(input, "Enter");
     expect(input.value).toBe("pasted");
     expect(host.querySelector('[role="listbox"]')).toBeNull();
+
+    // An arrow pressed before the list arrived must not leave a row highlighted.
+    press(input, "ArrowDown");
+    arrive(branches);
+    press(input, "Enter");
+    expect(input.value).toBe("pasted");
   });
 });
 
