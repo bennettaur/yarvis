@@ -28,7 +28,14 @@ struct WorkspaceSidePanel: View {
                         Text("PR checks show for the workspace's own worktree.")
                             .font(.caption).foregroundStyle(.secondary)
                     } else if let repo = model.sideRepo {
-                        PrChecksView(repo: repo)
+                        PrChecksView(model: model, repo: repo)
+                    } else {
+                        noRepo
+                    }
+                case .stack:
+                    if let repo = model.sideRepo {
+                        WorkspaceStackView(model: model, repo: repo, worktree: model.sideWorktree)
+                            .id(model.side?.value)
                     } else {
                         noRepo
                     }
@@ -328,11 +335,25 @@ struct ReviewCommentCard: View {
 
 // MARK: - PR checks
 
-/// The primary worktree's PR, as the server's poller last saw it.
+/// The primary worktree's PR, as the server's poller last saw it, then its
+/// checks read live from the provider.
 private struct PrChecksView: View {
+    let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
 
     var body: some View {
+        ScrollView {
+            summary.frame(maxWidth: .infinity, alignment: .leading)
+            if let pr = repo.pr, let number = pr.prNumber, pr.prUrl != nil {
+                let ref = linkedPrRef(url: pr.prUrl, owner: repo.repo.owner, repo: repo.repo.repo, number: number)
+                WorkspaceFailingChecks(model: model, ref: ref)
+                    .id(ref.key)
+                    .padding(.top, 8)
+            }
+        }
+    }
+
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let pr = repo.pr, pr.lastPolledAt != nil {
                 if let number = pr.prNumber {
@@ -366,5 +387,388 @@ private struct PrChecksView: View {
             }
         }
         .font(.callout)
+    }
+}
+
+/// Every check on the PR, the failing ones pulled to the top with a button
+/// that hands them to the workspace's coding agent. Read from the provider,
+/// not the poller's counts, so each check can be named and opened. Typing
+/// into a busy agent, and sending a second time, are confirmed first, as for
+/// conflicts. Keyed on the PR by its host.
+private struct WorkspaceFailingChecks: View {
+    let model: WorkspaceDetailModel
+    let ref: PrRef
+
+    private enum Step: Equatable {
+        case idle, pending
+        case confirm(reason: String)
+        case done(AgentHandOff)
+        /// Asking whether to send again, so a stray second click doesn't.
+        case again(AgentHandOff)
+        case error(String)
+    }
+
+    @State private var detail: PrDetail?
+    @State private var loadError: String?
+    @State private var refreshing = false
+    @State private var step = Step.idle
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let detail {
+                let failing = detail.checks.filter(isFailingCheck)
+                if !failing.isEmpty { failingSection(detail, failing) }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("All checks").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(refreshing ? "Refreshing…" : "Refresh") { Task { await load() } }
+                            .controlSize(.small)
+                            .disabled(refreshing)
+                    }
+                    PrChecksList(detail: detail).font(.caption)
+                }
+            } else if let loadError {
+                Text(loadError).font(.caption).foregroundStyle(.red)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task { await load() }
+    }
+
+    private func failingSection(_ detail: PrDetail, _ failing: [PrCheck]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("\(failing.count) failing check\(failing.count == 1 ? "" : "s")")
+                .font(.caption.weight(.medium))
+            ForEach(Array(failing.enumerated()), id: \.offset) { _, check in
+                HStack(spacing: 6) {
+                    Text(checkGlyph(check)).foregroundStyle(.red)
+                    if let url = clipboardSafeURL(check.url) {
+                        Button(check.name) { openExternal(url) }.buttonStyle(.link).help(url)
+                    } else {
+                        Text(check.name)
+                    }
+                    Spacer()
+                    Text(checkOutcome(check)).foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
+            actions(detail)
+        }
+        .padding(8)
+        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.red.opacity(0.35)))
+    }
+
+    @ViewBuilder private func actions(_ detail: PrDetail) -> some View {
+        let blocker = fixChecksBlocker(detail)
+        VStack(alignment: .leading, spacing: 4) {
+            switch step {
+            case .idle, .pending, .error:
+                Button(step == .pending ? "Handing off…" : "Fix with Claude") { run(confirm: false) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .disabled(step == .pending || blocker != nil)
+                    .help(blocker ?? "Have the workspace's coding agent read the failing checks' logs, fix what the PR broke and push")
+                if case .error(let message) = step {
+                    Text(message).foregroundStyle(.red)
+                }
+            case .confirm(let reason):
+                Text("\(reason) Send anyway?").foregroundStyle(.orange)
+                HStack {
+                    Button("Send anyway") { run(confirm: true) }
+                    Button("Cancel") { step = .idle }
+                }
+                .controlSize(.small)
+            case .done(let handOff):
+                Text(fixChecksDoneMessage(handOff)).foregroundStyle(.green)
+                Button("Send again") { step = .again(handOff) }
+                    .controlSize(.small)
+                    .help("Hand the failing checks to the agent again")
+            case .again(let handOff):
+                Text(fixChecksDoneMessage(handOff)).foregroundStyle(.green)
+                Text("Send the instructions again?").foregroundStyle(.orange)
+                HStack {
+                    Button("Yes, send again") { run(confirm: false) }
+                    Button("Cancel") { step = .done(handOff) }
+                }
+                .controlSize(.small)
+            }
+        }
+        .font(.caption)
+    }
+
+    private func load() async {
+        refreshing = true
+        defer { refreshing = false }
+        do {
+            detail = try await model.client.prDetail(ref)
+            loadError = nil
+        } catch {
+            // A failed refresh keeps the checks on screen.
+            if detail == nil { loadError = error.localizedDescription }
+        }
+    }
+
+    private func run(confirm: Bool) {
+        step = .pending
+        Task {
+            do {
+                let handOff = try await model.client.fixPrChecks(ref, confirm: confirm)
+                if handOff.needsConfirm {
+                    step = .confirm(reason: handOff.reason ?? "")
+                    return
+                }
+                step = .done(handOff)
+                if handOff.outcome == "created" { model.app.openWorkspace(id: handOff.workspaceId) }
+            } catch {
+                step = .error(error.localizedDescription)
+            }
+        }
+    }
+}
+
+// MARK: - Stack
+
+/// The chain of PRs this repo's branch sits in, read in the worktree the
+/// panel shows, and merging the stack up to the current layer. A layer
+/// checked out in another of the repo's worktrees can be switched to from its
+/// row. It loads on open and offers a refresh rather than polling: a read
+/// costs a `gh stack view` and a provider call per layer.
+private struct WorkspaceStackView: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    let worktree: String?
+
+    @State private var data: WorkspaceStack?
+    @State private var error: String?
+    /// Nil leaves `gh` on the repo's last-used method.
+    @State private var method: MergeMethod?
+    // The merge is irreversible and takes layers the button alone doesn't
+    // show, so it needs a second press with the count spelled out.
+    @State private var confirming = false
+    @State private var merging = false
+    @State private var mergeOutput: String?
+    /// Only the newest read may write back, as Refresh can be pressed twice.
+    @State private var latest = 0
+
+    private var branch: String? {
+        guard let worktree else { return repo.branch }
+        return model.worktreeOptions(repo).first { $0.path == worktree }?.branch
+    }
+
+    var body: some View {
+        Group {
+            if let data {
+                content(data)
+            } else if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .task { await load() }
+    }
+
+    @ViewBuilder private func content(_ data: WorkspaceStack) -> some View {
+        if let stack = data.stack, !stack.entries.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let error { Text("Couldn't refresh: \(error)").foregroundStyle(.red) }
+                    HStack {
+                        Text("\(stack.entries.count) PR\(stack.entries.count == 1 ? "" : "s")"
+                            + (stack.stackNumber.map { " · stack #\($0)" } ?? ""))
+                            .foregroundStyle(.secondary)
+                        Button("Refresh") { Task { await load() } }.controlSize(.small)
+                    }
+                    StackLayers(model: model, repo: repo, stack: stack, branch: branch)
+                    if let reason = data.prStackError {
+                        Text("Checks and reviews are unavailable (\(reason)), so each layer shows only what gh stack knows.")
+                            .foregroundStyle(.tertiary)
+                    }
+                    let stale = stackNeedsUpdateCount(stack)
+                    if stale > 0 {
+                        Text("\(stale) branch\(stale == 1 ? " needs" : "es need") restacking — run gh stack rebase in this workspace.")
+                            .foregroundStyle(.orange)
+                    }
+                    if let reason = data.ghStackError {
+                        Text("Derived from branch names; gh stack is unavailable here (\(reason)), so the stack can't be merged from yarvis.")
+                            .foregroundStyle(.tertiary)
+                    } else if let target = currentStackLayer(stack) {
+                        mergeControls(stack, target: target)
+                    }
+                    if let mergeOutput {
+                        Text(mergeOutput)
+                            .font(.caption2.monospaced())
+                            .textSelection(.enabled)
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("No stack for \(branch ?? "this detached HEAD").")
+                if let reason = data.ghStackError { Text("gh stack: \(reason)").foregroundStyle(.tertiary) }
+                if let reason = data.prStackError { Text("GitHub: \(reason)").foregroundStyle(.tertiary) }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func mergeControls(_ stack: PrStack, target: StackEntry) -> some View {
+        let plan = stackMergePlan(stack, upTo: target.number)
+        return VStack(alignment: .leading, spacing: 4) {
+            Divider()
+            HStack(spacing: 6) {
+                Picker("Merge method", selection: $method) {
+                    Text("Last-used method").tag(MergeMethod?.none)
+                    Text("Squash").tag(MergeMethod?.some(.squash))
+                    Text("Merge commit").tag(MergeMethod?.some(.merge))
+                    Text("Rebase").tag(MergeMethod?.some(.rebase))
+                }
+                .labelsHidden()
+                .fixedSize()
+                Button(merging ? "Merging…"
+                       : confirming ? "Merge \(plan.count) PR\(plan.count == 1 ? "" : "s") — confirm"
+                       : "Merge stack up to #\(target.number)") {
+                    if confirming { merge(target: target, plan: plan) } else { confirming = true }
+                }
+                .controlSize(.small)
+                .disabled(merging)
+                if confirming && !merging {
+                    Button("Cancel") { confirming = false }.buttonStyle(.borderless).controlSize(.small)
+                }
+            }
+            Text("Merges \(plan.map { "#\($0)" }.joined(separator: ", ")) — all of them or none.")
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    private func load() async {
+        latest += 1
+        let seq = latest
+        error = nil
+        do {
+            let fresh = try await model.client.workspaceRepoStack(id: model.id, repo: repo.id, worktree: worktree)
+            if seq == latest { data = fresh }
+        } catch {
+            // What is on screen stays: a failed refresh says so without taking the stack away.
+            if seq == latest { self.error = error.localizedDescription }
+        }
+    }
+
+    private func merge(target: StackEntry, plan: [Int]) {
+        merging = true
+        mergeOutput = nil
+        let (client, id, repoId, worktree, method) = (model.client, model.id, repo.id, worktree, method)
+        Task {
+            defer {
+                merging = false
+                confirming = false
+            }
+            do {
+                let result = try await model.app.withFreshCode {
+                    try await client.mergeWorkspaceRepoStack(id: id, repo: repoId, upTo: target.number, expect: plan,
+                                                             method: method, worktree: worktree)
+                }
+                mergeOutput = result.output.isEmpty ? (result.merged ? "Merged." : "Nothing was merged.") : result.output
+                await load()
+            } catch {
+                mergeOutput = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// A stack of PRs, top (furthest from the trunk) first, with the branch the
+/// bottom targets underneath. A row opens its PR in a review workspace; a
+/// layer checked out in another worktree of the repo has a View button.
+private struct StackLayers: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    let stack: PrStack
+    let branch: String?
+    @State private var openError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(stack.entries.reversed().enumerated()), id: \.offset) { _, entry in
+                row(entry)
+            }
+            HStack(spacing: 6) {
+                Text("└").frame(width: 14)
+                Text(stack.entries.first?.baseRef.isEmpty == false ? stack.entries[0].baseRef : stack.trunk)
+                    .font(.caption.monospaced())
+            }
+            .foregroundStyle(.secondary)
+            if let openError { Text(openError).foregroundStyle(.red) }
+        }
+    }
+
+    private func row(_ entry: StackEntry) -> some View {
+        let glance = stackEntryGlance(entry)
+        let isCurrent = entry.isCurrent == true
+        let layerWorktree = entry.headRef == branch ? nil
+            : model.worktreeOptions(repo).first { $0.branch == entry.headRef }
+        return HStack(alignment: .top, spacing: 6) {
+            Text(glance.icon).font(.caption2).foregroundStyle(prGlanceColor(glance)).frame(width: 14)
+            Button { open(entry) } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        if entry.hasPullRequest {
+                            Text("#\(entry.number)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Text(entry.title.isEmpty ? entry.headRef : entry.title)
+                            .foregroundStyle(entry.hasPullRequest ? .primary : .secondary)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 8) {
+                        Text(glance.label).foregroundStyle(prGlanceColor(glance))
+                        Text(entry.headRef).font(.caption2.monospaced()).lineLimit(1)
+                        if entry.needsUpdate == true {
+                            Text("needs restack").foregroundStyle(.orange)
+                                .help("The layer below has moved since this branch")
+                        }
+                        if isCurrent { Text("you are here").foregroundStyle(.indigo) }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!entry.hasPullRequest)
+            .help(entry.hasPullRequest ? "Review #\(entry.number) in yarvis" : "This branch has no PR yet")
+            if let wt = layerWorktree {
+                Button("View") { model.sideSelection = SideSelection(workspaceRepoId: repo.id,
+                                                                     worktree: wt.primary ? nil : wt.path).value }
+                    .buttonStyle(.borderless)
+                    .help("Show the files and changes in \(wt.primary ? repo.worktreePath : wt.path)")
+            }
+            if !entry.url.isEmpty {
+                Button("↗") { openExternal(entry.url) }
+                    .buttonStyle(.borderless)
+                    .help("Open #\(entry.number) on GitHub")
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(isCurrent ? Color.indigo.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func open(_ entry: StackEntry) {
+        guard let review = model.app.review else { return }
+        openError = nil
+        Task {
+            do { try await review.openPr(entry.ref) } catch { openError = error.localizedDescription }
+        }
     }
 }
