@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { postPrComment } from "../../lib/pr/api";
 import { invalidate, prDetailKey } from "../../lib/pr/cache";
+import type { ExpandedRow } from "../../lib/pr/expand";
 import type { DiffSide, PrFile, PrRef, ReviewThread, SeenCommits } from "../../lib/pr/types";
 import { invalidateLastReview } from "../../lib/reviewWorkspaces/sinceReview";
 import { CommentComposer, describeLines, needsLineLabel, ThreadView } from "./ThreadView";
@@ -59,6 +60,19 @@ export interface LineComments {
    * side to cover every line between it and this one instead.
    */
   openComposer: (side: DiffSide, line: number, extend?: boolean) => void;
+  /**
+   * Starts a drag from a line's "+": the composer opens there and follows the
+   * pointer through `dragOver` until the mouse button comes up.
+   */
+  startDrag: (side: DiffSide, line: number) => void;
+  dragOver: (side: DiffSide, line: number) => void;
+  /** Whether a line is inside the open composer's range, to shade it. */
+  inComposerRange: (side: DiffSide, line: number | null) => boolean;
+  /**
+   * The current text of the lines a comment covers, for a suggested change, or
+   * null where the provider can't apply one or the text isn't known.
+   */
+  suggestionFor: (target: CommentTarget) => string | null;
   closeComposer: () => void;
   submit: (target: CommentTarget, body: string) => Promise<void>;
   /** Reply and resolve for the threads this file shows. */
@@ -72,16 +86,44 @@ function extendTarget(current: CommentTarget, line: number): CommentTarget {
   return first < last ? { side: current.side, line: last, startLine: first } : current;
 }
 
+/** The range a drag from `anchor` to `line` covers. */
+function dragTarget(side: DiffSide, anchor: number, line: number): CommentTarget {
+  return anchor === line
+    ? { side, line }
+    : { side, line: Math.max(anchor, line), startLine: Math.min(anchor, line) };
+}
+
+/**
+ * Reads a line of the new file from a diff's rendered rows, marker column
+ * dropped. Lines the diff isn't showing read as undefined.
+ */
+export function useNewLineText(rows: readonly ExpandedRow[]): (line: number) => string | undefined {
+  const lines = useMemo(() => {
+    const byLine = new Map<number, string>();
+    for (const item of rows) {
+      if (item.kind !== "row") continue;
+      const { row } = item;
+      if (row.rightLine != null && (row.kind === "add" || row.kind === "context")) {
+        byLine.set(row.rightLine, row.text.slice(1));
+      }
+    }
+    return byLine;
+  }, [rows]);
+  return useCallback((line: number) => lines.get(line), [lines]);
+}
+
 /**
  * Owns one file's comment state, shared by whichever renderer is showing it.
  * `seen` is the head the renderer is showing, recorded as where the user
- * reviewed when they comment.
+ * reviewed when they comment. `newLineText` reads a line of the new file, which
+ * a suggested change starts from; without it there is no "Suggest change".
  */
 export function useLineComments(
   prRef: PrRef,
   file: PrFile,
   threads: ReviewThread[],
   seen?: SeenCommits,
+  newLineText?: (line: number) => string | undefined,
 ): LineComments {
   const byAnchor = useMemo(() => threadsByAnchor(threads), [threads]);
   const threadActions = useThreadActions(prRef, threads);
@@ -155,6 +197,48 @@ export function useLineComments(
     );
   };
 
+  // Where the drag started and the line it is over; a ref because every row's
+  // pointer handler reads it and none of them should re-render for it.
+  const drag = useRef<{ side: DiffSide; anchor: number; over: number } | null>(null);
+  useEffect(() => {
+    const end = () => {
+      drag.current = null;
+    };
+    window.addEventListener("mouseup", end);
+    return () => window.removeEventListener("mouseup", end);
+  }, []);
+
+  const startDrag = (side: DiffSide, line: number) => {
+    drag.current = { side, anchor: line, over: line };
+    openComposer(side, line);
+  };
+
+  const dragOver = (side: DiffSide, line: number) => {
+    const current = drag.current;
+    if (!current || current.side !== side || current.over === line) return;
+    current.over = line;
+    setComposer(dragTarget(side, current.anchor, line));
+  };
+
+  const inComposerRange = (side: DiffSide, line: number | null) =>
+    line != null &&
+    composer?.side === side &&
+    line >= (composer.startLine ?? composer.line) &&
+    line <= composer.line;
+
+  // GitHub applies a `suggestion` block, and only to the new file's lines.
+  // Azure Repos isn't offered one, since nothing here confirms it applies it.
+  const suggestionFor = (target: CommentTarget) => {
+    if (prRef.provider !== "github" || target.side !== "RIGHT" || !newLineText) return null;
+    const lines: string[] = [];
+    for (let line = target.startLine ?? target.line; line <= target.line; line++) {
+      const text = newLineText(line);
+      if (text === undefined) return null;
+      lines.push(text);
+    }
+    return lines.join("\n");
+  };
+
   return {
     threadsAt: (side, line) => byAnchor.get(anchorKey(side, line)),
     pending,
@@ -162,6 +246,10 @@ export function useLineComments(
     movedToFile,
     dismissMovedToFile: () => setMovedToFile(null),
     openComposer,
+    startDrag,
+    dragOver,
+    inComposerRange,
+    suggestionFor,
     closeComposer: () => setComposer(null),
     submit,
     threadActions,
@@ -252,6 +340,7 @@ export function LineCommentBlock({
       {target && (
         <CommentComposer
           label={needsLineLabel(target) ? `Commenting on ${describeLines(target)}` : undefined}
+          suggestion={comments.suggestionFor(target) ?? undefined}
           onSubmit={(body) => comments.submit(target, body)}
           onCancel={comments.closeComposer}
         />
@@ -288,6 +377,13 @@ export function LineActions({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * Shades the gutter of a line the open composer covers, so a drag shows what it
+ * has selected. Important, since the gutter also carries its row's add/delete
+ * colour.
+ */
+export const SELECTED_GUTTER_CLASS = "bg-sky-800/60! text-sky-200!";
+
 /** Shared shape of the per-line action buttons; the glyph's colour is the caller's. */
 const ACTION_CLASS =
   "flex size-5 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-sm leading-none shadow";
@@ -296,23 +392,41 @@ const ACTION_CLASS =
  * The hover-revealed "+" that opens the composer on a commentable line. Where
  * the caller supports it (`extendable`), shift-clicking stretches an open
  * composer to cover every line from its own to this one, the same gesture the
- * "?" uses, so a range needs no drag that would fight the browser's text
- * selection.
+ * "?" uses. With `onDragStart`, pressing it and dragging over other lines
+ * selects them the way GitHub's "+" does.
  */
 export function AddCommentButton({
   onClick,
+  onDragStart,
   extendable = false,
 }: {
   onClick: (extend: boolean) => void;
+  onDragStart?: () => void;
   extendable?: boolean;
 }) {
   const label = extendable
-    ? "Comment on this line — shift-click to extend the open comment to it"
+    ? "Comment on this line — drag or shift-click to cover more lines"
     : "Comment on this line";
   return (
     <button
       type="button"
-      onClick={(e) => onClick(e.shiftKey)}
+      onMouseDown={
+        onDragStart
+          ? (e) => {
+              // A shift-click extends through onClick instead.
+              if (e.button !== 0 || e.shiftKey) return;
+              // Keeps the browser from selecting the code the pointer drags across.
+              e.preventDefault();
+              onDragStart();
+            }
+          : undefined
+      }
+      onClick={(e) => {
+        // A pointer press already opened the composer on mousedown. A keyboard
+        // press (detail 0) has no mousedown, so it opens it here.
+        if (onDragStart && !e.shiftKey && e.detail > 0) return;
+        onClick(e.shiftKey);
+      }}
       title={label}
       // The glyph is the label a screen reader would otherwise read out, and
       // "plus" says nothing about what the button does.

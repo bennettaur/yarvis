@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { usePrDetail } from "../../../lib/pr/cache";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import InsightBlock from "../../pr/InsightCards";
@@ -57,7 +57,9 @@ export function useFileAnnotations({
     () => ({ filename: path, status: "", additions: 0, deletions: 0, patch: null }),
     [path],
   );
-  const comments = useLineComments(prRef, file, inline, seen);
+  const headLines = useMemo(() => headContent.split("\n"), [headContent]);
+  const newLineText = useCallback((line: number) => headLines[line - 1], [headLines]);
+  const comments = useLineComments(prRef, file, inline, seen, newLineText);
   const outdatedActions = useThreadActions(prRef, outdated);
   const insights = useReviewInsights(prRef);
   const [notice, setNotice] = useState<string | null>(null);
