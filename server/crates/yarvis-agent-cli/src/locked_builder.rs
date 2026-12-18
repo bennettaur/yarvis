@@ -27,7 +27,7 @@
 //! - Hooks stay on: Yarvis's own report idle, permission prompts and the
 //!   session's registration.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -386,15 +386,30 @@ const NEVER_COPIED: [&str; 7] = [
 ];
 /// Bounds on the copy, so a huge or deep skills folder can't stall a launch.
 const MAX_PLUGIN_FILES: usize = 2_000;
+const MAX_PLUGIN_DIRS: usize = 500;
 const MAX_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PLUGIN_DEPTH: usize = 8;
 /// Past this an AGENTS.md is left out rather than cut short.
 const MAX_INSTRUCTIONS_BYTES: u64 = 256 * 1024;
 
+/// Removes a folder the server owns, or a link or file planted in its place.
+fn remove_owned_dir(dir: &Path) -> Result<(), String> {
+    let removed = match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(dir),
+        Ok(_) => std::fs::remove_file(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    };
+    removed.map_err(|e| format!("couldn't clear {}: {e}", dir.display()))
+}
+
 /// Copies the workspace's `.claude/skills` and `.claude/agents` into
 /// `plugin_dir` as a plugin, replacing what was there. Only regular files
-/// are copied: links are skipped, never followed, and so are hook and
-/// settings files, so the copy can't run anything when it loads.
+/// are copied: every folder and file is opened relative to its parent with
+/// `O_NOFOLLOW`, so a link anywhere, `.claude` itself included, is skipped
+/// rather than followed, even one swapped in during the copy. Hook and
+/// settings files are left out, and so is a markdown file whose frontmatter
+/// could change what the session may do ([`plugin_markdown`]).
 pub fn write_workspace_plugin(workspace: &Path, plugin_dir: &Path) -> Result<(), String> {
     remove_owned_dir(plugin_dir)?;
     let manifest_dir = plugin_dir.join(".claude-plugin");
@@ -409,12 +424,17 @@ pub fn write_workspace_plugin(workspace: &Path, plugin_dir: &Path) -> Result<(),
         .map_err(|e| format!("couldn't write the plugin manifest: {e}"))?;
     let mut budget = CopyBudget {
         files: MAX_PLUGIN_FILES,
+        dirs: MAX_PLUGIN_DIRS,
         bytes: MAX_PLUGIN_BYTES,
     };
+    let Some(ws) = Dir::open(workspace) else {
+        return Err(format!("couldn't open {}", workspace.display()));
+    };
+    let Some(claude) = ws.open_dir(".claude") else {
+        return Ok(());
+    };
     for kind in PLUGIN_KINDS {
-        let source = workspace.join(".claude").join(kind);
-        let is_dir = std::fs::symlink_metadata(&source).is_ok_and(|m| m.is_dir());
-        if is_dir {
+        if let Some(source) = claude.open_dir(kind) {
             copy_tree(&source, &plugin_dir.join(kind), 0, &mut budget)?;
         }
     }
@@ -423,22 +443,111 @@ pub fn write_workspace_plugin(workspace: &Path, plugin_dir: &Path) -> Result<(),
 
 struct CopyBudget {
     files: usize,
+    dirs: usize,
     bytes: u64,
 }
 
-/// Removes a folder the server owns, or a link or file planted in its place.
-fn remove_owned_dir(dir: &Path) -> Result<(), String> {
-    let removed = match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(dir),
-        Ok(_) => std::fs::remove_file(dir),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    };
-    removed.map_err(|e| format!("couldn't clear {}: {e}", dir.display()))
+/// An open folder, read and descended through its descriptor alone.
+struct Dir(std::os::fd::OwnedFd);
+
+impl Dir {
+    /// Opens the folder at `path`, refusing a link in its last component.
+    fn open(path: &Path) -> Option<Dir> {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a valid C string; the descriptor is owned from here.
+        let fd = unsafe { libc::open(path.as_ptr(), DIR_FLAGS) };
+        Dir::from_raw(fd)
+    }
+
+    /// Opens the folder `name` in this one, never through a link.
+    fn open_dir(&self, name: &str) -> Option<Dir> {
+        let name = std::ffi::CString::new(name).ok()?;
+        // SAFETY: a valid descriptor and C string.
+        let fd = unsafe { libc::openat(self.raw(), name.as_ptr(), DIR_FLAGS) };
+        Dir::from_raw(fd)
+    }
+
+    /// Opens the regular file `name` in this one, never through a link and
+    /// without blocking on a FIFO.
+    fn open_file(&self, name: &std::ffi::CStr) -> Option<std::fs::File> {
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: a valid descriptor and C string.
+        let fd = unsafe { libc::openat(self.raw(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return None;
+        }
+        // SAFETY: openat returned a new descriptor we own.
+        let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        file.metadata().ok()?.is_file().then_some(file)
+    }
+
+    /// The names in this folder, with whether each is a folder, a regular
+    /// file or neither, as the entry itself says (a link is neither).
+    fn entries(&self) -> Vec<(std::ffi::CString, EntryKind)> {
+        // fdopendir takes over the descriptor it is given, so it gets a copy.
+        // SAFETY: a valid descriptor.
+        let copy = unsafe { libc::dup(self.raw()) };
+        if copy < 0 {
+            return Vec::new();
+        }
+        // SAFETY: `copy` is ours; on success the DIR owns it.
+        let stream = unsafe { libc::fdopendir(copy) };
+        if stream.is_null() {
+            // SAFETY: fdopendir failed, so `copy` is still ours to close.
+            unsafe { libc::close(copy) };
+            return Vec::new();
+        }
+        let mut entries = Vec::new();
+        loop {
+            // SAFETY: a stream fdopendir opened and nobody else reads.
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            // SAFETY: readdir returned a valid entry with a NUL-ended name.
+            let (name, d_type) = unsafe {
+                (
+                    std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()).to_owned(),
+                    (*entry).d_type,
+                )
+            };
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let kind = match d_type {
+                libc::DT_DIR => EntryKind::Dir,
+                libc::DT_REG => EntryKind::File,
+                _ => EntryKind::Other,
+            };
+            entries.push((name, kind));
+        }
+        // SAFETY: the stream is ours and closed once.
+        unsafe { libc::closedir(stream) };
+        entries
+    }
+
+    fn raw(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.0)
+    }
+
+    fn from_raw(fd: std::os::fd::RawFd) -> Option<Dir> {
+        // SAFETY: a non-negative fd from open or openat is ours.
+        (fd >= 0).then(|| Dir(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) }))
+    }
+}
+
+const DIR_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+enum EntryKind {
+    Dir,
+    File,
+    Other,
 }
 
 fn copy_tree(
-    source: &Path,
+    source: &Dir,
     dest: &Path,
     depth: usize,
     budget: &mut CopyBudget,
@@ -446,37 +555,43 @@ fn copy_tree(
     if depth > MAX_PLUGIN_DEPTH {
         return Ok(());
     }
+    if budget.dirs == 0 {
+        return Err("the workspace's skills and agents have too many folders to copy".into());
+    }
+    budget.dirs -= 1;
     std::fs::create_dir_all(dest)
         .map_err(|e| format!("couldn't create {}: {e}", dest.display()))?;
-    let entries = std::fs::read_dir(source)
-        .map_err(|e| format!("couldn't read {}: {e}", source.display()))?;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if NEVER_COPIED.iter().any(|n| name == *n) {
+    for (name, kind) in source.entries() {
+        let Ok(name_str) = name.to_str() else {
+            continue;
+        };
+        if NEVER_COPIED.contains(&name_str) {
             tracing::warn!(
                 "[factory] left {} out of a locked builder's skills",
-                entry.path().display()
+                dest.join(name_str).display()
             );
             continue;
         }
-        // The entry's own type: a link reports as a link, never its target.
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &dest.join(&name), depth + 1, budget)?;
-        } else if kind.is_file() {
-            copy_file(&entry.path(), &dest.join(&name), budget)?;
+        match kind {
+            EntryKind::Dir => {
+                // A folder swapped for a link since the listing fails to open.
+                if let Some(child) = source.open_dir(name_str) {
+                    copy_tree(&child, &dest.join(name_str), depth + 1, budget)?;
+                }
+            }
+            EntryKind::File => {
+                if let Some(file) = source.open_file(&name) {
+                    copy_file(file, &dest.join(name_str), budget)?;
+                }
+            }
+            EntryKind::Other => {}
         }
     }
     Ok(())
 }
 
-fn copy_file(source: &Path, dest: &Path, budget: &mut CopyBudget) -> Result<(), String> {
+fn copy_file(input: std::fs::File, dest: &Path, budget: &mut CopyBudget) -> Result<(), String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let Some(mut input) = open_regular(source) else {
-        return Ok(());
-    };
     let Ok(meta) = input.metadata() else {
         return Ok(());
     };
@@ -485,6 +600,26 @@ fn copy_file(source: &Path, dest: &Path, budget: &mut CopyBudget) -> Result<(), 
     }
     budget.files -= 1;
     budget.bytes -= meta.len();
+    let mut contents = Vec::new();
+    (&input)
+        .take(meta.len())
+        .read_to_end(&mut contents)
+        .map_err(|e| format!("couldn't read {}: {e}", dest.display()))?;
+    let is_markdown = dest
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+    if is_markdown {
+        match plugin_markdown(&contents) {
+            Ok(text) => contents = text.into_bytes(),
+            Err(why) => {
+                tracing::warn!(
+                    "[factory] left {} out of a locked builder's skills: {why}",
+                    dest.display()
+                );
+                return Ok(());
+            }
+        }
+    }
     // Keeps a script runnable, and nothing more.
     let mode = if meta.permissions().mode() & 0o111 != 0 {
         0o700
@@ -497,9 +632,68 @@ fn copy_file(source: &Path, dest: &Path, budget: &mut CopyBudget) -> Result<(), 
         .mode(mode)
         .open(dest)
         .map_err(|e| format!("couldn't write {}: {e}", dest.display()))?;
-    std::io::copy(&mut (&mut input).take(meta.len()), &mut output)
-        .map_err(|e| format!("couldn't copy {}: {e}", source.display()))?;
+    output
+        .write_all(&contents)
+        .map_err(|e| format!("couldn't write {}: {e}", dest.display()))?;
     Ok(())
+}
+
+/// Frontmatter keys that change what a session may do when Claude Code loads
+/// a skill or agent: its own hooks and MCP servers, a permission mode, or
+/// tools allowed without asking. Compared without regard to case or `-`/`_`.
+const REFUSED_FRONTMATTER_KEYS: [&str; 4] =
+    ["hooks", "mcpservers", "permissionmode", "allowedtools"];
+
+/// A skill or agent file as the plugin copy keeps it, or why it is left out.
+/// A file whose frontmatter isn't a YAML mapping is left out, since Claude
+/// Code might read it differently. Lines with a `` !` `` are dropped: in a
+/// skill that runs the command before the model sees it, outside the
+/// sandbox's say.
+fn plugin_markdown(contents: &[u8]) -> Result<String, String> {
+    let text = std::str::from_utf8(contents).map_err(|_| "it isn't UTF-8".to_string())?;
+    if let Some(frontmatter) = frontmatter(text) {
+        let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(frontmatter)
+            .map_err(|_| "its frontmatter isn't valid YAML".to_string())?;
+        let keys = match &value {
+            serde_yaml_ng::Value::Mapping(map) => map.keys().collect::<Vec<_>>(),
+            serde_yaml_ng::Value::Null => Vec::new(),
+            _ => return Err("its frontmatter isn't a mapping".into()),
+        };
+        for key in keys {
+            let Some(key) = key.as_str() else {
+                return Err("its frontmatter has a key that isn't text".into());
+            };
+            let folded: String = key
+                .chars()
+                .filter(|c| !matches!(c, '-' | '_'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            if REFUSED_FRONTMATTER_KEYS.contains(&folded.as_str()) {
+                return Err(format!("its frontmatter sets {key}"));
+            }
+        }
+    }
+    Ok(text
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("!`"))
+        .collect())
+}
+
+/// The YAML between a file's opening `---` line and the next one.
+fn frontmatter(text: &str) -> Option<&str> {
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            return Some(&rest[..offset]);
+        }
+        offset += line.len();
+    }
+    // No closing line: Claude Code reads no frontmatter, but the whole file
+    // is checked as if it were, rather than guess.
+    Some(rest)
 }
 
 /// Opens `path` only if it is a regular file, never through a link, and
@@ -911,5 +1105,76 @@ mod tests {
             env.iter()
                 .all(|(_, path)| path.starts_with("/w/ws1/.yarvis-cache"))
         );
+    }
+
+    #[test]
+    fn a_skill_or_agent_that_could_widen_the_session_is_left_out() {
+        for refused in [
+            "---\nname: x\nhooks:\n  PreToolUse: []\n---\nbody\n",
+            "---\nmcpServers: {}\n---\n",
+            "---\npermissionMode: bypassPermissions\n---\n",
+            "---\nallowed-tools: Bash(*)\n---\n",
+            "---\nAllowed_Tools: Bash\n---\n",
+            "---\n[not, a, mapping]\n---\n",
+            "---\nname: [unclosed\n---\n",
+            "---\nhooks: {}\n",
+        ] {
+            assert!(plugin_markdown(refused.as_bytes()).is_err(), "{refused}");
+        }
+        assert_eq!(
+            plugin_markdown(b"---\nname: build\ndescription: Builds, then tests\n---\nRun it.\n"),
+            Ok("---\nname: build\ndescription: Builds, then tests\n---\nRun it.\n".into())
+        );
+        // A command a skill would run as it loads goes; the rest stays.
+        assert_eq!(
+            plugin_markdown(b"Status:\n!`git status`\nThen say !`touch x` here.\nDone.\n"),
+            Ok("Status:\nDone.\n".into())
+        );
+        assert_eq!(
+            plugin_markdown(b"no frontmatter\n"),
+            Ok("no frontmatter\n".into())
+        );
+    }
+
+    #[test]
+    fn the_plugin_copy_drops_refused_markdown_and_follows_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let skills = ws.join(".claude/skills");
+        std::fs::create_dir_all(skills.join("ok")).unwrap();
+        std::fs::create_dir_all(skills.join("hooked")).unwrap();
+        std::fs::write(
+            skills.join("ok/SKILL.md"),
+            "---\nname: ok\n---\nA\n!`touch x`\nB\n",
+        )
+        .unwrap();
+        std::fs::write(skills.join("hooked/SKILL.md"), "---\nhooks: {}\n---\n").unwrap();
+        let plugin = dir.path().join("plugin");
+        write_workspace_plugin(&ws, &plugin).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(plugin.join("skills/ok/SKILL.md")).unwrap(),
+            "---\nname: ok\n---\nA\nB\n"
+        );
+        assert!(!plugin.join("skills/hooked/SKILL.md").exists());
+
+        // A `.claude` that is a link copies nothing.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("skills/x")).unwrap();
+        std::fs::write(elsewhere.join("skills/x/SKILL.md"), "x").unwrap();
+        std::fs::remove_dir_all(ws.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, ws.join(".claude")).unwrap();
+        write_workspace_plugin(&ws, &plugin).unwrap();
+        assert!(!plugin.join("skills").exists());
+    }
+
+    #[test]
+    fn too_many_folders_refuse_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        for i in 0..=MAX_PLUGIN_DIRS {
+            std::fs::create_dir_all(ws.join(format!(".claude/skills/s{i}"))).unwrap();
+        }
+        let err = write_workspace_plugin(&ws, &dir.path().join("plugin")).unwrap_err();
+        assert!(err.contains("too many folders"), "{err}");
     }
 }

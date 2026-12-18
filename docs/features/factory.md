@@ -645,8 +645,13 @@ What it loads:
   `factory-locked/<workspace>/` instead.
 - The workspace's skills and agents, copied at each start from its
   `.claude/skills` and `.claude/agents` into a plugin in that same folder.
-  Only regular files are copied: links, hook files and settings files are
-  left out.
+  Only regular files are copied, each opened through its parent folder so a
+  link anywhere (`.claude` itself included) is never followed. Hook and
+  settings files are left out, and so is a skill or agent whose frontmatter
+  sets `hooks`, `mcpServers`, `permissionMode` or `allowed-tools`, or that
+  isn't valid YAML. Lines holding a `` !` `` command, which a skill runs as
+  it loads, are dropped. The workspace's own `.claude/skills` never load
+  directly, only this copy.
 - The workspace's own `CLAUDE.md`, with the files it imports (the
   workspace's `AGENTS.md` among them).
 - The `AGENTS.md` at the workspace root and at the top of each repo folder,
