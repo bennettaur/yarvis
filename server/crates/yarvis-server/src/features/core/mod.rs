@@ -212,7 +212,17 @@ impl Core {
             Ok(())
         })
         .await?;
-        if let Some(Some(run_id)) = self.container_run(workspace_id).await?
+        // Best-effort past the PTY: a lookup that fails leaves the kill done.
+        let run = match self.container_run(workspace_id).await {
+            Ok(run) => run,
+            Err(e) => {
+                tracing::warn!(
+                    "[factory] couldn't tell if {workspace_id} builds in a container: {e}"
+                );
+                None
+            }
+        };
+        if let Some(Some(run_id)) = run
             && let Err(e) = builder::kill_user(
                 self.containers.as_ref(),
                 run_id,
@@ -221,7 +231,7 @@ impl Core {
             .await
         {
             // The container may already be gone, which ended it anyway.
-            tracing::info!("[factory] {e}");
+            tracing::info!("[factory] ending the builder's processes in its container: {e}");
         }
         Ok(())
     }

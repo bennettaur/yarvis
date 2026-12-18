@@ -559,8 +559,10 @@ impl PtyManager {
         cmd.args(args);
         cmd.env_clear();
         cmd.env("TERM", "xterm-256color");
-        if let Some(home) = std::env::var_os("HOME") {
+        let home = std::env::var_os("HOME");
+        if let Some(home) = &home {
             cmd.env("HOME", home);
+            cmd.cwd(home);
         }
         match &self.inner.options.path {
             Some(path) => cmd.env("PATH", path),
@@ -569,9 +571,6 @@ impl PtyManager {
                     cmd.env("PATH", path);
                 }
             }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            cmd.cwd(home);
         }
         Ok(cmd)
     }
@@ -975,6 +974,7 @@ impl PtyManager {
                 cwd: None,
                 initial_command: None,
                 program: Some(argv),
+                // The program's environment is cleared anyway; these say so.
                 strip_provider_secrets: true,
                 no_ssh_agent: true,
                 agent: Some(SpawnAgent {

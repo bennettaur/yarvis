@@ -31,7 +31,7 @@ use crate::features::factory::pr_review::snapshot::{
 use crate::features::factory::steps::live_step_for_session;
 use crate::features::factory::store::{FactoryRun, fail_run, get_run, record_event};
 use crate::features::workspaces::brief::write_workspace_brief;
-use crate::features::workspaces::service::{ProvisionOptions, provision_and_wait};
+use crate::features::workspaces::service::{ProvisionEvent, ProvisionOptions, provision_and_wait};
 
 /// How long a build waits for its repo's layer image to finish building.
 const LAYER_WAIT: Duration = Duration::from_secs(90 * 60);
@@ -52,6 +52,7 @@ pub struct Live {
     bridges: Arc<Mutex<HashMap<Uuid, BridgeHandle>>>,
     restarts: Arc<std::sync::Mutex<HashMap<Uuid, Vec<Instant>>>>,
     recovering: Arc<std::sync::Mutex<HashSet<Uuid>>>,
+    last_errors: Arc<std::sync::Mutex<HashMap<Uuid, String>>>,
 }
 
 /// Takes a run out of [`Live::recovering`] when its recovery ends, however
@@ -73,6 +74,16 @@ impl Drop for Recovering {
 }
 
 impl Live {
+    fn last_error(&self, run_id: Uuid) -> Option<String> {
+        let errors = self.last_errors.lock().unwrap_or_else(|e| e.into_inner());
+        errors.get(&run_id).cloned()
+    }
+
+    fn set_last_error(&self, run_id: Uuid, error: String) {
+        let mut errors = self.last_errors.lock().unwrap_or_else(|e| e.into_inner());
+        errors.insert(run_id, error);
+    }
+
     /// Marks `run_id` as recovering, or `None` when a recovery is already
     /// under way.
     fn start_recovery(&self, run_id: Uuid) -> Option<Recovering> {
@@ -167,7 +178,11 @@ async fn launch(
     brief: &str,
 ) -> Result<(), String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
-    provision_and_wait(state, workspace_id, ProvisionOptions::default()).await;
+    if let ProvisionEvent::Error { message } =
+        provision_and_wait(state, workspace_id, ProvisionOptions::default()).await
+    {
+        return Err(format!("the build workspace wasn't made: {message}"));
+    }
     let root: Option<String> =
         sqlx::query_scalar("SELECT root_path FROM workspaces WHERE id = $1 AND code_in_container")
             .bind(workspace_id)
@@ -390,15 +405,20 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
 /// the container.
 async fn spawn_session(state: &AppState, run: &FactoryRun, resume: bool) -> Result<(), String> {
     let workspace = run.workspace_id.ok_or("the run has no build workspace")?;
-    builder::kill_user(state.factory_containers.runner(), run.id, BUILDER_ID).await?;
-    Core::new(state)
-        .spawn_container_agent_session(SpawnContainerSession {
-            workspace_id: workspace,
-            run_id: run.id,
-            resume,
-        })
+    // End the host's `container exec` first: while it is running, the spawn
+    // below leaves it alone, and the kill would leave no session at all.
+    let core = Core::new(state);
+    core.kill_agent_session(&workspace.to_string())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    builder::kill_user(state.factory_containers.runner(), run.id, BUILDER_ID).await?;
+    core.spawn_container_agent_session(SpawnContainerSession {
+        workspace_id: workspace,
+        run_id: run.id,
+        resume,
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// What the tick's container listing showed of a run's container.
@@ -434,10 +454,11 @@ pub async fn keep_alive(
         "SELECT f.id, f.workspace_id
          FROM factory_runs f
          JOIN workspaces w ON w.id = f.workspace_id
-         JOIN factory_steps s ON s.run_id = f.id
          WHERE f.builder_isolation = 'container' AND f.builder_instance = $1
            AND w.code_in_container AND w.status NOT IN ('archiving', 'archived')
-           AND s.kind = 'build' AND s.status IN ('running', 'waiting')",
+           AND EXISTS (SELECT 1 FROM factory_steps s
+                       WHERE s.run_id = f.id AND s.kind = 'build'
+                         AND s.status IN ('running', 'waiting'))",
     )
     .bind(&state.instance.name)
     .fetch_all(db)
@@ -456,16 +477,24 @@ pub async fn keep_alive(
         let (state, db) = (state.clone(), db.clone());
         tokio::spawn(async move {
             let _guard = guard;
-            let result = if state.factory_containers.live.allow_restart(run.id) {
+            let live = &state.factory_containers.live;
+            if !live.allow_restart(run.id) {
+                let last = live.last_error(run.id).map(|e| format!(" (last: {e})"));
+                let message = format!(
+                    "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour{}",
+                    last.unwrap_or_default()
+                );
+                tracing::warn!("[factory] run {}: {message}", run.id);
+                let _ = fail_run(&db, run.id, &message).await;
+                return;
+            }
+            // A failed attempt is retried on a later tick, within the cap,
+            // since most failures here (a busy VM, a slow start) pass.
+            if let Err(e) =
                 keep_run_alive(&state, &db, &run, seen, bridge_alive, session_alive).await
-            } else {
-                Err(format!(
-                    "the build container's session or bridge stopped {MAX_RESTARTS} times within an hour"
-                ))
-            };
-            if let Err(e) = result {
+            {
                 tracing::warn!("[factory] couldn't keep run {}'s build going: {e}", run.id);
-                let _ = fail_run(&db, run.id, &e).await;
+                live.set_last_error(run.id, e);
             }
         });
     }
@@ -569,6 +598,13 @@ pub async fn forget(state: &AppState, run_id: Uuid) {
         .factory_containers
         .live
         .restarts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&run_id);
+    state
+        .factory_containers
+        .live
+        .last_errors
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&run_id);
