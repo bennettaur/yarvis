@@ -39,6 +39,7 @@ use crate::secret_blob::SecretBlob;
 use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
+pub(crate) use env::session_token;
 use env::{harness_token, session_env, ssh_auth_sock};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
@@ -71,11 +72,12 @@ const CLIENT_QUEUE: usize = 256;
 /// value is a margin chosen by hand, not a measured threshold.
 const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
 
-/// The argument the `gh` wrapper runs the server binary with.
-pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
+/// The argument that makes this binary a factory builder's token-free `gh`:
+/// it sends the read to the session listener and prints the answer.
+pub const GITHUB_READ_ARG: &str = "github-read";
 
 /// The folder, under the settings folder's `bin`, holding the factory's `gh`
-/// wrapper. The wrapper drops it from `PATH` to find the real `gh`.
+/// shim.
 pub const FACTORY_GH_SHIM_DIR: &str = "factory-github";
 
 /// The empty folder, beside `settings.json`, that a factory builder's
@@ -86,7 +88,8 @@ pub const FACTORY_GH_CONFIG_DIR: &str = "factory-gh-config";
 /// before its launch command, so its shell holds as little of the user's
 /// GitHub access as Yarvis can take away:
 ///
-/// - `PATH` starts with the folder holding the read-only `gh` wrapper;
+/// - `PATH` starts with the folder holding the `gh` shim, which holds no
+///   token and sends allowlisted reads to the server;
 /// - `GH_CONFIG_DIR` is an empty folder, so the real `gh` run by path finds
 ///   no login;
 /// - no SSH agent, and git runs ssh with no agent, so a push can't use the
@@ -758,9 +761,10 @@ impl PtyManager {
 
     /// Writes the `gh` a factory builder on an app-identity repo runs, and
     /// returns its folder. The script runs this server binary as
-    /// `github-credential`, which asks the session listener for a read-only
-    /// installation token on every call and runs the real `gh` with it. It
-    /// sits beside `settings.json`, outside every workspace. Also makes the
+    /// `github-read`, which sends the read to the session listener and
+    /// prints what the server's own `gh` answered, so the builder never
+    /// holds a GitHub token. It sits beside `settings.json`, outside every
+    /// workspace. Also makes the
     /// empty folder the builder's `GH_CONFIG_DIR` points at, and returns both.
     fn write_factory_gh_shim(&self) -> Result<(PathBuf, PathBuf), String> {
         static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -779,7 +783,7 @@ impl PtyManager {
         let script = format!(
             "#!/bin/sh\nexec {} {} \"$@\"\n",
             shell_single_quote(&exe.to_string_lossy()),
-            GITHUB_CREDENTIAL_ARG
+            GITHUB_READ_ARG
         );
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;

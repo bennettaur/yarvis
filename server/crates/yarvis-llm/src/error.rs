@@ -210,14 +210,47 @@ impl LlmError {
     }
 }
 
+/// Credential shapes with a prefix ordinary text and code don't carry, and
+/// what each one is. [`redact_secrets`] redacts every one. The factory checks
+/// what it publishes against them alone, since the name-based patterns below
+/// (`token = …`) match ordinary source code.
+///
+/// The optional `c` on `sk-` covers Cerebras keys: `\b` won't fire between `c`
+/// and `sk-`, so a bare `sk-` pattern silently misses them.
+const CREDENTIAL_SHAPES: [(&str, &str); 8] = [
+    (
+        r"\bc?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,}",
+        "an API key",
+    ),
+    (r"\bhf_[A-Za-z0-9]{16,}", "a Hugging Face token"),
+    (r"\bgh[pousr]_[A-Za-z0-9_]{16,}", "a GitHub token"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{16,}", "a GitHub token"),
+    (r"\bnpm_[A-Za-z0-9]{36}", "an npm token"),
+    (r"\bglpat-[A-Za-z0-9_-]{20,}", "a GitLab token"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a private key"),
+];
+
+static CREDENTIAL_SHAPE_REGEXES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    CREDENTIAL_SHAPES
+        .into_iter()
+        .map(|(pattern, kind)| (Regex::new(pattern).expect("valid regex"), kind))
+        .collect()
+});
+
+/// [`CREDENTIAL_SHAPES`], compiled, each with what it is ("a GitHub token").
+pub fn credential_shapes() -> &'static [(Regex, &'static str)] {
+    &CREDENTIAL_SHAPE_REGEXES
+}
+
 /// Patterns redacted from error text before it reaches a log, the UI, or the
 /// detail a user copies into a bug report. Covers Authorization headers (raw or
 /// JSON-encoded, which is how a gateway echoes back the request it rejected),
-/// common API-key shapes, anything named like a credential whatever its format,
-/// a credential in a query string, Set-Cookie, and a Postgres connection string
-/// with embedded credentials.
+/// the [`CREDENTIAL_SHAPES`], anything named like a credential whatever its
+/// format, a credential in a query string, Set-Cookie, and a Postgres
+/// connection string with embedded credentials.
 static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    let patterns: [(&str, &str); 17] = [
+    let patterns: [(&str, &str); 10] = [
         (
             r#"(?i)(authorization"?\s*[:=]\s*"?\s*bearer\s+)[^\s",}]+"#,
             "${1}[redacted]",
@@ -260,22 +293,14 @@ static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
         ),
         // A bearer token printed outside an Authorization header, as in a build log.
         (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}[redacted]"),
-        // The optional `c` covers Cerebras keys: `\b` won't fire between `c` and
-        // `sk-`, so a bare `sk-` pattern silently misses them.
-        (
-            r"\b(c?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,})\b",
-            "[redacted-token]",
-        ),
-        (r"\b(hf_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
-        // GitHub's personal, OAuth, user-to-server, server-to-server and refresh tokens.
-        (r"\b(gh[pousr]_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
-        (r"\b(npm_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
-        (r"\b(glpat-[A-Za-z0-9_-]{16,})", "[redacted-token]"),
-        (r"\b(AKIA[0-9A-Z]{16})\b", "[redacted-token]"),
-        (r"\b(github_pat_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
     ];
     patterns
         .into_iter()
+        .chain(
+            CREDENTIAL_SHAPES
+                .into_iter()
+                .map(|(pattern, _)| (pattern, "[redacted-token]")),
+        )
         .map(|(pattern, replacement)| (Regex::new(pattern).expect("valid regex"), replacement))
         .collect()
 });
@@ -504,6 +529,29 @@ mod tests {
         ] {
             let out = redact_secrets(&format!("Wrong API key provided: {token}."));
             assert_eq!(out, "Wrong API key provided: [redacted-token].");
+        }
+    }
+
+    #[test]
+    fn redacts_every_credential_shape_and_names_it() {
+        for (token, kind) in [
+            ("ghs_ABCDEFGHIJKLMNOPQRSTUV", "a GitHub token"),
+            ("gho_ABCDEFGHIJKLMNOPQRSTUV", "a GitHub token"),
+            ("npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "an npm token"),
+            ("glpat-ABCDEFGHIJKLMNOPQRST", "a GitLab token"),
+            ("AKIAABCDEFGHIJKLMNOP", "an AWS access key"),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----", "a private key"),
+        ] {
+            assert_eq!(
+                redact_secrets(&format!("x {token} y")),
+                "x [redacted-token] y"
+            );
+            let named: Vec<_> = credential_shapes()
+                .iter()
+                .filter(|(pattern, _)| pattern.is_match(token))
+                .map(|(_, kind)| *kind)
+                .collect();
+            assert_eq!(named, [kind], "{token}");
         }
     }
 

@@ -1136,6 +1136,8 @@ impl GithubClient {
             base_ref: str_or(&pr["base"]["ref"], ""),
             state: str_or(&pr["state"], "open"),
             merged: truthy(&pr["merged"]),
+            title: str_or(&pr["title"], ""),
+            body: str_or(&pr["body"], ""),
         })
     }
 

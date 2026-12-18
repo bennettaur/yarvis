@@ -6,8 +6,9 @@
 //! - the builder commits locally and reports done; the engine publishes its
 //!   change as one commit GitHub signs as the bot ([`publish`]) and opens the
 //!   PR as the bot;
-//! - the builder's `gh` is a wrapper that gets a read-only installation token
-//!   ([`credential`]);
+//! - the builder's `gh` holds no token: it sends allowlisted reads to the
+//!   server, which runs them with a read-only installation token
+//!   ([`crate::features::factory::gh_read`]);
 //! - the user's **Approve** in Yarvis submits their GitHub approval through
 //!   their saved token, and the engine merges through the app once that
 //!   approval, CI and the repo's rules allow it ([`approve`]).
@@ -31,7 +32,6 @@
 //! the user's own login.
 
 pub mod approve;
-pub mod credential;
 pub mod publish;
 
 use std::sync::Arc;

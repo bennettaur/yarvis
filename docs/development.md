@@ -615,6 +615,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
   crates/yarvis-git/   hardened git and gh runners, and the symlink scan
   crates/yarvis-agent-cli/ headless Claude Code, OpenCode and Pi launches, their
                        lockdown, and the Claude Code plugins shipped to them
+  crates/yarvis-bridge/ the factory container bridge: the container side (built
+                       into the base image) and the host end (`host/`)
 src-tauri/      thin desktop client (Tauri v2)
   connect/              the app's own page: progress and the local/remote choice
   src/server_link.rs    connects the window to a server, grants its origin the bridge

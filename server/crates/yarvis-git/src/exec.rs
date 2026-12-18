@@ -179,6 +179,7 @@ pub async fn run_bytes(args: &[String], opts: RunOptions) -> Result<RunBytesResu
 /// wants (a search). stdout is read as it arrives, and the process is killed
 /// once `max_bytes` have come in or the time runs out. Either way it answers
 /// with what it had, cut back to the last complete line, rather than failing.
+/// stderr keeps its first `max_bytes`.
 pub async fn run_capped(
     args: &[String],
     opts: RunOptions,
@@ -192,7 +193,7 @@ pub async fn run_capped(
     let mut child = spawn(args, &opts)?;
     let mut stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stderr_task = tokio::spawn(read_all(stderr));
+    let stderr_task = tokio::spawn(read_capped(stderr, max_bytes));
 
     let mut bytes = Vec::new();
     let mut stopped = None;
@@ -388,6 +389,27 @@ async fn read_all<R: AsyncRead + Unpin>(reader: Option<R>) -> std::io::Result<Ve
     Ok(out)
 }
 
+/// The first `max` bytes of a stream. The rest is read and dropped, so the
+/// writer never blocks on a full pipe.
+async fn read_capped<R: AsyncRead + Unpin>(
+    reader: Option<R>,
+    max: usize,
+) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let Some(mut reader) = reader else {
+        return Ok(out);
+    };
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(out);
+        }
+        let room = max.saturating_sub(out.len());
+        out.extend_from_slice(&buf[..n.min(room)]);
+    }
+}
+
 async fn read_some<R: AsyncRead + Unpin>(
     reader: &mut Option<R>,
     buf: &mut [u8],
@@ -539,6 +561,24 @@ mod tests {
         .unwrap();
         assert_eq!(out.stopped, Some(Stopped::Timeout));
         assert_eq!(out.stdout, "one\n");
+    }
+
+    #[tokio::test]
+    async fn a_capped_run_keeps_only_the_start_of_a_huge_stderr() {
+        let out = run_capped(
+            &strings(&[
+                "sh",
+                "-c",
+                "head -c 300000 /dev/zero | tr '\\0' x >&2; echo done",
+            ]),
+            RunOptions::default(),
+            1000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.stderr.len(), 1000);
+        assert_eq!(out.stdout, "done\n");
+        assert_eq!(out.exit_code, 0);
     }
 
     #[tokio::test]
