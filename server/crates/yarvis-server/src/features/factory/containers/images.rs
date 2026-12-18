@@ -185,11 +185,17 @@ pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> St
     } else {
         String::new()
     };
+    // The setup runs as root, so the bridge is put back from the base image
+    // after it: the program the builder can't touch stays the one Yarvis
+    // built.
     format!(
-        "FROM {base_tag}\n\
+        "FROM {base_tag} AS base\n\
+         FROM base\n\
          LABEL yarvis.factory=\"1\" yarvis.image=\"repo\" yarvis.repo=\"{repo_id}\"\n\
          USER root\n\
          {setup}\
+         RUN rm -rf /opt/yarvis\n\
+         COPY --from=base --chown=root:root --chmod=755 /opt/yarvis /opt/yarvis\n\
          USER builder\n\
          RUN --mount=type=bind,source=repo,target=/mnt/seed {layer} \\\n    \
          bash /opt/yarvis/layer/fetch-deps.sh\n\
@@ -395,9 +401,34 @@ mod tests {
     #[test]
     fn neither_the_source_nor_the_script_is_copied_into_the_image() {
         let file = layer_containerfile("b", Uuid::nil(), true);
-        assert!(!file.contains("COPY"), "{file}");
+        // The one copy is the bridge, from the base image.
+        let copies: Vec<&str> = file.lines().filter(|l| l.starts_with("COPY")).collect();
+        assert_eq!(
+            copies,
+            ["COPY --from=base --chown=root:root --chmod=755 /opt/yarvis /opt/yarvis"]
+        );
         assert!(file.contains("--mount=type=bind,source=repo,target=/mnt/seed "));
         assert!(file.contains("--mount=type=bind,source=layer,target=/opt/yarvis/layer"));
+    }
+
+    #[test]
+    fn the_bridge_is_put_back_after_the_root_setup() {
+        for has_setup in [true, false] {
+            let file = layer_containerfile("b", Uuid::nil(), has_setup);
+            let at = |needle: &str| {
+                file.find(needle)
+                    .unwrap_or_else(|| panic!("{needle}: {file}"))
+            };
+            assert!(file.starts_with("FROM b AS base\nFROM base\n"), "{file}");
+            let restored = at("COPY --from=base");
+            assert!(at("RUN rm -rf /opt/yarvis\n") < restored);
+            assert!(restored < at("USER builder"));
+            if has_setup {
+                assert!(at("setup.sh") < restored);
+            }
+            // Nothing runs as root after it.
+            assert!(!file[restored..].contains("USER root"));
+        }
     }
 
     #[test]
