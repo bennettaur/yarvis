@@ -178,5 +178,8 @@
         "/ws/.repos/acme-api/.git/worktrees/api/modules"
       ]
     }
-  }
+  },
+  "enabledMcpjsonServers": [
+    "yarvis"
+  ]
 }

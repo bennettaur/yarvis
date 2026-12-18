@@ -12,6 +12,7 @@ use super::sandbox_paths::{
     sandbox_allow_write, sandbox_deny_write,
 };
 use crate::features::attention::ingest::PERMISSION_HOOK_TIMEOUT;
+use crate::features::mcp_server::MCP_SERVER_NAME;
 
 /// Header carrying `YARVIS_AGENT_HARNESS_TOKEN`; see
 /// `agent_sessions::harness_token_matches`.
@@ -237,6 +238,20 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
     Some(Value::Object(sandbox))
 }
 
+/// Pre-approves Yarvis's own server from `.mcp.json`, so Claude Code doesn't
+/// ask about it. Only ours: any other server still needs the user's approval.
+fn approve_our_mcp_server(settings: &mut Map<String, Value>) {
+    let mut approved = settings
+        .get("enabledMcpjsonServers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !approved.iter().any(|name| name == MCP_SERVER_NAME) {
+        approved.push(MCP_SERVER_NAME.into());
+    }
+    settings.insert("enabledMcpjsonServers".into(), Value::Array(approved));
+}
+
 /// Merges our hooks into any existing settings: the attention hooks (the
 /// permission hook among them), the hooks that settle held permission
 /// prompts, the SessionStart/SessionEnd pair that registers the session, and
@@ -246,8 +261,9 @@ fn sandbox_with_clone_paths(existing: &Map<String, Value>, repos: &[SandboxRepo]
 /// kept; our entries are appended beside them. Idempotent: prior Yarvis
 /// entries for an event are dropped before ours are re-added.
 ///
-/// Also lets the sandbox commit to each repo's clone while keeping its git
-/// config, hooks and shared refs out of reach (`sandbox_paths`), and strips
+/// Also approves the Yarvis MCP server and lets the sandbox commit to each
+/// repo's clone while keeping its git config, hooks and shared refs out of
+/// reach (`sandbox_paths`). Strips
 /// the `skills.paths`/`agents.paths` an earlier version wrote. Claude Code
 /// ignores those keys, so the repos' skills and agents are copied into the
 /// workspace root instead (`claude_assets`).
@@ -342,6 +358,7 @@ pub fn build_claude_settings(
     if let Some(sandbox) = sandbox_with_clone_paths(existing, repos) {
         settings.insert("sandbox".into(), sandbox);
     }
+    approve_our_mcp_server(&mut settings);
     for key in ["skills", "agents"] {
         drop_paths_key(&mut settings, key);
     }
