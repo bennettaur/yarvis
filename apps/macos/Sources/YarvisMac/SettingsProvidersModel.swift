@@ -25,7 +25,7 @@ final class ProvidersTabModel {
         var name = ""
         var baseUrl = ""
         var apiKind = "openai"
-        var models: [String] = []
+        var models: [CustomProviderModel] = []
         var headerNames: [String] = []
     }
 

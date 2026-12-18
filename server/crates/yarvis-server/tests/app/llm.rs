@@ -124,6 +124,107 @@ mod model_catalog {
     }
 
     #[tokio::test]
+    async fn adds_a_custom_providers_new_models_to_its_saved_catalogue() {
+        let env = env().await;
+        let (_, created) = env
+            .api
+            .call(
+                "POST",
+                "/api/custom-providers",
+                Some(json!({
+                    "name": "litellm",
+                    "baseUrl": "https://litellm.example.com/v1",
+                    "apiKind": "openai",
+                    "models": ["kept", "removed"],
+                })),
+            )
+            .await;
+        let provider = format!("custom:{}", created["id"].as_str().unwrap());
+        let url = format!("/api/custom-providers/{}", created["id"].as_str().unwrap());
+        put(&env, json!({ "providerId": provider, "modelId": "kept" })).await;
+
+        let models = json!({ "models": [
+            "kept",
+            "removed",
+            { "id": "whisper", "capabilities": ["stt"] },
+        ] });
+        let (status, _) = env.api.call("PATCH", &url, Some(models)).await;
+        assert_eq!(status, StatusCode::OK);
+
+        let (_, list) = env.api.get("/api/model-catalog").await;
+        let rows: Vec<_> = list["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["modelId"].clone(), r["capabilities"].clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (json!("kept"), json!(["chat"])),
+                (json!("whisper"), json!(["stt"])),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn adds_a_system_one_model_to_the_saved_catalogue_as_a_decision_model() {
+        let env = env().await;
+        let (_, created) = env
+            .api
+            .call(
+                "POST",
+                "/api/custom-providers",
+                Some(json!({
+                    "name": "s1",
+                    "baseUrl": "https://s1.example.com",
+                    "apiKind": "systemone",
+                })),
+            )
+            .await;
+        let id = created["id"].as_str().unwrap();
+        let provider = format!("custom:{id}");
+        put(
+            &env,
+            json!({ "providerId": provider, "modelId": "a", "capabilities": ["decision"] }),
+        )
+        .await;
+        env.api
+            .call(
+                "PATCH",
+                &format!("/api/custom-providers/{id}"),
+                Some(json!({ "models": ["b"] })),
+            )
+            .await;
+        let (_, list) = env.api.get("/api/model-catalog").await;
+        assert_eq!(list["models"][1]["modelId"], "b");
+        assert_eq!(list["models"][1]["capabilities"], json!(["decision"]));
+    }
+
+    #[tokio::test]
+    async fn leaves_the_catalogue_alone_for_a_provider_never_customised() {
+        let env = env().await;
+        let (_, created) = env
+            .api
+            .call(
+                "POST",
+                "/api/custom-providers",
+                Some(json!({
+                    "name": "litellm",
+                    "baseUrl": "https://litellm.example.com/v1",
+                    "apiKind": "openai",
+                })),
+            )
+            .await;
+        let url = format!("/api/custom-providers/{}", created["id"].as_str().unwrap());
+        env.api
+            .call("PATCH", &url, Some(json!({ "models": ["new"] })))
+            .await;
+        let (_, list) = env.api.get("/api/model-catalog").await;
+        assert_eq!(list["models"], json!([]));
+    }
+
+    #[tokio::test]
     async fn deletes_a_model_by_query_and_resets_a_provider() {
         let env = env().await;
         put(&env, json!({ "modelId": "openai/whisper-large-v3" })).await;

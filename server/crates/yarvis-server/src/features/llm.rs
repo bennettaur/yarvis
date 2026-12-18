@@ -9,7 +9,7 @@ pub mod routes;
 
 use serde_json::Value;
 use yarvis_llm::catalog::{
-    ProviderModelInput, ProviderModelRow, ProviderModelsSection, delete_provider_model,
+    ModelInfo, ProviderModelInput, ProviderModelRow, ProviderModelsSection, delete_provider_model,
     reset_provider_models, save_provider_model,
 };
 use yarvis_llm::complexity::{ComplexityModelConfig, ComplexityModelConfigPatch};
@@ -174,6 +174,51 @@ pub async fn save_catalog_model(
             let mut section = current.unwrap_or_default();
             let row = save_provider_model(&mut section, input);
             (SectionUpdate::Save(section), row)
+        })
+        .await
+}
+
+/// Adds `models` to the provider's catalogue rows, if it has any. Saved rows
+/// replace a custom provider's own list, so a model added to the provider
+/// later would otherwise be neither listed nor offered.
+pub async fn extend_saved_catalog(
+    settings: &SettingsStore,
+    provider_id: String,
+    models: Vec<ModelInfo>,
+) -> Result<(), SectionError> {
+    settings
+        .with_section_async::<ProviderModelsSection, _, _>(PROVIDER_MODELS_KEY, move |current| {
+            let mut section = current.unwrap_or_default();
+            let rows = section.get(&provider_id).map_or(&[][..], Vec::as_slice);
+            if rows.is_empty() {
+                return (SectionUpdate::Keep, ());
+            }
+            let first_order = rows.iter().map(|r| r.sort_order).max().unwrap_or(0) + 1;
+            let missing: Vec<ModelInfo> = models
+                .into_iter()
+                .filter(|m| rows.iter().all(|r| r.model_id != m.id))
+                .collect();
+            if missing.is_empty() {
+                return (SectionUpdate::Keep, ());
+            }
+            for (model, sort_order) in missing.into_iter().zip(first_order..) {
+                save_provider_model(
+                    &mut section,
+                    ProviderModelInput {
+                        provider_id: provider_id.clone(),
+                        model_id: model.id,
+                        capabilities: model
+                            .capabilities
+                            .iter()
+                            .map(|c| c.as_str().to_string())
+                            .collect(),
+                        enabled: None,
+                        sort_order: Some(sort_order),
+                        compact_at_tokens: None,
+                    },
+                );
+            }
+            (SectionUpdate::Save(section), ())
         })
         .await
 }
