@@ -205,3 +205,116 @@ private func lines(_ s: String) -> [String] { s.map(String.init) }
         #expect(findMatches("x", in: ["日x"]) == [LineMatch(line: 1, start: 1, length: 1)])
     }
 }
+
+@Suite struct ReversePatchTests {
+    @Test func rebuildsAModifiedFileAcrossHunks() {
+        let old = (1...20).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        var newLines = (1...20).map { "line \($0)" }
+        newLines[1] = "line two"
+        newLines.insert("inserted", at: 15)
+        let new = newLines.joined(separator: "\n") + "\n"
+        let patch = """
+        diff --git a/f.txt b/f.txt
+        index 1111111..2222222 100644
+        --- a/f.txt
+        +++ b/f.txt
+        @@ -1,4 +1,4 @@
+         line 1
+        -line 2
+        +line two
+         line 3
+         line 4
+        @@ -13,4 +13,5 @@
+         line 13
+         line 14
+         line 15
+        +inserted
+         line 16
+
+        """
+        #expect(reverseApplyPatch(patch, to: new) == old)
+    }
+
+    @Test func rebuildsAnAddedFileAsEmpty() {
+        let patch = """
+        diff --git a/n.txt b/n.txt
+        new file mode 100644
+        --- /dev/null
+        +++ b/n.txt
+        @@ -0,0 +1,2 @@
+        +a
+        +b
+
+        """
+        #expect(reverseApplyPatch(patch, to: "a\nb\n") == "")
+        #expect(!patchDeletesFile(patch))
+    }
+
+    @Test func rebuildsADeletedFileFromItsRemovedLines() {
+        let patch = """
+        diff --git a/d.txt b/d.txt
+        deleted file mode 100644
+        --- a/d.txt
+        +++ /dev/null
+        @@ -1,2 +0,0 @@
+        -gone
+        -too
+
+        """
+        #expect(patchDeletesFile(patch))
+        #expect(reverseApplyPatch(patch, to: "") == "gone\ntoo\n")
+    }
+
+    @Test func keepsTheMissingFinalNewline() {
+        let added = """
+        @@ -1,2 +1,2 @@
+         a
+        -b
+        \\ No newline at end of file
+        +b
+
+        """
+        #expect(reverseApplyPatch(added, to: "a\nb\n") == "a\nb")
+        let removed = """
+        @@ -1 +1 @@
+        -a
+        +a
+        \\ No newline at end of file
+
+        """
+        #expect(reverseApplyPatch(removed, to: "a") == "a\n")
+    }
+
+    @Test func keepsCarriageReturns() {
+        let patch = "@@ -1,2 +1,2 @@\n a\r\n-b\r\n+c\r\n"
+        #expect(reverseApplyPatch(patch, to: "a\r\nc\r\n") == "a\r\nb\r\n")
+    }
+
+    @Test func readsARemovedLineThatLooksLikeAHeader() {
+        let patch = "@@ -1,2 +1,1 @@\n--- not a header\n keep\n"
+        #expect(reverseApplyPatch(patch, to: "keep\n") == "-- not a header\nkeep\n")
+    }
+
+    @Test func refusesAPatchThatDoesNotMatch() {
+        let patch = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
+        // The file moved on since the patch was read.
+        #expect(reverseApplyPatch(patch, to: "a\nd\n") == nil)
+        // The hunk points past the end of the file.
+        #expect(reverseApplyPatch("@@ -9,1 +9,1 @@\n-x\n+y\n", to: "a\n") == nil)
+        // A hunk shorter than its header says.
+        #expect(reverseApplyPatch("@@ -1,3 +1,3 @@\n a\n", to: "a\nb\nc\n") == nil)
+    }
+
+    @Test func refusesAPatchWithNoHunks() {
+        #expect(reverseApplyPatch("", to: "a\n") == nil)
+        #expect(reverseApplyPatch("Binary files a/x.png and b/x.png differ\n", to: "") == nil)
+    }
+
+    @Test func clampsASelectionToTheFile() {
+        #expect(clampLineSelection(3...8, lineCount: 5) == 3...5)
+        #expect(clampLineSelection(6...8, lineCount: 5) == nil)
+        #expect(clampLineSelection(2...3, lineCount: 0) == nil)
+        #expect(clampLineSelection(nil, lineCount: 5) == nil)
+        #expect(clampLineSelection(2...3, lineCount: 5) == 2...3)
+    }
+}

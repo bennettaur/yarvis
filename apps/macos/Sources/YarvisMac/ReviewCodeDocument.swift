@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import YarvisClient
 
@@ -77,6 +78,19 @@ struct ReviewCodeDocument: Sendable {
         let edits = lineDiff(old: a.lines, new: b.lines)
         return ReviewCodeDocument(id: "diff:\(oldKey)|\(newKey)|\(split)", mode: split ? .split : .unified,
                                   old: a, new: b, pairs: diffPairs(edits, layout: split ? .split : .unified))
+    }
+
+    /// A worktree file's diff from its version on disk and the patch the
+    /// server sent, or nil when the patch doesn't rebuild an old version.
+    /// Keys hash the text, since a worktree file has no commit to name it by.
+    static func workspaceDiff(new: String, patch: String, path: String, split: Bool) -> ReviewCodeDocument? {
+        guard let old = reverseApplyPatch(patch, to: new) else { return nil }
+        return .diff(oldKey: "ws:\(contentHash(old))", old: old, newKey: "ws:\(contentHash(new))", new: new,
+                     path: path, split: split)
+    }
+
+    private static func contentHash(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The pair showing `line` on `side`.
