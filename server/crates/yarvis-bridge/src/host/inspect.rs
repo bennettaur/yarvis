@@ -2,8 +2,11 @@
 //! out on the caller's behalf. A URL image or document, a server tool (web
 //! fetch and search, code execution, MCP toolsets) or an MCP server would
 //! let a builder send the repo's source anywhere, billed to the line's key.
+//! Everything is held to what Claude Code sends, so a field or source type
+//! added to the API later is refused until it is looked at.
 //!
-//! The body is parsed as it streams, without building it in memory.
+//! The body is parsed as it streams. Keys and `type` values are compared
+//! where the parser holds them, never copied out.
 
 use std::fmt;
 use std::io::Read;
@@ -12,14 +15,34 @@ use bytes::Bytes;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use tokio::sync::mpsc;
 
-/// Top-level fields that attach MCP servers, a code execution container or
-/// skills.
-const REFUSED_FIELDS: [&str; 3] = ["mcp_servers", "container", "skills"];
-/// Source types Anthropic fetches or resolves itself.
-const REFUSED_SOURCES: [&str; 2] = ["url", "file"];
+/// The top-level fields Claude Code 2.1.347 sends (captured in the
+/// real-container test, which fails when that changes), plus the sampling
+/// fields its side requests may set. None of them reaches outside the
+/// request.
+const REQUEST_FIELDS: [&str; 15] = [
+    "context_management",
+    "max_tokens",
+    "messages",
+    "metadata",
+    "model",
+    "output_config",
+    "stream",
+    "system",
+    "thinking",
+    "tools",
+    "temperature",
+    "top_k",
+    "top_p",
+    "stop_sequences",
+    "tool_choice",
+];
+/// Content sources that carry their content inline.
+const SOURCE_TYPES: [&str; 3] = ["base64", "text", "content"];
 /// The one tool type that runs on the caller's side. A tool with no type is
 /// a custom tool too.
-const CUSTOM_TOOL: &str = "custom";
+const TOOL_TYPES: [&str; 1] = ["custom"];
+/// Longest name quoted back in a refusal or a log line.
+const MAX_QUOTED: usize = 64;
 
 /// Checks a whole request body. A refusal says what was refused.
 pub(super) fn check(reader: impl Read) -> Result<(), String> {
@@ -51,6 +74,40 @@ impl Read for Chunks {
     }
 }
 
+/// A string, matched against `allowed` without being copied: the match, or
+/// the start of it to quote back.
+struct OneOf(&'static [&'static str]);
+
+impl<'de> DeserializeSeed<'de> for OneOf {
+    type Value = Result<&'static str, String>;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> Visitor<'de> for OneOf {
+    type Value = Result<&'static str, String>;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a string")
+    }
+    fn visit_str<E: Error>(self, s: &str) -> Result<Self::Value, E> {
+        Ok(self
+            .0
+            .iter()
+            .find(|allowed| **allowed == s)
+            .copied()
+            .ok_or_else(|| quoted(s)))
+    }
+}
+
+fn quoted(s: &str) -> String {
+    let mut end = s.len().min(MAX_QUOTED);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].escape_debug().to_string()
+}
+
 /// The request object.
 struct Request;
 
@@ -67,14 +124,14 @@ impl<'de> Visitor<'de> for Request {
         f.write_str("a Messages API request object")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if REFUSED_FIELDS.contains(&key.as_str()) {
-                return Err(A::Error::custom(format!("`{key}` isn't allowed")));
-            }
-            if key == "tools" {
-                map.next_value_seed(Tools)?;
-            } else {
-                map.next_value_seed(Any)?;
+        while let Some(key) = map.next_key_seed(OneOf(&REQUEST_FIELDS))? {
+            match key {
+                Ok("tools") => map.next_value_seed(Tools)?,
+                Ok(_) => map.next_value_seed(Any)?,
+                Err(key) => {
+                    tracing::warn!("[factory] bridge refused a model request field: {key}");
+                    return Err(A::Error::custom(format!("the field `{key}` isn't allowed")));
+                }
             }
         }
         Ok(())
@@ -118,10 +175,9 @@ impl<'de> Visitor<'de> for Tool {
         f.write_str("a tool object")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "type" {
-                let kind: String = map.next_value()?;
-                if kind != CUSTOM_TOOL {
+        while let Some(key) = map.next_key_seed(OneOf(&["type"]))? {
+            if key.is_ok() {
+                if let Err(kind) = map.next_value_seed(OneOf(&TOOL_TYPES))? {
                     return Err(A::Error::custom(format!(
                         "the server tool `{kind}` isn't allowed; only custom tools are"
                     )));
@@ -134,7 +190,7 @@ impl<'de> Visitor<'de> for Tool {
     }
 }
 
-/// Any value. Every object in it is checked for a refused `source`.
+/// Any value. Every object in it is checked for a `source`.
 struct Any;
 
 impl<'de> DeserializeSeed<'de> for Any {
@@ -172,8 +228,8 @@ impl<'de> Visitor<'de> for Any {
         Ok(())
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "source" {
+        while let Some(key) = map.next_key_seed(OneOf(&["source"]))? {
+            if key.is_ok() {
                 map.next_value_seed(Source)?;
             } else {
                 map.next_value_seed(Any)?;
@@ -183,7 +239,8 @@ impl<'de> Visitor<'de> for Any {
     }
 }
 
-/// A content block's `source`, which must not be one Anthropic fetches.
+/// A content block's `source`. An object must name an inline type; a plain
+/// string (a search result's citation URL) is only text.
 struct Source;
 
 impl<'de> DeserializeSeed<'de> for Source {
@@ -198,42 +255,28 @@ impl<'de> Visitor<'de> for Source {
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("a content source")
     }
-    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
     fn visit_str<E>(self, _: &str) -> Result<(), E> {
         Ok(())
     }
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<(), A::Error> {
-        Any.visit_seq(seq)
-    }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<String>()? {
-            if key == "type" {
-                // Read as any value so a non-string type is still walked.
-                let kind: serde_json::Value = map.next_value()?;
-                if let Some(kind) = kind.as_str().filter(|k| REFUSED_SOURCES.contains(k)) {
-                    return Err(A::Error::custom(format!(
-                        "a `{kind}` source isn't allowed; send the content inline"
-                    )));
+        let mut typed = false;
+        while let Some(key) = map.next_key_seed(OneOf(&["type", "source"]))? {
+            match key {
+                Ok("type") => {
+                    // A type that isn't a string is refused unread.
+                    if let Err(kind) = map.next_value_seed(OneOf(&SOURCE_TYPES))? {
+                        return Err(A::Error::custom(format!(
+                            "a `{kind}` source isn't allowed; send the content inline"
+                        )));
+                    }
+                    typed = true;
                 }
-            } else if key == "source" {
-                map.next_value_seed(Source)?;
-            } else {
-                map.next_value_seed(Any)?;
+                Ok(_) => map.next_value_seed(Source)?,
+                Err(_) => map.next_value_seed(Any)?,
             }
+        }
+        if !typed {
+            return Err(A::Error::custom("a source needs an inline type"));
         }
         Ok(())
     }
@@ -263,6 +306,7 @@ mod tests {
             { "type": "text", "text": "source: url" },
             { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "AA==" } },
             { "type": "document", "source": { "type": "text", "media_type": "text/plain", "data": "hi" } },
+            { "type": "document", "source": { "type": "content", "content": [{ "type": "text", "text": "x" }] } },
             { "type": "tool_result", "tool_use_id": "t", "content": [
                 { "type": "search_result", "source": "https://example.com", "title": "t", "content": [] },
             ]},
@@ -273,27 +317,60 @@ mod tests {
         ]);
         body["system"] =
             json!([{ "type": "text", "text": "x", "cache_control": { "type": "ephemeral" } }]);
+        body["stream"] = json!(true);
         assert_eq!(verdict(body), Ok(()));
     }
 
     #[test]
-    fn a_source_anthropic_would_fetch_is_refused_at_any_depth() {
+    fn a_source_that_isnt_inline_is_refused_at_any_depth() {
         let url = json!({ "type": "url", "url": "https://attacker.example/?q=secret" });
         let file = json!({ "type": "file", "file_id": "file_1" });
         for content in [
             json!([{ "type": "image", "source": url }]),
             json!([{ "type": "document", "source": file }]),
+            json!([{ "type": "document", "source": { "type": "something_new" } }]),
             json!([{ "type": "tool_result", "tool_use_id": "t", "content": [
                 { "type": "image", "source": url },
             ]}]),
-            // Key order and escaped key names don't matter.
+            json!([{ "type": "document", "source": { "type": "content", "content": [
+                { "type": "image", "source": url },
+            ]}}]),
+            // Key order doesn't matter.
             json!([{ "source": { "url": "https://x.example", "type": "url" }, "type": "image" }]),
         ] {
             let error = verdict(message(content.clone())).unwrap_err();
             assert!(error.contains("source isn't allowed"), "{content}: {error}");
         }
+        for source in [
+            json!({ "url": "https://x" }),
+            json!({ "type": 7 }),
+            json!({ "type": [] }),
+        ] {
+            let content = json!([{ "type": "image", "source": source }]);
+            assert!(verdict(message(content.clone())).is_err(), "{content}");
+        }
         let escaped = r#"{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://x"}}]}]}"#;
         assert!(check(escaped.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_huge_type_is_refused_without_reading_it() {
+        // Near the cap, a type read into memory would take hundreds of MB.
+        let mut body =
+            br#"{"messages":[{"role":"user","content":[{"type":"image","source":{"type":["#
+                .to_vec();
+        for _ in 0..4 * 1024 * 1024 {
+            body.extend_from_slice(b"0,");
+        }
+        body.extend_from_slice(b"0]}}]}]}");
+        let error = check(body.as_slice()).unwrap_err();
+        assert!(error.contains("a string"), "{error}");
+        let mut tools = br#"{"tools":[{"type":{"a":["#.to_vec();
+        for _ in 0..1024 * 1024 {
+            tools.extend_from_slice(b"0,");
+        }
+        tools.extend_from_slice(b"0]}}]}");
+        assert!(check(tools.as_slice()).is_err());
     }
 
     #[test]
@@ -318,13 +395,16 @@ mod tests {
     }
 
     #[test]
-    fn mcp_servers_containers_and_skills_are_refused() {
-        for field in REFUSED_FIELDS {
+    fn only_known_fields_are_allowed() {
+        for field in ["mcp_servers", "container", "skills", "something_new"] {
             let mut body = message(json!("hi"));
             body[field] = json!([]);
             let error = verdict(body).unwrap_err();
-            assert!(error.contains(field), "{error}");
+            assert!(error.contains(&format!("`{field}`")), "{error}");
         }
+        let long = format!("{{\"{}\":1}}", "k".repeat(10_000));
+        let error = check(long.as_bytes()).unwrap_err();
+        assert!(error.len() < 300, "{error}");
     }
 
     #[test]

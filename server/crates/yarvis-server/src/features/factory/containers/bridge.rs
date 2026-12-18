@@ -733,6 +733,19 @@ mod real_container {
         assert!(!pid.is_empty() && !pid.contains('\n'), "{pid}");
         let (_, owner) = sh(&name, &format!("stat -c %U /proc/{pid}")).await;
         assert_eq!(owner.trim(), BRIDGE_USER);
+        // The program itself is root's: the builder can't swap it.
+        let (_, mode) = sh(
+            &name,
+            &format!("stat -L -c '%U %a' {BRIDGE_PATH} /opt/yarvis"),
+        )
+        .await;
+        assert_eq!(mode, "root 755\nroot 755\n");
+        let (writable, _) = sh(
+            &name,
+            &format!("test -w {BRIDGE_PATH} || test -w /opt/yarvis"),
+        )
+        .await;
+        assert!(!writable);
         for probe in [
             format!("cat /proc/{pid}/fd/0"),
             format!("ls /proc/{pid}/fd"),

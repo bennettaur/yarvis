@@ -745,13 +745,18 @@ from it as hostile and lets through only:
   image or document given by URL or file id, a server tool (web search and
   fetch, code execution, Anthropic's bash, editor and computer tools, MCP
   toolsets), or MCP servers, a code execution container or skills. Each
-  would let a builder send your code anywhere on your key. Only the
+  would let a builder send your code anywhere on your key. The check is a
+  list of what Claude Code sends, so a request field or source type it
+  doesn't know is refused too, and the field is logged. Only the
   `anthropic-beta` values the pinned Claude Code sends go through; others
-  are dropped and logged as `[factory] bridge dropped the anthropic-beta
-  value …`, so a Claude Code update that needs a new one shows there. The
-  answer comes back with only the headers Claude Code reads. A local server
-  gets the body as sent. When builders run in containers, their Claude Code
-  settings will also deny WebSearch and WebFetch.
+  are dropped and logged once each as `[factory] bridge dropped the
+  anthropic-beta value …`, so a Claude Code update that needs a new one
+  shows there. The answer comes back with only the headers Claude Code
+  reads. A local server gets the body as sent. At most 8 requests upload at
+  once per build (another gets a 429), and an upload that stalls for a
+  minute or takes over 10 minutes is cut off. When builders run in
+  containers, their Claude Code settings will also deny WebSearch and
+  WebFetch.
 - **The package registries**, through `HTTPS_PROXY`: crates.io's index and
   downloads (`index.crates.io`, `static.crates.io`, not the `crates.io` API
   that `cargo publish` uses), npm

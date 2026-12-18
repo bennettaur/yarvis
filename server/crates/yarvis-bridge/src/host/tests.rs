@@ -728,3 +728,89 @@ async fn a_request_head_that_never_finishes_is_dropped() {
         "{answer}"
     );
 }
+
+/// Sends a model request's head and the start of its body, leaving it open.
+async fn open_upload(port: u16) -> TcpStream {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    socket
+        .write_all(
+            b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{\"model\":",
+        )
+        .await
+        .unwrap();
+    socket
+}
+
+#[tokio::test]
+async fn uploads_past_the_limit_are_turned_away() {
+    let (bridge, log) = keyed_model_bridge().await;
+    let mut held = Vec::new();
+    for _ in 0..super::http::MAX_UPLOADS {
+        held.push(open_upload(bridge.model).await);
+    }
+    let mut extra = open_upload(bridge.model).await;
+    assert!(status_line(&mut extra).await.starts_with("HTTP/1.1 429"));
+    // A slot frees once an upload ends, and the next one is taken.
+    let mut first = held.remove(0);
+    assert!(status_line(&mut first).await.starts_with("HTTP/1.1 408"));
+    let mut next = open_upload(bridge.model).await;
+    next.write_all(br#""m"}"#).await.unwrap();
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stalled_upload_is_cut_off() {
+    let (bridge, log) = keyed_model_bridge().await;
+    let mut socket = open_upload(bridge.model).await;
+    assert!(status_line(&mut socket).await.starts_with("HTTP/1.1 408"));
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_upload_that_trickles_past_the_deadline_is_cut_off() {
+    let (bridge, log) = keyed_model_bridge().await;
+    let mut socket = TcpStream::connect(("127.0.0.1", bridge.model))
+        .await
+        .unwrap();
+    socket
+        .write_all(b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+        .await
+        .unwrap();
+    let (mut reader, mut writer) = socket.into_split();
+    let trickle = tokio::spawn(async move {
+        // A byte every half idle timeout keeps it under that timeout.
+        while writer.write_all(b"1\r\n \r\n").await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+    });
+    let mut got = Vec::new();
+    let mut byte = [0u8; 1];
+    while !got.ends_with(b"\r\n") && reader.read(&mut byte).await.unwrap_or(0) > 0 {
+        got.push(byte[0]);
+    }
+    assert!(
+        got.starts_with(b"HTTP/1.1 408"),
+        "{}",
+        String::from_utf8_lossy(&got)
+    );
+    trickle.abort();
+    assert!(log.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_model_path_takes_no_query_but_beta() {
+    let (bridge, log) = keyed_model_bridge().await;
+    for query in ["?beta=false", "?beta=true&x=1", "?x=1", "?"] {
+        let response = client()
+            .post(format!(
+                "http://127.0.0.1:{}/v1/messages{query}",
+                bridge.model
+            ))
+            .body(r#"{"model":"m"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{query}");
+    }
+    assert!(log.lock().unwrap().is_empty());
+}

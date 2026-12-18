@@ -1,9 +1,9 @@
 //! The session and model channels: HTTP from the container, checked and
 //! sent on with credentials the container never sees.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -16,7 +16,8 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::io::DuplexStream;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::time::Instant;
 
 use super::{HostConfig, inspect};
 use crate::frame::Channel;
@@ -162,6 +163,9 @@ pub(super) struct Clients {
     session: reqwest::Client,
     permission: reqwest::Client,
     model: reqwest::Client,
+    /// One bridge's upload slots and unknown-beta log, shared by its streams.
+    uploads: Arc<Semaphore>,
+    dropped_betas: Arc<DroppedBetas>,
 }
 
 impl Clients {
@@ -194,6 +198,8 @@ impl Clients {
             session,
             permission,
             model,
+            uploads: Arc::new(Semaphore::new(MAX_UPLOADS)),
+            dropped_betas: Arc::default(),
         })
     }
 }
@@ -270,6 +276,27 @@ fn too_large(limit: usize) -> Response<Body> {
 
 /// How many chunks the checker may fall behind the upload.
 const CHECK_QUEUE: usize = 8;
+/// Model request bodies uploading at once per bridge. Each holds a checker
+/// thread, and the parser can copy a string as long as the body.
+pub(super) const MAX_UPLOADS: usize = 8;
+/// How long a request waits for an upload slot before a 429.
+const UPLOAD_QUEUE_WAIT: Duration = seconds(5);
+/// A body with nothing new for this long has stalled.
+const UPLOAD_IDLE: Duration = seconds(60);
+/// The longest a whole body may take to arrive.
+const UPLOAD_DEADLINE: Duration = seconds(10 * 60);
+
+/// Tests run these timeouts at a hundredth of the time. They can't pause the
+/// clock: tokio holds it still while the checker's blocking thread runs.
+const fn seconds(n: u64) -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(n * 10)
+    } else {
+        Duration::from_secs(n)
+    }
+}
+/// Unknown betas logged per bridge.
+const MAX_LOGGED_BETAS: usize = 20;
 
 /// A model request body on its way upstream. It fails once it passes the
 /// cap, and, when `checked`, once the checker refuses it. The newest chunk
@@ -284,6 +311,9 @@ struct Gate {
     limit: usize,
     stop: Arc<Mutex<Option<Stopped>>>,
     finished: bool,
+    /// The upload slot, given back once the body has ended or been cut.
+    permit: Option<OwnedSemaphorePermit>,
+    deadline: Instant,
 }
 
 /// Why the bridge cut a model request off.
@@ -291,10 +321,16 @@ struct Gate {
 enum Stopped {
     TooLarge,
     Refused(String),
+    TimedOut,
 }
 
 impl Gate {
-    fn new(body: Incoming, limit: usize, checked: bool) -> (Self, Arc<Mutex<Option<Stopped>>>) {
+    fn new(
+        body: Incoming,
+        limit: usize,
+        checked: bool,
+        permit: OwnedSemaphorePermit,
+    ) -> (Self, Arc<Mutex<Option<Stopped>>>) {
         let stop = Arc::new(Mutex::new(None));
         let (feed, verdict) = if checked {
             let (sender, receiver) = mpsc::channel(CHECK_QUEUE);
@@ -317,15 +353,19 @@ impl Gate {
             limit,
             stop: stop.clone(),
             finished: false,
+            permit: Some(permit),
+            deadline: Instant::now() + UPLOAD_DEADLINE,
         };
         (gate, stop)
     }
 
     fn cut(&mut self, why: Stopped) -> BoxError {
         self.finished = true;
+        self.permit = None;
         let message = match &why {
             Stopped::TooLarge => "the request is over the bridge's limit".to_string(),
             Stopped::Refused(why) => why.clone(),
+            Stopped::TimedOut => "the request body stalled".to_string(),
         };
         *self.stop.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
         BoxError::from(message)
@@ -348,9 +388,11 @@ impl Gate {
         loop {
             // The checker can refuse before the container sends more, so its
             // answer is waited on beside the next chunk.
+            let wait_until = self.deadline.min(Instant::now() + UPLOAD_IDLE);
+            let chunk = tokio::time::timeout_at(wait_until, self.body.next());
             let next = match self.verdict.as_mut() {
                 Some(verdict) => tokio::select! {
-                    next = self.body.next() => next,
+                    next = chunk => next,
                     checked = verdict => {
                         self.verdict = None;
                         let why = match checked {
@@ -363,7 +405,11 @@ impl Gate {
                         return Some((Err(error), self));
                     }
                 },
-                None => self.body.next().await,
+                None => chunk.await,
+            };
+            let Ok(next) = next else {
+                let error = self.cut(Stopped::TimedOut);
+                return Some((Err(error), self));
             };
             match next {
                 Some(Ok(chunk)) => {
@@ -397,6 +443,7 @@ impl Gate {
                         return Some((Err(error), self));
                     }
                     self.finished = true;
+                    self.permit = None;
                     return self.held.take().map(|last| (Ok(last), self));
                 }
             }
@@ -442,7 +489,7 @@ pub(super) fn check_config(config: &HostConfig) -> Result<(), String> {
     let session = &config.session;
     forwarded_headers(&HeaderMap::new(), &session.mcp_headers)?;
     forwarded_headers(&HeaderMap::new(), &session.ingest_headers)?;
-    model_headers(&HeaderMap::new(), &config.model.credential).map(|_| ())
+    model_headers(&HeaderMap::new(), &config.model.credential, &mut |_| {}).map(|_| ())
 }
 
 /// The container's headers, less the dropped ones, plus `added`.
@@ -533,7 +580,11 @@ fn model_response_header(name: &str) -> bool {
     MODEL_RESPONSE_HEADERS.contains(&name) || name.starts_with(RATE_LIMIT_HEADERS)
 }
 
-fn model_headers(from: &HeaderMap, credential: &ModelCredential) -> Result<HeaderMap, String> {
+fn model_headers(
+    from: &HeaderMap,
+    credential: &ModelCredential,
+    dropped: &mut dyn FnMut(&[u8]),
+) -> Result<HeaderMap, String> {
     let mut headers = forwarded_headers(from, &[])?;
     match credential {
         ModelCredential::ApiKey(key) => {
@@ -548,7 +599,7 @@ fn model_headers(from: &HeaderMap, credential: &ModelCredential) -> Result<Heade
         }
         ModelCredential::None => {}
     }
-    let mut betas = allowed_betas(from);
+    let mut betas = allowed_betas(from, dropped);
     if matches!(credential, ModelCredential::OAuthToken(_)) && !betas.contains(&OAUTH_BETA) {
         betas.push(OAUTH_BETA);
     }
@@ -563,7 +614,8 @@ fn model_headers(from: &HeaderMap, credential: &ModelCredential) -> Result<Heade
 }
 
 /// The container's betas that are on the list, as the list spells them.
-fn allowed_betas(from: &HeaderMap) -> Vec<&'static str> {
+/// The rest are handed to `dropped`.
+fn allowed_betas(from: &HeaderMap, dropped: &mut dyn FnMut(&[u8])) -> Vec<&'static str> {
     let mut kept = Vec::new();
     let sent = from
         .get_all("anthropic-beta")
@@ -579,13 +631,27 @@ fn allowed_betas(from: &HeaderMap) -> Vec<&'static str> {
         {
             Some(allowed) if !kept.contains(allowed) => kept.push(*allowed),
             Some(_) => {}
-            None => tracing::warn!(
-                "[factory] bridge dropped the anthropic-beta value {}",
-                printable(beta)
-            ),
+            None => dropped(beta),
         }
     }
     kept
+}
+
+/// Logs each unknown beta once per bridge, and at most [`MAX_LOGGED_BETAS`]
+/// of them, so a container can't fill the log by inventing names.
+#[derive(Default)]
+pub(super) struct DroppedBetas(Mutex<HashSet<Vec<u8>>>);
+
+impl DroppedBetas {
+    fn log(&self, beta: &[u8]) {
+        let mut seen = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.len() < MAX_LOGGED_BETAS && seen.insert(beta.to_vec()) {
+            tracing::warn!(
+                "[factory] bridge dropped the anthropic-beta value {}",
+                printable(beta)
+            );
+        }
+    }
 }
 
 /// Container-written bytes made safe for one log line.
@@ -600,7 +666,12 @@ async fn model(
     config: &HostConfig,
     clients: &Clients,
 ) -> Response<Body> {
-    if !(MODEL_ROUTES.contains(&request.uri().path()) && request.method() == Method::POST) {
+    // Claude Code adds `?beta=true`; nothing else goes through.
+    let query_ok = matches!(request.uri().query(), None | Some("beta=true"));
+    if !(MODEL_ROUTES.contains(&request.uri().path())
+        && request.method() == Method::POST
+        && query_ok)
+    {
         return refused(&request);
     }
     let upstream = &config.model;
@@ -608,11 +679,28 @@ async fn model(
     if declares_more_than(&parts.headers, MAX_MODEL_BODY) {
         return too_large(MAX_MODEL_BODY);
     }
+    let permit = match tokio::time::timeout(
+        UPLOAD_QUEUE_WAIT,
+        clients.uploads.clone().acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            return text(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many model requests are uploading at once",
+            );
+        }
+    };
     // A local server bills nobody and reaches nothing on its own.
     let checked = !matches!(upstream.credential, ModelCredential::None);
-    let (gate, stop) = Gate::new(body, MAX_MODEL_BODY, checked);
+    let (gate, stop) = Gate::new(body, MAX_MODEL_BODY, checked, permit);
     let body = gate.into_body();
-    let headers = match model_headers(&parts.headers, &upstream.credential) {
+    let dropped = &clients.dropped_betas;
+    let headers = match model_headers(&parts.headers, &upstream.credential, &mut |beta| {
+        dropped.log(beta)
+    }) {
         Ok(headers) => headers,
         Err(e) => return text(StatusCode::BAD_REQUEST, e),
     };
@@ -632,6 +720,10 @@ async fn model(
     match stopped {
         Some(Stopped::TooLarge) => too_large(MAX_MODEL_BODY),
         Some(Stopped::Refused(why)) => text(StatusCode::BAD_REQUEST, why),
+        Some(Stopped::TimedOut) => text(
+            StatusCode::REQUEST_TIMEOUT,
+            "the request body stopped arriving or took too long",
+        ),
         None => relay(sent, model_response_header),
     }
 }
@@ -788,7 +880,8 @@ mod tests {
         let mut from = HeaderMap::new();
         from.insert("x-api-key", HeaderValue::from_static("placeholder"));
         from.insert("authorization", HeaderValue::from_static("Bearer x"));
-        let headers = model_headers(&from, &ModelCredential::ApiKey("real".into())).unwrap();
+        let headers =
+            model_headers(&from, &ModelCredential::ApiKey("real".into()), &mut |_| {}).unwrap();
         assert_eq!(headers["x-api-key"], "real");
         assert!(headers.get("authorization").is_none());
     }
@@ -801,7 +894,12 @@ mod tests {
             "anthropic-beta",
             HeaderValue::from_static("interleaved-thinking-2025-05-14, fine-grained"),
         );
-        let headers = model_headers(&from, &ModelCredential::OAuthToken("tok".into())).unwrap();
+        let headers = model_headers(
+            &from,
+            &ModelCredential::OAuthToken("tok".into()),
+            &mut |_| {},
+        )
+        .unwrap();
         assert!(headers.get("x-api-key").is_none());
         assert_eq!(headers["authorization"], "Bearer tok");
         assert_eq!(
@@ -809,7 +907,12 @@ mod tests {
             "interleaved-thinking-2025-05-14,oauth-2025-04-20"
         );
         // Not added twice.
-        let again = model_headers(&headers, &ModelCredential::OAuthToken("tok".into())).unwrap();
+        let again = model_headers(
+            &headers,
+            &ModelCredential::OAuthToken("tok".into()),
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(
             again["anthropic-beta"],
             "interleaved-thinking-2025-05-14,oauth-2025-04-20"
@@ -828,7 +931,7 @@ mod tests {
             HeaderValue::from_static("mcp-client-2025-11-20,claude-code-20250219,,"),
         );
         for credential in [ModelCredential::ApiKey("k".into()), ModelCredential::None] {
-            let headers = model_headers(&from, &credential).unwrap();
+            let headers = model_headers(&from, &credential, &mut |_| {}).unwrap();
             assert_eq!(headers["anthropic-beta"], "claude-code-20250219");
         }
         let mut unknown = HeaderMap::new();
@@ -836,8 +939,23 @@ mod tests {
             "anthropic-beta",
             HeaderValue::from_static("files-api-2025-04-14"),
         );
-        let headers = model_headers(&unknown, &ModelCredential::ApiKey("k".into())).unwrap();
+        let headers =
+            model_headers(&unknown, &ModelCredential::ApiKey("k".into()), &mut |_| {}).unwrap();
         assert!(headers.get("anthropic-beta").is_none());
+    }
+
+    #[test]
+    fn each_unknown_beta_is_logged_once_and_only_so_many() {
+        let dropped = DroppedBetas::default();
+        for _ in 0..3 {
+            dropped.log(b"files-api-2025-04-14");
+        }
+        let seen = |d: &DroppedBetas| d.0.lock().unwrap().len();
+        assert_eq!(seen(&dropped), 1);
+        for i in 0..100 {
+            dropped.log(format!("invented-{i}").as_bytes());
+        }
+        assert_eq!(seen(&dropped), MAX_LOGGED_BETAS);
     }
 
     #[test]
@@ -871,7 +989,7 @@ mod tests {
     fn a_local_model_gets_no_credential() {
         let mut from = HeaderMap::new();
         from.insert("x-api-key", HeaderValue::from_static("placeholder"));
-        let headers = model_headers(&from, &ModelCredential::None).unwrap();
+        let headers = model_headers(&from, &ModelCredential::None, &mut |_| {}).unwrap();
         assert!(headers.get("x-api-key").is_none());
         assert!(headers.get("authorization").is_none());
     }
