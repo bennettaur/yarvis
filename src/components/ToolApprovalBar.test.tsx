@@ -145,10 +145,14 @@ describe("ToolApprovalBar", () => {
     );
     cleanup = mounted.unmount;
 
-    const labels = Array.from(mounted.host.querySelectorAll("button"), (b) => b.textContent);
-    expect(labels.slice(1)).toEqual(["Deny D", "Always allow", "Approve A"]);
-    const deny = Array.from(mounted.host.querySelectorAll("button"))[1];
-    expect(deny?.nextElementSibling?.textContent).toBe("Always allowApprove A");
+    const deny = Array.from(mounted.host.querySelectorAll("button")).find((b) =>
+      b.textContent?.startsWith("Deny"),
+    );
+    // Its row holds only Deny and, grouped at the other end, the approving buttons.
+    expect(Array.from(deny?.parentElement?.children ?? [], (c) => c.textContent)).toEqual([
+      "Deny D",
+      "Always allowApprove A",
+    ]);
   });
 
   it("approves with A and denies with D once the call has settled on screen", async () => {

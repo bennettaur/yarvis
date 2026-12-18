@@ -156,6 +156,10 @@ describe("ApprovalsList", () => {
       "the request",
     );
 
+    // Deny comes first, at the other end of the row from Approve.
+    const row = buttonNamed(mounted.host, "Deny")?.parentElement;
+    expect(Array.from(row?.children ?? [], (c) => c.textContent)).toEqual(["Deny", "Approve"]);
+
     buttonNamed(mounted.host, "Approve")?.click();
 
     await waitFor(() => nothingWaiting(mounted.host), "the list to empty");
