@@ -505,6 +505,13 @@ pub struct PrStack {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllPrFiles {
+    pub files: Vec<PrFile>,
+    /// The provider stopped listing before the end. GitHub does at 3,000 files.
+    pub incomplete: bool,
+}
+
 #[cfg(test)]
 mod pr_ref_key_tests {
     use super::PrRef;
@@ -565,11 +572,4 @@ mod pr_ref_key_tests {
         assert_eq!(PrRef::parse_key("gh://r/1"), None);
         assert_eq!(PrRef::parse_key("az:acme//web/3"), None);
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AllPrFiles {
-    pub files: Vec<PrFile>,
-    /// The provider stopped listing before the end. GitHub does at 3,000 files.
-    pub incomplete: bool,
 }
