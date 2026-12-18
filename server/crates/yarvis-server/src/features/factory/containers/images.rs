@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use yarvis_bridge::image::BASE_MOUNT;
+use yarvis_bridge::image::{BASE_MOUNT, BUILDER_ID};
 
 /// The base image, embedded in the server binary.
 pub const BASE_CONTAINERFILE: &str = include_str!("base.Containerfile");
@@ -205,7 +205,7 @@ pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> St
          {setup}\
          {seal}\
          COPY --from=base --chown=root:root --chmod=755 /opt/yarvis /opt/yarvis\n\
-         USER builder\n\
+         USER {BUILDER_ID}\n\
          RUN --mount=type=bind,source=repo,target=/mnt/seed {layer} \\\n    \
          bash /opt/yarvis/layer/fetch-deps.sh\n\
          WORKDIR /work\n"
@@ -421,6 +421,20 @@ mod tests {
     }
 
     #[test]
+    fn the_base_image_pins_the_ids_yarvis_starts_by() {
+        use yarvis_bridge::image::BRIDGE_ID;
+        let base = BASE_CONTAINERFILE;
+        for (id, name) in [(BUILDER_ID, "builder"), (BRIDGE_ID, "yarvis-bridge")] {
+            let (uid, gid) = id.split_once(':').unwrap();
+            assert!(base.contains(&format!("--gid {gid} {name}")), "{name}");
+            assert!(
+                base.contains(&format!("--uid {uid} --gid {gid} ")),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn the_bridge_is_put_back_after_the_root_setup() {
         for has_setup in [true, false] {
             let file = layer_containerfile("b", Uuid::nil(), has_setup);
@@ -434,7 +448,7 @@ mod tests {
                 at("[\"/mnt/yarvis-base/bridge\", \"seal-layer\", \"/mnt/yarvis-base/users\"]");
             assert!(at("from=base,source=/opt/yarvis,target=/mnt/yarvis-base") < seal);
             assert!(seal < restored);
-            assert!(restored < at("USER builder"));
+            assert!(restored < at("USER 1000:1000"));
             if has_setup {
                 assert!(at("setup.sh") < restored);
             }

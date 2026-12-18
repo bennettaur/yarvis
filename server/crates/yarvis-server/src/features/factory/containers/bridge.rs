@@ -38,8 +38,9 @@ pub const OAUTH_TOKEN_SECRET: &str = "factory_claude_oauth_token";
 const MAX_LOGGED_LINES: usize = 50;
 /// Bytes of one stderr line kept; the rest of a longer line is dropped.
 const MAX_LINE: usize = 4096;
-/// The image's user for the container end, which the builder isn't.
-const BRIDGE_USER: &str = "yarvis-bridge";
+/// The container end runs as the image's bridge user, by number, so what
+/// /etc/passwd says at run time doesn't matter.
+use yarvis_bridge::image::BRIDGE_ID;
 
 /// A running bridge. Dropping it stops the container end.
 pub struct BridgeHandle {
@@ -114,7 +115,7 @@ pub async fn start(
             "exec",
             "-i",
             "--user",
-            BRIDGE_USER,
+            BRIDGE_ID,
             container,
             BRIDGE_PATH,
             "serve",
@@ -732,7 +733,13 @@ mod real_container {
         let pid = pid.trim().to_string();
         assert!(!pid.is_empty() && !pid.contains('\n'), "{pid}");
         let (_, owner) = sh(&name, &format!("stat -c %U /proc/{pid}")).await;
-        assert_eq!(owner.trim(), BRIDGE_USER);
+        assert_eq!(owner.trim(), "yarvis-bridge");
+        let (_, status) = sh(&name, &format!("grep -E '^(Uid|Gid):' /proc/{pid}/status")).await;
+        let (uid, gid) = BRIDGE_ID.split_once(':').unwrap();
+        assert_eq!(
+            status,
+            format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n")
+        );
         // The program itself is root's: the builder can't swap it.
         let (_, mode) = sh(
             &name,

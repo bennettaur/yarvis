@@ -703,8 +703,11 @@ Builders never need to become root, so after the setup script the layer
 clears every setuid and setgid bit and file capability, removes
 `/etc/sudoers.d`'s entries, and puts the bridge back from the base image.
 A setup that leaves an `/etc/ld.so.preload`, a sudoers rule for the
-builder, or changes the builder's or the bridge's account or groups fails
-the build and says which.
+builder, or a device node outside `/dev`, that changes the builder's or
+the bridge's account or groups, or that lets anyone but root change `/`,
+`/etc`, the account files, `/opt`, `/usr`, `/usr/local` or `/usr/local/bin`
+fails the build and says which. Yarvis starts the builder and the bridge
+by their numeric ids, so the account files aren't read at run time.
 
 Only one build of an image runs at a time, across every app instance on the
 Mac. A build stops after 50 minutes, and one whose server stopped mid-build
