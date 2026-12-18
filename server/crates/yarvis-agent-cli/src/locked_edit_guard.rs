@@ -10,6 +10,10 @@
 //! The hook command ends in `|| exit 2`, so any failure here (a crash, a
 //! missing binary) refuses the call: Claude Code treats exit 2 as "block"
 //! and every other non-zero exit as a warning that lets the call through.
+//! A hook Claude Code kills for running too long also lets the call
+//! through, which `|| exit 2` can't catch, so the settings give each guard
+//! an explicit timeout well above what a check takes
+//! (`locked_builder::GUARD_TIMEOUT_SECS`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -143,6 +143,11 @@ const READABLE_HOME_PATHS: [&str; 11] = [
     ".gitconfig",
 ];
 
+/// How long Claude Code waits for a guard hook. A hook that times out lets
+/// the call through, as any non-2 exit does, so this is set well above what
+/// a guard takes (a few path lookups) rather than left to the default.
+const GUARD_TIMEOUT_SECS: u64 = 30;
+
 /// Folders every process on the Mac shares, which hold other programs' temp
 /// files and mounted disks. Denied to a locked builder's commands for reads.
 const SHARED_FOLDERS: [&str; 3] = ["/private/tmp", "/private/var/folders", "/Volumes"];
@@ -267,11 +272,11 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
             "PreToolUse": [
                 {
                     "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-                    "hooks": [{ "type": "command", "command": guard }],
+                    "hooks": [{ "type": "command", "command": guard, "timeout": GUARD_TIMEOUT_SECS }],
                 },
                 {
                     "matcher": "Read|Grep|Glob|LSP",
-                    "hooks": [{ "type": "command", "command": read_guard }],
+                    "hooks": [{ "type": "command", "command": read_guard, "timeout": GUARD_TIMEOUT_SECS }],
                 },
             ],
         },
@@ -427,10 +432,8 @@ pub fn write_workspace_plugin(workspace: &Path, plugin_dir: &Path) -> Result<(),
         dirs: MAX_PLUGIN_DIRS,
         bytes: MAX_PLUGIN_BYTES,
     };
-    let Some(ws) = Dir::open(workspace) else {
-        return Err(format!("couldn't open {}", workspace.display()));
-    };
-    let Some(claude) = ws.open_dir(".claude") else {
+    // No workspace or no `.claude` folder: nothing to copy.
+    let Some(claude) = Dir::open(workspace).and_then(|ws| ws.open_dir(".claude")) else {
         return Ok(());
     };
     for kind in PLUGIN_KINDS {
@@ -877,7 +880,9 @@ mod tests {
         );
         // The read tools get the roots Bash's sandbox may read, and no more,
         // bar Claude Code's shared temp folder.
+        assert_eq!(hook["hooks"][0]["timeout"], GUARD_TIMEOUT_SECS);
         let read_hook = &settings["hooks"]["PreToolUse"][1];
+        assert_eq!(read_hook["hooks"][0]["timeout"], GUARD_TIMEOUT_SECS);
         assert_eq!(read_hook["matcher"], "Read|Grep|Glob|LSP");
         let command = read_hook["hooks"][0]["command"].as_str().unwrap();
         let roots: Vec<String> = settings["sandbox"]["filesystem"]["allowRead"]

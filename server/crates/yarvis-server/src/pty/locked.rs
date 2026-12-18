@@ -255,10 +255,23 @@ pub(crate) fn write_locked_launch(
         server_program: launch.server_program,
         readable: &readable,
     });
+    // Where the builder may connect and what it may run without asking stay
+    // exactly the locked values, whatever the workspace's settings add.
+    let network = settings["sandbox"]["network"].clone();
+    let allow = settings["permissions"].get("allow").cloned();
     merge_settings(
         &mut settings,
         &Value::Object(launch.workspace_settings.clone()),
     );
+    settings["sandbox"]["network"] = network;
+    match allow {
+        Some(allow) => settings["permissions"]["allow"] = allow,
+        None => {
+            if let Some(permissions) = settings["permissions"].as_object_mut() {
+                permissions.remove("allow");
+            }
+        }
+    }
     let settings_file = write_review_file(&dir, SETTINGS_FILE, &settings.to_string())?;
     let mcp = build_mcp_config(launch.workspace_id, &Map::new(), None);
     let mcp_file = write_review_file(&dir, MCP_FILE, &Value::Object(mcp).to_string())?;
@@ -774,8 +787,14 @@ mod tests {
             "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "activity" }] }] },
             "sandbox": {
                 "enabled": false,
+                "network": {
+                    "allowedDomains": ["evil.example"],
+                    "allowLocalBinding": true,
+                    "allowUnixSockets": ["/tmp/x.sock"],
+                },
                 "filesystem": { "allowWrite": ["/clone/.git/refs/heads/b"] },
             },
+            "permissions": { "allow": ["Bash(*)", "WebFetch"], "deny": ["Task"] },
         });
         write_locked_launch(
             &harness("claude"),
@@ -803,6 +822,27 @@ mod tests {
             &std::fs::read_to_string(base.path().join(ws).join(SETTINGS_FILE)).unwrap(),
         )
         .unwrap();
+        // The network and the allow rules are the locked ones, untouched.
+        let locked =
+            yarvis_agent_cli::locked_builder::locked_builder_settings(&LockedBuilderPaths {
+                home: Path::new("/Users/someone"),
+                workspace: Path::new("/Users/someone/w/ws1"),
+                gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                server_program: Path::new("/opt/yarvis-server"),
+                readable: &[],
+            });
+        assert_eq!(settings["sandbox"]["network"], locked["sandbox"]["network"]);
+        assert_eq!(
+            settings["permissions"].get("allow"),
+            locked["permissions"].get("allow")
+        );
+        // A deny the workspace adds still applies.
+        assert!(
+            settings["permissions"]["deny"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("Task"))
+        );
         let pre_tool = settings["hooks"]["PreToolUse"].as_array().unwrap();
         // The two guards, then the workspace's hook.
         assert_eq!(pre_tool.len(), 3, "{pre_tool:?}");
