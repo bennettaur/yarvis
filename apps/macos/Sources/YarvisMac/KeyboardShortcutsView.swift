@@ -33,18 +33,3 @@ struct KeyboardShortcutsView: View {
         .onExitCommand { dismiss() }
     }
 }
-
-/// The Help menu, which opens windows and so needs `openWindow`.
-struct HelpCommands: Commands {
-    let app: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some Commands {
-        CommandGroup(replacing: .help) {
-            Button("Keyboard Shortcuts") { openWindow(id: "shortcuts") }
-                .keyboardShortcut("/", modifiers: .command)
-            Button("Show Web UI") { openWindow(id: "web") }
-                .disabled(app.server == nil)
-        }
-    }
-}

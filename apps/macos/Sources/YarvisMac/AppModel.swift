@@ -135,9 +135,8 @@ final class AppModel {
 
     var lastServer: String { UserDefaults.standard.string(forKey: Self.serverKey) ?? "" }
 
-    /// Signs back in with the token saved for the last server, if any. Does
-    /// nothing while already signed in, so running it again can't start a
-    /// second connection.
+    /// Signs back in with the token saved for the last server, if any, unless
+    /// already signed in.
     func restore() {
         guard let saved = savedSignInToRestore(connected: client != nil,
                                                savedServer: UserDefaults.standard.string(forKey: Self.serverKey),

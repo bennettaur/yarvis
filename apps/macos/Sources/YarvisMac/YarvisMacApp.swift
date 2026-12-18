@@ -23,46 +23,7 @@ struct YarvisMacApp: App {
                 .frame(minWidth: 820, minHeight: 520)
                 .task { app.restore() }
         }
-        .commands {
-            CommandGroup(after: .appInfo) {
-                Button("Open in Browser") { app.openInBrowser() }
-                    .disabled(app.server == nil)
-                Button("Show Web UI") { app.showWebUI() }
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
-                    .disabled(app.server == nil)
-                Divider()
-                Button("Sign Out") { Task { await app.signOut() } }
-                    .disabled(app.server == nil || app.signingOut)
-            }
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { app.openSettings() }
-                    .keyboardShortcut(",", modifiers: .command)
-                    .disabled(app.client == nil)
-            }
-            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
-            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
-            // are listed without a shortcut.
-            CommandMenu("Go") {
-                ForEach(Section.top, id: \.self) { page in
-                    if let index = Section.digitPages.firstIndex(of: page) {
-                        Button(page.title) { app.section = page }
-                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                    } else {
-                        Button(page.title) { app.section = page }
-                    }
-                }
-                Button(Section.dashboard.title) { app.section = .dashboard }
-                Divider()
-                Button("Next Page") { app.cycleSection(by: 1) }
-                    .keyboardShortcut("]", modifiers: [.command, .shift])
-                Button("Previous Page") { app.cycleSection(by: -1) }
-                    .keyboardShortcut("[", modifiers: [.command, .shift])
-                Divider()
-                Button("Attention") { app.attentionOpen.toggle() }
-                    .keyboardShortcut("a", modifiers: [.command, .shift])
-            }
-            HelpCommands(app: app)
-        }
+        .commands { AppCommands(app: app) }
 
         Window("Keyboard Shortcuts", id: "shortcuts") {
             KeyboardShortcutsView()
@@ -204,7 +165,7 @@ struct AttentionBell: View {
                 }
         }
         .help(count > 0 ? "\(count) waiting for you" : "Nothing is waiting")
-        // The web bell's aria-label; the badge text alone would read as a bare number.
+        // As the web bell's aria-label; the badge alone would be read as a bare number.
         .accessibilityLabel(count > 0 ? "Attention: \(count) pending" : "Attention")
         // Settings → Appearance can turn this off; the count shows either way.
         .task(id: count > 0 && AppearancePrefs.shared.attentionAnimation) {
@@ -258,5 +219,64 @@ struct CodePromptView: View {
         // The field's Return isn't covered by the buttons being disabled.
         guard !trimmed.isEmpty, ContinuousClock.now - appeared >= Self.armingDelay else { return }
         app.answerCode(trimmed)
+    }
+}
+
+/// The menu bar. Items that show something in the main window open it
+/// first, since closing it leaves the app signed in with nothing on screen.
+struct AppCommands: Commands {
+    let app: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Open in Browser") { app.openInBrowser() }
+                .disabled(app.server == nil)
+            Button("Show Web UI") { openWindow(id: "web") }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .disabled(app.server == nil)
+            Divider()
+            Button("Sign Out") { Task { await app.signOut() } }
+                .disabled(app.server == nil || app.signingOut)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { inMainWindow { app.openSettings() } }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(app.client == nil)
+        }
+        // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
+        // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
+        // are listed without a shortcut.
+        CommandMenu("Go") {
+            ForEach(Section.top, id: \.self) { page in
+                if let index = Section.digitPages.firstIndex(of: page) {
+                    Button(page.title) { inMainWindow { app.section = page } }
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                } else {
+                    Button(page.title) { inMainWindow { app.section = page } }
+                }
+            }
+            Button(Section.dashboard.title) { inMainWindow { app.section = .dashboard } }
+            Divider()
+            Button("Next Page") { inMainWindow { app.cycleSection(by: 1) } }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Page") { inMainWindow { app.cycleSection(by: -1) } }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Divider()
+            Button("Attention") { inMainWindow { app.attentionOpen.toggle() } }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+        }
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") { openWindow(id: "shortcuts") }
+                .keyboardShortcut("/", modifiers: .command)
+            Button("Show Web UI") { openWindow(id: "web") }
+                .disabled(app.server == nil)
+        }
+    }
+
+    /// Brings the main window forward (reopening it if closed), then acts.
+    private func inMainWindow(_ action: () -> Void) {
+        openWindow(id: "main")
+        action()
     }
 }

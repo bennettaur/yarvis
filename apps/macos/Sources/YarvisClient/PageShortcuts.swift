@@ -19,15 +19,24 @@ public struct ShortcutRow: Sendable, Equatable {
     }
 }
 
+/// A titled section of the keyboard shortcuts window, such as "Terminal".
 public struct ShortcutGroup: Sendable, Equatable {
     public let title: String
     public let shortcuts: [ShortcutRow]
+
+    public init(title: String, shortcuts: [ShortcutRow]) {
+        self.title = title
+        self.shortcuts = shortcuts
+    }
 }
 
 /// Every shortcut the Mac app answers to, grouped and worded as the web's
 /// cheat sheet (`src/components/shell/shortcuts.ts`) and
-/// `docs/features/keyboard-shortcuts.md`. A shortcut added to a handler goes
-/// here too, or the Help menu's list leaves it out.
+/// `docs/features/keyboard-shortcuts.md`. The web's Find on page, hold-Cmd
+/// rail labels and machine-wide hotkeys aren't in the Mac app, so they're
+/// left out; ⌘⇧A, ⌘, ⌘⇧U and ⌘. are the Mac app's own menu shortcuts.
+/// A shortcut added to a handler goes here too, or the Help menu's list
+/// leaves it out.
 public let macShortcutGroups: [ShortcutGroup] = [
     ShortcutGroup(title: "Navigation", shortcuts: [
         ShortcutRow("⌘1", "Jump to the first view in the rail (2…9 for the rest)"),
@@ -40,7 +49,7 @@ public let macShortcutGroups: [ShortcutGroup] = [
     ]),
     ShortcutGroup(title: "Terminal", shortcuts: [
         ShortcutRow("⌘T", "New terminal tab"),
-        ShortcutRow("⌘W", "Close the terminal tab"),
+        ShortcutRow("⌘W", "Close the tab (asks first if something is running)"),
         ShortcutRow("⌘D", "Split the pane to the right"),
         ShortcutRow("⌘⇧D", "Split the pane below"),
         ShortcutRow("⌘=", "Larger terminal text"),
@@ -57,7 +66,7 @@ public let macShortcutGroups: [ShortcutGroup] = [
         ShortcutRow("⌘F", "Find in the diff or file tab"),
     ]),
     ShortcutGroup(title: "Chat and approvals", shortcuts: [
-        ShortcutRow("Return", "Send"),
+        ShortcutRow("Return", "Send, or queue the message while a reply is running"),
         ShortcutRow("⇧Return", "New line"),
         ShortcutRow("⌘.", "Stop the reply"),
         ShortcutRow("A / D", "Approve / deny the tool call in the approval bar"),
