@@ -9,7 +9,7 @@
 //! and every other non-zero exit as a warning that lets the call through.
 
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -48,7 +48,8 @@ pub fn run(args: impl Iterator<Item = String>) -> i32 {
 }
 
 /// Refuses a file tool call whose path, once its links are resolved, is
-/// outside every root or inside a root's `.claude` folder.
+/// outside every root, in a `.git` or `.claude` folder at any depth, or one
+/// of [`NEVER_EDITED_AT_A_ROOT`] at a root.
 pub fn check_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
     let tool = call["tool_name"].as_str().unwrap_or_default();
     let input = &call["tool_input"];
@@ -62,23 +63,54 @@ pub fn check_call(call: &Value, roots: &[PathBuf]) -> Result<(), String> {
     check_path(Path::new(path), roots)
 }
 
+/// Names a file tool never touches at the workspace root or a repo's (one
+/// folder down, where Yarvis puts each worktree): files that make git, an
+/// MCP client or a version manager run something when it next starts there,
+/// some of them outside the sandbox.
+const NEVER_EDITED_AT_A_ROOT: [&str; 6] = [
+    ".gitmodules",
+    ".mcp.json",
+    ".envrc",
+    "mise.toml",
+    ".mise.toml",
+    ".tool-versions",
+];
+
 /// See [`check_call`].
 pub fn check_path(path: &Path, roots: &[PathBuf]) -> Result<(), String> {
-    let refused = || {
+    let refused = |why: &str| {
         format!(
-            "{} is outside this workspace. A locked factory builder edits only files in its \
-             workspace, and never its .claude folder.",
+            "{} {why}. A locked factory builder edits only files in its workspace, never a \
+             .git or .claude folder, and never the files git, an MCP client or a version \
+             manager runs from at a repo's root.",
             path.display()
         )
     };
-    let real = resolve(path).ok_or_else(refused)?;
-    let inside = roots.iter().filter_map(|root| resolve(root)).any(|root| {
-        real.strip_prefix(&root).is_ok_and(|rest| {
-            !rest.as_os_str().is_empty()
-                && rest.components().next() != Some(Component::Normal(".claude".as_ref()))
-        })
-    });
-    if inside { Ok(()) } else { Err(refused()) }
+    let real = resolve(path).ok_or_else(|| refused("is outside this workspace"))?;
+    let rest = roots
+        .iter()
+        .filter_map(|root| resolve(root))
+        .find_map(|root| real.strip_prefix(&root).ok().map(Path::to_path_buf))
+        .filter(|rest| !rest.as_os_str().is_empty())
+        .ok_or_else(|| refused("is outside this workspace"))?;
+    // Case-insensitive, as the Mac's file system is: `.GIT` is `.git`.
+    let names: Vec<String> = rest
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    if names.iter().any(|name| name == ".git" || name == ".claude") {
+        return Err(refused("is in a .git or .claude folder"));
+    }
+    let at_a_root = names.len() <= 2
+        && names
+            .last()
+            .is_some_and(|name| NEVER_EDITED_AT_A_ROOT.contains(&name.as_str()));
+    if at_a_root {
+        return Err(refused(
+            "is a file git, an MCP client or a version manager acts on",
+        ));
+    }
+    Ok(())
 }
 
 /// `path` with every link resolved, for a file that may not exist yet: the
@@ -189,5 +221,41 @@ mod tests {
         }
         let bash = json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } });
         assert_eq!(check_call(&bash, &roots), Ok(()));
+    }
+
+    #[test]
+    fn git_and_claude_folders_are_refused_at_any_depth_in_any_case() {
+        let (_dir, ws, _) = setup();
+        let roots = [ws.clone()];
+        for path in [
+            ws.join(".git"),
+            ws.join("repo/.git"),
+            ws.join("repo/.GIT/config"),
+            ws.join("repo/vendor/lib/.git/hooks/pre-commit"),
+            ws.join("repo/.claude/settings.json"),
+            ws.join("repo/sub/.Claude/skills/x/SKILL.md"),
+            ws.join(".CLAUDE/settings.local.json"),
+        ] {
+            assert!(check_path(&path, &roots).is_err(), "{}", path.display());
+        }
+        // Names that only start like them are ordinary files.
+        assert_eq!(check_path(&ws.join("repo/.github/ci.yml"), &roots), Ok(()));
+        assert_eq!(check_path(&ws.join("repo/.gitignore"), &roots), Ok(()));
+    }
+
+    #[test]
+    fn what_git_or_a_version_manager_runs_from_is_refused_at_a_root() {
+        let (_dir, ws, _) = setup();
+        let roots = [ws.clone()];
+        for name in NEVER_EDITED_AT_A_ROOT {
+            for path in [ws.join(name), ws.join("repo").join(name)] {
+                assert!(check_path(&path, &roots).is_err(), "{}", path.display());
+            }
+            let upper = ws.join("repo").join(name.to_ascii_uppercase());
+            assert!(check_path(&upper, &roots).is_err(), "{}", upper.display());
+            // Deeper in a repo it is an ordinary file.
+            let deep = ws.join("repo/src").join(name);
+            assert_eq!(check_path(&deep, &roots), Ok(()), "{}", deep.display());
+        }
     }
 }

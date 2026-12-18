@@ -676,9 +676,11 @@ What its sandbox allows:
   credential folders Yarvis denies every review run (`~/.ssh`, cloud keys,
   `~/.yarvis`, Claude Code's own login and the like) stay closed to its
   Read tool too.
-- Its Edit and Write tools work only inside the workspace, and never on its
-  `.claude` folder: a hook checks each file, links resolved, before the
-  tool runs. Deny rules also keep them off `~/.claude`, your shell and git
+- Its Edit and Write tools work only inside the workspace: a hook checks
+  each file, links resolved, before the tool runs. They never touch a `.git`
+  or `.claude` folder at any depth, or a `.gitmodules`, `.mcp.json`,
+  `.envrc`, `mise.toml`, `.mise.toml` or `.tool-versions` at the workspace
+  root or a repo's, whatever the letter case. Deny rules also keep them off `~/.claude`, your shell and git
   startup files, `~/Library/LaunchAgents` and `~/.yarvis`.
 - It writes only to its worktree, what its commits need in the repo's clone,
   and the temp folders Claude Code's sandbox always allows (`$TMPDIR` and
