@@ -22,9 +22,10 @@ const REPO = {
 } as unknown as Repo;
 
 const updates: { id: string; input: UpdateRepoInput }[] = [];
+let listed: Repo = REPO;
 
 stubReposApi({
-  listRepos: async () => [REPO],
+  listRepos: async () => [listed],
   updateRepo: async (id: string, input: UpdateRepoInput) => {
     updates.push({ id, input });
     return REPO;
@@ -37,6 +38,7 @@ let unmount = () => {};
 
 beforeEach(() => {
   updates.length = 0;
+  listed = REPO;
 });
 
 afterEach(() => unmount());
@@ -87,5 +89,41 @@ describe("ReposSection factory identity", () => {
     await waitFor(() => updates.length === 1, "the update call");
     expect(updates[0]?.id).toBe("r1");
     expect(updates[0]?.input.githubIdentity).toBe("app");
+  });
+});
+
+describe("ReposSection container setup", () => {
+  it("shows the container setup script only for a repo that builds in a container", async () => {
+    const first = await mountWithRepo();
+    button(first.host, "Edit")?.click();
+    await waitFor(() => button(first.host, "Save") !== undefined, "the edit form");
+    expect(first.host.textContent).not.toContain("Container setup");
+    unmount();
+
+    listed = {
+      ...REPO,
+      containerBuilds: true,
+      playbooks: { containerSetup: "apt-get install -y jq" },
+    } as unknown as Repo;
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => host.textContent?.includes("Container setup") ?? false, "the field");
+    const script = [...host.querySelectorAll("textarea")].find(
+      (t) => t.value === "apt-get install -y jq",
+    );
+    expect(script).toBeDefined();
+  });
+
+  it("shows the container setup script once Builds on Linux is ticked", async () => {
+    const { host } = await mountWithRepo();
+    button(host, "Edit")?.click();
+    await waitFor(() => button(host, "Save") !== undefined, "the edit form");
+    expect(host.textContent).not.toContain("Container setup");
+    const linux = [...host.querySelectorAll("label")]
+      .find((l) => l.textContent?.includes("Builds on Linux"))
+      ?.querySelector("input");
+    if (!linux) throw new Error("no Builds on Linux checkbox");
+    linux.click();
+    await waitFor(() => host.textContent?.includes("Container setup") ?? false, "the field");
   });
 });
