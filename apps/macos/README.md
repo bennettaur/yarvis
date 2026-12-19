@@ -186,13 +186,16 @@ Native:
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
-  counts; their diffs fold once viewed, and a click on a line number
-  comments there (shift-click for a range). The provider, list and open
-  PR come back after a relaunch.
-  - Not as on the web: diffs are unified only, with no Whole file or
-    more context, no "?" questions about lines, and no guided review or
-    flow diagram. Those are in a review workspace (Open in review
-    workspace).
+  counts; their diffs fold once viewed. Diffs use the review code view:
+  Unified or Split (kept across launches), syntax colours, wrapped
+  lines, unchanged code folded behind Show 20 more or Show all, and
+  Whole file per file. A click on a line number, or the + beside it,
+  comments there (shift-click for a range); Cmd-F or a file's magnifying glass finds in
+  that file. A file with no text diff links to the provider. The
+  provider, list and open PR come back after a relaunch.
+  - Not as on the web: no "?" questions about lines, and no guided
+    review or flow diagram. Those are in a review workspace (Open in
+    review workspace).
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all

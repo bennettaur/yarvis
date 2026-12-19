@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import YarvisClient
 
@@ -143,7 +142,7 @@ private struct PrsFileRow: View {
 
 /// Every changed file's diff, in the list's order. Viewed files start folded.
 struct PrsFileDiffs: View {
-    let detail: PrsDetailModel
+    @Bindable var detail: PrsDetailModel
 
     var body: some View {
         if let error = detail.files.error {
@@ -153,6 +152,24 @@ struct PrsFileDiffs: View {
         } else {
             if let error = detail.viewedError {
                 Text(error).font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Picker("Diff layout", selection: $detail.splitDiff) {
+                    Text("Unified").tag(false)
+                    Text("Split").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+            }
+            .background {
+                Button("Find") { detail.openFind() }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .opacity(0)
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
             }
             LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(detail.fileOrder, id: \.self) { path in
@@ -165,9 +182,24 @@ struct PrsFileDiffs: View {
     }
 }
 
+/// Lands a jump from the file list on the file's diff. Files open and
+/// measure their code as they come into view, which moves the target, so
+/// the scroll is asked for again until the page has settled.
+@MainActor
+func landPrFileJump(_ request: PrsDetailModel.JumpRequest?, proxy: ScrollViewProxy) async {
+    guard let request else { return }
+    for delay in [0, 50, 150, 300, 600, 1_000] as [UInt64] {
+        if delay > 0 { try? await Task.sleep(nanoseconds: delay * 1_000_000) }
+        guard !Task.isCancelled else { return }
+        withAnimation(nil) { proxy.scrollTo(prFileAnchor(request.path), anchor: .top) }
+    }
+}
+
 private struct PrsFileDiff: View {
-    let detail: PrsDetailModel
+    @Bindable var detail: PrsDetailModel
     let file: PrFile
+
+    private var headSha: String { detail.files.value?.headSha ?? detail.detail.value?.headSha ?? "" }
 
     var body: some View {
         let path = file.filename
@@ -177,17 +209,19 @@ private struct PrsFileDiff: View {
             header(open: open, isViewed: isViewed)
             if open {
                 Divider()
+                if detail.find.shown && detail.findPath == path { ReviewFindBar(state: $detail.find) }
                 diffBody
             }
         }
         .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.25)))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .opacity(isViewed ? 0.75 : 1)
     }
 
     private func header(open: Bool, isViewed: Bool) -> some View {
         let path = file.filename
-        let headSha = detail.files.value?.headSha ?? detail.detail.value?.headSha ?? ""
+        let whole = detail.wholeFiles.contains(path)
         return HStack(spacing: 8) {
             Button {
                 detail.setOpen(path, !open)
@@ -202,7 +236,7 @@ private struct PrsFileDiff: View {
             }
             .buttonStyle(.plain)
             CopyButton(text: path, help: "Copy path \(path)")
-            if let link = prFileURL(prUrl: detail.summary.url, provider: detail.ref.prProvider, headSha: headSha, path: path) {
+            if let link = fileLink {
                 CopyButton(text: link, help: "Copy the \(detail.ref.providerName) link to \(path)")
             }
             if file.additions + file.deletions > 0 {
@@ -213,18 +247,38 @@ private struct PrsFileDiff: View {
                 Text(file.status).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if open {
+                Button {
+                    detail.openFind(path)
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .buttonStyle(.borderless)
+                .help("Find in file (⌘F)")
+                if file.status != "added" && file.status != "removed" {
+                    Toggle("Whole file", isOn: Binding(
+                        get: { whole },
+                        set: { if $0 { detail.wholeFiles.insert(path) } else { detail.wholeFiles.remove(path) } }))
+                        .toggleStyle(.button)
+                        .help(whole ? "Show only the changed parts" : "Show the whole file")
+                }
+            }
             Button {
                 detail.toggleViewed(path)
             } label: {
                 Label("Viewed", systemImage: isViewed ? "checkmark.square.fill" : "square")
             }
-            .controlSize(.small)
             .tint(isViewed ? .green : nil)
             .disabled(detail.viewed == nil)
             .help(isViewed ? "Mark unviewed" : "Mark viewed")
         }
+        .controlSize(.small)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+    }
+
+    private var fileLink: String? {
+        prFileURL(prUrl: detail.summary.url, provider: detail.ref.prProvider, headSha: headSha, path: file.filename)
     }
 
     @ViewBuilder
@@ -233,128 +287,131 @@ private struct PrsFileDiff: View {
         if let error {
             Text(error).font(.caption).foregroundStyle(.red).padding(10)
         } else if let patch = loaded?.patch, !patch.isEmpty {
-            PrsDiffLines(detail: detail, path: file.filename, lines: parseUnifiedDiff(patch))
+            PrsFileCode(detail: detail, file: file, patch: patch, headSha: headSha)
         } else if loading {
             ProgressView("Loading diff…").controlSize(.small).padding(10)
         } else {
-            Text("No textual diff (binary or too large).").font(.caption).foregroundStyle(.secondary).padding(10)
+            HStack(spacing: 8) {
+                Text("No textual diff (binary or too large).").foregroundStyle(.secondary)
+                if let link = fileLink, let url = URL(string: link) {
+                    Link("Open on \(detail.ref.providerName)", destination: url)
+                }
+            }
+            .font(.caption)
+            .padding(10)
         }
     }
 }
 
-/// A patch's lines, with each line's review threads and the comment composer
-/// below it. Clicking a line number comments there; shift-clicking another
-/// on the same side stretches the comment to a range.
-private struct PrsDiffLines: View {
+/// One file's patch in the review code view, sized to its rows so the
+/// page scrolls through every file. The file's text at the head is read
+/// too, for syntax colours and the unchanged code between hunks.
+private struct PrsFileCode: View {
     let detail: PrsDetailModel
-    let path: String
-    let lines: [DiffLine]
+    let file: PrFile
+    let patch: String
+    let headSha: String
 
+    @State private var document: ReviewCodeDocument?
+    @State private var complete = false
+    @State private var height: CGFloat?
+
+    private var path: String { file.filename }
     private var store: ReviewAnnotationStore { ReviewAnnotationStore.of(detail) }
 
     var body: some View {
+        let whole = detail.wholeFiles.contains(path)
+        let finding = detail.find.shown && detail.findPath == path
+        VStack(alignment: .leading, spacing: 0) {
+            if let notice = store.notices[path] {
+                Text(notice).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
+            }
+            if whole, document != nil, !complete {
+                Text("The whole file couldn't be read, so only the changes show.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
+            }
+            if let document {
+                ReviewCodeView(
+                    document: document,
+                    folded: !whole,
+                    slots: slots,
+                    annotation: { slot in
+                        AnyView(ReviewLineCommentBlock(pr: detail, path: path,
+                                                       anchor: ZoneAnchor(side: slot.side, line: slot.line)))
+                    },
+                    onLineAction: { perform($0) },
+                    find: finding ? detail.find.codeFind : nil,
+                    onFindCount: { count in if detail.findPath == path { detail.find.count = count } },
+                    canAsk: false,
+                    commentsOnNumberClick: true,
+                    fitsContent: true,
+                    onContentHeight: { height = $0 })
+                    .frame(height: height ?? estimatedHeight(document))
+            } else {
+                ProgressView("Loading diff…").controlSize(.small).padding(10)
+            }
+        }
+        .task(id: "\(headSha):\(detail.splitDiff):\(patch.hashValue)") { await load() }
+    }
+
+    /// A first guess at the rows' height, so the page doesn't jump far when they're measured.
+    private func estimatedHeight(_ document: ReviewCodeDocument) -> CGFloat {
+        CGFloat(min(document.pairs.count, file.additions + file.deletions + 12)) * CodeMetrics.lineHeight
+    }
+
+    private var slots: [CodeAnnotationSlot] {
         let inline = splitThreads(detail.detail.value?.reviewThreads ?? [], path: path).inline
         let pending = store.pendingComments(path: path, threads: inline).map(\.target.anchor)
             + (store.movedToFile[path].map { [$0.anchor] } ?? [])
-        let anchors = Set(commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor))
-        let composer = store.composers[path]
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(lines) { line in
-                PrsDiffRow(line: line, selection: composer, extendable: composer != nil) { side, number, extend in
-                    store.openComposer(path: path, side: side, line: number, extend: extend)
-                }
-                ForEach(blocks(for: line, anchors: anchors), id: \.self) { anchor in
-                    ReviewLineCommentBlock(pr: detail, path: path, anchor: anchor)
-                        .padding(.leading, 96)
-                        .padding(.trailing, 12)
-                        .padding(.vertical, 4)
-                        .frame(maxWidth: 820, alignment: .leading)
-                }
-            }
-        }
-        .padding(.vertical, 4)
+        return commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor)
+            .map { CodeAnnotationSlot(kind: .comment, side: $0.side, line: $0.line) }
     }
 
-    /// The anchors under a line: its old side, then its new side.
-    private func blocks(for line: DiffLine, anchors: Set<ZoneAnchor>) -> [ZoneAnchor] {
-        var out: [ZoneAnchor] = []
-        if let old = line.oldLine, anchors.contains(ZoneAnchor(side: .left, line: old)) {
-            out.append(ZoneAnchor(side: .left, line: old))
+    private func perform(_ action: CodeLineAction) {
+        guard action.kind == .comment else { return }
+        store.setNotice(nil, path: path)
+        store.openComposer(path: path, side: action.side, line: action.startLine, extend: action.extend)
+        if action.endLine > action.startLine {
+            store.openComposer(path: path, side: action.side, line: action.endLine, extend: true)
         }
-        if let new = line.newLine, anchors.contains(ZoneAnchor(side: .right, line: new)) {
-            out.append(ZoneAnchor(side: .right, line: new))
-        }
-        return out
+    }
+
+    /// Shows the patch straight away, then the whole-file version once the head's text is in.
+    private func load() async {
+        let split = detail.splitDiff
+        let key = "pr:\(detail.ref.key):\(headSha.isEmpty ? String(patch.hashValue) : headSha):\(path)"
+        let (patch, path) = (patch, path)
+        let sparse = await prDocument(key: key, patch: patch, head: nil, path: path, split: split)
+        if Task.isCancelled { return }
+        document = sparse.document
+        complete = false
+        guard file.status != "removed", !headSha.isEmpty else { return }
+        let (client, ref, sha) = (detail.client, detail.ref, headSha)
+        guard let head: String = try? await ReviewCodeCache.shared.value("prfile:\(key)", {
+            try await client.prFileContent(ref, path: path, sha: sha)
+        }) else { return }
+        let full = await prDocument(key: key, patch: patch, head: head, path: path, split: split)
+        guard !Task.isCancelled, full.complete else { return }
+        document = full.document
+        complete = true
     }
 }
 
-private struct PrsDiffRow: View {
-    let line: DiffLine
-    /// The open comment's lines, highlighted.
-    let selection: CommentTarget?
-    let extendable: Bool
-    let comment: (DiffSide, Int, Bool) -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            gutter(line.kind == .removed ? line.oldLine : nil, side: .left, shown: line.oldLine)
-            gutter(line.newLine, side: .right, shown: line.newLine)
-            Text(marker).frame(width: 16).foregroundStyle(color)
-            Text(line.text.isEmpty ? " " : line.text)
-                .foregroundStyle(line.kind == .hunk || line.kind == .meta ? .secondary : .primary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .font(.system(.caption, design: .monospaced))
-        .padding(.vertical, 0.5)
-        .background(selected ? Color.accentColor.opacity(0.25) : background)
+/// A PR file's code view document, built off the main thread and cached.
+@MainActor
+private func prDocument(key: String, patch: String, head: String?, path: String,
+                        split: Bool) async -> (document: ReviewCodeDocument, complete: Bool) {
+    let id = "\(key):\(head == nil ? "patch" : "whole"):\(split)"
+    let document = await ReviewCodeCache.shared.document(id) {
+        let diff = patchDiff(patch, head: head, layout: split ? .split : .unified)
+        let language = languageForPath(path)
+        let tag = diff.complete ? "whole" : "patch"
+        return ReviewCodeDocument(
+            id: id, mode: split ? .split : .unified,
+            old: CodeLines(key: "\(key):old:\(tag)", lines: diff.old, language: language),
+            new: CodeLines(key: "\(key):new:\(tag)", lines: diff.new, language: language),
+            pairs: diff.pairs)
     }
-
-    /// A line number to click to comment. Only a removed line comments on the
-    /// old file; every other line on the new one.
-    private func gutter(_ commentable: Int?, side: DiffSide, shown: Int?) -> some View {
-        Text(shown.map(String.init) ?? "")
-            .frame(width: 40, alignment: .trailing)
-            .padding(.trailing, 4)
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard let commentable else { return }
-                comment(side, commentable, NSEvent.modifierFlags.contains(.shift))
-            }
-            .help(commentable == nil ? "" : extendable
-                ? "Comment on this line — shift-click to extend the open comment to it" : "Comment on this line")
-    }
-
-    private var selected: Bool {
-        guard let selection else { return false }
-        let number = selection.side == .left ? line.oldLine : line.newLine
-        guard let number, line.kind != (selection.side == .left ? .added : .removed) else { return false }
-        return (selection.startLine ?? selection.line)...selection.line ~= number
-    }
-
-    private var marker: String {
-        switch line.kind {
-        case .added: return "+"
-        case .removed: return "-"
-        default: return ""
-        }
-    }
-
-    private var color: Color {
-        switch line.kind {
-        case .added: return .green
-        case .removed: return .red
-        default: return .secondary
-        }
-    }
-
-    private var background: Color {
-        switch line.kind {
-        case .added: return .green.opacity(0.12)
-        case .removed: return .red.opacity(0.12)
-        case .hunk: return .secondary.opacity(0.1)
-        default: return .clear
-        }
-    }
+    // A head that didn't match the patch builds the patch-only version under the whole-file id.
+    return (document, document.new.key.hasSuffix(":whole"))
 }

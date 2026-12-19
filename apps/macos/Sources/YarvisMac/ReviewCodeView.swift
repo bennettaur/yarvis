@@ -65,11 +65,21 @@ struct ReviewCodeView: NSViewRepresentable {
     var onFindCount: (@MainActor (Int) -> Void)?
     /// False while the tab is hidden: updates are ignored until it shows again.
     var active = true
+    /// Shows the "?" gutter action and Ask About in the context menu.
+    var canAsk = true
+    /// A click on a line number comments there (shift-click stretches the
+    /// open comment) instead of selecting the line.
+    var commentsOnNumberClick = false
+    /// For a code view stacked in a page that scrolls: it doesn't scroll
+    /// itself, and tells `onContentHeight` how tall to make it.
+    var fitsContent = false
+    var onContentHeight: (@MainActor (CGFloat) -> Void)?
 
     func makeCoordinator() -> CodeViewCoordinator { CodeViewCoordinator() }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = CodeScrollView()
+        scroll.passesScroll = fitsContent
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
@@ -96,6 +106,7 @@ struct ReviewCodeView: NSViewRepresentable {
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
+        (scroll as? CodeScrollView)?.passesScroll = fitsContent
         context.coordinator.update(self)
     }
 
@@ -601,6 +612,11 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         }
         guard let row = rows.firstIndex(of: .pair(i)) else { return }
         let rect = table.rect(ofRow: row)
+        if view?.fitsContent == true {
+            // The page around this view does the scrolling.
+            table.scrollToVisible(rect.insetBy(dx: 0, dy: -120))
+            return
+        }
         let visible = scroll.contentView.bounds.height
         let y = max(0, min(rect.midY - visible / 2, table.bounds.height - visible))
         scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
@@ -616,13 +632,14 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         return side == .left ? pair.old : pair.new
     }
 
-    /// Which sides take gutter actions on this row: the new file only, except
-    /// in a split diff, where the old side does too.
+    /// Which sides take gutter actions on this row: the side each line shown
+    /// is from, so a removed line comments on the old file.
     func actionSides(row: Int) -> [DiffSide] {
         guard let doc = document, row < rows.count, case .pair(let i) = rows[row] else { return [] }
         let pair = doc.pairs[i]
         switch doc.mode {
-        case .file, .unified: return pair.new != nil ? [.right] : []
+        case .file: return pair.new != nil ? [.right] : []
+        case .unified: return pair.new != nil ? [.right] : pair.old != nil ? [.left] : []
         case .split: return [pair.old != nil ? DiffSide.left : nil, pair.new != nil ? .right : nil].compactMap { $0 }
         }
     }
@@ -637,7 +654,27 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         handler(CodeLineAction(kind: kind, side: side, startLine: start, endLine: end, extend: extend))
     }
 
+    /// The side a lane shows on a row: a unified lane shows a removed line from the old file.
+    func side(row: Int, lane: CodeLane) -> DiffSide {
+        guard let doc = document, doc.mode == .unified, row >= 0, row < rows.count, case .pair(let i) = rows[row],
+              doc.pairs[i].new == nil, doc.pairs[i].old != nil else { return lane.side }
+        return .left
+    }
+
     var canAct: Bool { view?.onLineAction != nil }
+    var canAsk: Bool { canAct && view?.canAsk != false }
+
+    private var reportedHeight: CGFloat?
+
+    /// Tells a view that fits its content how tall the rows now are.
+    func contentHeightChanged() {
+        guard let view, view.fitsContent, let report = view.onContentHeight, let table else { return }
+        let height = rows.isEmpty ? 0 : ceil(table.rect(ofRow: rows.count - 1).maxY)
+        guard height != reportedHeight else { return }
+        reportedHeight = height
+        // Not during the table's own layout pass, which this is called from.
+        DispatchQueue.main.async { report(height) }
+    }
 
     /// The text of the selected lines, or of the clicked line.
     func copyText() -> String? {
@@ -706,6 +743,20 @@ private struct CodeHeightKey: PreferenceKey {
 
 // MARK: - Table
 
+/// The code view's scroll view. One sized to its content hands wheel events
+/// to the page it sits in, which would otherwise stop at it.
+final class CodeScrollView: NSScrollView {
+    var passesScroll = false
+
+    override func scrollWheel(with event: NSEvent) {
+        if passesScroll {
+            nextResponder?.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+}
+
 /// Takes the code rows' mouse and key handling, since the drawn rows don't
 /// hit-test; hosted SwiftUI rows get their own events.
 final class CodeTableView: NSTableView {
@@ -714,6 +765,11 @@ final class CodeTableView: NSTableView {
     private var dragging: DiffSide?
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func tile() {
+        super.tile()
+        coordinator?.contentHeightChanged()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -736,10 +792,10 @@ final class CodeTableView: NSTableView {
         let spot: Spot
         if point.x < lane.actionsX { spot = .number }
         else if point.x < lane.actionsX + CodeMetrics.actionWidth {
-            spot = point.x < lane.actionsX + CodeMetrics.actionWidth / 2 ? .comment : .ask
+            spot = point.x < lane.actionsX + CodeMetrics.actionWidth / 2 || !coordinator.canAsk ? .comment : .ask
         } else if point.x >= lane.textX { spot = .text }
         else { spot = .other }
-        return (row, lane.side, spot)
+        return (row, coordinator.side(row: row, lane: lane), spot)
     }
 
     private func textOffset(_ point: NSPoint, row: Int, side: DiffSide, line: Int) -> Int? {
@@ -799,6 +855,10 @@ final class CodeTableView: NSTableView {
         case .number:
             guard coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
+            if coordinator.view?.commentsOnNumberClick == true {
+                coordinator.lineAction(.comment, side: at.side, line: line, extend: shift)
+                return
+            }
             if shift, let current = coordinator.selection, current.side == at.side {
                 coordinator.selection = .init(side: at.side, anchor: current.anchor, head: line)
             } else {
@@ -859,9 +919,11 @@ final class CodeTableView: NSTableView {
             let comment = item("Comment on \(lines)…", #selector(commentFromMenu(_:)))
             comment.representedObject = [at.side.rawValue, line] as [Any]
             menu.addItem(comment)
-            let ask = item("Ask About \(lines)…", #selector(askFromMenu(_:)))
-            ask.representedObject = [at.side.rawValue, line] as [Any]
-            menu.addItem(ask)
+            if coordinator.canAsk {
+                let ask = item("Ask About \(lines)…", #selector(askFromMenu(_:)))
+                ask.representedObject = [at.side.rawValue, line] as [Any]
+                menu.addItem(ask)
+            }
             menu.addItem(.separator())
         }
         menu.addItem(item(coordinator.selection == nil ? "Copy Line" : "Copy Lines", #selector(copy(_:))))
@@ -1005,9 +1067,7 @@ final class CodeRowView: NSView {
                 NSColor.systemRed.withAlphaComponent(0.13).setFill()
                 laneRect.fill()
             }
-            // Only the new side takes a selection outside a split diff.
-            let selectable = doc.mode == .split ? line : pair.new
-            if let selection, let selectable, selection.side == lane.side, selection.range.contains(selectable) {
+            if let selection, let line, selection.side == side, selection.range.contains(line) {
                 NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
                 laneRect.fill()
             }
@@ -1034,9 +1094,11 @@ final class CodeRowView: NSView {
                 s.draw(at: NSPoint(x: x + width - w - 6, y: 1), withAttributes: Self.numberAttributes)
             }
 
-            if let hover = coordinator.hover, hover.row == row, hover.side == lane.side, coordinator.canAct {
+            if let hover = coordinator.hover, hover.row == row, hover.side == side, coordinator.canAct {
                 drawAction("+", at: lane.actionsX + 2, tint: .controlAccentColor)
-                drawAction("?", at: lane.actionsX + CodeMetrics.actionWidth / 2 + 1, tint: .systemPurple)
+                if coordinator.canAsk {
+                    drawAction("?", at: lane.actionsX + CodeMetrics.actionWidth / 2 + 1, tint: .systemPurple)
+                }
             }
             if let markerX = lane.markerX, let kind {
                 let attrs: [NSAttributedString.Key: Any] = [

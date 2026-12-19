@@ -68,8 +68,12 @@ Native:
   through `PrProviderSource`, which both a review workspace's
   `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
   diffs are the provider's patches (`{PR}/files`, and `{PR}/file` per
-  file on Azure) drawn as unified rows; the place (provider, list, open
-  PR) is kept per server.
+  file on Azure), drawn in the Review page's code view sized to its rows
+  (`fitsContent`) so the page scrolls through every file. `patchDiff`
+  turns a patch into rows, and with the file's text at the head
+  (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
+  hunks can be unfolded; without it only the patch's lines show. The
+  place (provider, list, open PR) is kept per server.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's

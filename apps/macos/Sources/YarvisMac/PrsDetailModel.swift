@@ -148,6 +148,26 @@ final class PrsDetailModel: PrProviderSource {
 
     func isOpen(_ path: String) -> Bool { openFiles?.contains(path) ?? false }
 
+    /// Side by side rather than one column, kept across PRs and launches as on the web.
+    var splitDiff = UserDefaults.standard.bool(forKey: "prs.splitDiff") {
+        didSet { UserDefaults.standard.set(splitDiff, forKey: "prs.splitDiff") }
+    }
+    /// Files showing their whole text instead of only the changes.
+    var wholeFiles: Set<String> = []
+
+    /// The find bar, shown in one file's diff at a time.
+    var find = ReviewFindState()
+    private(set) var findPath: String?
+
+    /// Opens the find bar in `path`, or else the file last picked or the first open one.
+    func openFind(_ path: String? = nil) {
+        let selected = selectedFile.flatMap { isOpen($0) ? $0 : nil }
+        guard let target = path ?? selected ?? fileOrder.first(where: isOpen) else { return }
+        findPath = target
+        find.shown = true
+        find.focusRequest += 1
+    }
+
     /// `fallback` stands in for a viewed set that couldn't be read.
     private func seedOpenFiles(fallback: Set<String>? = nil) {
         guard openFiles == nil, let viewed = viewed ?? fallback ?? (viewedError != nil ? [] : nil),
