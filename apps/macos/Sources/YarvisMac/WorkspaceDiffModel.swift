@@ -37,7 +37,12 @@ final class WorkspaceDiffModel {
     /// What the document was last built from, so a layout change rebuilds it
     /// without reading again.
     private var source: (new: String, patch: String)?
+    private var refreshTask: Task<Void, Never>?
+    /// Bumped per build, so one overtaken by a newer refresh or layout
+    /// change doesn't land after it.
     private var generation = 0
+    /// Why the last line action did nothing.
+    private(set) var notice: String?
 
     init(detail: WorkspaceDetailModel, client: YarvisClient, workspaceId: String, workspaceRepoId: String,
          path: String, worktree: String?) {
@@ -60,8 +65,10 @@ final class WorkspaceDiffModel {
     var comments: [ReviewComment] { commentable ? detail.comments(repo: workspaceRepoId, path: path) : [] }
 
     func refresh() {
+        // A newer read replaces an older one, which could otherwise answer last.
+        refreshTask?.cancel()
         let (client, workspaceId, workspaceRepoId, path, worktree) = (client, workspaceId, workspaceRepoId, path, worktree)
-        tasks.append(Task {
+        let task = Task {
             do {
                 async let fileRead = try? client.readWorkspaceFile(id: workspaceId, repo: workspaceRepoId, path: path,
                                                                     worktree: worktree)
@@ -77,7 +84,9 @@ final class WorkspaceDiffModel {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
             loaded = true
-        })
+        }
+        refreshTask = task
+        tasks.append(task)
     }
 
     /// The file's text on disk, "" for a deleted file, or nil when the code
@@ -117,8 +126,17 @@ final class WorkspaceDiffModel {
     /// The code view's comment action: a line or a selected range on the
     /// new side. Comments anchor to new-file lines, so the old side has none.
     func perform(_ action: CodeLineAction) {
-        guard action.kind == .comment, action.side == .right else { return }
+        guard action.kind == .comment else { return }
+        guard action.side == .right else {
+            notice = "Comments go on lines of the new version of the file."
+            return
+        }
+        notice = nil
         select(lines: action.startLine...action.endLine, extend: action.extend)
+    }
+
+    func dismissNotice() {
+        notice = nil
     }
 
     private func select(lines range: ClosedRange<Int>, extend: Bool) {

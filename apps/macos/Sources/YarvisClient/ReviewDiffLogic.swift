@@ -484,11 +484,13 @@ public func findMatches(_ query: String, in lines: [String], limit: Int = maxFin
 /// The old version of a file, rebuilt from its new version and the unified
 /// patch between them. Nil when the patch has no hunks (a binary or
 /// unchanged file) or doesn't match `new`, such as when the file changed on
-/// disk after the patch was read. Line endings are kept as they are.
+/// disk after the patch was read. Line endings are kept as they are. A
+/// deleted file's new version is "" (see `patchDeletesFile`).
 public func reverseApplyPatch(_ patch: String, to new: String) -> String? {
     // Split on "\n" alone, so a "\r" stays on its line on both sides.
     var newLines = new.components(separatedBy: "\n")
-    let newEndsWithNewline = new.hasSuffix("\n")
+    // A byte check: `hasSuffix("\n")` is false for "\r\n", one Character.
+    let newEndsWithNewline = new.utf8.last == UInt8(ascii: "\n")
     if new.isEmpty || newEndsWithNewline { newLines.removeLast() }
     var raw = patch.components(separatedBy: "\n")
     if raw.last == "" { raw.removeLast() }
@@ -520,13 +522,17 @@ public func reverseApplyPatch(_ patch: String, to new: String) -> String? {
         while i < raw.count {
             let line = raw[i]
             if line.hasPrefix("\\") {
+                // The marker is about the line before it; a "+" line is
+                // only in the new file.
                 if lastSide == " " || lastSide == "-" { oldMissingNewline = true }
                 i += 1
                 continue
             }
             guard oldLeft > 0 || newLeft > 0 else { break }
-            let marker = line.first ?? " "
-            let text = line.isEmpty ? "" : String(line.dropFirst())
+            // By scalar, so a combining mark on the line's first character
+            // doesn't join the marker into one Character.
+            let marker = line.unicodeScalars.first.map(Character.init) ?? " "
+            let text = line.isEmpty ? "" : String(line.unicodeScalars.dropFirst())
             switch marker {
             case "+":
                 guard newLeft > 0, cursor < newLines.count, newLines[cursor] == text else { return nil }
@@ -560,9 +566,11 @@ public func reverseApplyPatch(_ patch: String, to new: String) -> String? {
     return old.joined(separator: "\n") + (endsWithNewline ? "\n" : "")
 }
 
-/// Whether the patch removes the file, so its new version is empty.
+/// Whether the patch removes the file, so its new version is empty. Only the
+/// header is read, since a hunk's added line can read "+++ /dev/null" too.
 public func patchDeletesFile(_ patch: String) -> Bool {
-    patch.components(separatedBy: "\n").contains { $0.hasPrefix("deleted file mode") || $0 == "+++ /dev/null" }
+    patch.components(separatedBy: "\n").prefix { !$0.hasPrefix("@@") }
+        .contains { $0.hasPrefix("deleted file mode") || $0 == "+++ /dev/null" }
 }
 
 private struct HunkHeader {

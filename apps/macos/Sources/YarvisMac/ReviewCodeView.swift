@@ -640,7 +640,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     var canAct: Bool { view?.onLineAction != nil }
-    var canAsk: Bool { canAct && view?.canAsk != false }
+    var canAsk: Bool { canAct && (view?.canAsk ?? true) }
 
     /// The text of the selected lines, or of the clicked line.
     func copyText() -> String? {
