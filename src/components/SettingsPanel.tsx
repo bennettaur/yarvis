@@ -9,6 +9,7 @@ import CustomProviderSection from "./CustomProviderSection";
 import DecisionModelSection from "./DecisionModelSection";
 import DevicesSection from "./DevicesSection";
 import DiagnosticsSection from "./DiagnosticsSection";
+import DiskSection from "./DiskSection";
 import EmbeddingsSection from "./EmbeddingsSection";
 import IntegrationSettingsSection from "./IntegrationSettingsSection";
 import JobsSection from "./JobsSection";
@@ -88,6 +89,7 @@ export default function SettingsPanel({
           <ReposSection />
           <AgentSection />
           <TerminalSection />
+          <DiskSection />
         </div>
       )}
       {active === "assistant" && (

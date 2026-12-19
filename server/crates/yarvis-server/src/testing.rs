@@ -47,6 +47,8 @@ pub fn state_with_secrets(
         crate::features::heads_down::routines::Routines::with_dir(dir.join("routines"));
     // The default is the user's real specialists folder.
     state.agents = crate::features::agents::State::with_dir(dir.join("agents"));
+    // A runner's free disk space says nothing about the code under test.
+    state.pty.set_free_space_check(false);
     state
 }
 

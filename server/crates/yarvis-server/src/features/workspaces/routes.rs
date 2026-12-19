@@ -306,6 +306,7 @@ pub fn router() -> Router<AppState> {
         .merge(views::router())
         .route("/", get(list_workspaces).post(create_workspace))
         .route("/for-pr", get(workspace_for_pr))
+        .merge(super::disk::router())
         .route("/{id}", get(get_workspace).patch(rename_workspace))
         .route("/{id}/provision", post(provision))
         .route("/{id}/ignore-error", post(ignore_error))

@@ -48,6 +48,11 @@ function defaultSettings(): Settings {
     allowedSlashCommands: null,
     defaultAllowedSlashCommands: ["compact"],
     channelMessaging: null,
+    diskWarningFreeGb: null,
+    diskCriticalFreeGb: null,
+    defaultDiskWarningFreeGb: 50,
+    defaultDiskCriticalFreeGb: 10,
+    sharedCargoTargetDir: null,
   };
 }
 

@@ -28,6 +28,9 @@ pub struct Setup {
     pub ssh_agent: SshAgentConfig,
     /// What the secrets store holds at the start. Empty when unset.
     pub secrets: Option<Arc<MemoryBackend>>,
+    /// Turns on the free-space gate on new agent sessions, which tests
+    /// otherwise skip so a full runner disk can't fail them.
+    pub free_space_check: bool,
 }
 
 pub async fn serve(options: PtyOptions) -> Server {
@@ -68,6 +71,7 @@ pub async fn serve_with(setup: Setup) -> Server {
     state
         .pty
         .set_server_ssh_agent(yarvis_server::ssh_agent::socket_path(&state));
+    state.pty.set_free_space_check(setup.free_space_check);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app(state.clone());
