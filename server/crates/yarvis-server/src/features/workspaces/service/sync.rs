@@ -317,6 +317,12 @@ async fn sync_one_repo(
     if let Some(reason) = check_ready_to_merge(state, wr).await? {
         return Ok(skipped(reason));
     }
+    // The merge and push run with hooks off, which is what LFS needs to
+    // upload, and the merge with its filter off too.
+    let base = remote_ref(&wr.base_branch);
+    if tracks_lfs_files(git, worktree, &["HEAD", &base]).await? {
+        return Ok(skipped(LFS_REFUSAL.into()));
+    }
     // Before the merge, so a name git could misread stops the sequence while
     // the worktree is untouched.
     if push {
@@ -387,6 +393,17 @@ pub struct RepoActionResult {
     pub sync: WorkspaceRepoSync,
 }
 
+impl RepoActionResult {
+    fn done(message: String, sync: WorkspaceRepoSync) -> Self {
+        Self {
+            message,
+            conflicts: Vec::new(),
+            conflict_count: 0,
+            sync,
+        }
+    }
+}
+
 /// Why Yarvis won't pull, merge or push for a repo that uses Git LFS: it runs
 /// git with the repo's hooks off, and LFS uploads from a hook and downloads
 /// through a filter that can reach any host a branch names.
@@ -440,6 +457,19 @@ async fn refusal(state: &AppState, detail: &WorkspaceDetail, stop: SyncStop) -> 
     }
 }
 
+/// [`check_ready_to_merge`] as an error a route can send.
+async fn require_ready_to_merge(
+    state: &AppState,
+    detail: &WorkspaceDetail,
+    wr: &WorkspaceRepoDetail,
+) -> WorkspaceResult<()> {
+    match check_ready_to_merge(state, wr).await {
+        Ok(None) => Ok(()),
+        Ok(Some(reason)) => Err(WorkspaceError::invalid(reason)),
+        Err(stop) => Err(refusal(state, detail, stop).await),
+    }
+}
+
 /// Git's own message as the user sees it, credentials and hidden characters
 /// removed.
 fn git_refusal(message: &str) -> WorkspaceError {
@@ -450,6 +480,9 @@ fn git_failure(e: GitError) -> WorkspaceError {
     git_refusal(&e.to_string())
 }
 
+/// Refuses with [`LFS_REFUSAL`] when any of `revisions` routes files through
+/// LFS. Each action names what it would bring in or publish as well as what
+/// is checked out: a pull or merge also checks the incoming ref.
 async fn refuse_lfs(
     state: &AppState,
     wr: &WorkspaceRepoDetail,
@@ -465,8 +498,9 @@ async fn refuse_lfs(
     Ok(())
 }
 
-/// The counts after an action, from the refs the action's own fetch left.
-async fn sync_after(
+/// The branch's counts from the refs the action's own fetch left, without
+/// fetching again.
+async fn current_sync(
     state: &AppState,
     wr: &WorkspaceRepoDetail,
 ) -> WorkspaceResult<WorkspaceRepoSync> {
@@ -487,8 +521,9 @@ async fn sync_after(
     })
 }
 
-fn commits(n: u64) -> String {
-    format!("{n} commit{}", if n == 1 { "" } else { "s" })
+fn plural(n: impl Into<u64>, noun: &str) -> String {
+    let n = n.into();
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
 }
 
 /// Brings a workspace repo's branch up to `origin/<branch>`, fast-forward
@@ -501,12 +536,8 @@ pub async fn pull_workspace_repo(
     workspace_repo_id: Uuid,
 ) -> WorkspaceResult<RepoActionResult> {
     let (detail, wr) = repo_for_action(state, workspace_id, workspace_repo_id).await?;
-    match check_ready_to_merge(state, &wr).await {
-        Ok(None) => {}
-        Ok(Some(reason)) => return Err(WorkspaceError::invalid(reason)),
-        Err(stop) => return Err(refusal(state, &detail, stop).await),
-    }
-    let before = sync_after(state, &wr).await?;
+    require_ready_to_merge(state, &detail, &wr).await?;
+    let before = current_sync(state, &wr).await?;
     if !before.has_remote {
         return Err(WorkspaceError::invalid(format!(
             "{} hasn't been pushed yet, so there's nothing to pull",
@@ -525,24 +556,22 @@ pub async fn pull_workspace_repo(
         FastForward::UpToDate => format!("Already up to date with origin/{}", wr.branch),
         FastForward::FastForwarded => format!(
             "Pulled {} from origin/{}",
-            commits(before.behind),
+            plural(before.behind, "commit"),
             wr.branch
         ),
         FastForward::Diverged => {
             return Err(WorkspaceError::invalid(format!(
                 "{branch} and origin/{branch} have each moved on ({} here, {} on the remote), so it can't be fast-forwarded; merge or rebase it in the worktree, or ask the agent to",
-                commits(before.ahead),
-                commits(before.behind),
+                plural(before.ahead, "commit"),
+                plural(before.behind, "commit"),
                 branch = wr.branch,
             )));
         }
     };
-    Ok(RepoActionResult {
+    Ok(RepoActionResult::done(
         message,
-        conflicts: Vec::new(),
-        conflict_count: 0,
-        sync: sync_after(state, &wr).await?,
-    })
+        current_sync(state, &wr).await?,
+    ))
 }
 
 /// Merges `origin/<base>` into one workspace repo's branch, without pushing:
@@ -555,51 +584,43 @@ pub async fn merge_base_into_workspace_repo(
     workspace_repo_id: Uuid,
 ) -> WorkspaceResult<RepoActionResult> {
     let (detail, wr) = repo_for_action(state, workspace_id, workspace_repo_id).await?;
-    match check_ready_to_merge(state, &wr).await {
-        Ok(None) => {}
-        Ok(Some(reason)) => return Err(WorkspaceError::invalid(reason)),
-        Err(stop) => return Err(refusal(state, &detail, stop).await),
-    }
+    require_ready_to_merge(state, &detail, &wr).await?;
     let base = remote_ref(&wr.base_branch);
     refuse_lfs(state, &wr, &["HEAD", &base]).await?;
 
     let git = state.workspaces.git();
     let worktree = Path::new(&wr.worktree_path);
-    let (message, conflicts) = match merge_base_into_worktree(git, worktree, &wr.base_branch)
+    let outcome = merge_base_into_worktree(git, worktree, &wr.base_branch)
         .await
-        .map_err(git_failure)?
-    {
-        MergeOutcome::UpToDate => (
+        .map_err(git_failure)?;
+    let sync = current_sync(state, &wr).await?;
+    Ok(match outcome {
+        MergeOutcome::UpToDate => RepoActionResult::done(
             format!("Already up to date with origin/{}", wr.base_branch),
-            Vec::new(),
+            sync,
         ),
-        MergeOutcome::Merged => (
+        MergeOutcome::Merged => RepoActionResult::done(
             format!("Merged origin/{} into {}", wr.base_branch, wr.branch),
-            Vec::new(),
+            sync,
         ),
-        MergeOutcome::Conflict { files } => (
-            format!(
-                "Merging origin/{} left conflicts in {} file{}; resolve them in the worktree, or ask the agent to",
+        MergeOutcome::Conflict { files } => RepoActionResult {
+            message: format!(
+                "Merging origin/{} left conflicts in {}; resolve them in the worktree, or ask the agent to",
                 wr.base_branch,
-                files.len(),
-                if files.len() == 1 { "" } else { "s" }
+                plural(files.len() as u64, "file")
             ),
-            files,
-        ),
-    };
-    Ok(RepoActionResult {
-        message,
-        conflict_count: conflicts.len(),
-        conflicts: conflicts.into_iter().take(CONFLICT_LIST_CAP).collect(),
-        sync: sync_after(state, &wr).await?,
+            conflict_count: files.len(),
+            conflicts: files.into_iter().take(CONFLICT_LIST_CAP).collect(),
+            sync,
+        },
     })
 }
 
-/// Pushes one workspace repo's branch to origin, setting it as upstream. Only
-/// the integrity check and LFS stand in the way: uncommitted changes or a
-/// different checkout don't change what pushing the branch publishes. A
-/// rejected push comes back with git's reason, for the user or the agent to
-/// sort out.
+/// Pushes one workspace repo's branch to origin, setting it as upstream.
+/// Uncommitted changes don't change what that publishes, so unlike a pull or
+/// merge they don't stop it. A different checkout does stop it, since the
+/// counts the push is judged by are taken from `HEAD`. A rejected push comes
+/// back with git's reason, for the user or the agent to sort out.
 pub async fn push_workspace_repo(
     state: &AppState,
     workspace_id: Uuid,
@@ -610,29 +631,31 @@ pub async fn push_workspace_repo(
     if let Err(stop) = fetch_and_check(state, &wr).await {
         return Err(refusal(state, &detail, stop).await);
     }
-    let local = format!("refs/heads/{}", wr.branch);
-    refuse_lfs(state, &wr, &[&local]).await?;
-
-    let before = sync_after(state, &wr).await?;
-    if before.ahead == 0 {
-        return Ok(RepoActionResult {
-            message: "Nothing to push".into(),
-            conflicts: Vec::new(),
-            conflict_count: 0,
-            sync: before,
-        });
+    let git = state.workspaces.git();
+    let worktree = Path::new(&wr.worktree_path);
+    let status = worktree_status(git, worktree).await.map_err(git_failure)?;
+    if status.branch.as_deref() != Some(wr.branch.as_str()) {
+        return Err(WorkspaceError::invalid(format!(
+            "worktree is on {} rather than {}",
+            status.branch.as_deref().unwrap_or("a detached HEAD"),
+            wr.branch
+        )));
     }
-    push_branch(
-        state.workspaces.git(),
-        Path::new(&wr.worktree_path),
-        &wr.branch,
-    )
-    .await
-    .map_err(git_failure)?;
-    Ok(RepoActionResult {
-        message: format!("Pushed {} to origin/{}", commits(before.ahead), wr.branch),
-        conflicts: Vec::new(),
-        conflict_count: 0,
-        sync: sync_after(state, &wr).await?,
-    })
+    refuse_lfs(state, &wr, &["HEAD"]).await?;
+
+    let before = current_sync(state, &wr).await?;
+    if before.ahead == 0 {
+        return Ok(RepoActionResult::done("Nothing to push".into(), before));
+    }
+    push_branch(git, worktree, &wr.branch)
+        .await
+        .map_err(git_failure)?;
+    Ok(RepoActionResult::done(
+        format!(
+            "Pushed {} to origin/{}",
+            plural(before.ahead, "commit"),
+            wr.branch
+        ),
+        current_sync(state, &wr).await?,
+    ))
 }

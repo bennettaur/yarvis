@@ -564,6 +564,9 @@ async fn repo_sync(
     Ok(Json(json!(sync)))
 }
 
+/// A workspace's and one of its repos' ids from the path. The action routes
+/// map their errors by kind rather than through [`error_status`], whose match
+/// on the message would turn git's own "not found" into a 404.
 fn workspace_repo_ids(id: &str, wr_id: &str) -> ApiResult<(Uuid, Uuid)> {
     let id = parse_uuid(id).ok_or_else(ApiError::not_found)?;
     let wr_id = parse_uuid(wr_id)
@@ -577,9 +580,7 @@ async fn repo_pull(
     Path((id, wr_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
-    let result = service::pull_workspace_repo(&state, id, wr_id)
-        .await
-        .map_err(error_status)?;
+    let result = service::pull_workspace_repo(&state, id, wr_id).await?;
     Ok(Json(json!(result)))
 }
 
@@ -589,9 +590,7 @@ async fn repo_merge_base(
     Path((id, wr_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
-    let result = service::merge_base_into_workspace_repo(&state, id, wr_id)
-        .await
-        .map_err(error_status)?;
+    let result = service::merge_base_into_workspace_repo(&state, id, wr_id).await?;
     Ok(Json(json!(result)))
 }
 
@@ -601,9 +600,7 @@ async fn repo_push(
     Path((id, wr_id)): Path<(String, String)>,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = workspace_repo_ids(&id, &wr_id)?;
-    let result = service::push_workspace_repo(&state, id, wr_id)
-        .await
-        .map_err(error_status)?;
+    let result = service::push_workspace_repo(&state, id, wr_id).await?;
     Ok(Json(json!(result)))
 }
 

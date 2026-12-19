@@ -315,6 +315,20 @@ pub async fn worktree_status(
 /// access.
 const HOOKS_OFF: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
+/// Turns the LFS filter off for one command that checks files out. A
+/// `.gitattributes` in the worktree picks the filters, untracked ones
+/// included, and git-lfs would fetch from whatever host a `.lfsconfig` there
+/// names, past the session's network allowlist. Blank commands turn it off;
+/// `required=false` keeps the checkout from failing without it.
+const LFS_FILTER_OFF: [&str; 6] = [
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.required=false",
+];
+
 /// The outcome of merging a base branch into a worktree's branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
@@ -326,8 +340,9 @@ pub enum MergeOutcome {
     },
 }
 
-/// Merges `origin/<base_branch>` into whatever the worktree has checked out.
-/// Fetch the base first or this merges a stale ref.
+/// Merges `origin/<base_branch>` into whatever the worktree has checked out,
+/// with the repo's hooks and the LFS filter off. Fetch the base first or this
+/// merges a stale ref.
 ///
 /// A conflicted merge is left in the worktree rather than aborted: an agent
 /// session started there needs the conflict markers to resolve them, and a
@@ -341,6 +356,7 @@ pub async fn merge_base_into_worktree(
 ) -> Result<MergeOutcome, GitError> {
     let base = remote_ref(base_branch);
     let mut args = HOOKS_OFF.to_vec();
+    args.extend(LFS_FILTER_OFF);
     args.extend(["merge", "--no-edit", &base]);
     let result = probe(runner, &args, worktree_path).await?;
     if result.exit_code == 0 {
@@ -418,8 +434,7 @@ pub enum FastForward {
 
 /// Fast-forwards whatever the worktree has checked out to
 /// `origin/<branch>`, never merging, with the repo's hooks and the LFS filter
-/// off (see [`add_worktree_without_hooks`] for why the filter). Fetch first or
-/// this moves to a stale ref.
+/// off. Fetch first or this moves to a stale ref.
 ///
 /// Git refuses a fast-forward that would overwrite uncommitted changes, which
 /// comes back as an error rather than a half-done state.
@@ -458,17 +473,8 @@ pub async fn fast_forward_worktree(
         return Ok(FastForward::Diverged);
     }
     let mut args = HOOKS_OFF.to_vec();
-    args.extend([
-        "-c",
-        "filter.lfs.process=",
-        "-c",
-        "filter.lfs.smudge=",
-        "-c",
-        "filter.lfs.required=false",
-        "merge",
-        "--ff-only",
-        &target,
-    ]);
+    args.extend(LFS_FILTER_OFF);
+    args.extend(["merge", "--ff-only", &target]);
     git(runner, &args, Some(worktree_path), None, None).await?;
     Ok(FastForward::FastForwarded)
 }
