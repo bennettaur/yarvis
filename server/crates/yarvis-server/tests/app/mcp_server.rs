@@ -35,14 +35,17 @@ const WORKSPACE_ID: &str = "11111111-1111-4111-8111-111111111111";
 
 type LinkReply = Box<dyn Fn() -> Result<LinkPullRequestResult, ActionError> + Send + Sync>;
 type WorktreeReply = Box<dyn Fn() -> Result<AddExtraWorktreeResult, ActionError> + Send + Sync>;
+type TrackReply = Box<dyn Fn() -> Result<TrackBranchResult, ActionError> + Send + Sync>;
 
 /// Records the workspace actions asked of it and answers as told.
 #[derive(Default)]
 struct FakeActions {
     links: Mutex<Vec<(Uuid, LinkPullRequestArgs)>>,
     worktrees: Mutex<Vec<(Uuid, AddWorktreeArgs)>>,
+    tracks: Mutex<Vec<(Uuid, TrackCurrentBranchArgs)>>,
     link_reply: Option<LinkReply>,
     worktree_reply: Option<WorktreeReply>,
+    track_reply: Option<TrackReply>,
 }
 
 #[async_trait]
@@ -76,10 +79,14 @@ impl WorkspaceActions for FakeActions {
     async fn track_current_branch(
         &self,
         _state: &AppState,
-        _workspace_id: Uuid,
-        _args: TrackCurrentBranchArgs,
+        workspace_id: Uuid,
+        args: TrackCurrentBranchArgs,
     ) -> Result<TrackBranchResult, ActionError> {
-        panic!("track_current_branch not expected")
+        self.tracks.lock().unwrap().push((workspace_id, args));
+        (self
+            .track_reply
+            .as_ref()
+            .expect("track_current_branch not expected"))()
     }
 }
 
@@ -593,23 +600,20 @@ mod endpoint {
         };
 
         let proven = mcp.list_tools(&with(mcp.terminal_of(WORKSPACE_ID))).await;
-        assert!(proven.contains(&"add_worktree".to_string()));
         // The header alone, a forged token, and another workspace's terminal.
         let header_only = mcp.list_tools(&with(vec![])).await;
         assert!(header_only.contains(&"resolve_review_comment".to_string()));
-        assert!(!header_only.contains(&"add_worktree".to_string()));
         let mut forged = mcp.terminal_of(WORKSPACE_ID);
         forged[0].1 = "0".repeat(64);
-        assert!(
-            !mcp.list_tools(&with(forged))
-                .await
-                .contains(&"add_worktree".to_string())
-        );
-        assert!(
-            !mcp.list_tools(&with(mcp.terminal_of(other)))
-                .await
-                .contains(&"add_worktree".to_string())
-        );
+        let forged = mcp.list_tools(&with(forged)).await;
+        let others = mcp.list_tools(&with(mcp.terminal_of(other))).await;
+        for tool in ["add_worktree", "track_current_branch"] {
+            let tool = tool.to_string();
+            assert!(proven.contains(&tool), "{tool}");
+            assert!(!header_only.contains(&tool), "{tool}");
+            assert!(!forged.contains(&tool), "{tool}");
+            assert!(!others.contains(&tool), "{tool}");
+        }
     }
 
     #[tokio::test]
@@ -633,6 +637,28 @@ mod endpoint {
             .await;
         assert!(reply.response()["error"].is_object());
         assert!(mcp.actions.worktrees.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_retrack_for_a_caller_without_a_proven_terminal() {
+        let mcp = Mcp::with_actions(FakeActions {
+            track_reply: Some(Box::new(|| panic!("track_current_branch must not run"))),
+            ..FakeActions::default()
+        })
+        .await;
+        let reply = mcp
+            .rpc(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": { "name": "track_current_branch", "arguments": { "repo": "a" } },
+                }),
+                &[workspace_header(WORKSPACE_ID)],
+            )
+            .await;
+        assert!(reply.response()["error"].is_object());
+        assert!(mcp.actions.tracks.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1109,6 +1135,77 @@ mod workspace {
             payload,
             json!({ "path": "/ws/service-a-stack-2", "branch": "stack-2", "startedFrom": "origin/main" })
         );
+    }
+
+    #[tokio::test]
+    async fn tracks_the_checked_out_branch_for_the_sessions_own_workspace() {
+        let mcp = Mcp::with_actions(FakeActions {
+            track_reply: Some(Box::new(|| {
+                Ok(TrackBranchResult {
+                    repo: "service-a".into(),
+                    previous_branch: "theirs".into(),
+                    branch: "mine".into(),
+                    changed: true,
+                    unlinked_prs: vec![7],
+                    detect_error: None,
+                })
+            })),
+            ..FakeActions::default()
+        })
+        .await;
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+        let payload = mcp
+            .ok(
+                "track_current_branch",
+                json!({ "repo": "service-a" }),
+                &headers,
+            )
+            .await;
+        assert_eq!(
+            *mcp.actions.tracks.lock().unwrap(),
+            [(
+                Uuid::parse_str(WORKSPACE_ID).unwrap(),
+                TrackCurrentBranchArgs {
+                    repo: "service-a".into()
+                }
+            )]
+        );
+        assert_eq!(
+            payload,
+            json!({
+                "repo": "service-a",
+                "previousBranch": "theirs",
+                "branch": "mine",
+                "changed": true,
+                "unlinkedPrs": [7],
+                "detectError": null,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_a_retrack_refusals_reason() {
+        let mcp = Mcp::with_actions(FakeActions {
+            track_reply: Some(Box::new(|| {
+                Err(ActionError::Refused(
+                    "widget has no branch checked out (a detached HEAD)".into(),
+                ))
+            })),
+            ..FakeActions::default()
+        })
+        .await;
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+        let result = mcp
+            .call(
+                "track_current_branch",
+                json!({ "repo": "widget" }),
+                &headers,
+            )
+            .await;
+        assert!(result.is_error());
+        assert!(result.text().contains("detached HEAD"));
     }
 
     #[tokio::test]

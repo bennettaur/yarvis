@@ -374,14 +374,14 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
                 "Make one of this workspace's repos track the branch its own worktree (the repo's folder in the workspace) has checked out, instead of the branch the workspace started on.",
                 "Call it after creating and checking out a new branch there, such as one stacked on the branch the workspace was given, so Yarvis shows the PR, diff and sync for the branch you are working on.",
                 "PRs linked from the previous branch are unlinked, and the workspace's branches are searched for PRs again.",
-                "Refused for a detached HEAD, the repo's base or default branch, and a branch another workspace uses.",
+                "Refused for a detached HEAD, the repo's base or default branch, a branch that isn't in the local clone, and a branch another workspace uses.",
                 "Returns `previousBranch`, `branch`, `changed` and `unlinkedPrs`.",
             ]
             .join(" "),
             input_schema::<TrackCurrentBranchArgs>(),
             Hints {
                 read_only: false,
-                destructive: Some(false),
+                destructive: Some(true),
                 idempotent: Some(true),
                 open_world: true,
             },

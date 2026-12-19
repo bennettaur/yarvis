@@ -129,7 +129,7 @@ export interface WorkspaceRepoSync {
    * git couldn't say. It differs from the repo's `branch` when work moved onto
    * a new branch, which `trackCurrentBranch` makes the tracked one.
    */
-  checkedOutBranch?: string | null;
+  checkedOutBranch: string | null;
 }
 
 /** An active workspace a PR was raised from, for the PR-view backlink. */

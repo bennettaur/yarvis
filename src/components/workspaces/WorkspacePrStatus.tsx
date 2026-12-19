@@ -146,7 +146,9 @@ function BranchDrift({
     setBusy(true);
     setError(null);
     try {
-      await trackCurrentBranch(workspaceId, repo.id);
+      const tracked = await trackCurrentBranch(workspaceId, repo.id);
+      // The branch has moved either way; only the follow-up PR search failed.
+      if (tracked.detectError) setError(`Couldn't search for PRs yet: ${tracked.detectError}`);
       onTracked();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -445,7 +447,10 @@ export default function WorkspacePrStatus({
   repo: WorkspaceRepoDetail;
   /** Prefix the block with the repo name (for multi-repo workspaces). */
   showRepoName: boolean;
-  /** Called after a PR is linked or unlinked, or the tracked branch changes, to re-read the workspace. */
+  /**
+   * Called after a PR is linked or unlinked, or the tracked branch changes, to
+   * re-read the workspace.
+   */
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
