@@ -69,7 +69,9 @@ Native:
   `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
   diffs are the provider's patches (`{PR}/files`, and `{PR}/file` per
   file on Azure) drawn as unified rows; the place (provider, list, open
-  PR) is kept per server.
+  PR) is kept per server. A failed GitHub check's **View log**, there and
+  on the Review page's Checks tab, reads `GET /api/pr/check-log` with the
+  check's `checkRunId` (`checkLog`, `checkLogRunId`).
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's

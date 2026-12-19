@@ -234,6 +234,14 @@ extension YarvisClient {
         return try await get(ProviderReviewMark.self, Self.sidecar("/api/pr/review-mark" + Self.prsQuery(items)))
     }
 
+    /// The failing step's output of one failed check run on the PR.
+    public func checkLog(_ ref: PrRef, checkRunId: Int) async throws -> FailedJobLog {
+        let items = ref.queryItems + [("checkRunId", String(checkRunId))]
+        let found = try await get(FailedCiLogs.self, Self.sidecar("/api/pr/check-log" + Self.prsQuery(items)))
+        guard let log = found.logs.first else { throw YarvisError.badResponse }
+        return log
+    }
+
     /// Logs opening a PR in the activity log. Best effort: callers ignore a failure.
     public func recordPrViewed(_ summary: PrSummary) async throws {
         try await send("POST", Self.sidecar("/api/events"), body: .object([

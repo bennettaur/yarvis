@@ -204,6 +204,21 @@ public func checkTone(_ check: PrCheck) -> CheckTone {
     return passingConclusions.contains((check.conclusion ?? "").uppercased()) ? .passed : .failed
 }
 
+/// Conclusions the server hands to an agent as failures, as `isFailingCheck`
+/// in the web's `lib/pr/fixChecks.ts`: running, skipped and cancelled checks are not.
+private let failedConclusions: Set<String> = ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]
+
+public func isFailingCheck(_ check: PrCheck) -> Bool {
+    failedConclusions.contains((check.conclusion ?? "").uppercased())
+}
+
+/// The check run whose log "View log" reads: a failed GitHub check run. The
+/// server reads logs from GitHub Actions only, and a commit status has no run.
+public func checkLogRunId(_ ref: PrRef?, _ check: PrCheck) -> Int? {
+    guard case .github = ref, isFailingCheck(check) else { return nil }
+    return check.checkRunId
+}
+
 public func checkGlyph(_ check: PrCheck) -> String {
     switch checkTone(check) {
     case .running: return "○"

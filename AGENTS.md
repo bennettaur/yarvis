@@ -470,7 +470,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   that PR when no workspace has it on its own branch. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
-  deletion and routing trust. Bodies
+  deletion and routing trust. `get_failed_ci_log` asks for no token either:
+  it only reads, and only the failing checks' logs of a PR in one of that
+  workspace's own GitHub repos, redacted and fenced. Bodies
   with `source = 'user'` go out unfenced, the one exception to the rule below,
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
