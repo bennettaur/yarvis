@@ -24,8 +24,8 @@ use super::json::{
 use super::queries::*;
 use super::rate_limit::SendError;
 use super::shapes::{
-    encode_repo_path, fork_qualified, map_review_state, pr_status_from_node, rest_like_issue,
-    rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
+    allowed_merge_methods, encode_repo_path, fork_qualified, map_review_state, pr_status_from_node,
+    rest_like_issue, rest_like_pr, rest_like_reviews, sum_check_summaries, summarize_checks,
     summarize_commit_statuses, summarize_review_decision, to_issue_detail, to_issue_labels,
     to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary, to_review_decision,
     to_review_thread, to_stack_entry, variables,
@@ -109,6 +109,76 @@ pub struct ReviewCandidate {
     pub changed_lines: i64,
     pub changed_files: i64,
 }
+
+/// Where a PR's checks stand, from GitHub's rollup of its head commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksRollup {
+    Passing,
+    Pending,
+    Failing,
+    /// The token was refused the checks, so nothing is known about them.
+    Unreadable,
+}
+
+/// Whether GitHub can merge a PR's head into its base without conflicts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mergeability {
+    Mergeable,
+    Conflicting,
+    /// GitHub hasn't worked it out yet; it does so lazily after a push.
+    Unknown,
+}
+
+/// One open PR with what deciding whether it can merge needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidate {
+    /// With `base_ref` and `head_ref` filled in (`head_ref` unset for a fork).
+    pub summary: PrSummary,
+    pub head_sha: String,
+    pub default_branch: Option<String>,
+    /// The method a merge from the queue uses: the viewer's default on the repo
+    /// when the repo still allows it, else the first it allows.
+    pub merge_method: Option<MergeMethod>,
+    pub mergeable: Mergeability,
+    pub review_decision: Option<ReviewDecision>,
+    /// `None` when the head commit has no checks at all.
+    pub checks: Option<ChecksRollup>,
+    pub unresolved_threads: i64,
+    /// The PR has more threads than were read, so some may be unresolved unseen.
+    pub threads_truncated: bool,
+    /// Commits among the PR's last 100 without a verified signature.
+    pub unsigned_commits: i64,
+}
+
+/// Open PRs as merge candidates, and whether the search had more than it returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidateSearch {
+    pub candidates: Vec<MergeCandidate>,
+    pub truncated: bool,
+}
+
+/// What the merge queue needs to know about a PR's base branch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BaseBranchFacts {
+    /// A ruleset or branch protection requires signed commits.
+    pub requires_signatures: bool,
+    /// A ruleset or branch protection requires a code owner's review.
+    pub requires_code_owner_review: bool,
+    /// The open PR in the repo whose head is this branch: the layer below in a stack.
+    pub open_pr_on_branch: Option<i64>,
+}
+
+/// GitHub's merge verdict on one PR and the head it judged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeState {
+    /// GitHub's `MergeStateStatus`, upper case: `CLEAN`, `BLOCKED`, `BEHIND`...
+    pub status: String,
+    pub head_sha: String,
+}
+
+/// How many PRs one merge-state query asks about. GitHub computes each one's
+/// state as it answers, and a large batch runs past its time limit.
+const MERGE_STATE_BATCH: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -454,6 +524,86 @@ fn to_review_candidate(node: &Value) -> ReviewCandidate {
         review_decision: to_review_decision(&node["reviewDecision"]),
         changed_lines: number_or_zero(&node["additions"]) + number_or_zero(&node["deletions"]),
         changed_files: number_or_zero(&node["changedFiles"]),
+    }
+}
+
+fn to_merge_candidate(node: &Value, checks_refused: bool) -> MergeCandidate {
+    let non_empty = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let mut summary = to_pr_involvement(node).summary;
+    summary.base_ref = non_empty(&node["baseRefName"]);
+    // A fork's branch lives outside the repo, so no PR there can be stacked on it.
+    summary.head_ref = if truthy(&node["isCrossRepository"]) {
+        None
+    } else {
+        non_empty(&node["headRefName"])
+    };
+    let repo = &node["repository"];
+    let allowed = allowed_merge_methods(repo);
+    let preferred =
+        serde_json::from_value::<MergeMethod>(repo["viewerDefaultMergeMethod"].clone()).ok();
+    let merge_method = preferred
+        .filter(|m| allowed.contains(m))
+        .or_else(|| allowed.first().copied());
+    let mergeable = match js_string(&node["mergeable"]).unwrap_or_default().as_str() {
+        "MERGEABLE" => Mergeability::Mergeable,
+        "CONFLICTING" => Mergeability::Conflicting,
+        _ => Mergeability::Unknown,
+    };
+    let rollup = &node["head"]["nodes"][0]["commit"]["statusCheckRollup"];
+    let checks = if checks_refused {
+        Some(ChecksRollup::Unreadable)
+    } else if truthy(rollup) {
+        Some(
+            match js_string(&rollup["state"]).unwrap_or_default().as_str() {
+                "SUCCESS" => ChecksRollup::Passing,
+                "PENDING" | "EXPECTED" => ChecksRollup::Pending,
+                _ => ChecksRollup::Failing,
+            },
+        )
+    } else {
+        None
+    };
+    let threads = arr(&node["reviewThreads"]["nodes"]);
+    let unresolved_threads = threads.iter().filter(|t| !truthy(&t["isResolved"])).count() as i64;
+    let threads_truncated = i64_or(&node["reviewThreads"]["totalCount"], 0) > threads.len() as i64;
+    let unsigned_commits = arr(&node["signatures"]["nodes"])
+        .iter()
+        .filter(|c| !truthy(&c["commit"]["signature"]["isValid"]))
+        .count() as i64;
+    MergeCandidate {
+        summary,
+        head_sha: str_or(&node["headRefOid"], ""),
+        default_branch: non_empty(&repo["defaultBranchRef"]["name"]),
+        merge_method,
+        mergeable,
+        review_decision: to_review_decision(&node["reviewDecision"]),
+        checks,
+        unresolved_threads,
+        threads_truncated,
+        unsigned_commits,
+    }
+}
+
+/// Reads a base branch's rules from both places GitHub keeps them: classic
+/// branch protection and rulesets (`Ref.rules` lists the rules that apply).
+fn to_base_branch_facts(node: &Value, branch: &str) -> BaseBranchFacts {
+    let protection = &node["branchProtectionRule"];
+    let rules = arr(&node["rules"]["nodes"]);
+    let rule = |kind: &'static str| {
+        rules
+            .iter()
+            .filter(move |r| r["type"].as_str() == Some(kind))
+    };
+    BaseBranchFacts {
+        requires_signatures: truthy(&protection["requiresCommitSignatures"])
+            || rule("REQUIRED_SIGNATURES").next().is_some(),
+        requires_code_owner_review: truthy(&protection["requiresCodeOwnerReviews"])
+            || rule("PULL_REQUEST").any(|r| truthy(&r["parameters"]["requireCodeOwnerReview"])),
+        // `associatedPullRequests` can hold PRs from forks with a same-named branch.
+        open_pr_on_branch: arr(&node["associatedPullRequests"]["nodes"])
+            .iter()
+            .find(|p| p["headRefName"].as_str() == Some(branch) && !truthy(&p["isCrossRepository"]))
+            .map(|p| i64_or(&p["number"], 0)),
     }
 }
 
@@ -1017,6 +1167,109 @@ impl GithubClient {
                 truthy(&node["number"]).then(|| to_pr_involvement(node))
             })
             .collect())
+    }
+
+    /// Open PRs matching `query` with what the merge queue judges them on, in
+    /// one request. A token refused the checks still gets the rest, with each
+    /// PR's checks marked unreadable rather than missing.
+    pub async fn search_merge_candidates(
+        &self,
+        query: &str,
+        limit: i64,
+    ) -> Result<MergeCandidateSearch, ClientError> {
+        let payload = self
+            .graphql_payload(
+                MERGE_CANDIDATE_SEARCH_QUERY,
+                json!({ "q": query, "limit": limit }),
+                None,
+            )
+            .await?;
+        if let Some(refusal) = payload.refusal() {
+            return Err(refusal.into());
+        }
+        let checks_refused = payload.errors.is_some();
+        let search = &payload.data["search"];
+        let candidates: Vec<MergeCandidate> = arr(&search["nodes"])
+            .iter()
+            .filter(|n| truthy(&n["number"]))
+            .map(|n| to_merge_candidate(n, checks_refused))
+            .collect();
+        let truncated = i64_or(&search["issueCount"], 0) > candidates.len() as i64;
+        Ok(MergeCandidateSearch {
+            candidates,
+            truncated,
+        })
+    }
+
+    /// The merge rules on each branch and the open PR whose head it is, in one
+    /// request, in the order asked. `None` for a branch that couldn't be read,
+    /// which a token without access to a repo's rules gets.
+    pub async fn base_branch_facts(
+        &self,
+        branches: &[BranchRef],
+    ) -> Result<Vec<Option<BaseBranchFacts>>, ClientError> {
+        if branches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pairs = branches
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| {
+                [
+                    (format!("o{i}"), json!(b.owner)),
+                    (format!("r{i}"), json!(b.repo)),
+                    (format!("b{i}"), json!(format!("refs/heads/{}", b.branch))),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let data = self
+            .graphql(
+                &build_base_branch_query(branches.len()),
+                variables(pairs),
+                GraphqlOptions {
+                    allow_partial: true,
+                    timeout: None,
+                },
+            )
+            .await?;
+        Ok(branches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let node = &data[format!("b{i}")]["ref"];
+                truthy(node).then(|| to_base_branch_facts(node, &b.branch))
+            })
+            .collect())
+    }
+
+    /// GitHub's merge verdict on each PR, in the order asked; `None` for one
+    /// that didn't resolve. Asked in small batches, since GitHub works each
+    /// verdict out as it answers.
+    pub async fn merge_states(
+        &self,
+        refs: &[PrNumberRef],
+    ) -> Result<Vec<Option<MergeState>>, ClientError> {
+        let mut states = Vec::with_capacity(refs.len());
+        for batch in refs.chunks(MERGE_STATE_BATCH) {
+            let data = self
+                .graphql(
+                    &build_merge_state_query(batch.len()),
+                    variables(number_ref_variables(batch)),
+                    GraphqlOptions {
+                        allow_partial: true,
+                        timeout: None,
+                    },
+                )
+                .await?;
+            states.extend((0..batch.len()).map(|i| {
+                let node = &data[format!("m{i}")]["pullRequest"];
+                truthy(node).then(|| MergeState {
+                    status: str_or(&node["mergeStateStatus"], "UNKNOWN").to_uppercase(),
+                    head_sha: str_or(&node["headRefOid"], ""),
+                })
+            }));
+        }
+        Ok(states)
     }
 
     /// One PR's list-row summary, for a PR the user named directly rather than

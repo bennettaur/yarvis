@@ -34,6 +34,7 @@ import {
 } from "../lib/resourceCache";
 import DeleteFilterButton from "./DeleteFilterButton";
 import PrDetailView from "./PrDetailView";
+import MergeQueueSection from "./pr/MergeQueueSection";
 import PrGroupedList from "./pr/PrGroupedList";
 import PrLocator from "./pr/PrLocator";
 import PrReviewingList from "./pr/PrReviewingList";
@@ -488,6 +489,9 @@ export default function PrsPanel({
           })}
         </nav>
 
+        {activeTab === "mine" && provider === "github" && listsReady && (
+          <MergeQueueSection onReview={setSelected} onMerged={() => void listsRes.refresh()} />
+        )}
         {activeTab === "mine" && <PrGroupedList prs={mine} {...listProps} />}
         {activeTab === "review" && <PrGroupedList prs={review} {...listProps} />}
 
