@@ -4,6 +4,7 @@
 
 pub mod app_identity;
 pub mod config;
+pub mod containers;
 pub mod created_issues;
 pub mod criteria_review;
 pub mod engine;
@@ -40,7 +41,7 @@ use crate::features::jobs::scheduler::{JobDefinition, JobResult};
 
 /// `/api/sidecar/api/factory`.
 pub fn router() -> Router<AppState> {
-    routes::router()
+    routes::router().nest("/containers", containers::router())
 }
 
 /// Every minute: settle building runs and start queued ones. Queueing a

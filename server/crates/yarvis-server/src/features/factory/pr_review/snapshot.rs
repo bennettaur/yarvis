@@ -107,7 +107,7 @@ const HARDENING: [&str; 8] = [
 /// Runs git on the snapshot repo with no work tree. `--git-dir` names it
 /// outright, and the repo folder is the working directory so the runner's
 /// symlink scan covers it.
-async fn run_git(
+pub(crate) async fn run_git(
     runner: &dyn GitRunner,
     repo: &Path,
     args: &[&str],
@@ -328,7 +328,7 @@ pub async fn take(
 
 /// Makes the snapshot repo on first use: an empty bare repo that borrows no
 /// objects from anywhere.
-async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> {
+pub(crate) async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> {
     if repo.join(".git").join("HEAD").is_file() {
         return Ok(());
     }
@@ -348,7 +348,7 @@ async fn ensure_repo(runner: &dyn GitRunner, repo: &Path) -> Result<(), String> 
 
 /// What the head's tree holds, from `ls-tree -r -l -z`: the total size of
 /// its files, and its symlinks, which the export leaves out.
-struct TreeListing {
+pub(crate) struct TreeListing {
     bytes: u64,
     links: Vec<String>,
     /// Every path, links and submodules included.
@@ -389,7 +389,7 @@ fn parse_tree_listing(listing: &str) -> TreeListing {
 /// first, so one past the cap is never written. `--worktree-attributes`
 /// makes the archive take attributes from the empty-tree source too; without
 /// it, archive reads the commit's own `.gitattributes`, filters included.
-async fn export(
+pub(crate) async fn export(
     runner: &dyn GitRunner,
     repo: &Path,
     sha: &str,

@@ -644,6 +644,67 @@ A builder on another harness leaves no Claude Code transcript, and neither does
 one whose transcript was deleted before the run ended. Its token and command
 counts show as **not recorded** rather than zero.
 
+## Container builders
+
+A builder can run in a Linux VM through Apple's open-source `container` CLI,
+with none of your credentials inside it. Builders don't run there yet: this
+part sets up the runtime and the images they will run from.
+
+**Settings → Repositories → Container builders** shows whether this Mac can
+run them:
+
+- a Mac with Apple silicon and macOS 26 or later;
+- the `container` CLI, installed from
+  [github.com/apple/container](https://github.com/apple/container), and its
+  service running (`container system start`, from a terminal). Yarvis never
+  installs it or starts the service;
+- Rosetta, which `container` uses for builds by default. Install it with
+  `softwareupdate --install-rosetta`, or turn it off: set `rosetta = false`
+  under `[build]` in `~/.config/container/config.toml`, then run
+  `container system stop` and `container system start`. Settings says
+  so when `container` is set to use it and it isn't installed;
+- Claude Code on the Mac, whose version the image installs, so a builder in
+  the container behaves like one on the Mac.
+
+Builders run from two images, each with a **Rebuild** and a **Check** button.
+Rebuilds are only ever started from there.
+
+- **The base image**: Debian with git, ripgrep, Rust, Bun, Node, Python with
+  `uv`, and Claude Code at your Mac's version. Its recipe ships with Yarvis,
+  with Debian's image and the Rust, Bun and `uv` installers pinned to fixed
+  versions; Debian's packages still come from its mirrors when it builds.
+  A new Claude Code version or a new Yarvis recipe gives it a new tag, so
+  **Check** shows it out of date.
+- **A layer per repo**, for each repo with **Builds on Linux** on. It is
+  built from the repo's default branch as fetched at the time: your
+  **Container setup** [playbook](workspaces.md#repo-playbooks) runs as root
+  (system packages, toolchain versions, a database for the tests), then
+  `cargo fetch --locked` runs for each `Cargo.lock` and `bun install
+  --frozen-lockfile --ignore-scripts` for each `bun.lock`, so builders start
+  with their dependencies downloaded. Package install scripts don't run
+  unless your setup script runs them. Links in the repo are left out. The
+  repo and the setup script are mounted only for those steps, never copied
+  in, so the image keeps what the script installed and the downloaded
+  dependencies, not the source. Don't put secrets in the setup script:
+  whatever it installs stays in the image. Settings shows the commit it was
+  built from. **Check** fetches the default branch and says the layer is out
+  of date when its lockfiles, manifests, Cargo, Bun or npm config
+  (`.cargo/config.toml`, `bunfig.toml`, `.npmrc`) or script changed, or the
+  base image did; a change to the rest of the source doesn't count.
+
+A layer build runs your own script with the network on, inside the build
+VM. Fetching dependencies can run code from your default branch too: a
+`.cargo/config` credential provider, a toolchain path in `rust-toolchain`,
+or what `bunfig.toml` or `.npmrc` sets up. That is your trunk, trusted as
+your own work is; a PR's code never reaches an image build.
+
+Only one build of an image runs at a time, across every app instance on the
+Mac. A build stops after 50 minutes, and one whose server stopped mid-build
+is given up after 75 minutes. A failed rebuild keeps the last image it had.
+**Show build output** shows the end of the last build's output, with
+anything shaped like a credential removed; reading it needs a device with
+the admin scope. Stopping a build also stops the work in the build VM.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine
