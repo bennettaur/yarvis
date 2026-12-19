@@ -8,7 +8,9 @@ use yarvis_server::features::work_streams::service::{
     UpdateOptions, UpdateStreamInput, get_stream, update_stream,
 };
 use yarvis_server::features::work_streams::ship::{PrState, PrStateCheck, ShipPr, initial_ship};
-use yarvis_server::features::work_streams::types::{SafeToShip, ShipStage, WorkStreamShip};
+use yarvis_server::features::work_streams::types::{
+    SafeToShip, ShipStage, WorkStreamShip, WorkStreamStatus,
+};
 
 use super::*;
 
@@ -62,15 +64,6 @@ async fn marked_stream(db: &PgPool, stage: ShipStage) -> Uuid {
     .id
 }
 
-/// [`marked_stream`], with the workspace linked to it in a chat.
-async fn marked_stream_with_workspace(db: &PgPool, stage: ShipStage) -> Uuid {
-    let id = marked_stream(db, stage).await;
-    link_to_stream(db, id, LinkToStreamInput::new(workspace_ref()))
-        .await
-        .unwrap();
-    id
-}
-
 async fn is_safe(api: &Api, check: PrStateCheck, tool: &str, args: Value) -> bool {
     is_safe_to_ship_call(api.db(), &check, tool, &args)
         .await
@@ -120,15 +113,8 @@ async fn counts_a_merge_of_the_marked_pr_at_its_merge_stage_and_nothing_else() {
     let other_repo = json!({ "owner": "acme", "repo": "api", "pullNumber": 12 });
     assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, other_repo).await);
     // No repo named, so it can't be shown to be this PR.
-    assert!(
-        !is_safe(
-            &api,
-            head_at("abc123"),
-            MERGE_TOOL,
-            json!({ "pullNumber": 12 })
-        )
-        .await
-    );
+    let bare = json!({ "pullNumber": 12 });
+    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, bare).await);
     // Not a merge, so not a call the mark is for.
     let read = "mcp:github:get_pull_request";
     assert!(!is_safe(&api, head_at("abc123"), read, pr_args(12)).await);
@@ -147,25 +133,64 @@ async fn drops_the_mark_once_the_pr_has_a_new_head_and_keeps_it_when_github_cant
 }
 
 #[tokio::test]
-async fn waits_for_the_merge_stage_before_a_merge() {
+async fn leaves_the_stages_before_the_merge_to_the_usual_rules() {
     let api = Api::new().await;
-    marked_stream_with_workspace(api.db(), ShipStage::Ci).await;
+    marked_stream(api.db(), ShipStage::Ci).await;
+    workspace_with_own_pr(api.db(), false).await;
     assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
     let tool = "send_workspace_instruction";
     assert!(!is_safe(&api, head_at("abc123"), tool, steer("Squash-merge PR #12")).await);
-    assert!(is_safe(&api, head_at("abc123"), tool, steer("fix the failing test")).await);
+    assert!(!is_safe(&api, head_at("abc123"), tool, steer("fix the failing test")).await);
 }
 
 #[tokio::test]
-async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr() {
+async fn merges_through_the_prs_workspace_only_at_the_merge_stage_and_deploys_only_after() {
     let api = Api::new().await;
-    marked_stream_with_workspace(api.db(), ShipStage::Deploy).await;
+    let id = marked_stream(api.db(), ShipStage::Merge).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let tool = "send_workspace_instruction";
+    let safe = async |args: Value| is_safe(&api, head_at("abc123"), tool, args).await;
+    assert!(safe(steer("Squash-merge PR #12")).await);
+    assert!(!safe(steer("deploy the billing service")).await);
+
+    let ship = get_stream(api.db(), id)
+        .await
+        .unwrap()
+        .unwrap()
+        .stream
+        .ship
+        .unwrap();
+    update_stream(
+        api.db(),
+        id,
+        UpdateStreamInput {
+            ship: Some(Some(WorkStreamShip {
+                stage: ShipStage::Deploy,
+                ..ship
+            })),
+            ..UpdateStreamInput::default()
+        },
+        UpdateOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(safe(steer("deploy the billing service")).await);
+    assert!(!safe(steer("Squash-merge PR #12")).await);
+}
+
+#[tokio::test]
+async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_change_its_code() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Deploy).await;
+    workspace_with_own_pr(api.db(), false).await;
     let tool = "send_workspace_instruction";
     let safe = async |args: Value| is_safe(&api, head_at("abc123"), tool, args).await;
     assert!(safe(steer("deploy the billing service")).await);
     assert!(safe(steer("check acme/billing#12 rolled out")).await);
     assert!(!safe(steer("look at acme/api#5 too")).await);
-    assert!(!safe(steer("check #13")).await);
+    assert!(!safe(steer("check #12 and #13")).await);
+    assert!(!safe(steer("fix the config, push it, then deploy")).await);
+    assert!(!safe(steer("commit the hotfix")).await);
     let elsewhere = json!({
         "workspaceId": "22222222-2222-4222-8222-222222222222",
         "instruction": "deploy the billing service",
@@ -176,26 +201,16 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr() {
 }
 
 #[tokio::test]
-async fn finds_the_prs_workspace_by_its_own_branch_or_a_link_the_user_made() {
+async fn finds_the_prs_workspace_by_its_own_branch_not_by_a_link() {
     let api = Api::new().await;
     let id = marked_stream(api.db(), ShipStage::Deploy).await;
-    let tool = "send_workspace_instruction";
+    seed_workspace(api.db(), 60).await;
+    link_to_stream(api.db(), id, LinkToStreamInput::new(workspace_ref()))
+        .await
+        .unwrap();
     let args = steer("deploy the billing service");
-    // A link a pass made doesn't count.
-    link_to_stream(
-        api.db(),
-        id,
-        LinkToStreamInput {
-            created_by: WorkStreamLinkSource::HeadsDown,
-            ..LinkToStreamInput::new(workspace_ref())
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!is_safe(&api, head_at("abc123"), tool, args.clone()).await);
-
-    workspace_with_own_pr(api.db(), false).await;
-    assert!(is_safe(&api, head_at("abc123"), tool, args).await);
+    let tool = "send_workspace_instruction";
+    assert!(!is_safe(&api, head_at("abc123"), tool, args).await);
 }
 
 #[tokio::test]
@@ -208,105 +223,9 @@ async fn doesnt_count_a_pr_the_user_unlinked_from_the_workspace() {
 }
 
 #[tokio::test]
-async fn ignores_a_paused_stream() {
-    let api = Api::new().await;
-    let id = marked_stream(api.db(), ShipStage::Merge).await;
-    update_stream(
-        api.db(),
-        id,
-        UpdateStreamInput {
-            paused: Some(true),
-            ..UpdateStreamInput::default()
-        },
-        UpdateOptions::default(),
-    )
-    .await
-    .unwrap();
-    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
-}
-
-#[tokio::test]
-async fn still_asks_before_a_revert_or_a_merge_out_of_hours_or_held_for_feedback() {
-    let api = Api::new().await;
-    let run = run(api.db(), None).await;
-    let decide = async |tool: &str, args: Value, opts: DecideOptions| {
-        decide_call(&api.state, api.db(), &run, tool, &args, opts)
-            .await
-            .unwrap()
-    };
-    let safe = DecideOptions {
-        safe_to_ship: true,
-        ..DecideOptions::default()
-    };
-    let tool = "send_workspace_instruction";
-    // Deploying asks on any workspace, even one the loop is pushing.
-    assert_eq!(
-        decide(
-            tool,
-            steer("deploy the billing service"),
-            DecideOptions::default()
-        )
-        .await,
-        CallDecision::Ask
-    );
-    assert_eq!(
-        decide(tool, steer("deploy the billing service"), safe).await,
-        CallDecision::Run
-    );
-    assert_eq!(
-        decide(MERGE_TOOL, pr_args(12), safe).await,
-        CallDecision::Run
-    );
-    assert_eq!(
-        decide(tool, steer("revert PR #12 on main"), safe).await,
-        CallDecision::Ask
-    );
-    let off_hours = DecideOptions {
-        within_working_hours: false,
-        ..safe
-    };
-    assert_eq!(
-        decide(MERGE_TOOL, pr_args(12), off_hours).await,
-        CallDecision::Ask
-    );
-    let held = DecideOptions {
-        merge_held: true,
-        ..safe
-    };
-    assert_eq!(
-        decide(MERGE_TOOL, pr_args(12), held).await,
-        CallDecision::Ask
-    );
-}
-
-#[tokio::test]
-async fn a_pass_merges_the_marked_pr_without_asking() {
-    let api = Api::new().await;
-    let run = run(api.db(), None).await;
-    marked_stream(api.db(), ShipStage::Merge).await;
-
-    let unchecked = Hooks::new(&api, &run, PassHookOptions::default());
-    unchecked.request("m1", MERGE_TOOL, pr_args(12)).await;
-    assert!(!approved(&api, "m1").await);
-
-    let hooks = Hooks::new(
-        &api,
-        &run,
-        PassHookOptions {
-            check_pr: Some(head_at("abc123")),
-            ..PassHookOptions::default()
-        },
-    );
-    hooks.request("m2", MERGE_TOOL, pr_args(12)).await;
-    assert!(approved(&api, "m2").await);
-    hooks.request("m3", MERGE_TOOL, pr_args(13)).await;
-    assert!(!approved(&api, "m3").await);
-}
-
-#[tokio::test]
 async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     let api = Api::new().await;
-    marked_stream_with_workspace(api.db(), ShipStage::Deploy).await;
+    marked_stream(api.db(), ShipStage::Deploy).await;
     workspace_with_own_pr(api.db(), false).await;
     let args = steer("deploy the billing service");
     let tool = "send_workspace_instruction";
@@ -319,4 +238,139 @@ async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     .await
     .unwrap();
     assert!(!is_safe(&api, head_at("abc123"), tool, args).await);
+}
+
+#[tokio::test]
+async fn ignores_a_paused_or_closed_stream() {
+    let api = Api::new().await;
+    let id = marked_stream(api.db(), ShipStage::Merge).await;
+    let patch = async |p: UpdateStreamInput| {
+        update_stream(api.db(), id, p, UpdateOptions::default())
+            .await
+            .unwrap();
+    };
+    patch(UpdateStreamInput {
+        paused: Some(true),
+        ..UpdateStreamInput::default()
+    })
+    .await;
+    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+    patch(UpdateStreamInput {
+        paused: Some(false),
+        status: Some(WorkStreamStatus::Dropped),
+        ..UpdateStreamInput::default()
+    })
+    .await;
+    assert!(!is_safe(&api, head_at("abc123"), MERGE_TOOL, pr_args(12)).await);
+}
+
+mod what_still_asks {
+    use super::*;
+
+    fn safe() -> DecideOptions {
+        DecideOptions {
+            safe_to_ship: true,
+            ..DecideOptions::default()
+        }
+    }
+
+    async fn decide(api: &Api, tool: &str, args: Value, opts: DecideOptions) -> CallDecision {
+        let run = run(api.db(), None).await;
+        decide_call(&api.state, api.db(), &run, tool, &args, opts)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn runs_a_deploy_instruction_that_would_otherwise_ask() {
+        let api = Api::new().await;
+        let args = steer("deploy the billing service");
+        let tool = "send_workspace_instruction";
+        assert_eq!(
+            decide(&api, tool, args.clone(), DecideOptions::default()).await,
+            CallDecision::Ask
+        );
+        assert_eq!(decide(&api, tool, args, safe()).await, CallDecision::Run);
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), safe()).await,
+            CallDecision::Run
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_before_a_revert_by_instruction_or_tool() {
+        let api = Api::new().await;
+        let revert = steer("revert PR #12 on main");
+        assert_eq!(
+            decide(&api, "send_workspace_instruction", revert, safe()).await,
+            CallDecision::Ask
+        );
+        let tool = "mcp:deploys:revert_deploy";
+        assert_eq!(
+            decide(&api, tool, json!({ "id": 1 }), safe()).await,
+            CallDecision::Ask
+        );
+    }
+
+    #[tokio::test]
+    async fn asks_before_a_merge_out_of_hours_or_held_for_feedback() {
+        let api = Api::new().await;
+        let off_hours = DecideOptions {
+            within_working_hours: false,
+            ..safe()
+        };
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), off_hours).await,
+            CallDecision::Ask
+        );
+        let held = DecideOptions {
+            merge_held: true,
+            ..safe()
+        };
+        assert_eq!(
+            decide(&api, MERGE_TOOL, pr_args(12), held).await,
+            CallDecision::Ask
+        );
+    }
+
+    #[tokio::test]
+    async fn still_refuses_what_a_pass_never_runs() {
+        let api = Api::new().await;
+        assert_eq!(
+            decide(&api, "remember", json!({ "text": "x" }), safe()).await,
+            CallDecision::Refuse
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pass_merges_the_marked_pr_without_asking_while_it_is_at_the_marked_commit() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    let id = marked_stream(api.db(), ShipStage::Merge).await;
+    let questions = async || count(api.db(), "SELECT count(*) FROM heads_down_questions").await;
+
+    let unchecked = Hooks::new(&api, &run, PassHookOptions::default());
+    unchecked.request("m1", MERGE_TOOL, pr_args(12)).await;
+    assert!(!approved(&api, "m1").await);
+    assert_eq!(questions().await, 1);
+
+    let at = |sha: &str| {
+        Hooks::new(
+            &api,
+            &run,
+            PassHookOptions {
+                check_pr: Some(head_at(sha)),
+                ..PassHookOptions::default()
+            },
+        )
+    };
+    at("abc123").request("m2", MERGE_TOOL, pr_args(12)).await;
+    assert!(approved(&api, "m2").await);
+    at("abc123").request("m3", MERGE_TOOL, pr_args(13)).await;
+    assert!(!approved(&api, "m3").await);
+
+    at("def456").request("m4", MERGE_TOOL, pr_args(12)).await;
+    assert!(!approved(&api, "m4").await);
+    assert_eq!(mark_of(&api, id).await, None);
 }

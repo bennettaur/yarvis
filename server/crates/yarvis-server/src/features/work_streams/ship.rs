@@ -718,16 +718,25 @@ pub async fn clear_safe_to_ship(
     if ship.safe_to_ship.is_none() {
         return Ok(Some(stream));
     }
+    drop_safe_to_ship(db, stream.id, ship).await.map(Some)
+}
+
+/// `ship` without its safe-to-ship mark, written only while the stream still has `ship`.
+pub async fn drop_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    ship: &WorkStreamShip,
+) -> Result<WorkStream, ShipUpdateError> {
     let cleared = WorkStreamShip {
         safe_to_ship: None,
         ..ship.clone()
     };
-    replace_ship(db, stream.id, ship, cleared).await.map(Some)
+    replace_ship(db, stream_id, ship, cleared).await
 }
 
 /// Writes `ship` only while the stream still has `expected`, so a stage the
 /// pass reported in between isn't lost.
-pub(crate) async fn replace_ship(
+async fn replace_ship(
     db: &PgPool,
     stream_id: uuid::Uuid,
     expected: &WorkStreamShip,
