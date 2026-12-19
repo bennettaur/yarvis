@@ -12,7 +12,7 @@ use super::criteria_review::advance_all;
 use super::lines::current_lines;
 use super::notes::{brief_with_notes, notes_started};
 use super::pr_review::advance_all as advance_pr_reviews;
-use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING};
+use super::protocol::{APP_BRIEF_REPORTING, BRIEF_REPORTING, ticket_heading};
 use super::refine::{archive_finished_planning, start_refine};
 use super::ship::follow_shipping_runs;
 use super::steps::StepStatus;
@@ -551,7 +551,7 @@ fn builder_brief(run: &FactoryRun, notes: &RepoNotes, identity: GithubIdentity) 
         "{BUILDER_PREAMBLE}
 {notes}## The ticket
 
-{owner}/{repo} issue #{number}: {url}
+{heading}
 
 {warning}
 
@@ -560,10 +560,13 @@ Title: {title}
 {body}
 
 {criteria}{steps}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
-        url = run.source_url,
+        heading = ticket_heading(
+            &run.repo_owner,
+            &run.repo_name,
+            run.source_number,
+            &run.source_url,
+            run.queued_by == "feeder",
+        ),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),

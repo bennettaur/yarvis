@@ -37,6 +37,7 @@ const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
   pr_closed: null,
   stream_dropped: null,
   pr_head_changed: null,
+  fed_confirm: null,
   approve_pr: null,
   app_pr_unpublished: null,
   app_checks_failed: null,

@@ -1036,6 +1036,43 @@ async fn queueing_a_closed_prs_ticket_again_goes_through_the_queue() {
 }
 
 #[tokio::test]
+async fn queueing_a_fed_ticket_again_uses_the_text_it_was_built_from() {
+    let review = Review::start(2, vec![pass()]).await;
+    // As the feeder would have queued it: the checked text, not the live issue.
+    sqlx::query(
+        "UPDATE factory_runs SET queued_by = 'feeder', source_body = 'The checked text.',
+                source_author = 'octocat' WHERE id = $1",
+    )
+    .bind(review.run_id)
+    .execute(review.db())
+    .await
+    .unwrap();
+    review.review_until_shipping().await;
+    review.set_pr_state("closed").await;
+    let request = review.request_until("pr_closed").await;
+    let (status, reply) = review
+        .answer(&request, json!({ "choice": "Queue it again" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let again: Uuid = reply["requeuedRunId"].as_str().unwrap().parse().unwrap();
+    let again = run(&review.api, again).await;
+    assert_eq!(again.status, "queued");
+    assert_eq!(again.source_body, "The checked text.");
+    assert_eq!(again.source_author.as_deref(), Some("octocat"));
+    assert_eq!(again.queued_by, "feeder");
+    // The line confirms fed tickets, so it waits for Start again.
+    assert!(again.awaiting_confirm);
+    let purpose: String = sqlx::query_scalar(
+        "SELECT purpose FROM factory_requests WHERE run_id = $1 AND status = 'open'",
+    )
+    .bind(again.id)
+    .fetch_one(review.db())
+    .await
+    .unwrap();
+    assert_eq!(purpose, "fed_confirm");
+}
+
+#[tokio::test]
 async fn a_stalled_stream_asks_and_keep_waiting_restarts_the_clock() {
     let review = Review::start(2, vec![pass()]).await;
     review.review_until_shipping().await;

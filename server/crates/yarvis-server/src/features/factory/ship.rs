@@ -35,6 +35,7 @@ use yarvis_forge::types::pr::PrRef;
 use super::app_identity::GithubIdentity;
 use super::app_identity::approve::{ask_about_unpublished, request_approval};
 use super::engine::tick_soon;
+use super::feeder::requeue_fed;
 use super::pr_review::snapshot::{checked_branch, forge_head};
 use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
@@ -1071,16 +1072,22 @@ async fn queue_again(
             reason: "the run has no line to queue the ticket on".into(),
         });
     };
-    let queued = queue_ticket(
-        state,
-        QueueTicket {
-            line_id: &line.id,
-            repo_id: ended.repo_id,
-            number: ended.source_number,
-            priority: None,
-        },
-    )
-    .await;
+    // A fed ticket goes back as the text that was checked and built, never
+    // a fresh read of the issue, which nothing has vetted since.
+    let queued = if ended.queued_by == "feeder" {
+        requeue_fed(state, &ended).await
+    } else {
+        queue_ticket(
+            state,
+            QueueTicket {
+                line_id: &line.id,
+                repo_id: ended.repo_id,
+                number: ended.source_number,
+                priority: None,
+            },
+        )
+        .await
+    };
     match queued {
         Ok(queued) => Ok(Answered::Requeued { run_id: queued.id }),
         Err(QueueError::Refused(reason) | QueueError::AlreadyQueued(reason)) => {

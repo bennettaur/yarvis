@@ -159,6 +159,7 @@ export type FactoryRequestPurpose =
   | "pr_closed"
   | "stream_dropped"
   | "pr_head_changed"
+  | "fed_confirm"
   | "approve_pr"
   | "app_pr_unpublished"
   | "app_checks_failed"
@@ -253,6 +254,10 @@ export interface FactoryRun {
   openRequestPurpose: FactoryRequestPurpose | null;
   /** When the user paused the run; the engine starts nothing new for it meanwhile. */
   pausedAt: string | null;
+  /** `feeder` for a ticket the line's feeder queued. */
+  queuedBy: "user" | "feeder";
+  /** A fed ticket waiting for the user to start it; the engine passes it over meanwhile. */
+  awaitingConfirm: boolean;
   error: string | null;
   createdAt: string;
   startedAt: string | null;
@@ -303,6 +308,8 @@ export const FACTORY_CACHE_KEYS = {
   /** The core settings, for the lines and the warning threshold. Settings'
    *  Factory lines section invalidates it on save. */
   settings: "factory:settings",
+  /** What the lines' feeders last passed over. */
+  feedSkips: "factory:feed-skips",
   /** One run's page. */
   run: (id: string) => `factory:run:${id}`,
 };
@@ -370,6 +377,29 @@ export async function saveFactoryConfig(config: FactoryConfig): Promise<FactoryC
   return request<FactoryConfig>("/api/factory/config", "PUT", config);
 }
 
+/** An issue a line's feeder last passed over, and why. */
+export interface FactoryFeedSkip {
+  lineId: string;
+  repoId: string;
+  number: number;
+  title: string;
+  reason: string;
+  seenAt: string;
+}
+
+export async function listFactoryFeedSkips(): Promise<FactoryFeedSkip[]> {
+  const { skips } = await request<{ skips: FactoryFeedSkip[] }>("/api/factory/feed-skips");
+  return skips;
+}
+
+/** A GitHub login's numeric user id, for a feeder's author list. */
+export async function lookupGithubUserId(login: string): Promise<number> {
+  const { id } = await request<{ id: number }>(
+    `/api/factory/github-user-id?login=${encodeURIComponent(login)}`,
+  );
+  return id;
+}
+
 export async function listFactoryRequests(): Promise<FactoryRequest[]> {
   const { requests } = await request<{ requests: FactoryRequest[] }>("/api/factory/requests");
   return requests;
@@ -387,6 +417,8 @@ export interface FactoryAnswerResult {
   requeueRefused?: string;
   handedOff?: boolean;
   reviewingAgain?: boolean;
+  /** The user started a fed ticket. */
+  started?: boolean;
 }
 
 /** Answers a request with one of its options, the user's own words, or both. */

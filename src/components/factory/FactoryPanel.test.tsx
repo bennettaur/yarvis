@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import {
   type FactoryEvent,
+  type FactoryFeedSkip,
   type FactoryRequest,
   type FactoryRun,
   type FactoryStep,
@@ -73,6 +74,8 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     workStreamId: null,
     shippedHeadSha: null,
     pausedAt: null,
+    queuedBy: "user",
+    awaitingConfirm: false,
     priority: 0,
     position: 1,
     workspaceId: null,
@@ -117,6 +120,8 @@ function request(over: Partial<FactoryRequest>): FactoryRequest {
 }
 
 let runs: FactoryRun[] = [];
+let feedSkips: FactoryFeedSkip[] = [];
+let feedSkipReads = 0;
 let requests: FactoryRequest[] = [];
 let events: FactoryEvent[] = [];
 const posts: { path: string; body: unknown }[] = [];
@@ -162,6 +167,10 @@ stubSidecarApi({
       return json({ ok: true, run: run({}) });
     }
     if (path === "/api/factory/requests") return json({ requests });
+    if (path === "/api/factory/feed-skips") {
+      feedSkipReads += 1;
+      return json({ skips: feedSkips });
+    }
     if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
     const detail = path.match(/^\/api\/factory\/runs\/([^/]+)$/);
     if (detail) {
@@ -191,6 +200,8 @@ beforeEach(() => {
   lines = [line({})];
   warningAt = null;
   requests = [];
+  feedSkips = [];
+  feedSkipReads = 0;
   events = [];
   answerStatus = null;
   unreadNoteIds = [];
@@ -279,6 +290,50 @@ describe("FactoryPanel", () => {
     expect(cell("Other", "Gate A")).toContain("At the gate");
     expect(cell("Other", "Gate A")).toContain("Gate A: you");
     expect(cell("Main", "Shipping")).toContain("PR #41");
+    unmount();
+  });
+
+  it("lists what a line's feeder passed over, and why", async () => {
+    lines = [
+      line({
+        id: "self-improve",
+        name: "Self improve",
+        feeder: { kind: "github-issues", repo: "r1", authorIds: [7], keepQueued: 2, labels: [] },
+      }),
+    ];
+    runs = [];
+    feedSkips = [
+      {
+        lineId: "self-improve",
+        repoId: "r1",
+        number: 12,
+        title: "Someone else's idea",
+        reason: "opened by someone not on the feeder's author list",
+        seenAt: "2026-12-13T10:00:00Z",
+      },
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Passed over by feeders (1)") ?? false,
+      "the skip list",
+    );
+    const listed = host.querySelector('[data-feed-skips="self-improve"]')?.textContent ?? "";
+    expect(listed).toContain("#12");
+    expect(listed).toContain("Someone else's idea");
+    expect(listed).toContain("opened by someone not on the feeder's author list");
+    unmount();
+  });
+
+  it("doesn't ask for feeder skips when no line has a feeder", async () => {
+    runs = [run({ sourceTitle: "Queued by hand" })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {}, onOpenHeadsDown: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Queued by hand") ?? false, "the board");
+    expect(feedSkipReads).toBe(0);
+    expect(host.textContent).not.toContain("Passed over by feeders");
     unmount();
   });
 

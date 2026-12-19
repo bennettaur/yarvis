@@ -25,7 +25,7 @@ use super::notes::{brief_with_notes, notes_started, send_step_message};
 use super::protocol::{
     NEXT_AFTER_REFINE, NEXT_AFTER_TOO_VAGUE_STOP, NEXT_AFTER_VAGUE, NO_LONGER_LIVE,
     OPEN_QUESTION_BLOCKS_DONE, PLANNER_PREAMBLE, planner_steps, refine_again_message,
-    send_back_message,
+    send_back_message, ticket_heading,
 };
 use super::report::{ReportError, lock_live, ticket};
 use super::requests::{
@@ -178,7 +178,7 @@ fn planner_brief(run: &FactoryRun, question_rounds: u32) -> String {
         "{PLANNER_PREAMBLE}
 ## The ticket
 
-{owner}/{repo} issue #{number}: {url}
+{heading}
 
 {warning}
 
@@ -187,10 +187,13 @@ Title: {title}
 {body}
 
 {steps}",
-        owner = run.repo_owner,
-        repo = run.repo_name,
-        number = run.source_number,
-        url = run.source_url,
+        heading = ticket_heading(
+            &run.repo_owner,
+            &run.repo_name,
+            run.source_number,
+            &run.source_url,
+            run.queued_by == "feeder",
+        ),
         warning = fence.warning(),
         title = fence.fence_text(&run.source_title),
         body = fence.fence_text(body),
