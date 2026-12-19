@@ -166,8 +166,9 @@ Native:
   It shows the provisioning log, with retry and ignore. The side panel has
   changed files, all files, review comments with Copy for Claude, and PR
   checks; files open as a diff (click a line number, then shift-click
-  another, to comment on a range; a markdown file has Diff and Preview) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
+  another, to comment on a range; a markdown file has Diff and Preview)
+  or in an editor (Cmd-S saves) that won't overwrite a change made since
+  it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
