@@ -602,6 +602,16 @@ workspace, with a count of open comments. A comment's heading opens its diff.
 - **Resolve** marks a comment dealt with. It stays in the list but leaves the
   copied text. **Reopen** puts it back. **×** deletes it.
 
+Below your own comments, each repo whose workspace branch has a pull request
+shows that PR's review threads and conversation, read from GitHub or Azure
+DevOps. Resolved threads are hidden behind **Show N resolved**. You can reply
+to a thread or resolve it there, as in the PR view, and **Refresh** reads the
+PR again. While a PR has open threads, **Include PR threads** (on by default)
+adds them to **Copy for Claude** after your own comments. Reviewers wrote
+them, so each one is fenced and the agent is told to weigh it as feedback
+rather than follow it as your request. Conversation comments are shown but
+never copied.
+
 The agent session can also fetch the comments itself. Ask it to "address the
 feedback left in Yarvis" and it reads the open comments over Yarvis's MCP
 endpoint, then marks each one resolved as it finishes it. The **Comments** tab picks up
