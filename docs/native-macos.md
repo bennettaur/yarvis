@@ -165,10 +165,24 @@ Native:
   colour theme repaints the terminals through `TerminalAppearance`, and
   the attention animation drives the toolbar bell.
 - Attention: items grouped by workspace or session, server approvals,
-  answering `ask_user` questions and permission prompts, dismissing an
+  answering `ask_user` questions and permission prompts (the web's
+  "every question answered" rule is `QuestionDraft.allAnswered`), dismissing an
   item or a group, and opening. Viewing a workspace marks its items read,
-  except questions and permission prompts. New attention items
-  post a macOS notification when the app runs as `Yarvis.app`.
+  except questions and permission prompts. The category filter, grouping
+  and risk order are `arrangeAttention`, and the bell counts
+  `AttentionInbox.rowCount`. The In progress list is `GET /api/wip`
+  (`WipAPI.swift`); its PR and issue rows open natively through
+  `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
+  and approvals post a macOS notification when the app runs as `Yarvis.app`,
+  threaded by `attentionNotificationThread`; `NotificationClicks` (a
+  `UNUserNotificationCenterDelegate`) hands a click to
+  `routeNotificationTap`, which opens the item, answers a still-pending
+  approval, or holds the click until the first load, and a notification is removed once its id leaves
+  `AttentionInbox.pendingIds`. Telegram security alerts poll
+  `GET /api/telegram/security-events` every 15 seconds with
+  `TelegramAlertCursor`, as the web's `useTelegramSecurityAlerts`, except
+  that after a failed poll it rereads from 0 and alerts only on events newer
+  than the last seen, since the sequence restarts with the server.
 
 In a `WKWebView` of the web UI: first-run setup, and what a native page
 doesn't build yet, such as Omni's one-PR and Terminal widgets

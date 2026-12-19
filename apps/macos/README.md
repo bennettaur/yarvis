@@ -373,15 +373,32 @@ Native:
 - **Attention.** The toolbar bell (Shift-Cmd-A) opens a panel of pending
   attention items and server approvals (such as git signatures), live from
   the attention stream, reloaded every 30 seconds in case it missed
-  something. A git signature can also be approved for 1, 4 or 8 hours, or
+  something. The bell counts rows, as on the web. Needs you now
+  filters to All, Review, Build, Slack or General with a count each,
+  groups by category unless Group is off (review sorted high risk first),
+  and shows each row's age, a PR's risk badge, and Mark read on a lone note.
+  A failed read shows Retry. Below it, In progress is the server's
+  work-in-progress roll-up, read each time the panel opens; a row opens its
+  PR, issue, task or workspace natively. A git signature can also be approved for 1, 4 or 8 hours, or
   a custom number of minutes up to 480, as on the web. Items from the same workspace, or the same
   terminal session, are grouped under their most urgent one. Opening a
   workspace marks its items read, except questions and permission prompts,
-  which stay until answered. Answer an `ask_user` question, allow or deny a
+  which stay until answered. Answer an `ask_user` question, approve or deny a
   Claude Code permission prompt (AskUserQuestion prompts get a question
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
-  workspace or terminal pane it names, or to the web UI. New items post a
-  macOS notification from the wrapped app.
+  workspace or terminal pane it names, a PR, an issue, or the web UI. New
+  items and approvals post a macOS notification from the wrapped app, one
+  thread per workspace. Clicking one opens its item, waiting for the list
+  when the click launched the app; an approval's has Approve (which needs
+  the Mac unlocked) and Deny, which answer only while it's still pending.
+  Sign-out takes them all back; a notification is taken back once its item is answered
+  anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
+  codes and lockouts post one too, as on the web.
+- **Answer sheet.** As on the web, it scrolls when a question is long, walks
+  a session's waiting question sets one at a time ("N waiting"), enables
+  Send answers only once every question is answered, warns against typing
+  secrets, has Go to session, and ignores clicks and keys for a second after
+  it shows a prompt.
 
 Not built natively yet: on Workspaces, PR checks' Fix with Claude, the
 Stack tab, Link work, the Run pane and the inline repo creator; voice in
