@@ -132,6 +132,8 @@ private var utc: Calendar {
         #expect(NextPass(state: .init(run: run, nextPassAt: next), run: run, working: false)
             == .sleepingUntil(parseISODate(next)!))
         #expect(NextPass(state: .init(run: run, nextPassAt: next), run: run, working: true) == .working)
+        #expect(NextPass(state: .init(run: run, nextPassAt: next, passesToday: 3, maxPassesPerDay: 3), run: run,
+                         working: false) == .limitReached)
         var paused = run
         paused.pausedAt = "x"
         #expect(NextPass(state: .init(run: paused), run: paused, working: true) == .paused)
@@ -149,6 +151,17 @@ private var utc: Calendar {
         var paused = run
         paused.pausedAt = "x"
         #expect(HeadsDownAgentState(state: .init(run: paused), working: true) == .sleeping)
+    }
+
+    @Test func wakingIsOfferedOnlyWhenAPassCouldStart() {
+        #expect(canWakeHeadsDown(state: .init(run: run), working: false))
+        #expect(!canWakeHeadsDown(state: .init(run: run), working: true))
+        #expect(!canWakeHeadsDown(state: .init(run: nil), working: false))
+        var paused = run
+        paused.pausedAt = "x"
+        #expect(!canWakeHeadsDown(state: .init(run: paused), working: false))
+        #expect(!canWakeHeadsDown(state: .init(run: run, passesToday: 3, maxPassesPerDay: 3), working: false))
+        #expect(canWakeHeadsDown(state: .init(run: run, passesToday: 2, maxPassesPerDay: 3), working: false))
     }
 
     @Test func aStopTimeIsTodayOrTomorrow() {
@@ -627,6 +640,7 @@ private var utc: Calendar {
         try await c.stopHeadsDown()
         try await c.pauseHeadsDown()
         try await c.resumeHeadsDown()
+        try await c.wakeHeadsDown()
         try await c.clearHeadsDown()
         try await c.setHeadsDownStopAt(nil)
         _ = try await c.headsDownConfig()
@@ -652,6 +666,7 @@ private var utc: Calendar {
         let got = StubProtocol.recorded(id).map { "\($0.0.httpMethod ?? "") \($0.0.url?.path ?? "")" }
         #expect(got == [
             "GET \(hd)", "POST \(hd)/start", "POST \(hd)/stop", "POST \(hd)/pause", "POST \(hd)/resume",
+            "POST \(hd)/wake",
             "POST \(hd)/clear", "PUT \(hd)/stop-at", "GET \(hd)/config", "PUT \(hd)/config",
             "GET \(hd)/allowed-tools", "PUT \(hd)/allowed-tools/t", "GET \(hd)/routines", "POST \(hd)/routines/reload",
             "POST \(hd)/routines", "PUT \(hd)/routines/a/enabled", "DELETE \(hd)/routines/a",

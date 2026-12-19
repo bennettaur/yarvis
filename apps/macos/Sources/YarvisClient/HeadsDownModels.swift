@@ -85,15 +85,22 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
     public var lastPass: HeadsDownPass?
     public var nextPassAt: String?
     public var openQuestionCount: Int
+    /// Passes started since local midnight, in any run.
+    public var passesToday: Int?
+    /// The daily pass limit; nil for none.
+    public var maxPassesPerDay: Int?
     /// Nil when no model is usable.
     public var model: HeadsDownPassModel?
 
     public init(run: HeadsDownRun?, lastPass: HeadsDownPass? = nil, nextPassAt: String? = nil,
-                openQuestionCount: Int = 0, model: HeadsDownPassModel? = nil) {
+                openQuestionCount: Int = 0, passesToday: Int? = nil, maxPassesPerDay: Int? = nil,
+                model: HeadsDownPassModel? = nil) {
         self.run = run
         self.lastPass = lastPass
         self.nextPassAt = nextPassAt
         self.openQuestionCount = openQuestionCount
+        self.passesToday = passesToday
+        self.maxPassesPerDay = maxPassesPerDay
         self.model = model
     }
 }
