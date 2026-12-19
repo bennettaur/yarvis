@@ -40,6 +40,7 @@ use crate::settings::SettingsStore;
 
 pub use env::SessionAccess;
 use env::{harness_token, session_env, ssh_auth_sock};
+pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
     prepare_slash_command, shell_single_quote,

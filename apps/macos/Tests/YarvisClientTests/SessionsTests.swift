@@ -78,3 +78,29 @@ private func client(_ body: String, status: Int = 200) -> (YarvisClient, String)
         }
     }
 }
+
+@Suite struct SessionRowsTests {
+    @Test func rowsAreKeyedBySessionIdSoAReloadKeepsThem() {
+        let before = ccSessionRows([CcSession(id: "a"), CcSession(id: "b")])
+        let after = ccSessionRows([CcSession(id: "new"), CcSession(id: "a"), CcSession(id: "b")])
+        #expect(before.map(\.id) == ["a", "b"])
+        #expect(after.map(\.id) == ["new", "a", "b"])
+    }
+
+    @Test func aSessionWithNoIdStillGetsADistinctRow() {
+        let rows = ccSessionRows([CcSession(id: nil, title: "x"), CcSession(id: "a"), CcSession(id: nil, title: "y")])
+        #expect(Set(rows.map(\.id)).count == 3)
+    }
+
+    @Test func searchLooksAtTitlePromptsBranchAndDirectory() {
+        let sessions = [
+            CcSession(id: "a", title: "Fix the login bug", gitBranch: "main"),
+            CcSession(id: "b", firstPrompt: "Write docs", lastPrompt: "ship it", cwd: "/Users/me/dev/app"),
+        ]
+        #expect(ccSessionRows(sessions, query: "LOGIN").map(\.id) == ["a"])
+        #expect(ccSessionRows(sessions, query: "ship").map(\.id) == ["b"])
+        #expect(ccSessionRows(sessions, query: "dev/app docs").map(\.id) == ["b"])
+        #expect(ccSessionRows(sessions, query: "main").map(\.id) == ["a"])
+        #expect(ccSessionRows(sessions, query: "nope").isEmpty)
+    }
+}

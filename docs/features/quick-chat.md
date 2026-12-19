@@ -83,6 +83,16 @@ remembered across restarts. Chats from before tabs existed are named the same
 way, from their first message. Chat names also show in Telegram's `/chats`
 list.
 
+In the native Mac app the Chat page adds a few things. **Cmd+T** opens a new
+tab, **Cmd+W** closes the current one, **Control+Tab** and
+**Control+Shift+Tab** switch tabs, and **Cmd+L** puts the cursor in the message
+box. Tabs can be dragged to reorder them, and right-clicking one offers
+**Close** and **Close Others**. The Chats sidebar has a search box, can be
+widened by dragging its edge, and right-clicking a chat offers **Open**,
+**Close Tab** and **Copy Title**. Every message has a copy button, and
+right-clicking one offers **Copy**, plus **Edit** and **Resend** on your own
+messages.
+
 The toolbar under the message box holds the rest:
 
 - **Thinking** shows the model's reasoning, for providers that return it.

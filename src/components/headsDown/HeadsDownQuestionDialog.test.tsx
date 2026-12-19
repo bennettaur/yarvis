@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { AttentionItem } from "../../lib/attention";
 import { HEADS_DOWN_CACHE_KEYS, type HeadsDownQuestion } from "../../lib/headsDown";
 import { cachedFetch, primeCache } from "../../lib/resourceCache";
-import { mountForInteraction, waitFor } from "../../test/render";
+import { mountForInteraction, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import HeadsDownQuestionDialog from "./HeadsDownQuestionDialog";
 
@@ -187,6 +187,36 @@ describe("HeadsDownQuestionDialog", () => {
     expect(writes.map((w) => `${w.method} ${w.path}`)).toEqual([
       "PUT /api/heads-down/allowed-tools/mcp%3Aslack%3Apost_message",
       "POST /api/heads-down/questions/q-clicked/answer",
+    ]);
+  });
+
+  it("denies an approval with the user's directions for the next pass", async () => {
+    open = [
+      {
+        ...CLICKED,
+        situation: "A heads-down pass called it.\nThe pass's reason: Asking for review",
+      },
+    ];
+    const host = await mount();
+    expect(host.textContent).toContain("The pass's reason: Asking for review");
+    const box = host.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Directions with a denial"]',
+    );
+    if (!box) throw new Error("no directions box");
+    typeInto(box, "Post it in #billing-reviews instead");
+    await waitFor(
+      () => host.textContent?.includes("Deny with directions") ?? false,
+      "the deny button to say it sends directions",
+    );
+
+    button(host, "Deny with directions").click();
+    await waitFor(() => closed === 1, "the dialog to close");
+    expect(writes).toEqual([
+      {
+        method: "POST",
+        path: "/api/heads-down/questions/q-clicked/answer",
+        body: { choice: "deny", answer: "Post it in #billing-reviews instead" },
+      },
     ]);
   });
 

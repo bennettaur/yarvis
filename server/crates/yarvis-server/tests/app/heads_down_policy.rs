@@ -217,11 +217,22 @@ impl Hooks {
     }
 
     async fn request(&self, call_id: &str, tool: &str, args: Value) -> ApprovalRequested {
+        self.request_because(call_id, tool, args, None).await
+    }
+
+    /// A call carrying the pass's own reason for it, as the model's `callReason`.
+    async fn request_because(
+        &self,
+        call_id: &str,
+        tool: &str,
+        args: Value,
+        reason: Option<&str>,
+    ) -> ApprovalRequested {
         (self.hooks.on_request)(ApprovalRequest {
             tool_call_id: call_id.into(),
             id: tool.into(),
             args,
-            reason: None,
+            reason: reason.map(String::from),
             description: None,
             messages: Arc::default(),
         })
