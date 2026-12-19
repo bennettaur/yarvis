@@ -130,6 +130,14 @@ public struct AttentionInbox: Equatable, Sendable {
 
     public var count: Int { items.count + approvals.count }
 
+    /// What the bell counts: one per row the panel shows, so a workspace
+    /// that asked three times counts once, as on the web.
+    public var rowCount: Int { groupAttention(items).count + approvals.count }
+
+    /// Every pending item and approval, so a notification can be taken back
+    /// once its id leaves, wherever it was answered.
+    public var pendingIds: Set<String> { Set(items.map(\.id)).union(approvals.map(\.id)) }
+
     /// Replaces the items with a fresh list. Returns the ones to announce:
     /// none on the first load, since what was waiting at launch isn't news.
     public mutating func loadItems(_ pending: [AttentionItem]) -> [AttentionItem] {

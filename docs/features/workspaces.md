@@ -1074,6 +1074,11 @@ points at, if anything.
   background. Questions are the exception; see below.
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
+- **Notifications you can click (Mac app).** In the native Mac app, clicking an
+  item's notification opens it as its row would, and a server approval's
+  notification has **Approve** and **Deny** buttons. Notifications from one
+  workspace stack together, and one is taken back once its item is answered or
+  cleared anywhere.
 - **Questions are answered in place.** When a session asks you something
   through Yarvis's `ask_user` tool, its row opens a dialog with the workspace,
   what the agent is working on, and its questions. Pick an option or type an

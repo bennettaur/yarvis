@@ -11,7 +11,7 @@ struct YarvisMacApp: App {
         // regular app, so it would open with no Dock icon or focus.
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        Notifier.requestPermission()
+        Notifier.start()
     }
 
     var body: some Scene {

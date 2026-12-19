@@ -1,0 +1,210 @@
+import Foundation
+import Testing
+@testable import YarvisClient
+
+private func item(_ id: String, seq: Int64, kind: String = "completed", workspace: String? = nil,
+                  session: String? = nil, category: String? = nil, risk: String? = nil) -> AttentionItem {
+    AttentionItem(id: id, seq: seq, source: "system", sessionKey: session, workspaceId: workspace, kind: kind,
+                  title: id, body: nil, status: "pending", navTarget: nil, payload: nil,
+                  createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+                  category: category, risk: risk)
+}
+
+private func client(_ body: String) -> (YarvisClient, String) {
+    let (session, id) = StubProtocol.session { _, _ in (200, json(body)) }
+    return (YarvisClient(baseURL: base, token: "tok", session: session), id)
+}
+
+@Suite struct AttentionFilterTests {
+    @Test func aMissingOrUnknownCategoryCountsAsGeneral() throws {
+        let decoded = try JSONDecoder().decode(AttentionItem.self, from: json("""
+        {"id":"a","seq":1,"source":"system","sessionKey":null,"workspaceId":null,"kind":"info","title":"t",
+         "body":null,"status":"pending","navTarget":null,"createdAt":"x","updatedAt":"y"}
+        """))
+        #expect(decoded.attentionCategory == .general)
+        #expect(decoded.riskLevel == nil)
+        #expect(item("b", seq: 1, category: "something-new").attentionCategory == .general)
+        #expect(item("c", seq: 1, category: "review", risk: "high").riskLevel == .high)
+    }
+
+    @Test func countsGroupsByTheirLeadsCategory() {
+        let groups = groupAttention([
+            item("r1", seq: 4, workspace: "w", category: "review"),
+            item("b1", seq: 3, kind: "question", workspace: "w", category: "build"),
+            item("s1", seq: 2, category: "slack"),
+            item("r2", seq: 1, category: "review"),
+        ])
+        // The workspace's lead is its question, so the group is a build one.
+        #expect(countByCategory(groups) == [.review: 1, .build: 1, .slack: 1, .general: 0])
+    }
+
+    @Test func groupedSectionsComeInCategoryOrderAndLeaveEmptyOnesOut() {
+        let groups = groupAttention([
+            item("g", seq: 3, category: "general"),
+            item("r", seq: 2, category: "review"),
+            item("s", seq: 1, category: "slack"),
+        ])
+        let sections = arrangeAttention(groups, groupByCategory: true, filter: nil)
+        #expect(sections.map(\.category) == [.review, .slack, .general])
+    }
+
+    @Test func ungroupedStaysNewestFirstAndTheFilterNarrows() {
+        let groups = groupAttention([
+            item("g", seq: 3, category: "general"),
+            item("r", seq: 2, category: "review"),
+            item("s", seq: 1, category: "slack"),
+        ])
+        let all = arrangeAttention(groups, groupByCategory: false, filter: nil)
+        #expect(all.map(\.category) == [nil])
+        #expect(all[0].groups.map(\.lead.id) == ["g", "r", "s"])
+        let slack = arrangeAttention(groups, groupByCategory: false, filter: .slack)
+        #expect(slack.flatMap(\.groups).map(\.lead.id) == ["s"])
+        #expect(arrangeAttention(groups, groupByCategory: true, filter: .build).isEmpty)
+    }
+
+    @Test func reviewIsOrderedByRiskKeepingNewestFirstWithinARank() {
+        let groups = groupAttention([
+            item("none", seq: 5, category: "review"),
+            item("low", seq: 4, category: "review", risk: "low"),
+            item("high-new", seq: 3, category: "review", risk: "high"),
+            item("medium", seq: 2, category: "review", risk: "medium"),
+            item("high-old", seq: 1, category: "review", risk: "high"),
+        ])
+        let order = ["high-new", "high-old", "medium", "low", "none"]
+        #expect(arrangeAttention(groups, groupByCategory: true, filter: nil)[0].groups.map(\.lead.id) == order)
+        #expect(arrangeAttention(groups, groupByCategory: false, filter: .review)[0].groups.map(\.lead.id) == order)
+        // Unfiltered and ungrouped, review doesn't stand alone, so it stays newest-first.
+        #expect(arrangeAttention(groups, groupByCategory: false, filter: nil)[0].groups.map(\.lead.id)
+            == ["none", "low", "high-new", "medium", "high-old"])
+    }
+
+    @Test func theEmptyStateNamesTheFilter() {
+        #expect(attentionEmptyText(filter: nil) == "Nothing needs you right now.")
+        #expect(attentionEmptyText(filter: .review) == "Nothing in Review needs you right now.")
+    }
+
+    @Test func aLoneNoteIsMarkedReadButAGroupedOneIsDismissed() {
+        #expect(groupAttention([item("n", seq: 1, kind: "message")])[0].marksRead)
+        let grouped = groupAttention([item("n", seq: 2, kind: "message", workspace: "w"),
+                                      item("m", seq: 1, kind: "message", workspace: "w")])
+        #expect(!grouped[0].marksRead)
+    }
+
+    @Test func timestampsAreRelative() {
+        let now = parseISODate("2026-01-01T00:05:00Z")!
+        let ago = attentionAgo("2026-01-01T00:00:00Z", now: now, locale: Locale(identifier: "en_US"))
+        #expect(ago == "5 minutes ago")
+        #expect(attentionAgo("not a time", now: now).isEmpty)
+    }
+}
+
+@Suite struct AttentionBellTests {
+    @Test func theBellCountsRowsNotItems() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadItems([
+            item("w2", seq: 4, workspace: "w"),
+            item("w1", seq: 3, workspace: "w"),
+            item("s", seq: 2, session: "tab:terminal/1/0"),
+            item("loose", seq: 1),
+        ])
+        _ = inbox.loadApprovals([Approval(id: "g", kind: "git.sign", summary: "Sign", data: .object([:]),
+                                          createdAt: 1, expiresAt: 2)])
+        #expect(inbox.count == 5)
+        #expect(inbox.rowCount == 4)
+    }
+
+    @Test func whatLeavesTheInboxIsNoLongerPending() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadItems([item("a", seq: 1), item("b", seq: 2)])
+        _ = inbox.loadApprovals([Approval(id: "g", kind: "git.sign", summary: "Sign", data: .object([:]),
+                                          createdAt: 1, expiresAt: 2)])
+        #expect(inbox.pendingIds == ["a", "b", "g"])
+        var resolved = item("a", seq: 1)
+        resolved.status = "resolved"
+        _ = inbox.apply(resolved)
+        inbox.remove(approvalId: "g")
+        #expect(inbox.pendingIds == ["b"])
+    }
+
+    @Test func aReconnectDoesNotAnnounceAgain() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadItems([])
+        #expect(inbox.apply(item("a", seq: 1))?.id == "a")
+        // The stream drops and reconnects: the reload holds the same item, and
+        // the stream sends it again.
+        #expect(inbox.loadItems([item("a", seq: 1), item("b", seq: 2)]).map(\.id) == ["b"])
+        #expect(inbox.apply(item("a", seq: 1)) == nil)
+        #expect(inbox.loadItems([item("a", seq: 1), item("b", seq: 2)]).isEmpty)
+    }
+
+    @Test func notificationsThreadByWorkspaceThenSession() {
+        #expect(attentionNotificationThread(item("a", seq: 1, workspace: "w", session: "s")) == "workspace:w")
+        #expect(attentionNotificationThread(item("a", seq: 1, session: "s")) == "session:s")
+        #expect(attentionNotificationThread(item("a", seq: 1)) == nil)
+    }
+}
+
+@Suite struct WipTests {
+    @Test func decodesTheInProgressList() async throws {
+        let (c, id) = client("""
+        [{"id":"pr:1","source":"pr","title":"Fix it","subtitle":"a/b#1",
+          "navTarget":{"type":"pr","owner":"a","repo":"b","number":1}},
+         {"id":"issue:2","source":"issue","title":"Bug","subtitle":null,
+          "navTarget":{"type":"issue","provider":"github","sourceKey":"a/b","externalId":"2"}},
+         {"id":"x","source":"something-new","title":"New","subtitle":null,"navTarget":null}]
+        """)
+        let list = try await c.wip()
+        #expect(list.map(\.sourceLabel) == ["PR", "Issue", "Something-New"])
+        #expect(list[1].subtitle == nil)
+        #expect(list[2].sourceHint == nil)
+        let (req, _) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.url?.path == "/api/sidecar/api/wip")
+        #expect(prRef(navTarget: list[0].navTarget) == .github(owner: "a", repo: "b", number: 1))
+        let issue = try #require(issueSeed(navTarget: list[1].navTarget, title: list[1].title))
+        #expect(issue.provider == .github && issue.sourceKey == "a/b" && issue.externalId == "2")
+        #expect(issue.url == "https://github.com/a/b/issues/2" && issue.title == "Bug")
+    }
+
+    @Test func opensAzurePrsAndTrackerIssues() {
+        let azure: JSONValue = .object(["type": .string("azure-pr"), "org": .string("o"), "project": .string("p"),
+                                        "repo": .string("r"), "prId": .number(7)])
+        #expect(prRef(navTarget: azure) == .azure(org: "o", project: "p", repo: "r", prId: 7))
+        let jira: JSONValue = .object(["type": .string("issue"), "provider": .string("jira"),
+                                       "sourceKey": .string("ABC"), "externalId": .string("ABC-1")])
+        let seed = issueSeed(navTarget: jira, title: "T")
+        #expect(seed?.provider == .jira && seed?.url == "")
+        #expect(prRef(navTarget: jira) == nil)
+        #expect(issueSeed(navTarget: azure, title: "") == nil)
+    }
+}
+
+@Suite struct TelegramAlertTests {
+    func event(_ seq: Int64, _ type: String) -> TelegramSecurityEvent {
+        TelegramSecurityEvent(seq: seq, ts: 0, type: type, chatId: 1)
+    }
+
+    @Test func theFirstPollOnlySetsTheCursor() {
+        var cursor = TelegramAlertCursor()
+        #expect(cursor.take([event(1, "unlock"), event(2, "failed")]).isEmpty)
+        #expect(cursor.lastSeq == 2)
+        #expect(cursor.take([event(3, "failed"), event(4, "lock"), event(5, "lockout")]).map(\.seq) == [3, 5])
+        #expect(cursor.lastSeq == 5)
+        #expect(cursor.take([]).isEmpty)
+        #expect(cursor.lastSeq == 5)
+    }
+
+    @Test func describesWhatIsWorthAnAlert() {
+        #expect(describeSecurityEvent(event(1, "unlock"))?.title == "Telegram unlocked")
+        #expect(describeSecurityEvent(event(1, "lockout"))?.title == "Telegram locked out")
+        #expect(describeSecurityEvent(event(1, "failed"))?.title == "Telegram unlock failed")
+        #expect(describeSecurityEvent(event(1, "lock")) == nil)
+    }
+
+    @Test func readsEventsAfterTheCursor() async throws {
+        let (c, id) = client(#"{"events":[{"seq":4,"ts":10,"type":"failed","chatId":-100}]}"#)
+        #expect(try await c.telegramSecurityEvents(since: 3) == [TelegramSecurityEvent(seq: 4, ts: 10, type: "failed", chatId: -100)])
+        let (req, _) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.url?.path == "/api/sidecar/api/telegram/security-events")
+        #expect(req.url?.query == "since=3")
+    }
+}

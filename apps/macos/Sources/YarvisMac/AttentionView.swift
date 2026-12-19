@@ -4,6 +4,13 @@ import YarvisClient
 struct AttentionView: View {
     @Bindable var model: AttentionModel
     @Environment(AppModel.self) private var app
+    @State private var filter: AttentionCategory?
+    /// On until turned off, as on the web, and kept between launches.
+    @AppStorage("attention.groupByCategory") private var groupByCategory = true
+
+    private var sections: [AttentionSection] {
+        arrangeAttention(model.groups, groupByCategory: groupByCategory, filter: filter)
+    }
 
     var body: some View {
         List {
@@ -20,44 +27,96 @@ struct AttentionView: View {
                     }
                 }
             }
-            SwiftUI.Section("Needs you") {
-                if model.items.isEmpty {
-                    Text("Nothing waiting.").foregroundStyle(.secondary)
+            SwiftUI.Section {
+                filterBar
+                if let error = model.error {
+                    // An empty list after a failed read isn't "nothing needs you".
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        Spacer()
+                        Button("Retry") { model.retry() }
+                    }
+                } else if sections.isEmpty {
+                    Text(attentionEmptyText(filter: filter)).foregroundStyle(.secondary)
                 }
-                ForEach(model.groups) { group in
-                    if group.items.count == 1 {
-                        row(group.lead)
-                    } else {
-                        DisclosureGroup {
-                            ForEach(group.items) { item in row(item) }
-                        } label: {
-                            groupLabel(group)
+                ForEach(sections) { section in
+                    if let category = section.category {
+                        HStack {
+                            Text(category.label)
+                            Spacer()
+                            Text("\(section.groups.count)")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    ForEach(section.groups) { group in
+                        if group.items.count == 1 {
+                            row(group)
+                        } else {
+                            DisclosureGroup {
+                                ForEach(group.items) { item in row(item) }
+                            } label: {
+                                groupLabel(group)
+                            }
                         }
                     }
                 }
+            } header: {
+                sectionHeader("Needs you now", count: model.groups.count)
             }
-            if let error = model.error {
-                Text(error).foregroundStyle(.red).textSelection(.enabled)
-            }
+            AttentionWipSection(model: model)
         }
+        .task { model.reloadWip() }
         .sheet(item: Binding(get: { app.alarmTakeoverShowing ? nil : model.answering },
                              set: { if !app.alarmTakeoverShowing { model.answering = $0 } })) { item in
             AnswerSheet(model: model, item: item)
         }
     }
 
-    private func row(_ item: AttentionItem) -> some View {
+    /// Narrows the list to one category and turns category grouping on or
+    /// off. Every category is offered, with its count, so the bar doesn't
+    /// jump as items come and go.
+    private var filterBar: some View {
+        let counts = countByCategory(model.groups)
+        return HStack {
+            Picker("Category", selection: $filter) {
+                Text("All").tag(AttentionCategory?.none)
+                ForEach(AttentionCategory.allCases) { category in
+                    Text("\(category.label) \(counts[category] ?? 0)").tag(AttentionCategory?.some(category))
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Toggle("Group", isOn: $groupByCategory)
+                .toggleStyle(.checkbox)
+        }
+        .font(.caption)
+    }
+
+    /// A lone item's row. A lone note shows whole and offers Mark read.
+    private func row(_ group: AttentionGroup) -> some View {
+        row(group.lead, note: group.marksRead)
+    }
+
+    private func row(_ item: AttentionItem, note: Bool = false) -> some View {
         HStack(alignment: .top) {
-            Image(systemName: symbol(item.kind)).frame(width: 18)
+            kindIcon(item.kind)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).bold()
-                if let body = item.body { Text(body).lineLimit(3).foregroundStyle(.secondary) }
+                titleLine(item)
+                if let body = item.body {
+                    Text(body).lineLimit(note ? nil : 3).foregroundStyle(.secondary)
+                }
+                timestamp(item)
             }
             Spacer()
-            Button(actionLabel(item)) { model.open(item) }
-            Button { model.dismiss(item) } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Dismiss")
+            if note {
+                Button("Mark read") { model.markRead(item) }
+            } else {
+                Button(actionLabel(item)) { model.open(item) }
+                Button { model.dismiss(item) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .help("Dismiss")
+            }
         }
         .padding(.vertical, 2)
     }
@@ -65,10 +124,11 @@ struct AttentionView: View {
     /// A group's collapsed row: its most urgent item, a count, and a dismiss for the lot.
     private func groupLabel(_ group: AttentionGroup) -> some View {
         HStack(alignment: .top) {
-            Image(systemName: symbol(group.lead.kind)).frame(width: 18)
+            kindIcon(group.lead.kind)
             VStack(alignment: .leading, spacing: 2) {
-                Text(group.lead.title).bold()
+                titleLine(group.lead)
                 Text("\(group.items.count) items").font(.caption).foregroundStyle(.secondary)
+                timestamp(group.lead)
             }
             Spacer()
             Button(actionLabel(group.lead)) { model.open(group.lead) }
@@ -77,6 +137,31 @@ struct AttentionView: View {
                 .help("Dismiss all \(group.items.count)")
         }
         .padding(.vertical, 2)
+    }
+
+    private func kindIcon(_ kind: String) -> some View {
+        Image(systemName: symbol(kind)).frame(width: 18).help(attentionKindHint(kind) ?? "")
+    }
+
+    private func titleLine(_ item: AttentionItem) -> some View {
+        HStack(spacing: 6) {
+            Text(item.title).bold()
+            if let risk = item.riskLevel { RiskBadge(risk: risk) }
+        }
+    }
+
+    @ViewBuilder
+    private func timestamp(_ item: AttentionItem) -> some View {
+        let ago = attentionAgo(item.createdAt)
+        if !ago.isEmpty { Text(ago).font(.caption2).foregroundStyle(.tertiary) }
+    }
+
+    private func sectionHeader(_ label: String, count: Int) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text("\(count)").foregroundStyle(.tertiary)
+        }
     }
 
     private func actionLabel(_ item: AttentionItem) -> String {
@@ -93,6 +178,31 @@ struct AttentionView: View {
         case "completed": return "checkmark.circle"
         case "idle": return "hourglass"
         default: return "bell"
+        }
+    }
+}
+
+/// A verification report's risk level, in words as well as colour, as the
+/// web's `RiskBadge`.
+struct RiskBadge: View {
+    let risk: RiskLevel
+
+    var body: some View {
+        Text(risk.label)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .foregroundStyle(color)
+            .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(color.opacity(0.5)))
+            .help("The risk the PR's verification report assessed")
+    }
+
+    private var color: Color {
+        switch risk {
+        case .high: return .red
+        case .medium: return .orange
+        case .low: return .green
         }
     }
 }

@@ -52,3 +52,180 @@ public func groupAttention(_ items: [AttentionItem]) -> [AttentionGroup] {
 public func attentionSeenByViewing(workspaceId: String, in items: [AttentionItem]) -> [AttentionItem] {
     items.filter { $0.workspaceId == workspaceId && $0.kind != "question" && $0.kind != "permission" }
 }
+
+// MARK: Categories, the filter and risk
+
+/// The kind of work an item is about, in the order the panel lists them:
+/// review work first. Mirrors the web's `ATTENTION_CATEGORIES`.
+public enum AttentionCategory: String, CaseIterable, Sendable, Identifiable {
+    case review, build, slack, general
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .review: return "Review"
+        case .build: return "Build"
+        case .slack: return "Slack"
+        case .general: return "General"
+        }
+    }
+}
+
+/// A verification report's risk level, mirroring the server's `RiskLevel`.
+public enum RiskLevel: String, Sendable {
+    case high, medium, low
+
+    public var label: String {
+        switch self {
+        case .high: return "High risk"
+        case .medium: return "Medium risk"
+        case .low: return "Low risk"
+        }
+    }
+
+    fileprivate var rank: Int {
+        switch self {
+        case .high: return 0
+        case .medium: return 1
+        case .low: return 2
+        }
+    }
+}
+
+extension AttentionItem {
+    /// An item from a server that doesn't send a category, or sends one this
+    /// client doesn't know, counts as general.
+    public var attentionCategory: AttentionCategory {
+        category.flatMap(AttentionCategory.init(rawValue:)) ?? .general
+    }
+
+    public var riskLevel: RiskLevel? { risk.flatMap(RiskLevel.init(rawValue:)) }
+}
+
+extension AttentionGroup {
+    /// A lone note is shown whole and needs no answer, so its row offers Mark
+    /// read rather than a dismiss. A note grouped with other items from the
+    /// same origin is dismissed with them.
+    public var marksRead: Bool { items.count == 1 && lead.kind == "message" }
+}
+
+/// What the kind dot's colour means, as the web's `KIND_HINT`.
+public func attentionKindHint(_ kind: String) -> String? {
+    switch kind {
+    case "permission": return "Needs permission to continue"
+    case "idle": return "Waiting for your input"
+    case "error": return "Hit an error"
+    case "completed": return "Finished and ready for you"
+    case "info": return "Wants your attention"
+    case "question": return "Has a question for you"
+    case "action": return "Something for you to do"
+    case "message": return "A note for you to read"
+    default: return nil
+    }
+}
+
+/// How many groups each category holds, for the filter's counts. A group
+/// belongs to its lead's category.
+public func countByCategory(_ groups: [AttentionGroup]) -> [AttentionCategory: Int] {
+    var counts = Dictionary(uniqueKeysWithValues: AttentionCategory.allCases.map { ($0, 0) })
+    for group in groups { counts[group.lead.attentionCategory, default: 0] += 1 }
+    return counts
+}
+
+/// One block of the panel: a category's groups, or every group when not grouping.
+public struct AttentionSection: Sendable, Equatable, Identifiable {
+    /// Nil for the single section of an ungrouped view.
+    public var category: AttentionCategory?
+    public var groups: [AttentionGroup]
+
+    public var id: String { category?.rawValue ?? "all" }
+}
+
+/// High-risk PRs first, so they can be gone to first. The sort is stable, so
+/// each rank stays newest-first.
+private func byRisk(_ groups: [AttentionGroup]) -> [AttentionGroup] {
+    let rank = { (g: AttentionGroup) in g.lead.riskLevel?.rank ?? 3 }
+    return groups.enumerated()
+        .sorted { rank($0.element) != rank($1.element) ? rank($0.element) < rank($1.element) : $0.offset < $1.offset }
+        .map(\.element)
+}
+
+private func ordered(_ category: AttentionCategory?, _ groups: [AttentionGroup]) -> [AttentionGroup] {
+    category == .review ? byRisk(groups) : groups
+}
+
+/// Lays the groups out for the panel, as the web's `arrangeAttention`.
+/// Grouped, categories come in `AttentionCategory` order and empty ones are
+/// left out; ungrouped, the groups stay newest-first. Review groups are
+/// ordered by risk wherever they stand on their own.
+public func arrangeAttention(_ groups: [AttentionGroup], groupByCategory: Bool,
+                             filter: AttentionCategory?) -> [AttentionSection] {
+    let shown = filter.map { f in groups.filter { $0.lead.attentionCategory == f } } ?? groups
+    if !groupByCategory {
+        return shown.isEmpty ? [] : [AttentionSection(category: nil, groups: ordered(filter, shown))]
+    }
+    return AttentionCategory.allCases
+        .map { c in AttentionSection(category: c, groups: ordered(c, shown.filter { $0.lead.attentionCategory == c })) }
+        .filter { !$0.groups.isEmpty }
+}
+
+/// The panel's empty state, naming the category when the list is narrowed.
+public func attentionEmptyText(filter: AttentionCategory?) -> String {
+    filter.map { "Nothing in \($0.label) needs you right now." } ?? "Nothing needs you right now."
+}
+
+/// "5 minutes ago", as the web's `formatRelativeTime`; empty for a time that
+/// doesn't parse, so the row can leave it out.
+public func attentionAgo(_ iso: String, now: Date = Date(), locale: Locale = .current) -> String {
+    guard let date = parseISODate(iso) else { return "" }
+    let formatter = RelativeDateTimeFormatter()
+    formatter.locale = locale
+    formatter.dateTimeStyle = .named
+    formatter.unitsStyle = .full
+    return formatter.localizedString(for: date, relativeTo: now)
+}
+
+// MARK: Notifications
+
+/// The thread a notification joins in Notification Centre: one per workspace,
+/// or per session outside one, matching how the panel groups rows.
+public func attentionNotificationThread(_ item: AttentionItem) -> String? {
+    item.workspaceId.map { "workspace:\($0)" } ?? item.sessionKey.map { "session:\($0)" }
+}
+
+// MARK: Opening a place natively
+
+private func wholeNumber(_ value: JSONValue?) -> Int? {
+    guard case .number(let n)? = value, n == n.rounded() else { return nil }
+    return Int(exactly: n)
+}
+
+/// The PR a `pr` or `azure-pr` nav target names.
+public func prRef(navTarget: JSONValue?) -> PrRef? {
+    guard let t = navTarget else { return nil }
+    switch t["type"]?.stringValue {
+    case "pr":
+        guard let owner = t["owner"]?.stringValue, let repo = t["repo"]?.stringValue,
+              let number = wholeNumber(t["number"]) else { return nil }
+        return .github(owner: owner, repo: repo, number: number)
+    case "azure-pr":
+        guard let org = t["org"]?.stringValue, let project = t["project"]?.stringValue,
+              let repo = t["repo"]?.stringValue, let prId = wholeNumber(t["prId"]) else { return nil }
+        return .azure(org: org, project: project, repo: repo, prId: prId)
+    default:
+        return nil
+    }
+}
+
+/// A seed for the issue an `issue` nav target names, as the web builds one:
+/// enough for the detail view to fetch the rest. An unknown provider is GitHub.
+public func issueSeed(navTarget: JSONValue?, title: String) -> IssueSummary? {
+    guard let t = navTarget, t["type"]?.stringValue == "issue",
+          let sourceKey = t["sourceKey"]?.stringValue, let externalId = t["externalId"]?.stringValue
+    else { return nil }
+    let provider = t["provider"]?.stringValue.flatMap(IssueProvider.init(rawValue:)) ?? .github
+    return IssueSummary(provider: provider, sourceKey: sourceKey, sourceLabel: sourceKey, externalId: externalId,
+                        displayId: "#\(externalId)", title: title,
+                        url: provider == .github ? "https://github.com/\(sourceKey)/issues/\(externalId)" : "")
+}
