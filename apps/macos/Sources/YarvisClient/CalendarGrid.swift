@@ -167,6 +167,13 @@ public struct CalendarGrid: Sendable {
         return groups.keys.sorted().map { ($0, groups[$0] ?? []) }
     }
 
+    /// A month cell's events: the first `limit` it lists, and how many more
+    /// collapse into "+N more", which opens the day.
+    public static func monthCell(_ events: [CalendarEvent], limit: Int) -> (shown: [CalendarEvent], more: Int) {
+        let shown = Array(events.prefix(max(limit, 0)))
+        return (shown, events.count - shown.count)
+    }
+
     /// Where a timed event sits on `day`'s 24-hour axis, in wall-clock
     /// minutes from midnight. Wall-clock minutes keep events on the evenly
     /// spaced hour lines on a day the clocks change. Clamped to the day, so one

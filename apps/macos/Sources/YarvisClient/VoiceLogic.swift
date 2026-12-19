@@ -50,6 +50,13 @@ extension SpeechServerStatus {
     }
 }
 
+/// The server card's pill. A status check that failed says so rather than
+/// keeping the last answer, since a server last seen running may have died.
+public func speechServerPill(_ status: SpeechServerStatus?, checkFailed: Bool) -> (text: String, tone: SpeechServerTone)? {
+    if checkFailed { return ("Unknown", .bad) }
+    return status?.label
+}
+
 /// True while the server starts or a model downloads, so the page polls.
 public func speechServerIsChanging(_ status: SpeechServerStatus?, _ models: [LocalModelStatus]) -> Bool {
     status?.state == .starting || models.contains { $0.state == .downloading }

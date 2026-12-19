@@ -207,6 +207,20 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(try status("occupied").label.text == "Port in use")
     }
 
+    /// A failed check must not leave a server that has died showing Running.
+    @Test func aFailedCheckShowsUnknownInsteadOfTheLastStatus() throws {
+        let running = try status("running")
+        #expect(speechServerPill(running, checkFailed: false)?.text == "Running")
+        let failed = speechServerPill(running, checkFailed: true)
+        #expect(failed?.text == "Unknown")
+        #expect(failed?.tone == .bad)
+        // Even before any status has been read.
+        #expect(speechServerPill(nil, checkFailed: true)?.text == "Unknown")
+        #expect(speechServerPill(nil, checkFailed: false) == nil)
+        // The next check that answers shows its status again.
+        #expect(speechServerPill(try status("stopped"), checkFailed: false)?.text == "Stopped")
+    }
+
     @Test func offersStopOnlyForThisInstancesServerAndStartOnlyOnAFreePort() throws {
         let running = try status("running"), starting = try status("starting")
         let external = try status("external"), occupied = try status("occupied"), failed = try status("failed")

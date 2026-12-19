@@ -24,6 +24,11 @@ final class VoiceModel {
     private(set) var takes: [StudioTake] = []
     private(set) var server: SpeechServerStatus?
     private(set) var localModels: [LocalModelStatus] = []
+    /// A full load is running, so the page shows a spinner until the config arrives.
+    private(set) var loading = false
+    /// Why the last status check failed. The card then says the state is
+    /// unknown rather than showing the last answer as current.
+    private(set) var serverCheckError: String?
     /// The first failed read, in the web's order, or a failed config save.
     private var loadErrors: [String: String] = [:]
     private var saveError: String?
@@ -74,9 +79,14 @@ final class VoiceModel {
         saveError ?? ["config", "voices", "providers", "chatProviders", "takes"].lazy.compactMap { self.loadErrors[$0] }.first
     }
 
+    /// The config read's failure, which keeps the voices and studio off the page.
+    var configError: String? { loadErrors["config"] }
+
     // MARK: Loading
 
     func load() async {
+        loading = true
+        defer { loading = false }
         let client = client
         async let config = attempt { try await client.voiceConfig() }
         async let voices = attempt { try await client.voiceProfiles() }
@@ -112,16 +122,21 @@ final class VoiceModel {
         }
     }
 
-    /// The server's own failures show on its card, so a failed read only
-    /// keeps the last status.
+    /// A failed status read keeps the last status for the port and buttons,
+    /// but marks it unknown; a failed models read keeps the last list.
     func refreshServer() async {
-        async let status = try? client.speechServer()
+        let client = client
+        async let status = attempt { try await client.speechServer() }
         async let models = try? client.localSpeechModels()
         let (s, m) = await (status, models)
         guard !stopped else { return }
-        if let s {
+        switch s {
+        case .success(let s):
             if s.port != server?.port { portText = String(s.port) }
             server = s
+            serverCheckError = nil
+        case .failure(let error):
+            serverCheckError = error.localizedDescription
         }
         if let m { localModels = m }
     }

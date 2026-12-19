@@ -243,17 +243,20 @@ Native:
 - **Memory.** The web's five tabs. Memories has the Today and This week
   recaps (summarized with the chat's last model pick), quick notes,
   ingesting a URL or pasted text, and the list with a kind filter,
-  search, paging and delete. Activity pages through the event log with
+  search, paging and delete (which asks first). Activity pages through the event log with
   a domain filter and search, and marks events not yet summarized.
-  Agent todos can be marked done or deleted, Artifacts can be read,
-  deleted one at a time or several at once (with a confirm), and opened
+  Agent todos can be marked done or deleted (with a confirm), Artifacts
+  can be read, deleted one at a time or several at once (each with a
+  confirm), and opened
   beside the chat, and Projects shows each project's tickets and open
   tasks, with its status and Done on a ticket. An event's payload line
   lists its keys in sorted order, not the server's.
 - **Calendar.** Agenda, week, month and day views of the connected
   Google calendar, with overlapping meetings side by side. Each meeting
   has an alarm button, which knows the alarms the agent already set.
-  Connecting Google has to happen in a browser on the server's machine,
+  Clicking a meeting shows its time, place, Join link and a link to it
+  in Google Calendar. A month day's "+N more" opens that day. Disconnect
+  asks first. Connecting Google has to happen in a browser on the server's machine,
   since Google sends you back to a loopback address there.
 - **Alarms.** Set, test, snooze, dismiss and cancel alarms. A ringing
   alarm covers every screen, over other apps and full-screen spaces,
@@ -303,7 +306,11 @@ Native:
   which the web UI keeps.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
-  read again every 2 seconds while it starts or a model downloads. Voices:
+  read again every 2 seconds while it starts or a model downloads. When
+  a status check fails, the server's state shows as Unknown with the
+  error, not the last state read. The voices and studio show a spinner
+  while the voice settings load, and the error with Retry if they
+  can't. Voices:
   add, activate, test and delete saved voices, and give one a clip to
   clone. Record clip records up to 15 seconds from the microphone with
   `AVAudioEngine` (the wrapped app asks for the microphone; a recording
@@ -323,7 +330,8 @@ Native:
   field and the music. macOS's Reduce motion drops the flashes, glitches
   and inverted frames.
 - **Dashboard.** The server's health, whether the database is reachable,
-  and which provider keys are set, read every 5 seconds while it shows.
+  and which provider keys are set, read every 5 seconds while it shows,
+  with a spinner until the first read answers.
 - **Settings.** Connection (this device, Sign Out), then the web's tabs
   in its order and with its labels, with approvals and the account
   before Devices:

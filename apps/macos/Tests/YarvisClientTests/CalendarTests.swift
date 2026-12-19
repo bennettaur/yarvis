@@ -201,6 +201,7 @@ private func client(_ status: Int = 200, _ body: String) -> (YarvisClient, Strin
         """)
         let events = try await e.upcomingCalendarEvents()
         #expect(events.first?.meetLink == "https://meet.google.com/x")
+        #expect(events.first?.location == nil)
         #expect(events.first?.startDate == local(2026, 11, 24, 9))
         let (req, _) = try #require(StubProtocol.recorded(id).first)
         #expect(req.url?.path == "/api/sidecar/api/calendar/events")
@@ -240,5 +241,47 @@ private func client(_ status: Int = 200, _ body: String) -> (YarvisClient, Strin
         #expect(buckets["2026-11-25"]?.allDay.map(\.id) == ["trip"])
         #expect(buckets["2026-11-26"]?.all.map(\.id) == ["trip"])
         #expect(buckets["2026-11-27"]?.all.isEmpty == true)
+    }
+
+    /// "+N more" opens the day view, which loads only that day's range. That
+    /// range has to show every event the month cell counted, the hidden ones
+    /// included, for a day outside the month and across a clock change.
+    @Test func moreOpensADayRangeHoldingEveryEventTheCellCounted() {
+        let month = toronto.monthRange(local(2026, 11, 10))
+        let events = [
+            // Starts the evening before and runs past midnight.
+            timed("late", "2026-11-30T23:00:00-05:00", "2026-12-01T01:00:00-05:00"),
+            CalendarEvent(id: "trip", title: "trip", start: "2026-11-30", end: "2026-12-02", allDay: true),
+            timed("a", "2026-12-01T09:00:00-05:00", "2026-12-01T10:00:00-05:00"),
+            timed("b", "2026-12-01T11:00:00-05:00", "2026-12-01T12:00:00-05:00"),
+            timed("c", "2026-12-01T13:00:00-05:00", "2026-12-01T14:00:00-05:00"),
+            timed("d", "2026-12-01T23:30:00-05:00", "2026-12-01T23:45:00-05:00"),
+            timed("next", "2026-12-02T00:00:00-05:00", "2026-12-02T01:00:00-05:00"),
+        ]
+        // December 1 is a trailing cell of November's grid.
+        let day = local(2026, 12, 1)
+        #expect(month.contains(day))
+        let cell = toronto.buckets(events, in: month)[toronto.dayKey(day)]?.all ?? []
+        let split = CalendarGrid.monthCell(cell, limit: 4)
+        #expect(split.shown.count == 4)
+        #expect(split.more == 2)
+
+        let range = toronto.dayRange(day)
+        #expect(range == day..<local(2026, 12, 2))
+        let opened = toronto.buckets(events, in: range)[toronto.dayKey(day)]?.all ?? []
+        #expect(opened.map(\.id) == cell.map(\.id))
+        #expect(!opened.contains { $0.id == "next" })
+
+        // November 1 is 25 hours long, and its last hour still belongs to it.
+        let fallBack = toronto.dayRange(local(2026, 11, 1))
+        #expect(fallBack.upperBound.timeIntervalSince(fallBack.lowerBound) == 25 * 3600)
+        let lateEvent = timed("late", "2026-11-01T23:30:00-05:00", "2026-11-01T23:50:00-05:00")
+        #expect(toronto.buckets([lateEvent], in: fallBack)["2026-11-01"]?.all.map(\.id) == ["late"])
+    }
+
+    @Test func aCellWithinItsLimitHasNoMore() {
+        let one = [timed("a", "2026-12-01T09:00:00-05:00", "2026-12-01T10:00:00-05:00")]
+        #expect(CalendarGrid.monthCell(one, limit: 4).more == 0)
+        #expect(CalendarGrid.monthCell([], limit: 4).shown.isEmpty)
     }
 }

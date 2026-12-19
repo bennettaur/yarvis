@@ -59,7 +59,7 @@ struct CalendarView: View {
             switch model.mode {
             case .agenda: CalendarAgendaView(model: model)
             case .week: CalendarWeekView(model: model)
-            case .month: CalendarMonthView(model: model)
+            case .month: CalendarMonthView(model: model, opensDay: showsModePicker)
             case .day: CalendarDayView(model: model)
             }
         }
@@ -133,7 +133,7 @@ struct CalendarAlarmButton: View {
             if compact {
                 Button(action: arm) {
                     Image(systemName: armed ? "bell.fill" : "bell")
-                        .font(.system(size: 10))
+                        .font(.caption)
                         .foregroundStyle(armed ? .green : .secondary)
                 }
                 .buttonStyle(.borderless)
@@ -198,7 +198,7 @@ struct CalendarEventBlock: View {
                 .lineLimit(1)
             }
         }
-        .font(.system(size: 11))
+        .font(.subheadline)
         .padding(.horizontal, 5)
         .padding(.vertical, fitsTwoLines ? 3 : 1)
         .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -206,6 +206,82 @@ struct CalendarEventBlock: View {
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.5)))
         .clipShape(RoundedRectangle(cornerRadius: 5))
         .help(event.title)
+        .calendarEventDetails(event, model: model)
+    }
+}
+
+extension View {
+    /// Clicking opens the event's details in a popover. The alarm and Join
+    /// buttons inside still act on their own.
+    func calendarEventDetails(_ event: CalendarEvent, model: CalendarModel) -> some View {
+        modifier(CalendarEventPopover(event: event, model: model))
+    }
+}
+
+private struct CalendarEventPopover: ViewModifier {
+    let event: CalendarEvent
+    let model: CalendarModel
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .onTapGesture { shown = true }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { shown = true }
+            .popover(isPresented: $shown, arrowEdge: .trailing) {
+                CalendarEventDetails(event: event, model: model)
+            }
+    }
+}
+
+/// What the server sends about an event: its time, place and links. Google's
+/// guest list and description aren't in the events it returns.
+struct CalendarEventDetails: View {
+    let event: CalendarEvent
+    let model: CalendarModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(event.title.isEmpty ? "(no title)" : event.title)
+                .font(.headline)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Label(when, systemImage: "clock")
+            if let location = event.location, !location.isEmpty {
+                Label(location, systemImage: "mappin.and.ellipse")
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 12) {
+                if let link = event.meetLink {
+                    Button("Join") { openExternal(link) }.help(link)
+                }
+                if let link = event.htmlLink {
+                    Button("Open in Google Calendar") { openExternal(link) }
+                        .buttonStyle(.link)
+                }
+                Spacer(minLength: 0)
+                CalendarAlarmButton(event: event, armed: model.isArmed(event)) { model.arm(event) }
+            }
+        }
+        .padding(14)
+        .frame(width: 320, alignment: .leading)
+    }
+
+    private var when: String {
+        let dayStyle = Date.FormatStyle.dateTime.weekday(.wide).month(.wide).day()
+        if event.allDay {
+            guard let day = model.grid.startDay(event) else { return "All day" }
+            return "All day · \(day.formatted(dayStyle))"
+        }
+        guard let start = event.startDate else { return event.start }
+        let from = start.formatted(date: .omitted, time: .shortened)
+        guard let end = event.endDate else { return "\(start.formatted(dayStyle)) · \(from)" }
+        let to = model.grid.sameDay(start, end)
+            ? end.formatted(date: .omitted, time: .shortened)
+            : end.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
+        return "\(start.formatted(dayStyle)) · \(from) – \(to)"
     }
 }
 
@@ -259,6 +335,7 @@ struct CalendarNowLine: View {
 
 struct CalendarAgendaView: View {
     let model: CalendarModel
+    @State private var confirmingDisconnect = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -266,8 +343,13 @@ struct CalendarAgendaView: View {
                 Text("Upcoming (\(model.upcoming.count))").font(.headline)
                 Spacer()
                 Button("Set alarms for all") { model.armAll() }
-                Button("Disconnect", role: .destructive) { Task { await model.disconnect() } }
+                Button("Disconnect", role: .destructive) { confirmingDisconnect = true }
                     .buttonStyle(.link)
+                    .confirmationDialog("Disconnect Google Calendar?", isPresented: $confirmingDisconnect) {
+                        Button("Disconnect", role: .destructive) { Task { await model.disconnect() } }
+                    } message: {
+                        Text("Yarvis stops reading your calendar until you connect it again.")
+                    }
             }
             if model.upcoming.isEmpty {
                 Text("No upcoming events.").foregroundStyle(.secondary)
@@ -316,6 +398,7 @@ struct CalendarAgendaView: View {
             CalendarAlarmButton(event: event, armed: model.isArmed(event)) { model.arm(event) }
         }
         .padding(.vertical, 2)
+        .calendarEventDetails(event, model: model)
     }
 }
 
@@ -355,16 +438,17 @@ struct CalendarWeekView: View {
             .padding(.bottom, 4)
             Divider()
             HStack(alignment: .top, spacing: 0) {
-                Text("all-day").font(.system(size: 9)).foregroundStyle(.secondary)
+                Text("all-day").font(.caption2).foregroundStyle(.secondary)
                     .frame(width: Self.gutter, alignment: .trailing).padding(.trailing, 4)
                 ForEach(days, id: \.self) { day in
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(model.bucket(day).allDay) { event in
-                            Text(event.title).font(.system(size: 10)).lineLimit(1)
+                            Text(event.title).font(.caption).lineLimit(1)
                                 .padding(.horizontal, 3)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 3))
                                 .help(event.title)
+                                .calendarEventDetails(event, model: model)
                         }
                     }
                     .frame(maxWidth: .infinity, minHeight: 20, alignment: .top)
@@ -406,7 +490,7 @@ struct CalendarHourGutter: View {
         VStack(spacing: 0) {
             ForEach(0..<24, id: \.self) { hour in
                 Text(hour == 0 ? "" : hourLabel(hour))
-                    .font(.system(size: 10))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .offset(y: -6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -461,6 +545,9 @@ struct CalendarDayColumn: View {
 
 struct CalendarMonthView: View {
     let model: CalendarModel
+    /// "+N more" opens the day view. An Omni widget shows one view, so there
+    /// it lists the day's events in a popover instead.
+    var opensDay = true
 
     /// Events listed per cell before the rest collapse into "+N more".
     private static let maxPerCell = 4
@@ -498,7 +585,7 @@ struct CalendarMonthView: View {
     private func cell(day: Date, events: [CalendarEvent]) -> some View {
         let grid = model.grid
         let inMonth = grid.sameMonth(day, model.monthAnchor)
-        let shown = events.prefix(Self.maxPerCell)
+        let (shown, more) = CalendarGrid.monthCell(events, limit: Self.maxPerCell)
         return VStack(alignment: .leading, spacing: 1) {
             CalendarNow { now in
                 let isToday = grid.sameDay(day, now)
@@ -517,10 +604,11 @@ struct CalendarMonthView: View {
                     Spacer(minLength: 0)
                     CalendarAlarmButton(event: event, armed: model.isArmed(event), compact: true) { model.arm(event) }
                 }
-                .font(.system(size: 11))
+                .font(.subheadline)
+                .calendarEventDetails(event, model: model)
             }
-            if events.count > shown.count {
-                Text("+\(events.count - shown.count) more").font(.system(size: 10)).foregroundStyle(.secondary)
+            if more > 0 {
+                CalendarMoreButton(model: model, day: day, events: events, more: more, opensDay: opensDay)
             }
             Spacer(minLength: 0)
         }
@@ -529,6 +617,43 @@ struct CalendarMonthView: View {
         .background(inMonth ? Color.clear : Color.secondary.opacity(0.06))
         .border(Color(nsColor: .separatorColor), width: 0.5)
         .clipped()
+    }
+}
+
+/// A month cell's "+N more".
+private struct CalendarMoreButton: View {
+    let model: CalendarModel
+    let day: Date
+    let events: [CalendarEvent]
+    let more: Int
+    let opensDay: Bool
+    @State private var listing = false
+
+    var body: some View {
+        Button("+\(more) more") {
+            if opensDay { model.openDay(day) } else { listing = true }
+        }
+        .buttonStyle(.link)
+        .font(.caption)
+        .help(opensDay ? "Open this day" : "Show this day's events")
+        .popover(isPresented: $listing, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(day, format: .dateTime.weekday(.wide).month(.wide).day()).font(.headline)
+                ForEach(events) { event in
+                    HStack(spacing: 4) {
+                        if event.allDay {
+                            Text("All day").foregroundStyle(.secondary)
+                        } else if let start = event.startDate {
+                            Text(start, format: .dateTime.hour().minute()).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Text(event.title).lineLimit(1)
+                        if let link = event.meetLink { CalendarJoinLink(link: link) }
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 220, alignment: .leading)
+        }
     }
 }
 
@@ -627,7 +752,7 @@ struct CalendarDayView: View {
                         .frame(width: line.width, height: line.height)
                         .offset(shift(along: along, across: 0))
                     if hour > 0 && hour < 24 {
-                        Text(hourLabel(hour)).font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(hourLabel(hour)).font(.caption).foregroundStyle(.secondary)
                             .offset(shift(along: along + (vertical ? -7 : 4), across: 4))
                     }
                 }
