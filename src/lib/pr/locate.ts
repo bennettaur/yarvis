@@ -16,7 +16,7 @@ import type { PrRef } from "./types";
  *
  * A bare number is deliberately not accepted: there is no repo to attach it to.
  * A shorthand names an Azure DevOps PR only through a registered Azure repo
- * (`project/repo#123` or `repo#123`), since its org is in no shorthand.
+ * (`project/repo#123` or `repo#123`), since no shorthand carries the Azure org.
  */
 
 /**
@@ -97,8 +97,9 @@ export function resolvePrLocator(input: string, knownRepos: KnownRepo[] = []): P
   const qualified = trimmed.match(OWNER_REPO_NUMBER);
   if (qualified) {
     const [owner, repo, number] = [qualified[1]!, qualified[2]!, qualified[3]!];
-    // Unregistered GitHub repos still resolve, so only an Azure match changes
-    // the answer; a GitHub repo registered under the same name stays a choice.
+    // owner/repo means GitHub, registered or not, unless it matches a
+    // registered Azure repo's project/repo. If a GitHub repo is registered
+    // under the same name too, both are offered and the user picks.
     const registered = knownRepos.filter((r) => sameName(r.owner, owner) && sameName(r.repo, repo));
     if (registered.some((r) => r.azureOrg)) return registered.map((r) => knownRepoRef(r, number));
     return [githubRef(owner, repo, number)];
@@ -106,8 +107,8 @@ export function resolvePrLocator(input: string, knownRepos: KnownRepo[] = []): P
 
   const bare = trimmed.match(REPO_NUMBER);
   if (bare) {
-    const name = bare[1]!;
-    return knownRepos.filter((r) => sameName(r.repo, name)).map((r) => knownRepoRef(r, bare[2]!));
+    const [name, number] = [bare[1]!, bare[2]!];
+    return knownRepos.filter((r) => sameName(r.repo, name)).map((r) => knownRepoRef(r, number));
   }
 
   return [];

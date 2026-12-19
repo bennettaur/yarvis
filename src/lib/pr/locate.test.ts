@@ -90,6 +90,10 @@ describe("resolvePrLocator", () => {
 
     it("resolves a bare repo name to an Azure PR", () => {
       expect(resolvePrLocator("web#7", [...REPOS, shop])).toEqual([azure]);
+      expect(resolvePrLocator("web#7", [{ owner: "acme", repo: "web" }, shop])).toEqual([
+        { provider: "github", owner: "acme", repo: "web", number: 7 },
+        azure,
+      ]);
     });
 
     it("resolves project/repo to an Azure PR, case-insensitively", () => {
