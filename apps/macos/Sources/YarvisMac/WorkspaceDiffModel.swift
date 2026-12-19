@@ -23,6 +23,13 @@ final class WorkspaceDiffModel {
     var draft = ""
     var composeError: String?
     private(set) var saving = false
+    /// Showing a markdown file rendered rather than as its diff.
+    var preview = false {
+        didSet { if preview && !oldValue { loadPreview() } }
+    }
+    /// The worktree's current copy, read only while the preview shows.
+    private(set) var previewFile: WorkspaceFile?
+    private(set) var previewError: String?
     private var tasks: [Task<Void, Never>] = []
 
     init(detail: WorkspaceDetailModel, client: YarvisClient, workspaceId: String, workspaceRepoId: String,
@@ -43,6 +50,8 @@ final class WorkspaceDiffModel {
 
     var commentable: Bool { worktree == nil }
 
+    var canPreview: Bool { isMarkdownPath(path) }
+
     var comments: [ReviewComment] { commentable ? detail.comments(repo: workspaceRepoId, path: path) : [] }
 
     func refresh() {
@@ -57,6 +66,21 @@ final class WorkspaceDiffModel {
                 if !Task.isCancelled { self.error = error.localizedDescription }
             }
             loaded = true
+        })
+        if preview { loadPreview() }
+    }
+
+    private func loadPreview() {
+        tasks.append(Task {
+            do {
+                let file = try await client.readWorkspaceFile(id: workspaceId, repo: workspaceRepoId, path: path,
+                                                              worktree: worktree)
+                guard !Task.isCancelled else { return }
+                previewFile = file
+                previewError = nil
+            } catch {
+                if !Task.isCancelled { previewError = error.localizedDescription }
+            }
         })
     }
 
