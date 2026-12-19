@@ -1,6 +1,6 @@
-import { afterAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrsPlace } from "../lib/pr/panelState";
-import { firstPaintOf, mountForInteraction, renderToHtml } from "../test/render";
+import { firstPaintOf, mountForInteraction, renderToHtml, typeInto, waitFor } from "../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 import PrsPanel from "./PrsPanel";
 
@@ -52,6 +52,11 @@ let githubViewerReply: { status: number; body: Record<string, string> } | null =
 /** The body Azure's viewer probe answers with, at the status the server gives it. */
 let azureViewerBody: Record<string, string> = { error: "no pat" };
 
+const FILTER_QUERY = "label:bug is:open";
+const FILTER_PR = { ...MY_PR, number: 21, title: "Squash the flaky bug" };
+let savedFilters: { id: string; name: string; query: string; createdAt: string }[] = [];
+let filterSearchReply: () => unknown[] | Response = () => [FILTER_PR];
+
 // GitHub is the configured provider throughout; Azure is not, which is what
 // lets the last test exercise a remembered Azure place going stale.
 stubSidecarApi({
@@ -89,7 +94,22 @@ stubSidecarApi({
           url: MY_PR.url,
         },
       ]);
-    if (path.startsWith("/api/github/search")) return json([MY_PR]);
+    if (path === "/api/github/filters") {
+      if (init?.method === "POST") {
+        const created = { id: "f2", createdAt: MY_PR.createdAt, ...JSON.parse(String(init.body)) };
+        savedFilters.push(created);
+        return json(created);
+      }
+      return json(savedFilters);
+    }
+    if (path.startsWith("/api/github/search")) {
+      const q = new URL(path, "http://x").searchParams.get("q") ?? "";
+      if (q === FILTER_QUERY) {
+        const reply = filterSearchReply();
+        return reply instanceof Response ? reply : json(reply);
+      }
+      return json([MY_PR]);
+    }
     if (path === "/api/github/config")
       return json({ reviewQuery: "is:open", reviewingLookbackDays: 7 });
     if (path === "/api/github/reviewing")
@@ -355,6 +375,71 @@ describe("PrsPanel place", () => {
     const html = await renderToHtml(<PrsPanel />);
 
     expect(html).toContain("no organization URL is set");
+  });
+});
+
+describe("PrsPanel saved filters", () => {
+  const bugs = { id: "f1", name: "Bugs", query: FILTER_QUERY, createdAt: MY_PR.createdAt };
+  let mounted: { host: HTMLElement; unmount: () => void } | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+    holdResponses = null;
+    githubViewerReply = null;
+    savedFilters = [bugs];
+    filterSearchReply = () => [FILTER_PR];
+    storePlace({ provider: "github", tab: "filters", selected: null });
+  });
+  afterEach(() => mounted?.unmount());
+
+  const chip = (name: string) =>
+    [...(mounted?.host.querySelectorAll("button") ?? [])].find((b) => b.textContent === name);
+
+  it("lists the PRs a saved filter finds when its chip is clicked", async () => {
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    expect(mounted.host.textContent).toContain("Pick a filter");
+    expect(mounted.host.textContent).not.toContain(FILTER_PR.title);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes(FILTER_PR.title) === true, "results");
+
+    expect(chip("Bugs")?.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("says so when a filter matches nothing", async () => {
+    filterSearchReply = () => [];
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes("No PRs match") === true, "empty");
+  });
+
+  it("shows the failure when a filter's search errors", async () => {
+    filterSearchReply = () => json({ error: "bad query" }, 422);
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+
+    chip("Bugs")?.click();
+    await waitFor(() => mounted?.host.textContent?.includes("bad query") === true, "error");
+    expect(mounted.host.textContent).not.toContain("Pick a filter");
+  });
+
+  it("runs a newly added filter straight away", async () => {
+    savedFilters = [];
+    mounted = await mountForInteraction(<PrsPanel persistPlace />);
+    const name = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="Name for the new saved filter"]',
+    );
+    const query = mounted.host.querySelector<HTMLInputElement>(
+      'input[aria-label="GitHub search query for the new saved filter"]',
+    );
+    if (!name || !query) throw new Error("filter form missing");
+    typeInto(name, "Bugs");
+    typeInto(query, FILTER_QUERY);
+    await waitFor(() => name.value === "Bugs" && query.value === FILTER_QUERY, "typed values");
+
+    chip("Add")?.click();
+
+    await waitFor(() => mounted?.host.textContent?.includes(FILTER_PR.title) === true, "results");
   });
 });
 

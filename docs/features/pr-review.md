@@ -46,7 +46,8 @@ The PRs tab has four lists:
 - **My PRs**: pull requests you opened.
 - **Needs review**: pull requests where your review is requested.
 - **Reviewing**: pull requests you have actually engaged with (see below).
-- **Filters**: your saved searches.
+- **Filters**: your saved searches. Click one to list the PRs it finds; the
+  open one is highlighted, and a new filter runs as soon as you add it.
 
 Each list is grouped under a header per repo. A repo you collapse stays
 collapsed across tabs and restarts.
