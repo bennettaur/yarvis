@@ -57,9 +57,11 @@ accepts:
 - a link, such as `https://github.com/owner/repo/pull/123` or
   `https://dev.azure.com/org/project/_git/repo/pullrequest/123`. An Azure DevOps
   link has to be in the organization set up in Settings,
-- `owner/repo#123` (GitHub only),
-- `repo#123` (GitHub only), which is matched against your registered repos. If
-  the name matches several owners, you are asked which one.
+- `owner/repo#123`. On Azure DevOps that is `project/repo#123`, and it works
+  only for a repo registered under **Settings → Repositories**, since the
+  organization comes from its clone URL,
+- `repo#123`, which is matched against your registered repos, GitHub or Azure
+  DevOps. If the name matches several repos, you are asked which one.
 
 **Recently viewed**, above the lists, holds the last 10 PRs you opened, newest
 first. It comes from the activity log, so PRs opened on your other devices show
