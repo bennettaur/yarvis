@@ -49,7 +49,18 @@ Native:
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
-  with review comments, and the editor.
+  with review comments, and the editor. The PR checks tab reads the PR's
+  live detail and hands failing checks to the agent
+  (`POST /api/pr/fix-checks`, the same `AgentHandOff` as conflicts); the
+  Stack tab reads and merges through
+  `/api/workspaces/{id}/repos/{repoId}/stack` (`WorkspaceStack`,
+  `stackMergePlan`). A repo's Run button attaches `ws-run:<repoId>` and
+  types its run script only when `pty_exists` says the attach will spawn
+  the shell, as the web's `initialCommand` does. Link work posts to
+  `/api/workspaces/{id}/tasks` and `/issues` (`LinkIssueInput`,
+  `parseJiraKey`), and the agent's liveness reads are numbered
+  (`WorkspaceAgentState.beginProbe`) so only the newest answer, never a
+  failed or overtaken one, can auto-start the agent.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening

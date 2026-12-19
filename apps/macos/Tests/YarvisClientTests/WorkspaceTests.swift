@@ -665,6 +665,56 @@ private func file(_ content: String?, hash: String? = "h1", unreadable: String? 
         #expect(a.showsTab)
     }
 
+    @Test func aFailedLivenessReadNeverAutoStarts() {
+        var a = WorkspaceAgentState()
+        // The read was sent, then failed: nothing is applied.
+        _ = a.beginProbe()
+        #expect(!a.probed)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        // A failed read after the server launched a session leaves it running.
+        let seen = a.beginProbe()
+        let applied = a.probed(active: true, probe: seen)
+        #expect(applied)
+        _ = a.beginProbe()
+        #expect(a.active)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
+    @Test func anOlderAnswerDoesntStandInForANewerReadThatFailed() {
+        var a = WorkspaceAgentState()
+        let old = a.beginProbe()
+        _ = a.beginProbe()  // this newer read fails and never answers
+        let applied = a.probed(active: false, probe: old)
+        #expect(!applied)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
+    @Test func anOlderNotRunningAnswerLandingLastIsDropped() {
+        var a = WorkspaceAgentState()
+        // The poll asks before the server's session starts, a PTY event asks after.
+        let poll = a.beginProbe()
+        let event = a.beginProbe()
+        let stale = a.probed(active: false, probe: poll)
+        #expect(!stale)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        let fresh = a.probed(active: true, probe: event)
+        #expect(fresh)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        #expect(a.showsTab)
+    }
+
+    @Test func theNewestNotRunningAnswerStartsTheAgentOnce() {
+        var a = WorkspaceAgentState()
+        let first = a.beginProbe()
+        a.probed(active: false, probe: first)
+        #expect(a.shouldAutoStart(workspaceStatus: "active"))
+        a.started()
+        let afterStart = a.beginProbe()
+        a.probed(active: false, probe: afterStart)
+        #expect(a.probed)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
     @Test func closingTheTabHidesItAndOffersStartAgain() {
         var a = WorkspaceAgentState()
         a.probed(active: true)
@@ -686,5 +736,278 @@ private func file(_ content: String?, hash: String? = "h1", unreadable: String? 
         #expect(parseISODate("2026-11-23T12:00:00.250Z").map { $0.timeIntervalSince(whole!) } == 0.25)
         #expect(parseISODate("2026-11-23T07:00:00-05:00") == whole)
         #expect(parseISODate("yesterday") == nil)
+    }
+}
+
+private func layer(_ number: Int, merged: Bool = false, current: Bool = false, needsUpdate: Bool = false,
+                   head: String? = nil) -> StackEntry {
+    StackEntry(ref: .github(owner: "o", repo: "api", number: number), number: number, title: "PR \(number)",
+               url: "", baseRef: "main", headRef: head ?? "b\(number)", state: merged ? "merged" : "open",
+               merged: merged, draft: false, queued: false,
+               checks: PrCheckCounts(total: 0, success: 0, failure: 0, pending: 0),
+               reviewDecision: nil, isCurrent: current, needsUpdate: needsUpdate, statusKnown: true)
+}
+
+private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: String) throws -> PrDetail {
+    try JSONDecoder().decode(PrDetail.self, from: json(#"""
+    {"number":12,"title":"t","body":"","state":"\#(state)","draft":false,"author":"a","baseRef":"main",
+     "headRef":"f","fromFork":\#(fromFork),"headSha":"h","additions":1,"deletions":2,"mergeable":"MERGEABLE",
+     "hasConflicts":false,"mergeMethods":[],"autoMergeEnabled":false,"canEnableAutoMerge":false,
+     "canDisableAutoMerge":false,"checks":\#(checks),"reviewThreads":[],"reviewers":[]}
+    """#))
+}
+
+@Suite struct WorkspaceChecksTests {
+    // The same table as the web's `fixChecks.ts` and the server's `check_outcome`.
+    @Test(arguments: ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
+    func everyFailedConclusionFails(_ conclusion: String) {
+        #expect(isFailingCheck(PrCheck(name: "c", status: "COMPLETED", conclusion: conclusion, url: nil)))
+    }
+
+    @Test(arguments: ["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "STALE", ""])
+    func otherConclusionsDoNot(_ conclusion: String) {
+        #expect(!isFailingCheck(PrCheck(name: "c", status: "COMPLETED", conclusion: conclusion, url: nil)))
+    }
+
+    @Test func onlyFinishedFailuresCountAsFailing() throws {
+        let d = try prDetail(checks: #"""
+        [{"name":"lint","status":"COMPLETED","conclusion":"failure","url":"https://ci/1"},
+         {"name":"e2e","status":"COMPLETED","conclusion":"TIMED_OUT","url":null},
+         {"name":"gate","status":"COMPLETED","conclusion":"ACTION_REQUIRED","url":null},
+         {"name":"docs","status":"COMPLETED","conclusion":"SKIPPED","url":null},
+         {"name":"old","status":"COMPLETED","conclusion":"CANCELLED","url":null},
+         {"name":"unit","status":"IN_PROGRESS","conclusion":null,"url":null},
+         {"name":"build","status":"COMPLETED","conclusion":"SUCCESS","url":null}]
+        """#)
+        #expect(d.checks.filter(isFailingCheck).map(\.name) == ["lint", "e2e", "gate"])
+        #expect(d.checks.first?.url == "https://ci/1")
+    }
+
+    @Test func fixWithClaudeIsOffForAForkOrAClosedPr() throws {
+        #expect(fixChecksBlocker(try prDetail(checks: "[]")) == nil)
+        #expect(fixChecksBlocker(try prDetail(state: "active", checks: "[]")) == nil)
+        #expect(fixChecksBlocker(try prDetail(fromFork: true, checks: "[]"))?.contains("fork") == true)
+        #expect(fixChecksBlocker(try prDetail(state: "MERGED", checks: "[]")) == "This pull request is no longer open")
+    }
+
+    @Test func theDoneMessageNamesTheWorkspace() {
+        func handOff(_ outcome: String) -> AgentHandOff {
+            AgentHandOff(outcome: outcome, workspaceId: "w", name: "Fix CI", reason: nil)
+        }
+        #expect(fixChecksDoneMessage(handOff("sent")) == "Sent to the agent in “Fix CI”.")
+        #expect(fixChecksDoneMessage(handOff("started")) == "Started an agent in “Fix CI” to fix the failing checks.")
+        #expect(fixChecksDoneMessage(handOff("created"))
+            == "Created “Fix CI”; its agent starts on the checks once it is set up.")
+    }
+
+    @Test func fixWithClaudePostsTheRefAndTheConfirmFlag() async throws {
+        let (session, id) = StubProtocol.session { _, _ in
+            (200, json(#"{"outcome":"needs_confirm","workspaceId":"w","name":"W","reason":"The agent is busy."}"#))
+        }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        let ref = PrRef.github(owner: "o", repo: "api", number: 12)
+        let handOff = try await c.fixPrChecks(ref, confirm: true)
+        #expect(handOff.needsConfirm)
+        #expect(handOff.reason == "The agent is busy.")
+        let (req, body) = try #require(StubProtocol.recorded(id).first)
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/sidecar/api/pr/fix-checks")
+        #expect(bodyJSON(body) == .object(["ref": ref.json, "confirm": .bool(true)]))
+    }
+}
+
+@Suite struct WorkspaceStackTests {
+    @Test func theStackReadDecodesBothErrors() throws {
+        let read = try JSONDecoder().decode(WorkspaceStack.self, from: json(#"""
+        {"stack":null,"ghStackError":"gh stack is not installed","prStackError":null}
+        """#))
+        #expect(read == WorkspaceStack(stack: nil, ghStackError: "gh stack is not installed"))
+    }
+
+    @Test func theMergePlanSkipsMergedLayersAndThoseAbove() {
+        let stack = PrStack(trunk: "main", entries: [layer(1, merged: true), layer(2), layer(3, current: true), layer(4)],
+                            stackNumber: 7, truncated: false)
+        #expect(currentStackLayer(stack)?.number == 3)
+        #expect(stackMergePlan(stack, upTo: 3) == [2, 3])
+        #expect(stackMergePlan(stack, upTo: 99) == [])
+        #expect(stackMergePlan(stack, upTo: 0) == [])
+    }
+
+    @Test func aBranchWithNoPrBelowTheTargetIsLeftOutOfThePlan() {
+        let stack = PrStack(trunk: "main", entries: [layer(1, merged: true), layer(0), layer(3, current: true)],
+                            stackNumber: nil, truncated: false)
+        #expect(stackMergePlan(stack, upTo: 3) == [3])
+    }
+
+    @Test func aStackDerivedWithoutGhStackOffersNoMerge() {
+        let stack = PrStack(trunk: "main", entries: [layer(1), layer(2, current: true)], stackNumber: nil,
+                            truncated: false)
+        #expect(stackMergeTarget(WorkspaceStack(stack: stack))?.number == 2)
+        #expect(stackMergeTarget(WorkspaceStack(stack: stack, ghStackError: "not installed")) == nil)
+        #expect(stackMergeTarget(WorkspaceStack(stack: nil)) == nil)
+    }
+
+    @Test func theMergeMessagePrefersGhsOwnOutput() {
+        #expect(stackMergeMessage(StackMergeResult(merged: true, output: "merged #2, #3")) == "merged #2, #3")
+        #expect(stackMergeMessage(StackMergeResult(merged: true, output: "")) == "Merged.")
+        #expect(stackMergeMessage(StackMergeResult(merged: false, output: "")) == "Nothing was merged.")
+    }
+
+    @Test func aMergedOrPrlessCurrentLayerOffersNoMerge() {
+        let merged = PrStack(trunk: "main", entries: [layer(1, merged: true, current: true)], stackNumber: nil,
+                             truncated: false)
+        let noPr = PrStack(trunk: "main", entries: [layer(1), layer(0, current: true)], stackNumber: nil,
+                           truncated: false)
+        #expect(currentStackLayer(merged) == nil)
+        #expect(currentStackLayer(noPr) == nil)
+    }
+
+    @Test func restackCountIsTheLayersThatNeedIt() {
+        let stack = PrStack(trunk: "main", entries: [layer(1), layer(2, needsUpdate: true), layer(3, needsUpdate: true)],
+                            stackNumber: nil, truncated: false)
+        #expect(stackNeedsUpdateCount(stack) == 2)
+        #expect(stackNeedsUpdateCount(nil) == 0)
+    }
+
+    @Test func theStackCallsCarryTheWorktreeAndThePlan() async throws {
+        let (session, id) = StubProtocol.session { req, _ in
+            req.url?.path.hasSuffix("/merge") == true
+                ? (200, json(#"{"merged":true,"output":"done"}"#))
+                : (200, json(#"{"stack":null,"ghStackError":null,"prStackError":null}"#))
+        }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        _ = try await c.workspaceRepoStack(id: "w", repo: "wr1", worktree: "/w/other")
+        let result = try await c.mergeWorkspaceRepoStack(id: "w", repo: "wr1", upTo: 3, expect: [2, 3],
+                                                         method: .squash, worktree: nil)
+        #expect(result == StackMergeResult(merged: true, output: "done"))
+        let reqs = StubProtocol.recorded(id)
+        #expect(reqs[0].0.url?.path == "/api/sidecar/api/workspaces/w/repos/wr1/stack")
+        #expect(query(reqs[0].0) == ["worktree": "/w/other"])
+        #expect(reqs[1].0.url?.path == "/api/sidecar/api/workspaces/w/repos/wr1/stack/merge")
+        #expect(bodyJSON(reqs[1].1) == .object([
+            "upTo": .number(3), "expect": .array([.number(2), .number(3)]), "method": .string("SQUASH"),
+        ]))
+    }
+
+    @Test func aNilMethodLeavesGhOnItsLastUsedOneAndTheWorktreeTravels() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"merged":false,"output":""}"#)) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        _ = try await c.mergeWorkspaceRepoStack(id: "w", repo: "wr1", upTo: 3, expect: [3], method: nil,
+                                                worktree: "/w/other")
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object([
+            "upTo": .number(3), "expect": .array([.number(3)]), "worktree": .string("/w/other"),
+        ]))
+    }
+}
+
+@Suite struct WorkspaceRunTests {
+    @Test func onlyAReadyRepoWithAScriptRuns() {
+        var ready = repoDetail("wr1")
+        ready.repo.runScript = "bun run dev"
+        var pending = ready
+        pending.status = "provisioning"
+        var blank = ready
+        blank.repo.runScript = ""
+        #expect(runScript(ready) == "bun run dev")
+        #expect(runScript(pending) == nil)
+        #expect(runScript(blank) == nil)
+        #expect(runScript(repoDetail("wr2")) == nil)
+        #expect(runSessionId("wr1") == "ws-run:wr1")
+    }
+
+    @Test func theScriptIsTypedOnlyIntoAShellKnownToBeNew() {
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: false) == "bun run dev")
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: true) == nil)
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: nil) == nil)
+    }
+}
+
+@Suite struct LinkWorkTests {
+    private func issue(_ id: String, repo: String = "o/api", title: String = "Fix it",
+                       provider: IssueProvider = .github) -> IssueSummary {
+        IssueSummary(provider: provider, sourceKey: repo, sourceLabel: repo, externalId: id, displayId: "#\(id)",
+                     title: title)
+    }
+
+    private func detail(pullIssues: Bool = true, linked: [IssueLink] = []) -> WorkspaceDetail {
+        var repo = repoDetail("wr", name: "api")
+        repo.repo.pullIssues = pullIssues
+        var d = WorkspaceDetail(id: "w", name: "W", status: "active", rootPath: "/w", repos: [repo])
+        d.issues = linked
+        return d
+    }
+
+    @Test func readsAJiraKeyFromAKeyOrAURL() {
+        #expect(parseJiraKey("proj-123")?.key == "PROJ-123")
+        #expect(parseJiraKey("proj-123")?.project == "PROJ")
+        #expect(parseJiraKey(" https://acme.atlassian.net/browse/AB2-7 ")?.key == "AB2-7")
+        #expect(parseJiraKey("PROJ") == nil)
+        #expect(parseJiraKey("123-4") == nil)
+    }
+
+    @Test func theJiraFormLeavesBlankFieldsOut() {
+        #expect(jiraLinkInput(key: "nope", title: "", url: "") == nil)
+        #expect(jiraLinkInput(key: "proj-9", title: "  ", url: " https://x/browse/PROJ-9 ")
+            == LinkIssueInput(provider: "jira", sourceKey: "PROJ", externalId: "PROJ-9", title: nil,
+                              url: "https://x/browse/PROJ-9"))
+    }
+
+    @Test func offersOnlyUnlinkedTasksMatchingTheFilter() {
+        let tasks = [WorkspaceTask(id: "a", title: "Write docs", status: "open"),
+                     WorkspaceTask(id: "b", title: "Ship it", status: "open"),
+                     WorkspaceTask(id: "c", title: "Write tests", status: "open")]
+        let linked = [WorkspaceTask(id: "a", title: "Write docs", status: "open")]
+        #expect(linkableTasks(tasks, linked: linked, query: "").map(\.id) == ["b", "c"])
+        #expect(linkableTasks(tasks, linked: linked, query: "write").map(\.id) == ["c"])
+    }
+
+    @Test func offersGithubIssuesOnlyFromTheWorkspacesIssueRepos() {
+        let issues = [issue("1"), issue("2", repo: "o/other"), issue("3", title: "Docs"),
+                      issue("4", provider: .jira)]
+        let linked = IssueLink(id: "l", provider: "github", sourceKey: "o/api", externalId: "1")
+        #expect(linkableIssues(issues, detail: detail(linked: [linked]), query: "").map(\.externalId) == ["3"])
+        #expect(linkableIssues(issues, detail: detail(), query: "#3").map(\.externalId) == ["3"])
+        #expect(linkableIssues(issues, detail: detail(pullIssues: false), query: "").isEmpty)
+    }
+
+    @Test func namesTheReviewStateOfAPr() {
+        #expect(prReview("approved")?.label == "approved")
+        #expect(prReview("approved")?.approved == true)
+        #expect(prReview("changes_requested")?.label == "changes requested")
+        #expect(prReview("changes_requested")?.approved == false)
+        #expect(prReview("review_required") == nil)
+        #expect(prReview(nil) == nil)
+    }
+
+    @Test func findsAListRowsPrLinkInTheDetail() {
+        var d = detail()
+        d.repos[0].prs = [WorkspaceRepoPr(prNumber: 7, prUrl: "https://github.com/o/api/pull/7"),
+                          WorkspaceRepoPr(prNumber: 8)]
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "api", prNumber: 7)) == "https://github.com/o/api/pull/7")
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "api", prNumber: 8)) == nil)
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "web", prNumber: 7)) == nil)
+    }
+
+    @Test func tellsWhetherTheReposHaveAnyIssuesAtAll() {
+        let issues = [issue("1", repo: "o/other"), issue("2", provider: .jira)]
+        #expect(githubIssuesInRepos(issues, detail: detail()).isEmpty)
+        #expect(githubIssuesInRepos(issues + [issue("3")], detail: detail()).map(\.externalId) == ["3"])
+    }
+
+    @Test func linkingSendsTheTaskOrIssue() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"ok":true}"#)) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        try await c.linkWorkspaceTask(id: "w", taskId: "t1")
+        try await c.linkWorkspaceIssue(id: "w", LinkIssueInput(provider: "jira", sourceKey: "PROJ",
+                                                               externalId: "PROJ-9"))
+        let reqs = StubProtocol.recorded(id)
+        #expect(reqs.map { $0.0.httpMethod } == ["POST", "POST"])
+        #expect(reqs.map { $0.0.url?.path } == ["/api/sidecar/api/workspaces/w/tasks",
+                                                 "/api/sidecar/api/workspaces/w/issues"])
+        #expect(bodyJSON(reqs[0].1) == .object(["taskId": .string("t1")]))
+        #expect(bodyJSON(reqs[1].1) == .object([
+            "provider": .string("jira"), "sourceKey": .string("PROJ"), "externalId": .string("PROJ-9"),
+            "title": .null, "url": .null,
+        ]))
     }
 }

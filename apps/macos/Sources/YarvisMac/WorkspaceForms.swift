@@ -43,7 +43,8 @@ struct ArchiveSheet: View {
                     Toggle(isOn: Binding(get: { closing.contains(issue.id) }, set: { on in
                         if on { closing.insert(issue.id) } else { closing.remove(issue.id) }
                     })) {
-                        Text("\(issueLinkLabel(issue)) \(issue.title ?? "")").lineLimit(1)
+                        Text("\(issueLinkLabel(issue)) \(issue.title ?? "")")
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -64,7 +65,7 @@ struct ArchiveSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 460)
+        .frame(minWidth: 420, idealWidth: 520, maxWidth: 720)
         .onAppear {
             summary = detail.summary ?? ""
             prUrl = archivePrefillPrUrl(detail)

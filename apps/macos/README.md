@@ -159,13 +159,22 @@ Native:
   a plain shell under its id. Programs in a terminal can't write the
   clipboard (OSC 52 is ignored), and only http(s) links open.
 - **Workspaces.** The list grouped by repo, with status, PR glyphs and the
-  attention dot. A workspace's page has rename, repos, linked PRs (link,
-  unlink, detect), Start session with a harness picker, and Archive. Its
+  attention dot. Right-clicking a row offers Open, Open PR, Copy path and
+  Archive (there is no unarchive, as on the web). A workspace's page has
+  rename, repos, linked PRs (link, unlink, detect, with their review state),
+  Start session with a harness picker, Link work… (an open task, a GitHub
+  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
+  header wraps in a narrow window, and its chevron folds away the repos, PRs
+  and linked work. A page, Changes or All files list that fails to load has
+  Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
-  changed files, all files, review comments with Copy for Claude, and PR
-  checks; files open as a diff (click a line number, then shift-click
+  changed files, all files, review comments with Copy for Claude, PR
+  checks (every check, the failing ones on top with Fix with Claude), and
+  the Stack (layers, View for a layer in another worktree, and Merge
+  stack up to the current layer). A ready repo with a run script has a
+  Run button that opens its run terminal as a tab; files open as a diff (click a line number, then shift-click
   another, to comment on a range) or in an editor (Cmd-S saves) that won't
   overwrite a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked

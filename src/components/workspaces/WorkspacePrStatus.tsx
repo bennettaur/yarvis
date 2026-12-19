@@ -323,6 +323,14 @@ function PrRow({
         {pr.isDraft && (
           <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-400">draft</span>
         )}
+        {pr.reviewDecision === "approved" && (
+          <span className="rounded bg-emerald-900/50 px-1.5 py-0.5 text-emerald-200">approved</span>
+        )}
+        {pr.reviewDecision === "changes_requested" && (
+          <span className="rounded bg-amber-900/50 px-1.5 py-0.5 text-amber-200">
+            changes requested
+          </span>
+        )}
         {otherBranch && <span className="font-mono text-zinc-500">{otherBranch}</span>}
       </span>
       <span className={ROLLUP_COLOR[pr.checkRollup]}>{ROLLUP_LABEL[pr.checkRollup]}</span>
