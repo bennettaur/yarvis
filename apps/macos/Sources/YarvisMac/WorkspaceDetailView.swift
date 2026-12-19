@@ -284,8 +284,8 @@ private struct PrRow: View {
             Text("#\(number)").font(.caption.monospaced())
             Chip(text: state, color: prStateColor(state))
             if pr.isDraft == true { Chip(text: "draft") }
-            if let review = prReviewLabel(pr.reviewDecision) {
-                Chip(text: review, color: pr.reviewDecision == "approved" ? .green : .orange)
+            if let review = prReview(pr.reviewDecision) {
+                Chip(text: review.label, color: review.approved ? .green : .orange)
             }
             if let head = pr.headBranch, head != repo.branch {
                 Text(head).font(.caption.monospaced()).foregroundStyle(.secondary)

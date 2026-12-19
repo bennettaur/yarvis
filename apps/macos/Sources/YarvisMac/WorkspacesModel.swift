@@ -106,9 +106,7 @@ final class WorkspacesModel {
         Task {
             do {
                 let detail = try await client.workspace(id: workspaceId, viewing: false)
-                let url = detail.repos.first { $0.repo.name == pr.repoName }?
-                    .prs?.first { $0.prNumber == pr.prNumber }?.prUrl
-                if let url {
+                if let url = prUrl(in: detail, for: pr) {
                     openExternal(url)
                 } else {
                     error = "#\(pr.prNumber) has no link yet."

@@ -33,7 +33,7 @@ extension WorkspaceDetailModel {
         guard agent.probed(active: active, probe: probe) else { return }
         if changed {
             let harness = active ? (try? await client.ptySessionHarness(agentSessionId)) ?? nil : nil
-            guard !stopped else { return }
+            guard !stopped, agent.isLatest(probe) else { return }
             liveHarness = harness
         }
         updatePinned()

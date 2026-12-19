@@ -316,8 +316,7 @@ struct ReviewCommentCard: View {
                 Spacer()
                 Button(comment.isResolved ? "Reopen" : "Resolve") { model.setResolved(comment, !comment.isResolved) }
                     .buttonStyle(.borderless).controlSize(.small)
-                Button("×") { model.deleteComment(comment) }
-                    .buttonStyle(.borderless).help("Delete this comment")
+                RemoveButton(label: "Delete this comment") { model.deleteComment(comment) }
             }
             Text(comment.body)
                 .font(.callout)
