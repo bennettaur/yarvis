@@ -346,6 +346,25 @@ private var utc: Calendar {
         #expect(gitHubPullRequestURL(navTarget: .object(["type": .string("workspace")])) == nil)
         #expect(mergeReview(of: try item(sessionKey: "heads-down:q9", kind: "info", payload:
             #"{"headsDownMergeReview":{"questionId":"q9","prs":[]}}"#)) == nil)
+        #expect(review.heading == "Heads down wants to merge a PR with open feedback")
+        #expect(review.approveLabel == "Approve merge")
+    }
+
+    @Test func aHeldInstructionSaysItSendsTextRatherThanMerges() throws {
+        let review = try #require(mergeReview(of: item(sessionKey: "heads-down:q9", payload: #"""
+        {"headsDownMergeReview":{"questionId":"q9","unchecked":"no token","prs":[],
+          "instruction":"Merge PR #12."}}
+        """#)))
+        #expect(review.instruction == "Merge PR #12.")
+        #expect(review.heading == "Heads down wants to send an instruction that mentions merging a PR it couldn't check for feedback")
+        #expect(review.approveLabel == "Approve sending it")
+        #expect(review.denyLabel == "Review, don't send")
+        #expect(review.accessibilityLabel == "Heads down wants to send an instruction about a PR")
+    }
+
+    @Test func aDenialCarriesOnlyDirectionsTheUserTyped() {
+        #expect(denialDirections("  Ask sam first \n") == "Ask sam first")
+        #expect(denialDirections(" \n ") == nil)
     }
 }
 
