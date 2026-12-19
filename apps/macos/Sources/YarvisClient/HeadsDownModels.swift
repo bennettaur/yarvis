@@ -595,4 +595,8 @@ public struct MergeReview: Decodable, Sendable, Equatable {
     public var prs: [PrFeedback]
     /// Why the feedback couldn't be checked, when it couldn't.
     public var unchecked: String?
+    /// The text the call would type into a workspace's session, when it types
+    /// any. An instruction that only mentions merging is held like one that
+    /// merges, so the sheet shows it.
+    public var instruction: String?
 }

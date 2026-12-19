@@ -586,16 +586,7 @@ async fn a_build_past_its_time_limit_fails() {
     let workspace_id = tick_to_build(&api, queued.id).await;
     // Held active once offline provisioning has given up, so only the clock
     // can end the build.
-    until("provisioning to finish", || async {
-        let status: String =
-            sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
-                .bind(workspace_id)
-                .fetch_one(api.db())
-                .await
-                .unwrap();
-        (status != "creating").then_some(())
-    })
-    .await;
+    provisioned(&api, workspace_id).await;
     sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
         .bind(workspace_id)
         .execute(api.db())
