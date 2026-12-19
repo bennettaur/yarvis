@@ -34,6 +34,7 @@ use super::service::{
 };
 use super::worktrees::{ResolveWorktreeError, resolve_worktree};
 use crate::AppState;
+use crate::features::factory::ship::factory_merge;
 
 /// `gh stack view` is a couple of API calls; it should never take this long.
 const VIEW_TIMEOUT: Duration = Duration::from_secs(30);
@@ -543,6 +544,9 @@ pub struct StackMerge<'a> {
     pub expected_heads: &'a HashMap<i64, String>,
     pub method: Option<MergeMethod>,
     pub worktree: Option<&'a Path>,
+    /// The device holds the approve scope. Merging a layer a factory run
+    /// owns is the user's sign-off, as answering its requests is.
+    pub may_approve: bool,
 }
 
 /// [`merge_workspace_repo_stack`] with the runners given, for tests.
@@ -597,6 +601,20 @@ pub async fn merge_workspace_repo_stack_with(
         return Err(WorkspaceError::invalid(format!(
             "the stack changed since you looked — it would now merge {would}"
         )));
+    }
+    // Every layer is held to the rules a single factory PR's merge is.
+    let db = state.db.pool()?;
+    for number in &plan {
+        let head = merge.expected_heads.get(number).map_or("", String::as_str);
+        let check = factory_merge(db, &context.owner, &context.repo, *number, head).await?;
+        if check.belongs && !merge.may_approve {
+            return Err(WorkspaceError::Forbidden(format!(
+                "#{number} is a factory PR, and merging one needs a device with the approve scope"
+            )));
+        }
+        if let Some(why) = check.refusal {
+            return Err(WorkspaceError::invalid(format!("#{number}: {why}")));
+        }
     }
     // `gh stack merge` runs git in this worktree, so it is checked like a
     // sync, right before, and fails closed.

@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::AppState;
+use crate::features::factory::app_identity::workspace_builds_as_app;
 use crate::features::workspaces::agent_sessions::ResumeGrant;
 use crate::harness::HarnessKind;
 use crate::pty::{PtyManager, review_session_id};
@@ -34,6 +35,9 @@ pub enum CoreError {
 pub struct Core {
     pty: PtyManager,
     secrets: SecretBlob,
+    /// Read for whether a workspace builds as the factory's GitHub App, which
+    /// the core decides itself rather than taking from a caller.
+    db: yarvis_db::Db,
 }
 
 impl Core {
@@ -44,6 +48,7 @@ impl Core {
         Self {
             pty: state.pty.clone(),
             secrets: state.pty.secrets().clone(),
+            db: state.db.clone(),
         }
     }
 
@@ -51,6 +56,7 @@ impl Core {
     /// gate: the harness id may come from a model that read it in an issue.
     pub async fn spawn_agent_session(&self, req: SpawnAgentSession) -> Result<(), CoreError> {
         validate_workspace_id(&req.workspace_id).map_err(CoreError::Refused)?;
+        let github_app = self.builds_as_app(&req.workspace_id).await?;
         self.blocking(move |pty, _| {
             pty.check_feature_harness(req.harness.as_deref(), false)?;
             pty.spawn_claude_session(
@@ -61,6 +67,7 @@ impl Core {
                 None,
                 req.instruction.as_deref(),
                 req.harness.as_deref(),
+                github_app,
             )
         })
         .await
@@ -71,8 +78,12 @@ impl Core {
     ///
     /// Without Remote Control: the restart happened at the machine, and the
     /// session can turn it on from inside.
+    ///
+    /// A factory builder that comes back after a restart still gets only the
+    /// read-only `gh`.
     pub async fn resume_agent_session(&self, grant: ResumeGrant) -> Result<(), CoreError> {
         validate_workspace_id(grant.workspace_id()).map_err(CoreError::Refused)?;
+        let github_app = self.builds_as_app(grant.workspace_id()).await?;
         self.blocking(move |pty, _| {
             pty.check_feature_harness(Some(grant.harness()), true)?;
             pty.spawn_claude_session(
@@ -83,9 +94,22 @@ impl Core {
                 Some(grant.claude_session_id()),
                 None,
                 Some(grant.harness()),
+                github_app,
             )
         })
         .await
+    }
+
+    /// Whether a session in this workspace is a factory builder on the app
+    /// identity: its `gh` is the read-only wrapper and its commits go
+    /// unsigned. Refuses when that can't be told, rather than hand a builder
+    /// the user's `gh`.
+    async fn builds_as_app(&self, workspace_id: &str) -> Result<bool, CoreError> {
+        let id = uuid::Uuid::parse_str(workspace_id)
+            .map_err(|_| CoreError::Refused("the workspace id isn't a UUID".into()))?;
+        workspace_builds_as_app(&self.db, id)
+            .await
+            .map_err(CoreError::Refused)
     }
 
     pub async fn kill_agent_session(&self, workspace_id: &str) -> Result<(), CoreError> {

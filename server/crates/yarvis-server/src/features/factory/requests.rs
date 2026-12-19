@@ -94,6 +94,10 @@ pub enum RequestPurpose {
     VagueRefine,
     /// The escalation after the criteria checker failed twice.
     ReviewFailed,
+    /// The escalation when the engine couldn't publish an app-identity build.
+    PublishFailed,
+    /// The user's approval of a PR the bot opened.
+    ApprovePr,
     /// The PR reviewer still wants fixes after the line's fix rounds, or
     /// flagged the PR for a person.
     PrReviewUnresolved,
@@ -107,6 +111,18 @@ pub enum RequestPurpose {
     StreamDropped,
     /// The PR's head moved past the one the run ships.
     PrHeadChanged,
+    /// An app-identity PR the review passed holds commits the engine didn't
+    /// publish, so it can't be approved.
+    AppPrUnpublished,
+    /// An approved app-identity PR's CI failed.
+    AppChecksFailed,
+    /// An approved app-identity PR's head moved past the approved commit.
+    AppHeadMoved,
+    /// GitHub refused the engine's merge of an approved app-identity PR.
+    AppMergeRefused,
+    /// An approved app-identity PR waited past its grace on checks that
+    /// don't finish, no passed check, or a merge state that isn't clean.
+    AppMergeBlocked,
 }
 
 impl RequestPurpose {
@@ -118,12 +134,19 @@ impl RequestPurpose {
             Self::Gate => "gate",
             Self::VagueRefine => "vague_refine",
             Self::ReviewFailed => "review_failed",
+            Self::PublishFailed => "publish_failed",
+            Self::ApprovePr => "approve_pr",
             Self::PrReviewUnresolved => "pr_review_unresolved",
             Self::PrReviewFailed => "pr_review_failed",
             Self::ShipStalled => "ship_stalled",
             Self::PrClosed => "pr_closed",
             Self::StreamDropped => "stream_dropped",
             Self::PrHeadChanged => "pr_head_changed",
+            Self::AppPrUnpublished => "app_pr_unpublished",
+            Self::AppChecksFailed => "app_checks_failed",
+            Self::AppHeadMoved => "app_head_moved",
+            Self::AppMergeRefused => "app_merge_refused",
+            Self::AppMergeBlocked => "app_merge_blocked",
         }
     }
 
@@ -135,12 +158,19 @@ impl RequestPurpose {
             "gate" => Self::Gate,
             "vague_refine" => Self::VagueRefine,
             "review_failed" => Self::ReviewFailed,
+            "publish_failed" => Self::PublishFailed,
+            "approve_pr" => Self::ApprovePr,
             "pr_review_unresolved" => Self::PrReviewUnresolved,
             "pr_review_failed" => Self::PrReviewFailed,
             "ship_stalled" => Self::ShipStalled,
             "pr_closed" => Self::PrClosed,
             "stream_dropped" => Self::StreamDropped,
             "pr_head_changed" => Self::PrHeadChanged,
+            "app_pr_unpublished" => Self::AppPrUnpublished,
+            "app_checks_failed" => Self::AppChecksFailed,
+            "app_head_moved" => Self::AppHeadMoved,
+            "app_merge_refused" => Self::AppMergeRefused,
+            "app_merge_blocked" => Self::AppMergeBlocked,
             _ => return None,
         })
     }
@@ -157,7 +187,14 @@ impl RequestPurpose {
             | Self::ShipStalled
             | Self::PrClosed
             | Self::StreamDropped
-            | Self::PrHeadChanged => None,
+            | Self::PrHeadChanged
+            | Self::PublishFailed
+            | Self::ApprovePr
+            | Self::AppPrUnpublished
+            | Self::AppChecksFailed
+            | Self::AppHeadMoved
+            | Self::AppMergeRefused
+            | Self::AppMergeBlocked => None,
         }
     }
 }
@@ -441,7 +478,9 @@ pub async fn insert_run_request(
     input: &NewRunRequest<'_>,
 ) -> sqlx::Result<Option<Uuid>> {
     // The step is only recorded, so a finished one doesn't trip the one open
-    // request per step index; the guard below holds one per run instead.
+    // request per step index; the guard below holds one per run instead. The
+    // index on open requests filed with no step backs that guard up, so a
+    // second one of those is skipped rather than failing.
     sqlx::query_scalar(
         "INSERT INTO factory_requests
             (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
@@ -452,6 +491,7 @@ pub async fn insert_run_request(
                            WHERE run_id = $1 AND status = 'open')
            AND NOT EXISTS (SELECT 1 FROM factory_steps
                            WHERE run_id = $1 AND status IN ('running', 'waiting'))
+         ON CONFLICT (run_id) WHERE status = 'open' AND step_id IS NULL DO NOTHING
          RETURNING id",
     )
     .bind(input.run_id)
@@ -756,6 +796,26 @@ pub async fn answer_request(
             if escalation && request.body_source() == BodySource::App =>
         {
             return answer_review_failed(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::ApprovePr)
+            if request.kind == RequestKind::Gate && request.body_source() == BodySource::App =>
+        {
+            return super::app_identity::approve::answer_approval(
+                state, &request, choice, text, answer.via,
+            )
+            .await;
+        }
+        Some(
+            RequestPurpose::AppPrUnpublished
+            | RequestPurpose::AppChecksFailed
+            | RequestPurpose::AppHeadMoved
+            | RequestPurpose::AppMergeRefused
+            | RequestPurpose::AppMergeBlocked,
+        ) if escalation && request.body_source() == BodySource::App => {
+            return super::app_identity::approve::answer_app_pr(
+                state, &request, choice, text, answer.via,
+            )
+            .await;
         }
         Some(RequestPurpose::PrReviewUnresolved | RequestPurpose::PrReviewFailed)
             if escalation && request.body_source() == BodySource::App =>

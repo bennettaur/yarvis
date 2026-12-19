@@ -158,7 +158,13 @@ export type FactoryRequestPurpose =
   | "ship_stalled"
   | "pr_closed"
   | "stream_dropped"
-  | "pr_head_changed";
+  | "pr_head_changed"
+  | "approve_pr"
+  | "app_pr_unpublished"
+  | "app_checks_failed"
+  | "app_head_moved"
+  | "app_merge_refused"
+  | "app_merge_blocked";
 
 export interface FactoryRequestOption {
   label: string;
@@ -237,6 +243,14 @@ export interface FactoryRun {
   shipStage: ShipStage | null;
   /** The PR head the run ships: what its last review read, or what the user chose to ship after the PR changed. */
   shippedHeadSha: string | null;
+  /** Who the build pushes as: `app` runs are published, approved and merged by Yarvis, with no ship stream. Null before the build starts. */
+  githubIdentity: "user" | "app" | null;
+  /** The GitHub approval Yarvis submitted for the user on an `app` run. */
+  approvalReviewId: number | null;
+  /** When Yarvis took an approved `app` run's PR out of draft; only checks after it count toward the merge. */
+  prReadyAt: string | null;
+  /** The purpose of the run's open request, if it has one: what the run is waiting on. */
+  openRequestPurpose: FactoryRequestPurpose | null;
   /** When the user paused the run; the engine starts nothing new for it meanwhile. */
   pausedAt: string | null;
   error: string | null;

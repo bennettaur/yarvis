@@ -77,6 +77,7 @@ let settings: Settings = {
   jiraBaseUrl: null,
   jiraEmail: null,
   googleClientId: config.googleClientId,
+  factoryGithubAppClientId: null,
   telegramOtpWindowMinutes: null,
   defaultTelegramOtpWindowMinutes: 120,
   secretBackend: null,

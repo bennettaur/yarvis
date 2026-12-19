@@ -3,12 +3,12 @@
 
 use std::path::PathBuf;
 
-use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
+use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,6 +16,7 @@ use yarvis_forge::types::pr::MergeMethod;
 
 use super::{db, error_status, has_control_characters, uuid_param};
 use crate::AppState;
+use crate::auth::{DeviceContext, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::features::workspaces::poller::{
     MAX_PR_NUMBER, PrLinkError, detect_workspace_prs, link_workspace_pr, lookup_branch_pr,
@@ -194,6 +195,7 @@ struct StackMergeBody {
 async fn merge_stack(
     State(state): State<AppState>,
     Path((id, wr_id)): Path<(String, String)>,
+    device: Option<Extension<DeviceContext>>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = repo_ids(&id, &wr_id)?;
@@ -218,6 +220,7 @@ async fn merge_stack(
             expected_heads: &body.expect_heads,
             method: body.method,
             worktree: worktree.as_deref(),
+            may_approve: device.is_some_and(|d| d.has(Scope::Approve)),
         },
     )
     .await

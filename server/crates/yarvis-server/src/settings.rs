@@ -129,6 +129,12 @@ pub struct Settings {
     /// Runs building across every line past which the Factory page warns.
     /// Kept beside `factory_lines` for the same reason.
     pub factory_in_flight_warning: Option<u32>,
+    /// The client ID of the GitHub App the factory pushes, opens PRs and
+    /// merges as on repos set to the `app` identity. Not secret; its private
+    /// key is the secrets blob's `factory_github_app_private_key`. Kept here
+    /// beside `factory_lines` so no feature route or agent tool can point the
+    /// factory at another app.
+    pub factory_github_app_client_id: Option<String>,
     /// Set once the Keychain migration has run, so steady-state startup never
     /// re-reads the Keychain to look for values that can no longer be there.
     keychain_settings_migrated: Option<bool>,
@@ -808,6 +814,7 @@ pub enum TextField {
     JiraEmail,
     GoogleClientId,
     ColorTheme,
+    FactoryGithubAppClientId,
 }
 
 impl TextField {
@@ -818,6 +825,7 @@ impl TextField {
             Self::JiraEmail => &mut s.jira_email,
             Self::GoogleClientId => &mut s.google_client_id,
             Self::ColorTheme => &mut s.color_theme,
+            Self::FactoryGithubAppClientId => &mut s.factory_github_app_client_id,
         }
     }
 }
@@ -918,6 +926,7 @@ const SERVER_FIELDS: &[&str] = &[
     "jiraBaseUrl",
     "jiraEmail",
     "googleClientId",
+    "factoryGithubAppClientId",
     "telegramOtpWindowMinutes",
     "secretBackend",
     "onePasswordVault",

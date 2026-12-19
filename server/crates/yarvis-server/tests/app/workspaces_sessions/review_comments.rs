@@ -92,6 +92,7 @@ impl Ctx {
                 brief: None,
                 harness: None,
                 denied_tools: Vec::new(),
+                factory_app_builder: false,
             },
         )
         .await

@@ -2,6 +2,7 @@
 //! workspace of its own until it has a draft PR for the user to review.
 //! `docs/features/factory.md` describes it for users.
 
+pub mod app_identity;
 pub mod config;
 pub mod criteria_review;
 pub mod engine;

@@ -16,6 +16,7 @@ export type SecretKey =
   | "jira_api_token"
   | "google_client_secret"
   | "verify_agent_signing_key"
+  | "factory_github_app_private_key"
   // Telegram remote control. These are managed by the dedicated TelegramSection
   // rather than the generic Secrets list, so they are intentionally absent from
   // the SECRETS array below.
@@ -84,6 +85,12 @@ export const SECRETS: SecretMeta[] = [
     label: "Merge reviewer signing key",
     placeholder: "One line of base64",
     help: "Signs the merge reviewer's approvals so a repo's verification gate can trust them. Make one with `bun run verify:agent-key` in the Yarvis repo.",
+  },
+  {
+    key: "factory_github_app_private_key",
+    label: "Factory GitHub App private key",
+    placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
+    help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key.",
   },
 ];
 

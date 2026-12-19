@@ -209,6 +209,7 @@ async fn merge_with_heads(
             expected_heads,
             method,
             worktree,
+            may_approve: true,
         },
         gh,
         git,
@@ -474,4 +475,82 @@ async fn refuses_to_merge_through_a_worktree_git_doesnt_list() {
         "{err}"
     );
     assert!(gh.calls().is_empty());
+}
+
+/// Marks PR 1 of acme/widget as one a factory run on the app identity has
+/// open, published and approved at the head the user saw.
+async fn factory_layer(p: &Provisioned) {
+    sqlx::query(
+        "INSERT INTO factory_runs
+            (repo_id, source_kind, source_number, source_title, source_body, source_url,
+             position, status, pr_number, github_identity, published_head_sha, approval_sha)
+         SELECT repo_id, 'github_issue', 7, 'Ticket', 'Do it.',
+             'https://github.com/acme/widget/issues/7', 1, 'pr_open', 1, 'app', $2, $2
+         FROM workspace_repos WHERE id = $1",
+    )
+    .bind(p.wr_id)
+    .bind(seen_head(1))
+    .execute(p.api.db())
+    .await
+    .unwrap();
+}
+
+async fn merge_as(
+    p: &Provisioned,
+    expected_heads: &HashMap<i64, String>,
+    may_approve: bool,
+    gh: &FakeGitRunner,
+) -> Result<serde_json::Value, WorkspaceError> {
+    merge_workspace_repo_stack_with(
+        &p.api.state,
+        p.workspace_id,
+        p.wr_id,
+        StackMerge {
+            up_to: 2,
+            expected: &[1, 2],
+            expected_heads,
+            method: None,
+            worktree: None,
+            may_approve,
+        },
+        gh,
+        &FakeGitRunner::ok(),
+    )
+    .await
+    .map(|r| serde_json::to_value(r).unwrap())
+}
+
+// A stack merge lands every layer below the one clicked, so a factory PR in
+// it is held to what merging that PR alone needs.
+#[tokio::test]
+async fn a_stack_with_a_factory_layer_needs_the_approve_scope() {
+    let p = provisioned(GITHUB).await;
+    factory_layer(&p).await;
+    let heads: HashMap<i64, String> = [1, 2].map(|n| (n, seen_head(n))).into();
+    let gh = recording_gh().runner;
+
+    let err = merge_as(&p, &heads, false, &gh).await.unwrap_err();
+    assert_eq!(err.status(), axum::http::StatusCode::FORBIDDEN);
+    assert!(err.to_string().contains("#1 is a factory PR"), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
+
+    let result = merge_as(&p, &heads, true, &gh).await.unwrap();
+    assert_eq!(result["merged"], true);
+}
+
+#[tokio::test]
+async fn a_stack_with_a_factory_layer_the_user_didnt_approve_is_refused() {
+    let p = provisioned(GITHUB).await;
+    factory_layer(&p).await;
+    sqlx::query("UPDATE factory_runs SET approval_sha = NULL")
+        .execute(p.api.db())
+        .await
+        .unwrap();
+    let heads: HashMap<i64, String> = [1, 2].map(|n| (n, seen_head(n))).into();
+    let gh = recording_gh().runner;
+
+    let err = merge_as(&p, &heads, true, &gh).await.unwrap_err();
+    assert_eq!(err.status(), axum::http::StatusCode::BAD_REQUEST);
+    assert!(err.to_string().starts_with("#1: "), "{err}");
+    assert!(!subcommands(&gh).contains(&"merge".to_string()));
 }

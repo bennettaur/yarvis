@@ -12,7 +12,7 @@ pub use diff::*;
 pub use repo::*;
 pub use runner::{
     FakeGitRunner, GIT_BASE_ENV, GhRunner, GitError, GitFuture, GitRunOptions, GitRunResult,
-    GitRunner, HardenedGitRunner, NETWORK_TIMEOUT, default_git_runner, git, hardened_git_env,
-    refused_result, remote_ref,
+    GitRunner, HardenedGitRunner, NETWORK_TIMEOUT, default_git_runner, git, git_pinned,
+    git_pinned_bytes, hardened_git_env, refused_result, remote_ref,
 };
 pub use symlink_scan::{SymlinkFinding, SymlinkHandler, set_symlink_handler, symlink_refusal};

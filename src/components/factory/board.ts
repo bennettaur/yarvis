@@ -56,8 +56,34 @@ export const STAGE_LABEL: Record<FactoryStage, string> = {
   pr_review: "Reviewing the PR",
 };
 
+/** What an `app` run with an open PR is waiting on, from its open request. */
+const APP_REQUEST_LABEL: Partial<Record<FactoryRequestPurpose, string>> = {
+  approve_pr: "Waiting for your approval",
+  pr_closed: "PR closed on GitHub",
+  pr_head_changed: "PR changed after review",
+  app_pr_unpublished: "PR has commits the factory didn't publish",
+  app_checks_failed: "CI failed",
+  app_head_moved: "PR moved after your approval",
+  app_merge_refused: "GitHub refused the merge",
+  app_merge_blocked: "Merge stuck",
+};
+
+/** An `app` run has no ship stream: Yarvis merges it once the user approves
+ *  and CI passes, so its label says which of those it waits on. */
+export function appPrLabel(run: FactoryRun): string {
+  const asked = run.openRequestPurpose ? APP_REQUEST_LABEL[run.openRequestPurpose] : undefined;
+  if (asked) return asked;
+  if (run.approvalReviewId === null) return "Waiting for your approval";
+  return run.prReadyAt === null ? "Approved, marking ready" : "Approved, merging once CI passes";
+}
+
+function isAppPr(run: FactoryRun): boolean {
+  return run.status === "pr_open" && run.githubIdentity === "app";
+}
+
 export function statusLabel(run: FactoryRun): string {
   if (run.status === "building" && run.stage) return STAGE_LABEL[run.stage];
+  if (isAppPr(run)) return appPrLabel(run);
   if (run.status === "pr_open" && run.shipStage) {
     return `Shipping (${SHIP_STAGE_LABEL[run.shipStage]})`;
   }
@@ -108,6 +134,12 @@ const REQUEST_SHORT: Record<FactoryRequestPurpose, string> = {
   pr_closed: "PR closed",
   stream_dropped: "Ship stream gone",
   pr_head_changed: "PR changed",
+  approve_pr: "Approve the PR",
+  app_pr_unpublished: "PR has commits the factory didn't publish",
+  app_checks_failed: "CI failed",
+  app_head_moved: "PR moved after your approval",
+  app_merge_refused: "GitHub refused the merge",
+  app_merge_blocked: "Merge stuck",
 };
 
 /** What a run waits on, in one line: the user when it has an open request,
@@ -139,6 +171,7 @@ export function waitingOn(run: FactoryRun, open: FactoryRequest[]): string {
     case "fixing":
       return `Builder fixing, round ${round}`;
     case "shipping":
+      if (isAppPr(run)) return appPrLabel(run);
       return run.shipStage ? `Ship stream: ${SHIP_STAGE_LABEL[run.shipStage]}` : "Shipping";
     case "finished":
       return STATUS_LABEL[run.status];
