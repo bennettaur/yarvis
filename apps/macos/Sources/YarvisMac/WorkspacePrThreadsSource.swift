@@ -20,7 +20,6 @@ final class WorkspacePrThreadsSource: PrProviderSource {
     }
 
     var seen: SeenCommits { SeenCommits(headSha: detail.value?.headSha) }
-    /// Nothing merges from here.
     var mergePin: (head: String?, refusal: String?) { (nil, "Merging isn't offered from a workspace's comments.") }
 
     func loadDetail(force: Bool = false) {
@@ -28,6 +27,7 @@ final class WorkspacePrThreadsSource: PrProviderSource {
         loadInto(self, \.detail, force: force, client: client) { try await $0.prDetail(ref) }
     }
 
+    // Only thread replies and resolves run against this source; they read the detail alone.
     func loadStack(force: Bool) {}
     func invalidateLastReview() {}
     func refreshProvider() { loadDetail(force: true) }

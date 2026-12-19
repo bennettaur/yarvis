@@ -248,7 +248,7 @@ private struct FileRow: View {
 private struct CommentsView: View {
     let model: WorkspaceDetailModel
     @State private var feedback: String?
-    @State private var includePr = true
+    @State private var includePrThreads = true
 
     /// Changes when a repo's PR does, so the readers are matched again.
     private var prKey: String {
@@ -260,24 +260,24 @@ private struct CommentsView: View {
         let comments = model.comments
         let open = comments.filter { !$0.isResolved }.count
         let resolved = comments.count - open
-        let prOpen = model.prThreadGroups.reduce(0) { $0 + openPrThreads($1.threads).count }
+        let prOpenCount = model.prThreadGroups.reduce(0) { $0 + openPrThreads($1.threads).count }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("\(open) open\(resolved > 0 ? " · \(resolved) resolved" : "")").font(.caption)
                 Spacer()
-                if prOpen > 0 {
-                    Toggle("Include PR threads", isOn: $includePr)
+                if prOpenCount > 0 {
+                    Toggle("Include PR threads", isOn: $includePrThreads)
                         .toggleStyle(.checkbox).controlSize(.small)
                 }
                 Button(feedback ?? "Copy for Claude") {
-                    feedback = model.copyCommentsForClaude(includePr: includePr) ? "Copied" : "Copying failed"
+                    feedback = model.copyCommentsForClaude(includePrThreads: includePrThreads) ? "Copied" : "Copying failed"
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
                         feedback = nil
                     }
                 }
                 .controlSize(.small)
-                .disabled(open == 0 && (!includePr || prOpen == 0))
+                .disabled(open == 0 && (!includePrThreads || prOpenCount == 0))
             }
             if let error = model.commentsError {
                 Text(error).font(.caption).foregroundStyle(.red)
