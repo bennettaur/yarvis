@@ -77,9 +77,11 @@ export default function WorkspaceStackView({
     setError(null);
     try {
       const next = await workspaceRepoStack(workspaceId, repo.id, worktree);
-      if (seq === latest.current) setData(next);
+      if (seq !== latest.current) return;
+      setData(next);
       // The status line under the header shows the primary worktree's stack
-      // from the cache; a refresh or merge here is news to it too.
+      // from the cache, so a refresh or merge here is news to it too. Another
+      // worktree's stack is a different branch's and stays out of it.
       if (!worktree) primeCache(workspaceStackKey(workspaceId, repo.id), next);
     } catch (e) {
       // Whatever is on screen stays: a failed refresh is a reason to say so,
