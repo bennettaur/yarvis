@@ -108,10 +108,15 @@ alike. There is no pending review to submit.
    **+** comments on the old file and the right one on the new file. In
    **Unified**, a deleted line takes its comment on the old file and every
    other line on the new file.
-2. To comment on a range, shift-click the **+** on a second line on the same
-   side. The composer then says which lines it covers. A range stays on one
-   side: shift-clicking a **+** on the other side starts a new comment there.
-3. Type the comment and press **Comment**.
+2. To comment on a range, press the **+** and drag over the lines you want,
+   or shift-click the **+** on a second line on the same side. The selected
+   lines are shaded and the composer says which lines it covers. A range stays
+   on one side: shift-clicking a **+** on the other side starts a new comment
+   there. The Mac app takes ranges by shift-click only.
+3. On GitHub, **Suggest change** in the composer inserts the selected lines of
+   the new file as a `suggestion` block. Edit them, and the author can apply
+   the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
+4. Type the comment and press **Comment**.
 
 GitHub only takes a line comment on a line inside the diff. A comment on a
 line you expanded into view goes on the whole file instead, opening with the
