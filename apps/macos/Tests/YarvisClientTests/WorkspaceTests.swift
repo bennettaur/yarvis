@@ -680,6 +680,15 @@ private func file(_ content: String?, hash: String? = "h1", unreadable: String? 
         #expect(!a.shouldAutoStart(workspaceStatus: "active"))
     }
 
+    @Test func anOlderAnswerDoesntStandInForANewerReadThatFailed() {
+        var a = WorkspaceAgentState()
+        let old = a.beginProbe()
+        _ = a.beginProbe()  // this newer read fails and never answers
+        let applied = a.probed(active: false, probe: old)
+        #expect(!applied)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
     @Test func anOlderNotRunningAnswerLandingLastIsDropped() {
         var a = WorkspaceAgentState()
         // The poll asks before the server's session starts, a PTY event asks after.
@@ -962,10 +971,27 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
     }
 
     @Test func namesTheReviewStateOfAPr() {
-        #expect(prReviewLabel("approved") == "approved")
-        #expect(prReviewLabel("changes_requested") == "changes requested")
-        #expect(prReviewLabel("review_required") == nil)
-        #expect(prReviewLabel(nil) == nil)
+        #expect(prReview("approved")?.label == "approved")
+        #expect(prReview("approved")?.approved == true)
+        #expect(prReview("changes_requested")?.label == "changes requested")
+        #expect(prReview("changes_requested")?.approved == false)
+        #expect(prReview("review_required") == nil)
+        #expect(prReview(nil) == nil)
+    }
+
+    @Test func findsAListRowsPrLinkInTheDetail() {
+        var d = detail()
+        d.repos[0].prs = [WorkspaceRepoPr(prNumber: 7, prUrl: "https://github.com/o/api/pull/7"),
+                          WorkspaceRepoPr(prNumber: 8)]
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "api", prNumber: 7)) == "https://github.com/o/api/pull/7")
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "api", prNumber: 8)) == nil)
+        #expect(prUrl(in: d, for: WorkspaceSummaryPr(repoName: "web", prNumber: 7)) == nil)
+    }
+
+    @Test func tellsWhetherTheReposHaveAnyIssuesAtAll() {
+        let issues = [issue("1", repo: "o/other"), issue("2", provider: .jira)]
+        #expect(githubIssuesInRepos(issues, detail: detail()).isEmpty)
+        #expect(githubIssuesInRepos(issues + [issue("3")], detail: detail()).map(\.externalId) == ["3"])
     }
 
     @Test func linkingSendsTheTaskOrIssue() async throws {

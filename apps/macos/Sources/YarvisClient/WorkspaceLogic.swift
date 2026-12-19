@@ -331,26 +331,38 @@ public func githubIssueRepoKeys(_ detail: WorkspaceDetail) -> Set<String> {
     Set(detail.repos.filter { $0.repo.pullIssues == true }.map { "\($0.repo.owner)/\($0.repo.repo)" })
 }
 
+/// The GitHub issues of the workspace's issue-enabled repos, linked or not.
+public func githubIssuesInRepos(_ issues: [IssueSummary], detail: WorkspaceDetail) -> [IssueSummary] {
+    let repos = githubIssueRepoKeys(detail)
+    return issues.filter { $0.provider == .github && repos.contains($0.sourceKey) }
+}
+
 /// The workspace repos' GitHub issues not yet linked, matching `query` by
 /// title or number.
 public func linkableIssues(_ issues: [IssueSummary], detail: WorkspaceDetail, query: String) -> [IssueSummary] {
-    let repos = githubIssueRepoKeys(detail)
     let linked = Set(detail.issues.map { issueKey($0.provider, $0.sourceKey, $0.externalId) })
     let q = query.trimmingCharacters(in: .whitespaces)
-    return issues.filter { issue in
-        issue.provider == .github && repos.contains(issue.sourceKey) && !linked.contains(issue.key)
+    return githubIssuesInRepos(issues, detail: detail).filter { issue in
+        !linked.contains(issue.key)
             && (q.isEmpty || issue.title.localizedCaseInsensitiveContains(q)
                 || issue.displayId.localizedCaseInsensitiveContains(q))
     }
 }
 
-/// The review state a linked PR's row names, with the words the PR glyphs use.
-public func prReviewLabel(_ reviewDecision: String?) -> String? {
+/// The review state a linked PR's row names, with the words the PR glyphs
+/// use; `approved` picks its colour.
+public func prReview(_ reviewDecision: String?) -> (label: String, approved: Bool)? {
     switch reviewDecision {
-    case "approved": return "approved"
-    case "changes_requested": return "changes requested"
+    case "approved": return ("approved", true)
+    case "changes_requested": return ("changes requested", false)
     default: return nil
     }
+}
+
+/// A list row's PR link, read from the workspace's detail: the row carries
+/// only the repo's name and the number.
+public func prUrl(in detail: WorkspaceDetail, for pr: WorkspaceSummaryPr) -> String? {
+    detail.repos.first { $0.repo.name == pr.repoName }?.prs?.first { $0.prNumber == pr.prNumber }?.prUrl
 }
 
 // MARK: - Archiving
@@ -804,7 +816,11 @@ public struct WorkspaceAgentState: Sendable, Equatable {
         return true
     }
 
-    public mutating func probed(active: Bool) {
+    /// Whether `probe` is still the newest read sent.
+    public func isLatest(_ probe: Int) -> Bool { probe == latestProbe }
+
+    /// Unnumbered, for tests: the app goes through `probed(active:probe:)`.
+    mutating func probed(active: Bool) {
         self.active = active
         probed = true
     }

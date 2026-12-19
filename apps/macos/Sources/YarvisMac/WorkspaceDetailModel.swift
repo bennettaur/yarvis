@@ -233,6 +233,8 @@ final class WorkspaceDetailModel {
         } catch {
             guard !stopped, generation == detailGeneration else { return }
             if !background || !detailLoaded { loadError = error.localizedDescription }
+            // An archive asked for from the list shouldn't pop up on a much later Retry.
+            if !detailLoaded { archiveWhenLoaded = false }
         }
     }
 
@@ -541,7 +543,7 @@ final class WorkspaceDetailModel {
     /// Opens the archive sheet, once the detail has loaded.
     func requestArchive() {
         if detailLoaded {
-            showArchive = detail?.isArchived == false
+            if let detail, !detail.isArchived { showArchive = true }
         } else {
             archiveWhenLoaded = true
         }

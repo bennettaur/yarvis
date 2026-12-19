@@ -132,7 +132,7 @@ private struct LinkGithubTab: View {
             } else if let loadError {
                 LinkHint("Couldn’t load issues: \(loadError)")
             } else if let issues {
-                if !issues.contains(where: { $0.provider == .github && repos.contains($0.sourceKey) }) {
+                if githubIssuesInRepos(issues, detail: detail).isEmpty {
                     LinkHint("No open issues in this workspace’s repos.")
                 } else {
                     let shown = linkableIssues(issues, detail: detail, query: query)
