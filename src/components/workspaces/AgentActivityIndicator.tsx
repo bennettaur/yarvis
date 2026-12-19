@@ -1,6 +1,6 @@
 import type { AgentActivity } from "../../lib/workspaces";
 
-export const AGENT_ACTIVITY_LABELS: Record<AgentActivity, string> = {
+const AGENT_ACTIVITY_LABELS: Record<AgentActivity, string> = {
   working: "Agent is working",
   blocked: "Agent is waiting on a permission prompt",
 };

@@ -222,25 +222,27 @@ describe("WorkspacesPanel", () => {
     expect(html).toContain("web #12 checks failing");
   });
 
-  it("shows which workspaces' agents are working on the list rows and in the open one's header", async () => {
+  it("shows agent activity on the list rows and in the open workspace's header", async () => {
     const { host, unmount } = await mountForInteraction(
       <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
     );
     try {
-      const indicators = () =>
-        [...host.querySelectorAll('[role="img"]')].map((el) => el.getAttribute("aria-label"));
       await waitFor(
-        () => indicators().includes("Agent is waiting on a permission prompt"),
+        () =>
+          host.querySelector('main [aria-label="Agent is waiting on a permission prompt"]') !==
+          null,
         "the open workspace's activity in its header",
       );
-      const row = [...host.querySelectorAll("li button")].find((b) =>
+      const row = [...host.querySelectorAll("aside li button")].find((b) =>
         b.textContent?.includes(EXISTING.name),
       );
-      expect(row?.querySelector('[aria-label="Agent is working"]')).not.toBeNull();
+      expect(row).toBeDefined();
+      expect(row?.querySelector('[aria-label="Agent is working"]')).toBeInstanceOf(Element);
       // The idle workspace's row has none.
-      const idleRow = [...host.querySelectorAll("li button")].find((b) =>
+      const idleRow = [...host.querySelectorAll("aside li button")].find((b) =>
         b.textContent?.includes(IDLE.name),
       );
+      expect(idleRow).toBeDefined();
       expect(idleRow?.querySelector('[role="img"]')).toBeNull();
     } finally {
       unmount();
