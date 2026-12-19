@@ -155,4 +155,6 @@ Some details:
 ## Known gap
 
 When a shell exits, the pane shows "[process exited]" and has no restart
-button. Close the pane (or the tab) and open a new one.
+button. Close the pane (or the tab) and open a new one. The one exception is a
+workspace's **Run** pane, whose **Restart** button starts a new shell and runs
+the run script again.

@@ -12,7 +12,8 @@ public func splitFileLines(_ content: String) -> [String] {
     var lines = content.components(separatedBy: "\n").map { line in
         line.utf16.last == 13 ? String(line.utf16.dropLast()) ?? line : line
     }
-    if content.hasSuffix("\n") { lines.removeLast() }
+    // By UTF-16 too: `hasSuffix("\n")` is false for a file ending in "\r\n".
+    if content.utf16.last == 10 { lines.removeLast() }
     return lines
 }
 
