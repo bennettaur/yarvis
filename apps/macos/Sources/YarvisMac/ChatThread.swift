@@ -72,6 +72,9 @@ final class ChatThread: Identifiable {
     func load(_ id: String?) {
         guard !busy else { return }
         turnId = UUID()
+        // Orphans any load still running for the thread on screen before.
+        loadId = UUID()
+        loading = false
         sessionId = id
         messages = []
         resetLive()

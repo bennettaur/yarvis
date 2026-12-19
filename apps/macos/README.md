@@ -127,7 +127,8 @@ Native:
   calls are cards folded under a summary line. Every message has Copy, and
   a sent message can be edited and resent (buttons, or the message's
   menu); a failed turn can be retried. The thread follows a reply until you
-  scroll away by any means, and follows again once you're back at the end. The approval bar answers with A
+  scroll away by any means, and follows again once you're back at the end.
+  The approval bar answers with A
   and D, and offers Always allow for MCP tools. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts

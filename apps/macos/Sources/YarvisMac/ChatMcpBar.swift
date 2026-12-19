@@ -30,6 +30,8 @@ final class McpConnectionModel {
         do {
             issues = try await client.mcpConnectionIssues()
             loadError = nil
+        } catch let e as URLError where e.code == .cancelled {
+            // The poll stopped because the page left, not because the check failed.
         } catch is CancellationError {
         } catch {
             loadError = error.localizedDescription

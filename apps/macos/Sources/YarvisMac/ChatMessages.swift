@@ -21,8 +21,8 @@ struct MessageRow: View {
                         Button { copyToPasteboard(message.content) } label: { Image(systemName: "doc.on.doc") }
                             .help("Copy")
                         if canRewind {
-                            Button("Resend") { thread.rewind(to: message.id, text: message.content) }
                             Button("Edit") { editing = message.content }
+                            Button("Resend") { thread.rewind(to: message.id, text: message.content) }
                         }
                     }
                     .opacity(hovering ? 1 : 0.35)
@@ -47,7 +47,8 @@ struct MessageRow: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Copy") { copyToPasteboard(message.content) }
-            if canRewind {
+            // While editing, Edit would throw the draft away.
+            if canRewind, editing == nil {
                 Button("Edit") { editing = message.content }
                 Button("Resend") { thread.rewind(to: message.id, text: message.content) }
             }

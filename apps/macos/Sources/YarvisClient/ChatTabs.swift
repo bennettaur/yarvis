@@ -136,8 +136,8 @@ public func filterChatSessions(_ sessions: [ChatSession], query: String) -> [Cha
 
 // MARK: - Effort
 
-/// How hard a model thinks before answering, as the web's `effort.ts` and
-/// the server's `ReasoningEffort`. Nil means the provider's default.
+/// How hard a model thinks before answering. Mirrors the web's `effort.ts`
+/// and the server's `ReasoningEffort`; callers use nil for the provider's default.
 public enum ReasoningEffort: String, CaseIterable, Sendable {
     case minimal, low, medium, high, xhigh
 

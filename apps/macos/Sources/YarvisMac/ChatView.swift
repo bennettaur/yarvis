@@ -70,9 +70,11 @@ private final class ChatShortcuts {
 
     /// True when the key was one of the page's.
     private func handle(_ event: NSEvent, _ chat: ChatModel) -> Bool {
-        // A sheet or a menu in front of the window gets its keys.
+        // A sheet over the window gets its own keys. An open menu takes key
+        // events before any local monitor sees them, so it needs no check.
         guard let window, event.window === window, window.attachedSheet == nil else { return false }
         let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // The Tab key's virtual key code (`kVK_Tab`); with Shift its characters change, so the code is matched.
         let tabKey: UInt16 = 48
         if event.keyCode == tabKey, mods == .control || mods == [.control, .shift] {
             chat.cycleTab(by: mods.contains(.shift) ? -1 : 1)
@@ -81,6 +83,7 @@ private final class ChatShortcuts {
         guard mods == .command else { return false }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "t": chat.newTab()
+        // Closes the tab, never the window: closing the last tab leaves an empty one, as on the web.
         case "w": chat.close(chat.tabs.activeId)
         case "l": chat.focusComposer()
         default: return false
@@ -148,7 +151,8 @@ private struct ChatHistory: View {
     }
 }
 
-/// Dragged tabs travel as this prefix and the tab's id.
+/// Marks a drag as one of this strip's tabs. The drop target accepts any
+/// string, so text dragged in from elsewhere is told apart by it.
 private let chatTabDragPrefix = "yarvis-chat-tab:"
 
 private struct ChatTabStrip: View {
@@ -216,7 +220,11 @@ private struct ChatTabButton: View {
         }
         .background(active ? Color.accentColor.opacity(0.15) : (hovering ? Color.secondary.opacity(0.1) : .clear),
                     in: RoundedRectangle(cornerRadius: 6))
-        .background(GeometryReader { geo in Color.clear.onAppear { width = geo.size.width } })
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { width = geo.size.width }
+                .onChange(of: geo.size.width) { _, new in width = new }
+        })
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Close") { chat.close(tab.id) }
@@ -296,7 +304,7 @@ private struct ChatConversation: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(16)
-                .background(ScrollEndWatcher { pinned = $0 })
+                .background(ScrollEndWatcher { atEnd in if pinned != atEnd { pinned = atEnd } })
             }
             .overlay {
                 if shown.isEmpty && !thread.showsLive {
@@ -351,7 +359,6 @@ private struct ChatConversation: View {
             }
         }
     }
-
 }
 
 /// Reports whether the enclosing scroll view sits at its bottom each time

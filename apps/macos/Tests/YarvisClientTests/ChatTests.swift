@@ -71,6 +71,18 @@ import Testing
         #expect(s.activeId == "c")
         s.cycle(by: -1)
         #expect(s.activeId == "b")
+        s.cycle(by: 5)
+        #expect(s.activeId == "a")
+    }
+
+    @Test func cyclingOneTabOrAStaleActiveIdChangesNothing() {
+        var one = ChatTabsState.single("a")
+        one.cycle(by: 1)
+        #expect(one.activeId == "a")
+        // `init` doesn't repair the active id the way `restore` does.
+        var stale = ChatTabsState(tabs: [.init(id: "a"), .init(id: "b")], activeId: "gone")
+        stale.cycle(by: 1)
+        #expect(stale.activeId == "gone")
     }
 
     @Test func sessionSearchMatchesEveryWordOfTheTitle() {
@@ -111,12 +123,13 @@ import Testing
         #expect(modelTakesEffort(providers, provider: "a", model: "think"))
         #expect(!modelTakesEffort(providers, provider: "a", model: "plain"))
         #expect(!modelTakesEffort(providers, provider: "b", model: "think"))
+        #expect(!modelTakesEffort(providers, provider: "a", model: "missing"))
         #expect(!modelTakesEffort(providers, provider: nil, model: nil))
     }
 
     @Test func levelsAndLabelsMatchTheWeb() {
         #expect(ReasoningEffort.allCases.map(\.rawValue) == ["minimal", "low", "medium", "high", "xhigh"])
-        #expect(ReasoningEffort.xhigh.label == "Extra high")
+        #expect(ReasoningEffort.allCases.map(\.label) == ["Minimal", "Low", "Medium", "High", "Extra high"])
     }
 }
 
