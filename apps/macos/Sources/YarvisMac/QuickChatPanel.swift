@@ -165,8 +165,15 @@ private final class QuickChatWindow: NSPanel {
 
     override var canBecomeKey: Bool { true }
 
-    override func cancelOperation(_ sender: Any?) {
-        orderOut(nil)
+    /// Esc is caught here rather than in `cancelOperation`, since the
+    /// composer's text view takes Esc for word completion first.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            orderOut(nil)
+            return
+        }
+        super.sendEvent(event)
     }
 
     override func resignKey() {
