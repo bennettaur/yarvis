@@ -13,7 +13,8 @@ struct VoiceView: View {
             SwiftUI.Section {
                 Text("Run the local speech server, save voices to speak in, and try text in several voices at once.")
                     .foregroundStyle(.secondary)
-                if let error = model.error {
+                // Without a config the failure shows below, beside Retry.
+                if model.config != nil, let error = model.error {
                     Text(error).foregroundStyle(.red)
                 }
             }
@@ -21,6 +22,21 @@ struct VoiceView: View {
             if model.config != nil {
                 VoicesSection(model: model)
                 StudioSection(model: model)
+            } else if !model.loading, let error = model.configError {
+                SwiftUI.Section {
+                    HStack {
+                        Text(error).foregroundStyle(.red).textSelection(.enabled)
+                        Spacer()
+                        Button("Retry") { Task { await model.load() } }
+                    }
+                }
+            } else {
+                SwiftUI.Section {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -86,11 +102,13 @@ private struct SpeechServerSection: View {
                         .help(status?.startHint ?? "Start the server. The first start downloads its Python packages.")
                 }
                 Button("Use for voice") { Task { await model.useForVoice() } }
-                    .disabled(model.serverBusy || status?.isUsable != true)
+                    .disabled(model.serverBusy || !model.serverCheck.offersUseForVoice)
                     .help("Add the server under LLM Providers and tag its models for speech.")
                 Spacer()
             }
-            if let error = status?.error {
+            if let error = model.serverCheck.error {
+                Text("Couldn't check the speech server: \(error)").foregroundStyle(.red)
+            } else if let error = status?.error {
                 Text(error).foregroundStyle(.red)
             }
             if let notice = model.serverNotice {
@@ -120,7 +138,9 @@ private struct SpeechServerSection: View {
         } header: {
             HStack(spacing: 10) {
                 Text("Local speech server")
-                if let status { StatePill(label: status.label) }
+                if let pill = model.serverCheck.pill {
+                    StatePill(label: pill)
+                }
                 Text("mlx-audio on Apple Silicon. Needs `uv` (`brew install uv`).")
                     .font(.caption).foregroundStyle(.secondary)
             }

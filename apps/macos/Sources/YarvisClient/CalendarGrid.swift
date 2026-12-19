@@ -167,6 +167,37 @@ public struct CalendarGrid: Sendable {
         return groups.keys.sorted().map { ($0, groups[$0] ?? []) }
     }
 
+    /// The event popover's time line: the day and the start and end times,
+    /// with the end's day too when the event runs past midnight.
+    public func detailTime(_ event: CalendarEvent, locale: Locale = .current) -> String {
+        var day = Date.FormatStyle.dateTime.weekday(.wide).month(.wide).day()
+        day.locale = locale
+        day.calendar = calendar
+        day.timeZone = calendar.timeZone
+        if event.allDay {
+            guard let start = startDay(event) else { return "All day" }
+            return "All day · \(start.formatted(day))"
+        }
+        guard let start = event.startDate else { return event.start }
+        let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar,
+                                    timeZone: calendar.timeZone)
+        let from = start.formatted(time)
+        guard let end = event.endDate else { return "\(start.formatted(day)) · \(from)" }
+        var endWithDay = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute()
+        endWithDay.locale = locale
+        endWithDay.calendar = calendar
+        endWithDay.timeZone = calendar.timeZone
+        let to = sameDay(start, end) ? end.formatted(time) : end.formatted(endWithDay)
+        return "\(start.formatted(day)) · \(from) – \(to)"
+    }
+
+    /// A month cell's events: the first `limit` it lists, and how many more
+    /// collapse into "+N more", which opens the day.
+    public static func monthCell(_ events: [CalendarEvent], limit: Int) -> (shown: [CalendarEvent], more: Int) {
+        let shown = Array(events.prefix(max(limit, 0)))
+        return (shown, events.count - shown.count)
+    }
+
     /// Where a timed event sits on `day`'s 24-hour axis, in wall-clock
     /// minutes from midnight. Wall-clock minutes keep events on the evenly
     /// spaced hour lines on a day the clocks change. Clamped to the day, so one
