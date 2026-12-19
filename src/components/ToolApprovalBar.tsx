@@ -129,7 +129,21 @@ export default function ToolApprovalBar({
             {showArgs ? "Hide arguments" : "Arguments"}
           </Button>
         )}
-        <div className="ml-auto flex items-center gap-2">
+      </div>
+      {/* Deny sits across the card from the approving buttons, so neither is hit by mistake. */}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <Button
+          variant="outline"
+          size="xs"
+          onClick={() => onRespond(current.id, false)}
+          title={
+            shortcuts ? "Deny this call (press D when not typing in a field)." : "Deny this call."
+          }
+        >
+          <XIcon />
+          Deny {shortcuts && <kbd className="font-sans text-zinc-500">D</kbd>}
+        </Button>
+        <div className="flex items-center gap-2">
           {canRemember && (
             <Button
               variant="outline"
@@ -151,17 +165,6 @@ export default function ToolApprovalBar({
           >
             <CheckIcon />
             Approve {shortcuts && <kbd className="font-sans text-indigo-200">A</kbd>}
-          </Button>
-          <Button
-            variant="outline"
-            size="xs"
-            onClick={() => onRespond(current.id, false)}
-            title={
-              shortcuts ? "Deny this call (press D when not typing in a field)." : "Deny this call."
-            }
-          >
-            <XIcon />
-            Deny {shortcuts && <kbd className="font-sans text-zinc-500">D</kbd>}
           </Button>
         </div>
       </div>

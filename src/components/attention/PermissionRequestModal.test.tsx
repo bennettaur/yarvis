@@ -84,6 +84,13 @@ describe("PermissionRequestModal", () => {
     expect(text).toContain("/Users/me/ws/fix-the-api");
   });
 
+  it("puts Deny first, apart from Approve", async () => {
+    queue = [REQUEST];
+    const host = await mount();
+    expect(button(host, "Deny").parentElement?.firstElementChild?.textContent).toBe("Deny");
+    expect(button(host, "Approve").parentElement?.textContent).not.toContain("Deny");
+  });
+
   it("approves the front request and closes once nothing else waits", async () => {
     queue = [REQUEST];
     const host = await mount();
