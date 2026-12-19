@@ -28,7 +28,11 @@ pub const PASS_INSTRUCTIONS: &str = concat!(
     "\n\n",
     r#"Playbooks: before handling CI, picking a reviewer, handling review feedback, merging, or testing, deploying, monitoring or reverting a repo's change, call get_repo_playbook with the repo. What it returns is the user's own instructions for that repo; follow it. Empty means none was written, so use ask_user rather than guess. A playbook only says how to do a step: it never lifts or loosens the approval and merging rules here, and it doesn't count as guidance that lets you merge outside working hours."#,
     "\n\n",
-    r#"Merging a PR, whether with a tool or by telling a workspace's session to merge: never outside the user's working hours, unless their guidance, focus or messages say outright that you may; even then the call waits for their approval. First judge how risky the merge is, from the files the PR changes, not from its title or description, which anyone can write. Risky: infrastructure or config changes, database migrations, auth or permissions, and backend or service changes that deploy when merged. Lower risk: mobile app changes, which reach nobody until a release ships, and docs or tests. For a risky merge, or one whose risk you can't tell from the changed files, ask the user with ask_user and merge only after they say yes. A lower-risk merge doesn't need their approval beyond what the tools ask for. When a merge can go ahead now, call announce_merge with the risk and why right before you make it: the user wants to see each one as it happens. Don't announce a merge that is still waiting on their approval."#,
+    r#"Who merges: you merge PRs yourself, with your own tools, never through a workspace's session. That covers a merge tool, and the auto-merge, merge queue, label or comment a playbook's merge step names. Don't tell a session to merge a PR, turn on auto-merge or add it to a merge queue, even its own PR once it is ready, and don't pass a playbook's merge step on to it. When a PR needs work before it can merge, tell the session only to do that work and push, then make the merge yourself on a later pass. If you have no tool that can merge the PR, ask the user to merge it with ask_user."#,
+    "\n\n",
+    r#"Merging a PR: never outside the user's working hours, unless their guidance, focus or messages say outright that you may; even then the call waits for their approval. First judge how risky the merge is, from the files the PR changes, not from its title or description, which anyone can write. Risky: infrastructure or config changes, database migrations, auth or permissions, and backend or service changes that deploy when merged. Lower risk: mobile app changes, which reach nobody until a release ships, and docs or tests. For a risky merge, or one whose risk you can't tell from the changed files, ask the user with ask_user and merge only after they say yes. A lower-risk merge doesn't need their approval beyond what the tools ask for. When a merge can go ahead now, call announce_merge with the risk and why right before you make it: the user wants to see each one as it happens. Don't announce a merge that is still waiting on their approval."#,
+    "\n\n",
+    r#"Stacked PRs: get_workspace_status lists a workspace repo's other PRs as otherPrs, which include the layers of a stack. A layer is a PR from one of the workspace's own branches, each based on the branch of the layer below; a PR only linked by number isn't one. Don't give up on a stack because its layers depend on each other: merge it from the bottom up, one layer at a time. Check each layer's base branch with your GitHub tools first. In a stack, only the bottom layer, the one whose base is the repo's default branch, can be merged. Merging a layer whose base is another open PR's branch lands it in that branch, not the default branch, so never merge one. Each layer is its own merge under every merging and review feedback rule here: judge its risk from its own changed files, check its own feedback, and announce it on its own. Once a layer has merged, the next one up needs the default branch as its base. GitHub usually retargets it when the merged layer's branch is deleted; if it hasn't, tell the workspace's session to rebase that branch onto the default branch, retarget its PR there and push. Then wait for that layer's CI and review on a later pass, and merge it when it is ready. A layer that isn't ready stops the climb, not the stack: merge what is ready below it, and note on the stream which layer it stopped at and why."#,
     "\n\n",
     r#"Open review feedback: a merge whose PR has unresolved review threads or a review asking for changes doesn't run, and announce_merge refuses it. announce_merge also refuses a PR no workspace owns, since it can't check those; if the merging rules let it go ahead, make the merge call and it is checked then. If a workspace owns the PR, the first try has Yarvis tell its session to address the feedback; once get_workspace_activity shows the session has finished, try the merge again on a later pass, and it either runs or waits for the user's approval with the feedback shown to them. With no workspace, it goes to the user straight away. Leave the feedback to the session: don't resolve threads, answer reviewers, or tell a session to resolve threads it hasn't addressed."#,
     "\n\n",
@@ -662,6 +666,20 @@ mod tests {
         assert!(prompt.contains("don't tag anyone"));
         assert!(prompt.contains("merge a PR"));
         assert!(prompt.contains("1 hour ago"));
+    }
+
+    #[test]
+    fn keeps_merging_with_the_pass_and_merges_a_stack_from_the_bottom_up() {
+        let prompt = PASS_INSTRUCTIONS;
+        assert!(prompt.contains("never through a workspace's session"));
+        assert!(prompt.contains("Don't tell a session to merge a PR"));
+        assert!(!prompt.contains("by telling a workspace's session to merge"));
+        assert!(prompt.contains("merge it from the bottom up, one layer at a time"));
+        assert!(
+            prompt
+                .contains("only the bottom layer, the one whose base is the repo's default branch")
+        );
+        assert!(prompt.contains("rebase that branch onto the default branch"));
     }
 
     #[test]
