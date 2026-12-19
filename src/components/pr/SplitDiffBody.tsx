@@ -52,7 +52,7 @@ function Gutter({
   cell: SplitCell | null;
   onComment?: (extend: boolean) => void;
   onDragStart?: () => void;
-  onDragOver?: () => void;
+  onDragOver?: (buttons: number) => void;
   /** Inside the open composer's range. */
   selected?: boolean;
   onAsk?: (extend: boolean) => void;
@@ -66,7 +66,7 @@ function Gutter({
     <span
       style={style}
       {...(focusAnchor ? { [FOCUS_ATTR]: "true" } : {})}
-      onMouseOver={onDragOver}
+      onMouseOver={onDragOver ? (e) => onDragOver(e.buttons) : undefined}
       // Top-aligned rather than centred: a line long enough to wrap makes its
       // row several lines tall, and the number belongs beside the line's first
       // visual row, not floating in the middle of the block.
@@ -240,7 +240,9 @@ export default function SplitDiffBody({
                   leftLine != null ? () => comments.startDrag("LEFT", leftLine) : undefined
                 }
                 onDragOver={
-                  leftLine != null ? () => comments.dragOver("LEFT", leftLine) : undefined
+                  leftLine != null
+                    ? (buttons) => comments.dragOver("LEFT", leftLine, buttons)
+                    : undefined
                 }
                 selected={comments.inComposerRange("LEFT", leftLine)}
               />
@@ -256,7 +258,9 @@ export default function SplitDiffBody({
                   rightLine != null ? () => comments.startDrag("RIGHT", rightLine) : undefined
                 }
                 onDragOver={
-                  rightLine != null ? () => comments.dragOver("RIGHT", rightLine) : undefined
+                  rightLine != null
+                    ? (buttons) => comments.dragOver("RIGHT", rightLine, buttons)
+                    : undefined
                 }
                 selected={comments.inComposerRange("RIGHT", rightLine)}
                 onAsk={

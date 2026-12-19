@@ -61,17 +61,16 @@ export interface LineComments {
    */
   openComposer: (side: DiffSide, line: number, extend?: boolean) => void;
   /**
-   * Starts a drag from a line's "+": the composer opens there and follows the
-   * pointer through `dragOver` until the mouse button comes up.
+   * Starts a drag from a line's "+". The range follows the pointer through
+   * `dragOver`, and the composer opens on it when the mouse button comes up.
+   * `buttons` is the mouse event's, so a drag whose mouseup never arrived
+   * (the window lost focus mid-press) ends on the next move.
    */
   startDrag: (side: DiffSide, line: number) => void;
-  dragOver: (side: DiffSide, line: number) => void;
-  /** Whether a line is inside the open composer's range, to shade it. */
+  dragOver: (side: DiffSide, line: number, buttons: number) => void;
+  /** Whether a line is in the range being dragged or the open composer's, to shade it. */
   inComposerRange: (side: DiffSide, line: number | null) => boolean;
-  /**
-   * The current text of the lines a comment covers, for a suggested change, or
-   * null where the provider can't apply one or the text isn't known.
-   */
+  /** Text for a suggested change on these lines, or null where none is offered. */
   suggestionFor: (target: CommentTarget) => string | null;
   closeComposer: () => void;
   submit: (target: CommentTarget, body: string) => Promise<void>;
@@ -197,34 +196,57 @@ export function useLineComments(
     );
   };
 
-  // Where the drag started and the line it is over; a ref because every row's
-  // pointer handler reads it and none of them should re-render for it.
+  // Where the drag started and the line it is over, read by every row's
+  // pointer handler. `dragged` mirrors it for the shading. The composer opens
+  // only on release: opened during the drag, it would sit under the range's
+  // last line, in the pointer's path, and take focus at every step.
   const drag = useRef<{ side: DiffSide; anchor: number; over: number } | null>(null);
-  useEffect(() => {
-    const end = () => {
-      drag.current = null;
-    };
-    window.addEventListener("mouseup", end);
-    return () => window.removeEventListener("mouseup", end);
+  const [dragged, setDragged] = useState<CommentTarget | null>(null);
+
+  const finishDrag = useCallback(() => {
+    const current = drag.current;
+    if (!current) return;
+    drag.current = null;
+    setDragged(null);
+    setMovedToFile(null);
+    setComposer(dragTarget(current.side, current.anchor, current.over));
   }, []);
+
+  useEffect(() => {
+    window.addEventListener("mouseup", finishDrag);
+    window.addEventListener("blur", finishDrag);
+    return () => {
+      window.removeEventListener("mouseup", finishDrag);
+      window.removeEventListener("blur", finishDrag);
+    };
+  }, [finishDrag]);
 
   const startDrag = (side: DiffSide, line: number) => {
     drag.current = { side, anchor: line, over: line };
-    openComposer(side, line);
+    setDragged({ side, line });
   };
 
-  const dragOver = (side: DiffSide, line: number) => {
+  const dragOver = (side: DiffSide, line: number, buttons: number) => {
     const current = drag.current;
-    if (!current || current.side !== side || current.over === line) return;
+    if (!current) return;
+    if ((buttons & 1) === 0) {
+      finishDrag();
+      return;
+    }
+    if (current.side !== side || current.over === line) return;
     current.over = line;
-    setComposer(dragTarget(side, current.anchor, line));
+    setDragged(dragTarget(side, current.anchor, line));
   };
 
-  const inComposerRange = (side: DiffSide, line: number | null) =>
-    line != null &&
-    composer?.side === side &&
-    line >= (composer.startLine ?? composer.line) &&
-    line <= composer.line;
+  const inComposerRange = (side: DiffSide, line: number | null) => {
+    const range = dragged ?? composer;
+    return (
+      line != null &&
+      range?.side === side &&
+      line >= (range.startLine ?? range.line) &&
+      line <= range.line
+    );
+  };
 
   // GitHub applies a `suggestion` block, and only to the new file's lines.
   // Azure Repos isn't offered one, since nothing here confirms it applies it.
@@ -379,8 +401,8 @@ export function LineActions({ children }: { children: React.ReactNode }) {
 
 /**
  * Shades the gutter of a line the open composer covers, so a drag shows what it
- * has selected. Important, since the gutter also carries its row's add/delete
- * colour.
+ * has selected. Marked `!important` so it wins over the add/delete colour
+ * the gutter already carries.
  */
 export const SELECTED_GUTTER_CLASS = "bg-sky-800/60! text-sky-200!";
 
@@ -422,8 +444,8 @@ export function AddCommentButton({
           : undefined
       }
       onClick={(e) => {
-        // A pointer press already opened the composer on mousedown. A keyboard
-        // press (detail 0) has no mousedown, so it opens it here.
+        // A pointer press opens the composer through the drag, on mouseup. A
+        // keyboard press (detail 0) has no mousedown, so it opens it here.
         if (onDragStart && !e.shiftKey && e.detail > 0) return;
         onClick(e.shiftKey);
       }}

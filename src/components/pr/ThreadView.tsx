@@ -3,7 +3,16 @@ import type { DiffSide, ReviewThread } from "../../lib/pr/types";
 import { openExternal } from "../../lib/url";
 import Markdown from "../Markdown";
 
-const FENCE = "```";
+/**
+ * A `suggestion` block for `lines`. The fence is one backtick longer than any
+ * run inside the lines, so code that has its own fence (a Markdown file) can't
+ * close the block early.
+ */
+export function suggestionBlock(lines: string): string {
+  const longest = Math.max(0, ...(lines.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}suggestion\n${lines}\n${fence}\n`;
+}
 
 /**
  * A text box with submit and cancel, used for a new line comment and for a
@@ -59,11 +68,11 @@ export function CommentComposer({
     const at = box?.selectionStart ?? body.length;
     const before = body.slice(0, at);
     const lead = before === "" || before.endsWith("\n") ? "" : "\n";
-    const close = `\n${FENCE}\n`;
-    const block = `${lead}${FENCE}suggestion\n${text}${close}`;
+    const block = lead + suggestionBlock(text);
     setBody(before + block + body.slice(at));
-    // The cursor lands at the end of the suggested lines, ready to edit them.
-    const cursor = before.length + block.length - close.length;
+    // The cursor lands at the end of the suggested lines, just before the
+    // newline that opens the closing fence.
+    const cursor = before.length + block.lastIndexOf("\n", block.length - 2);
     requestAnimationFrame(() => {
       box?.focus();
       box?.setSelectionRange(cursor, cursor);

@@ -113,6 +113,8 @@ export function DiffBody({
             : leftLine != null
               ? { side: "LEFT" as const, line: leftLine }
               : null;
+        const selected =
+          commentAt != null && comments.inComposerRange(commentAt.side, commentAt.line);
         const marked =
           highlight != null &&
           rightLine != null &&
@@ -130,14 +132,14 @@ export function DiffBody({
               style={marked ? FOCUS_STYLE : undefined}
               {...(marked && rightLine === highlight.start ? { [FOCUS_ATTR]: "true" } : {})}
               onMouseOver={
-                commentAt ? () => comments.dragOver(commentAt.side, commentAt.line) : undefined
+                commentAt
+                  ? (e) => comments.dragOver(commentAt.side, commentAt.line, e.buttons)
+                  : undefined
               }
             >
               <span
                 className={`relative flex w-12 shrink-0 select-none items-center justify-end pr-2 text-zinc-600 ${
-                  commentAt && comments.inComposerRange(commentAt.side, commentAt.line)
-                    ? SELECTED_GUTTER_CLASS
-                    : ""
+                  selected ? SELECTED_GUTTER_CLASS : ""
                 }`}
               >
                 {commentAt && (

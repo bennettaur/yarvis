@@ -161,7 +161,7 @@ struct ReviewCommentComposer: View {
                 if let suggestion {
                     Spacer()
                     Button("Suggest change") {
-                        text = appendingSuggestion(text, text: suggestion)
+                        text = appendingSuggestion(text, lines: suggestion)
                         focused = true
                     }
                     .disabled(busy)
