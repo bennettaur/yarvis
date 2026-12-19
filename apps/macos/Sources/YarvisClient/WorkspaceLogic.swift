@@ -589,10 +589,30 @@ public func stackMergePlan(_ stack: PrStack, upTo: Int) -> [Int] {
     return stack.entries[...top].filter { $0.hasPullRequest && !$0.merged }.map(\.number)
 }
 
+/// The layer the Stack tab offers to merge up to, or nil when it offers none.
+/// Merging is `gh stack merge` only, so a stack derived from branch names
+/// because `gh stack` failed can't be merged from Yarvis.
+public func stackMergeTarget(_ read: WorkspaceStack) -> StackEntry? {
+    read.ghStackError == nil ? currentStackLayer(read.stack) : nil
+}
+
+/// What a finished merge says: `gh`'s own output, or a stand-in when it printed nothing.
+public func stackMergeMessage(_ result: StackMergeResult) -> String {
+    if !result.output.isEmpty { return result.output }
+    return result.merged ? "Merged." : "Nothing was merged."
+}
+
 /// The run script a ready repo's Run button starts, or nil when it has none.
 public func runScript(_ repo: WorkspaceRepoDetail) -> String? {
-    guard repo.status == "ready", let script = repo.repo.runScript, !script.isEmpty else { return nil }
+    guard repo.isReady, let script = repo.repo.runScript, !script.isEmpty else { return nil }
     return script
+}
+
+/// What a run terminal types once its shell is up: the script, only when
+/// `pty_exists` said no session was running. A running one, or no answer,
+/// types nothing, since running the script twice is worse than the user typing it.
+public func runInitialCommand(script: String, sessionExists: Bool?) -> String? {
+    sessionExists == false ? script : nil
 }
 
 /// The PTY id of a repo's run terminal, shared with the web app so either
