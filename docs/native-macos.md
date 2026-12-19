@@ -49,7 +49,9 @@ Native:
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
-  with review comments, and the editor.
+  with review comments, and the editor. The agent activity indicator
+  reads `/api/workspaces/agent-activity` every 5 seconds while the page
+  is visible, as the web does.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening

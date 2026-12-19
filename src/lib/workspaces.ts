@@ -208,6 +208,20 @@ export async function listWorkspaces({ showingBadges = false } = {}): Promise<Wo
   return res.json();
 }
 
+/** What a workspace's agent looks to be doing; `blocked` is a pending permission prompt. */
+export type AgentActivity = "working" | "blocked";
+
+/**
+ * The workspaces whose running agent is working or blocked, keyed by id. An
+ * idle agent, or one not running, has no entry. The server infers this from
+ * the session's hooks and transcript writes, so it can lag a few seconds.
+ */
+export async function getAgentActivity(): Promise<Record<string, AgentActivity>> {
+  const res = await sidecarFetch("/api/workspaces/agent-activity");
+  if (!res.ok) return readError(res, "read agent activity");
+  return res.json();
+}
+
 /** `viewing` is for the open workspace, whose header shows its PR's status. */
 export async function getWorkspace(id: string, { viewing = false } = {}): Promise<WorkspaceDetail> {
   const query = viewing && userIsLooking() ? "?viewing=1" : "";

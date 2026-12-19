@@ -970,6 +970,13 @@ done anything, for 7 days is dimmed in the list with an "idle" label giving the
 number of days. It's a hint that the work may be done and the workspace can be
 archived to free its disk space.
 
+While a workspace's agent is in the middle of a turn, a small spinner shows
+on its row in the list and beside its name in the header. An amber ring in
+the same place means the agent is waiting on a permission prompt. It shows
+only for a workspace whose agent tab is running. Yarvis infers this from the
+session's hooks and transcript writes, checked every 5 seconds while the
+window is in front, so it can lag a few seconds behind the agent.
+
 Archived workspaces are hidden from the list. **Show archived** brings them
 back.
 

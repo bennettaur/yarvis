@@ -137,6 +137,8 @@ stubSidecarApi({
     // which doesn't change what they return.
     if (path === "/api/workspaces")
       return json([{ ...EXISTING, lastActiveAt: new Date().toISOString() }, IDLE]);
+    if (path === "/api/workspaces/agent-activity")
+      return json({ [EXISTING.id]: "working", [JUST_CREATED.id]: "blocked" });
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
     if (path === `/api/workspaces/${ARCHIVE_STOPPED.id}`) return json(ARCHIVE_STOPPED);
@@ -218,6 +220,33 @@ describe("WorkspacesPanel", () => {
     const html = await renderToHtml(<WorkspacesPanel />);
 
     expect(html).toContain("web #12 checks failing");
+  });
+
+  it("shows agent activity on the list rows and in the open workspace's header", async () => {
+    const { host, unmount } = await mountForInteraction(
+      <WorkspacesPanel requested={{ id: JUST_CREATED.id }} />,
+    );
+    try {
+      await waitFor(
+        () =>
+          host.querySelector('main [aria-label="Agent is waiting on a permission prompt"]') !==
+          null,
+        "the open workspace's activity in its header",
+      );
+      const row = [...host.querySelectorAll("aside li button")].find((b) =>
+        b.textContent?.includes(EXISTING.name),
+      );
+      expect(row).toBeDefined();
+      expect(row?.querySelector('[aria-label="Agent is working"]')).toBeInstanceOf(Element);
+      // The idle workspace's row has none.
+      const idleRow = [...host.querySelectorAll("aside li button")].find((b) =>
+        b.textContent?.includes(IDLE.name),
+      );
+      expect(idleRow).toBeDefined();
+      expect(idleRow?.querySelector('[role="img"]')).toBeNull();
+    } finally {
+      unmount();
+    }
   });
 
   it("marks a workspace idle for a week or more, and dims its name", async () => {
