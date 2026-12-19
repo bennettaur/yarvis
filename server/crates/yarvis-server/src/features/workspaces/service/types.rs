@@ -94,6 +94,11 @@ pub struct Repo {
     /// How factory builds reach GitHub: `user` (the user's own login) or
     /// `app` (the yarvis GitHub App).
     pub github_identity: String,
+    /// The least isolation a factory build on this repo gets, whatever its
+    /// line says: `host`, `locked` or `container`. `None` for no floor.
+    pub min_builder_isolation: Option<String>,
+    /// Whether the repo builds and tests on Linux, which `container` needs.
+    pub container_builds: bool,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

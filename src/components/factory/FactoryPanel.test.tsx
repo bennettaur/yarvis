@@ -5,6 +5,7 @@ import {
   type FactoryFeedSkip,
   type FactoryRequest,
   type FactoryRun,
+  type FactoryRunMetrics,
   type FactoryStep,
   NOTE_SAVED,
   type PrReview,
@@ -70,6 +71,7 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     githubIdentity: null,
     approvalReviewId: null,
     prReadyAt: null,
+    builderIsolation: null,
     openRequestPurpose: null,
     workStreamId: null,
     shippedHeadSha: null,
@@ -129,6 +131,7 @@ let runsReads = 0;
 /** When set, answering fails with this status. */
 let answerStatus: number | null = null;
 let unreadNoteIds: string[] = [];
+let metrics: FactoryRunMetrics | null = null;
 /** How the server answers a note: delivered or not, or a refusal. */
 let noteReply: { delivered: boolean } | { error: string } = { delivered: false };
 
@@ -181,6 +184,7 @@ stubSidecarApi({
         events,
         requests: requests.filter((q) => q.runId === found.id),
         unreadNoteIds,
+        metrics,
       });
     }
     runsReads += 1;
@@ -205,6 +209,7 @@ beforeEach(() => {
   events = [];
   answerStatus = null;
   unreadNoteIds = [];
+  metrics = null;
   noteReply = { delivered: false };
 });
 
@@ -1125,6 +1130,47 @@ describe("FactoryRunPage pause and notes", () => {
     buttonNamed(second.host, "Resume this run")?.click();
     await waitFor(() => posts.some((p) => p.path === "/api/factory/runs/f1/resume"), "the resume");
     second.unmount();
+  });
+
+  it("shows an ended run's isolation and metrics, with nulls as not recorded", async () => {
+    runs = [run({ status: "failed", builderIsolation: "host" })];
+    metrics = {
+      builderIsolation: "host",
+      outcome: "failed",
+      outcomeReason: "the build broke",
+      reviewerFixRounds: 1,
+      ciFixRounds: null,
+      buildSeconds: 3725,
+      firstCommitSeconds: 42,
+      mergeSeconds: null,
+      inputTokens: 6,
+      outputTokens: 1720,
+      cacheReadTokens: 350100,
+      cacheWriteTokens: 32010,
+      transcripts: 2,
+      sandboxDenials: 2,
+      missingToolCommands: null,
+      bellItems: 1,
+    };
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.querySelector("[aria-label='Run metrics']") !== null, "the metrics");
+    const text = host.textContent ?? "";
+    expect(text).toContain("Builder: host");
+    expect(text).toContain("Build time1h 2m");
+    expect(text).toContain("To first commit42s");
+    expect(text).toContain("CI fix roundsnot recorded");
+    expect(text).toContain("6 / 1,720 / 350,100 / 32,010");
+    expect(text).toContain("Commands not foundnot recorded");
+    expect(text).toContain("Read from 2 Claude Code transcripts.");
+    unmount();
+  });
+
+  it("shows no metrics block before the run's metrics are recorded", async () => {
+    runs = [run({ status: "building", stage: "build" })];
+    const { host, unmount } = await mountForInteraction(runPage());
+    await waitFor(() => host.textContent?.includes("Tell the run something") ?? false, "the page");
+    expect(host.querySelector("[aria-label='Run metrics']")).toBeNull();
+    unmount();
   });
 
   it("saves a note without asking, and marks a note no session has had", async () => {

@@ -105,6 +105,53 @@ pub enum OnVague {
     Ask,
 }
 
+/// How a line's builder is kept away from the user's credentials. Ordered
+/// from least to most isolated, so the stricter of two is the larger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BuilderIsolation {
+    /// The builder runs as the user's own Claude Code, as any workspace does.
+    #[default]
+    Host,
+    /// Claude Code's sandbox, locked down, without the user's settings.
+    Locked,
+    /// A Linux VM with none of the user's credentials in it.
+    Container,
+}
+
+impl BuilderIsolation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Locked => "locked",
+            Self::Container => "container",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "host" => Some(Self::Host),
+            "locked" => Some(Self::Locked),
+            "container" => Some(Self::Container),
+            _ => None,
+        }
+    }
+
+    /// Whether the factory can launch a builder this way yet. Only `host`
+    /// exists; the other modes are refused on save and at build start until
+    /// their launch code lands.
+    pub fn is_available(self) -> bool {
+        self == Self::Host
+    }
+
+    pub fn unavailable_message(self) -> String {
+        format!(
+            "builder isolation \"{}\" isn't available yet: only \"host\" builds today",
+            self.as_str()
+        )
+    }
+}
+
 /// Run gate A: whether the user approves the criteria before the build.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -225,6 +272,10 @@ pub struct FactoryLine {
     /// filed with their login.
     #[serde(default = "default_confirm_fed")]
     pub confirm_fed: bool,
+    /// How the line's builders are isolated. A repo's
+    /// `minBuilderIsolation` can raise it for that repo's runs.
+    #[serde(default)]
+    pub builder_isolation: BuilderIsolation,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -343,6 +394,13 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
         if let Some(feeder) = &line.feeder {
             validate_feeder(line, feeder)?;
         }
+        if !line.builder_isolation.is_available() {
+            return Err(format!(
+                "line \"{}\": {}",
+                line.id,
+                line.builder_isolation.unavailable_message()
+            ));
+        }
     }
     Ok(())
 }
@@ -448,6 +506,8 @@ mod tests {
         let mut lines = vec![line()];
         validate_shape(&mut lines).unwrap();
         assert_eq!(lines[0].name, "Self improve");
+        // Saved before the setting existed, so it builds on the host.
+        assert_eq!(lines[0].builder_isolation, BuilderIsolation::Host);
     }
 
     #[test]
@@ -479,6 +539,14 @@ mod tests {
             (
                 "send a PR back at most 5 times",
                 Box::new(|l| l.fix_rounds = 6),
+            ),
+            (
+                "\"locked\" isn't available yet",
+                Box::new(|l| l.builder_isolation = BuilderIsolation::Locked),
+            ),
+            (
+                "\"container\" isn't available yet",
+                Box::new(|l| l.builder_isolation = BuilderIsolation::Container),
             ),
             (
                 "one of the line's repos",

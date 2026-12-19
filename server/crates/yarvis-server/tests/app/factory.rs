@@ -35,7 +35,7 @@ pub(crate) async fn add_repo(api: &Api) -> Uuid {
     add_repo_named(api, "widget").await
 }
 
-async fn add_repo_named(api: &Api, name: &str) -> Uuid {
+pub(crate) async fn add_repo_named(api: &Api, name: &str) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
          VALUES ($1, 'acme', $1, 'git@github.com:acme/' || $1 || '.git', '/tmp/' || $1)

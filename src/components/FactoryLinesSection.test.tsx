@@ -170,7 +170,25 @@ describe("FactoryLinesSection", () => {
         fixRounds: 2,
         feeder: null,
         confirmFed: true,
+        builderIsolation: "host",
       },
+    ]);
+    unmount();
+  });
+
+  it("offers only the host builder until the other modes can build", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    await waitFor(
+      () => host.querySelector("[aria-label='Builder isolation']") !== null,
+      "the isolation picker",
+    );
+    const options = [
+      ...(host.querySelector<HTMLSelectElement>("[aria-label='Builder isolation']")?.options ?? []),
+    ].map((o) => [o.value, o.disabled]);
+    expect(options).toEqual([
+      ["host", false],
+      ["locked", true],
+      ["container", true],
     ]);
     unmount();
   });

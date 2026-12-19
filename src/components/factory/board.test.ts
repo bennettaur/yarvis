@@ -158,6 +158,7 @@ describe("an app run with an open PR", () => {
       githubIdentity: "app",
       approvalReviewId: null,
       prReadyAt: null,
+      builderIsolation: null,
       openRequestPurpose: null,
       ...over,
     });
