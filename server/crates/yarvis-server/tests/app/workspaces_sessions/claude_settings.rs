@@ -1,5 +1,5 @@
-//! The `fixtures/` files are what an earlier release generated for the same inputs,
-//! so a rewrite of an existing workspace's settings changes nothing.
+//! The `fixtures/` files are the expected output for fixed inputs. A rewrite of an
+//! existing workspace must leave its hook commands unchanged.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -543,6 +543,22 @@ fn settles_held_prompts_after_every_tool_call_and_at_the_end_of_a_turn_without_w
             .unwrap();
         assert_eq!(settle["async"], true, "{event}");
     }
+}
+
+#[test]
+fn approves_only_the_yarvis_mcp_server() {
+    let settings = build(json!({}), &[]);
+
+    assert_eq!(settings["enabledMcpjsonServers"], json!(["yarvis"]));
+    assert_eq!(settings.get("enableAllProjectMcpServers"), None);
+}
+
+#[test]
+fn keeps_the_mcp_servers_the_user_approved_without_repeating_ours() {
+    let once = build(json!({ "enabledMcpjsonServers": ["theirs"] }), &[]);
+    let twice = build(once, &[]);
+
+    assert_eq!(twice["enabledMcpjsonServers"], json!(["theirs", "yarvis"]));
 }
 
 #[test]

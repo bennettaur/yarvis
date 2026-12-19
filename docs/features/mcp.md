@@ -337,13 +337,16 @@ from the terminal's `YARVIS_SESSION_KEY`, with an `X-Yarvis-Session-Token` from
 `YARVIS_SESSION_TOKEN` to prove it, so a question shows up against the right
 terminal.
 
-Claude Code asks you to approve the project's MCP server the first time it sees
-it.
+Claude Code doesn't ask you to approve the `yarvis` server: Yarvis lists it under
+`enabledMcpjsonServers` in the workspace's `.claude/settings.json`. Claude Code
+honors that once you accept its trust prompt for the folder. Other servers in
+`.mcp.json` still need your approval.
 
 Two caveats:
 
-- A workspace created by an older version of Yarvis gets the file the next
-  time it is provisioned.
+- A workspace created by an older version of Yarvis gets `.mcp.json` the next
+  time it is provisioned, and the approval the next time Yarvis writes its
+  `.claude/settings.json`.
 - Only sessions the app can navigate to get the variables: a workspace's agent
   session, and workspace or Terminal-tab panes. These are the same sessions
   that can raise an attention item.
