@@ -71,6 +71,9 @@ pub struct Checkout<'a> {
     pub target_branch: &'a str,
     pub clone: &'a Path,
     pub worktree: &'a Path,
+    /// The build workspace's `code_in_container`, read from the database:
+    /// there is no host checkout to check for tampering.
+    pub code_in_container: bool,
     /// The lock fetches into `repo` take.
     pub repo_lock: String,
 }
@@ -183,7 +186,11 @@ pub async fn take(
     let runner = state.workspaces.git();
     let repo = checkout.repo;
 
-    let findings = check_before_write(runner, checkout.clone, checkout.worktree).await;
+    let findings = if checkout.code_in_container {
+        Vec::new()
+    } else {
+        check_before_write(runner, checkout.clone, checkout.worktree).await
+    };
     if !findings.is_empty() {
         return Err(format!(
             "the build's checkout shows signs of tampering: {}",

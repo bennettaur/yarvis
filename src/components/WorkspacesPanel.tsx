@@ -96,6 +96,20 @@ function StatusBadge({ status }: { status: WorkspaceStatus }) {
   );
 }
 
+const IN_CONTAINER_HINT =
+  "This build's code lives in its container. There is no checkout on this Mac.";
+
+function InContainerBadge() {
+  return (
+    <span
+      title={IN_CONTAINER_HINT}
+      className="rounded bg-sky-900/40 px-1.5 py-0.5 text-xs text-sky-200"
+    >
+      In container
+    </span>
+  );
+}
+
 const REPO_STATUS_STYLES: Record<WorkspaceRepoStatus, string> = {
   pending: "bg-zinc-800 text-zinc-400",
   provisioning: "bg-amber-900/40 text-amber-200",
@@ -476,6 +490,7 @@ export default function WorkspacesPanel({
                           </span>
                         )}
                         <WorkspacePrBadges prs={ws.prs} />
+                        {ws.codeInContainer && <InContainerBadge />}
                         <StatusBadge status={ws.status} />
                       </span>
                     </button>
@@ -1306,6 +1321,7 @@ function WorkspaceDetailView({
         <div className="flex items-center gap-2">
           <WorkspaceNameHeading name={detail.name} onRename={rename} />
           <StatusBadge status={detail.status} />
+          {detail.codeInContainer && <InContainerBadge />}
           <span className="ml-auto truncate font-mono text-xs text-zinc-500">
             {detail.rootPath}
           </span>
@@ -1355,8 +1371,8 @@ function WorkspaceDetailView({
               <RepoStatusBadge status={wr.status} />
               {/* The worktree, not the workspace root the header copies: in a
                   multi-repo workspace that is the folder a command is run in. */}
-              <CopyPathButton path={wr.worktreePath} />
-              {wr.repo.runScript && wr.status === "ready" && (
+              {!detail.codeInContainer && <CopyPathButton path={wr.worktreePath} />}
+              {!detail.codeInContainer && wr.repo.runScript && wr.status === "ready" && (
                 <button
                   type="button"
                   onClick={() => setRunRepo(wr)}
@@ -1616,7 +1632,7 @@ function WorkspaceDetailView({
                 />
               </div>
             );
-            if (!runRepo) return terminalArea;
+            if (!runRepo || detail.codeInContainer) return terminalArea;
             const runPanel = (
               <div className="flex h-full min-h-0 min-w-0 flex-col">
                 <div className="flex shrink-0 items-center justify-between bg-zinc-900 px-3 py-1 text-xs text-zinc-400">
@@ -1655,7 +1671,9 @@ function WorkspaceDetailView({
           second={
             // The side panel polls git in worktrees the archive is deleting, which
             // the server refuses until the teardown lands or stops.
-            archiveRunning ? (
+            detail.codeInContainer ? (
+              <p className="p-3 text-xs text-zinc-500">The code lives in this build's container.</p>
+            ) : archiveRunning ? (
               <p className="p-3 text-xs text-zinc-500">Removing worktrees…</p>
             ) : (
               <WorkspaceSidePanel

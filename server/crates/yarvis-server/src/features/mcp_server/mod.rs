@@ -29,6 +29,7 @@ use self::handler::{Caller, YarvisMcp};
 use self::origin::{is_uuid_shaped, question_origin};
 use crate::AppState;
 use crate::features::factory::steps::{bound_step, in_flight_run_workspace, session_key_workspace};
+use crate::features::workspaces::service as workspaces;
 
 /// Identifies the server to clients, and names it in a workspace's `.mcp.json`.
 pub const MCP_SERVER_NAME: &str = "yarvis";
@@ -170,8 +171,24 @@ async fn serve(
         }
         Err(_) => None,
     };
+    let workspace_id = workspace_header.and_then(|v| Uuid::parse_str(v).ok());
+    // Unknown counts as a container build's: it only hides tools.
+    let code_in_container = match (workspace_id, state.db.pool()) {
+        (None, _) => false,
+        (Some(id), Ok(db)) => workspaces::code_in_container(db, id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("[mcp] couldn't read the caller's workspace: {e}");
+                true
+            }),
+        (Some(_), Err(e)) => {
+            tracing::warn!("[mcp] couldn't read the caller's workspace: {e}");
+            true
+        }
+    };
     let caller = Caller {
-        workspace_id: workspace_header.and_then(|v| Uuid::parse_str(v).ok()),
+        workspace_id,
+        code_in_container,
         origin,
         proven_terminal,
         factory_step,

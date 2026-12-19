@@ -23,6 +23,8 @@ export interface Workspace {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** The build's code lives in a container: the repos have rows but no checkout on this host. */
+  codeInContainer: boolean;
 }
 
 /** One PR linked to a workspace repo, with its status as the poller last read it. */

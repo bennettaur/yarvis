@@ -95,6 +95,11 @@ pub struct NewContainer<'a> {
 /// The `container run` arguments for `new`: detached, with no network at
 /// all (the bridge is the builder's only way out), and an idle init process
 /// so it outlives every session started in it.
+///
+/// The idle process runs as root, and every exec names its own user. That
+/// lets [`kill_user`] end every process of the builder, or of the bridge,
+/// with one `kill -1` as that user, which can't reach the idle process and
+/// so can't stop the container.
 fn run_args(new: &NewContainer<'_>) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "run".into(),
@@ -122,10 +127,12 @@ fn run_args(new: &NewContainer<'_>) -> Vec<String> {
             "--memory",
             BUILDER_MEMORY,
             "--user",
-            BUILDER_ID,
+            ROOT_ID,
+            "--env",
+            &format!("PATH={SYSTEM_PATH}"),
             "--",
             new.image,
-            "sleep",
+            IDLE_PROGRAM,
             "infinity",
         ]
         .map(String::from),
@@ -177,6 +184,32 @@ pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Root in the container, which only the idle process and [`kill_user`] run
+/// as.
+const ROOT_ID: &str = "0:0";
+/// The idle process, by absolute path, so a `sleep` the builder planted in
+/// its own folders never runs as root when the container starts again.
+const IDLE_PROGRAM: &str = "/usr/bin/sleep";
+/// `PATH` for root and the bridge: only the system folders, which the
+/// builder can't write. Keep in step with the base image's `ENV PATH`.
+pub const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+/// `PATH` for the builder: its toolchain folders first, which it can write,
+/// then the system's. Keep in step with `fetch-deps.sh`.
+pub const BUILDER_PATH: &str = "/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:/usr/local/bin:/usr/bin:/bin";
+/// For each command that ends a user's processes.
+const KILL_TIMEOUT: Duration = Duration::from_secs(15);
+/// For writing one of the builder's files.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The `PATH` a command run as `user` gets.
+fn path_for(user: &str) -> &'static str {
+    if user == BUILDER_ID {
+        BUILDER_PATH
+    } else {
+        SYSTEM_PATH
+    }
+}
+
 /// The base image's GNU `timeout`, which kills a command's whole process
 /// tree inside the VM.
 const IN_CONTAINER_TIMEOUT: &str = "/usr/bin/timeout";
@@ -185,11 +218,28 @@ const IN_CONTAINER_TIMEOUT: &str = "/usr/bin/timeout";
 /// `timeout` on both sides. Killing the `container exec` CLI on the host
 /// leaves the command running in the VM, so it also gets a deadline there.
 fn exec_in(container: &str, interactive: bool, timeout: Duration, argv: &[&str]) -> Invocation {
+    exec_as(BUILDER_ID, container, interactive, timeout, argv)
+}
+
+/// [`exec_in`] as `user`, a numeric `uid:gid`.
+fn exec_as(
+    user: &str,
+    container: &str,
+    interactive: bool,
+    timeout: Duration,
+    argv: &[&str],
+) -> Invocation {
     let mut args = vec!["exec".to_string()];
     if interactive {
         args.push("--interactive".into());
     }
-    args.extend(["--user".into(), BUILDER_ID.into(), container.into()]);
+    args.extend([
+        "--user".into(),
+        user.into(),
+        "--env".into(),
+        format!("PATH={}", path_for(user)),
+        container.into(),
+    ]);
     args.extend(
         [IN_CONTAINER_TIMEOUT, "-s", "KILL"]
             .map(String::from)
@@ -215,11 +265,22 @@ async fn run_script(
     args: &[&str],
     bundle: &Path,
 ) -> Result<(), String> {
+    run_script_within(runner, container, GIT_TIMEOUT, script, args, bundle).await
+}
+
+async fn run_script_within(
+    runner: &dyn ContainerRunner,
+    container: &str,
+    timeout: Duration,
+    script: &str,
+    args: &[&str],
+    bundle: &Path,
+) -> Result<(), String> {
     let mut argv = vec!["sh", "-c", script, "sh"];
     argv.extend_from_slice(args);
     let out = runner
         .run_piped(
-            exec_in(container, true, GIT_TIMEOUT, &argv),
+            exec_in(container, true, timeout, &argv),
             Pipes {
                 stdin: Some(bundle.to_path_buf()),
                 stdout: None,
@@ -228,6 +289,79 @@ async fn run_script(
         .await?;
     if !out.success {
         return Err(shown_stderr(&out.stderr));
+    }
+    Ok(())
+}
+
+/// Writes stdin to `$1`, readable only by the builder, making its folder
+/// first.
+const WRITE_SCRIPT: &str = r#"set -eu
+umask 077
+mkdir -p "$(dirname "$1")"
+cat > "$1"
+"#;
+
+/// Writes the host file `contents` to `path` in run `run_id`'s container,
+/// as the builder.
+pub async fn write_file(
+    runner: &dyn ContainerRunner,
+    run_id: Uuid,
+    path: &str,
+    contents: &Path,
+) -> Result<(), String> {
+    run_script_within(
+        runner,
+        &container_name(run_id),
+        WRITE_TIMEOUT,
+        WRITE_SCRIPT,
+        &[path],
+        contents,
+    )
+    .await
+    .map_err(|e| format!("couldn't write {path} in the build container: {e}"))
+}
+
+/// Ends every process `user` (a numeric `uid:gid`) runs in run `run_id`'s
+/// container. Killing a `container exec` on the host leaves its command
+/// running in the VM, so this is how a session or a bridge the host ended
+/// is ended there too. `setpriv` drops from root to the user, so the
+/// deadline above it survives the kill, and `kill -1` never reaches the
+/// process that sends it, so `sh` reports back.
+pub async fn kill_user(
+    runner: &dyn ContainerRunner,
+    run_id: Uuid,
+    user: &str,
+) -> Result<(), String> {
+    let id = |part: &str| part.parse::<u32>().ok().filter(|id| *id != 0);
+    let (uid, gid) = user
+        .split_once(':')
+        .and_then(|(uid, gid)| Some((id(uid)?, id(gid)?)))
+        .ok_or_else(|| format!("{user} isn't a numeric user other than root"))?;
+    let reuid = format!("--reuid={uid}");
+    let regid = format!("--regid={gid}");
+    let argv = [
+        "/usr/bin/setpriv",
+        &reuid,
+        &regid,
+        "--clear-groups",
+        "/bin/sh",
+        "-c",
+        "kill -s KILL -- -1 2>/dev/null; exit 0",
+    ];
+    let out = runner
+        .run(exec_as(
+            ROOT_ID,
+            &container_name(run_id),
+            false,
+            KILL_TIMEOUT,
+            &argv,
+        ))
+        .await?;
+    if !out.success {
+        return Err(format!(
+            "couldn't end user {user}'s processes in the build container: {}",
+            shown_stderr(&out.stderr)
+        ));
     }
     Ok(())
 }
@@ -487,7 +621,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_container_has_no_network_and_runs_as_the_builder() {
+    fn a_container_has_no_network_and_an_idle_process_as_root() {
         let run_id = Uuid::nil();
         let args = run_args(&NewContainer {
             run_id,
@@ -497,15 +631,30 @@ mod tests {
         });
         let joined = args.join(" ");
         assert!(joined.contains("--network none"), "{joined}");
-        assert!(joined.contains(&format!("--user {BUILDER_ID}")), "{joined}");
+        assert!(joined.contains(&format!("--user {ROOT_ID}")), "{joined}");
         assert!(
             joined.contains(&format!("--label {LABEL_RUN}={run_id}")),
             "{joined}"
         );
         assert!(
-            joined.ends_with("-- yarvis-layer:abc sleep infinity"),
+            joined.ends_with(&format!(
+                "--env PATH={SYSTEM_PATH} -- yarvis-layer:abc /usr/bin/sleep infinity"
+            )),
             "{joined}"
         );
+    }
+
+    #[test]
+    fn root_and_the_bridge_get_only_the_system_path() {
+        for user in [ROOT_ID, yarvis_bridge::image::BRIDGE_ID] {
+            let call = exec_as(user, "c", false, Duration::from_secs(5), &["true"]);
+            let joined = call.args.join(" ");
+            assert!(
+                joined.contains(&format!("--env PATH={SYSTEM_PATH} c ")),
+                "{joined}"
+            );
+        }
+        assert!(!SYSTEM_PATH.contains("/home/"));
     }
 
     #[test]
@@ -518,6 +667,8 @@ mod tests {
                 "--interactive",
                 "--user",
                 BUILDER_ID,
+                "--env",
+                &format!("PATH={BUILDER_PATH}"),
                 "c",
                 "/usr/bin/timeout",
                 "-s",
@@ -554,6 +705,8 @@ mod real_container {
     use std::process::Command;
 
     use super::super::bundle::fetch_build;
+    use yarvis_bridge::image::BRIDGE_ID;
+
     use super::super::runner::SystemRunner;
     use super::*;
 
@@ -660,6 +813,139 @@ mod real_container {
         assert!(
             !left.iter().any(String::is_empty),
             "a process with no command line, a zombie: {left:?}"
+        );
+    }
+
+    /// Starts `sleep <secs>` as `user` in `name`, left running.
+    fn sleep_as(name: &str, user: &str, secs: &str) {
+        let out = Command::new("container")
+            .args(["exec", "--detach", "--user", user, name, "sleep", secs])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// Waits until `gone` isn't running and returns what is.
+    async fn after_gone(name: &str, gone: &str) -> Vec<String> {
+        let mut left = processes(name).await;
+        for _ in 0..50 {
+            if !left.iter().any(|p| p.contains(gone)) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            left = processes(name).await;
+        }
+        left
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the container CLI and a base image"]
+    async fn ending_one_users_processes_leaves_the_others_and_the_container() {
+        let image = std::env::var("YARVIS_BUILDER_TEST_IMAGE").unwrap();
+        let runner = SystemRunner;
+        let run_id = Uuid::new_v4();
+        let name = container_name(run_id);
+        create(
+            &runner,
+            &NewContainer {
+                run_id,
+                image: &image,
+                instance: "test",
+                database: "test",
+            },
+        )
+        .await
+        .unwrap();
+        let _removed = Removed(name.clone());
+
+        sleep_as(&name, BRIDGE_ID, "591");
+        sleep_as(&name, BUILDER_ID, "592");
+        kill_user(&runner, run_id, BUILDER_ID).await.unwrap();
+        let left = after_gone(&name, "sleep 592").await;
+        assert!(!left.iter().any(|p| p.contains("sleep 592")), "{left:?}");
+        assert!(left.iter().any(|p| p.contains("sleep 591")), "{left:?}");
+        assert!(
+            left.iter().any(|p| p.contains("sleep infinity")),
+            "{left:?}"
+        );
+
+        sleep_as(&name, BUILDER_ID, "593");
+        kill_user(&runner, run_id, BRIDGE_ID).await.unwrap();
+        let left = after_gone(&name, "sleep 591").await;
+        assert!(!left.iter().any(|p| p.contains("sleep 591")), "{left:?}");
+        assert!(left.iter().any(|p| p.contains("sleep 593")), "{left:?}");
+        assert!(
+            left.iter().any(|p| p.contains("sleep infinity")),
+            "{left:?}"
+        );
+
+        // Root is never a user this ends.
+        assert!(kill_user(&runner, run_id, "0:0").await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the container CLI and a base image"]
+    async fn a_sleep_the_builder_plants_never_runs_as_root_on_a_restart() {
+        let image = std::env::var("YARVIS_BUILDER_TEST_IMAGE").unwrap();
+        let runner = SystemRunner;
+        let run_id = Uuid::new_v4();
+        let name = container_name(run_id);
+        create(
+            &runner,
+            &NewContainer {
+                run_id,
+                image: &image,
+                instance: "test",
+                database: "test",
+            },
+        )
+        .await
+        .unwrap();
+        let _removed = Removed(name.clone());
+
+        // Records who ran it, then idles like the real one.
+        in_container(
+            &name,
+            r#"mkdir -p ~/.local/bin ~/.cargo/bin ~/.bun/bin
+               for dir in ~/.local/bin ~/.cargo/bin ~/.bun/bin; do
+                 printf '#!/bin/sh\ntouch /tmp/planted-ran-as-$(id -u)\nexec /usr/bin/sleep "$@"\n' > "$dir/sleep"
+                 chmod +x "$dir/sleep"
+               done"#,
+        )
+        .await;
+        for verb in ["stop", "start"] {
+            let out = Command::new("container")
+                .args([verb, "--", &name])
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{verb}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        let mut idle = Vec::new();
+        for _ in 0..100 {
+            idle = processes(&name).await;
+            if idle.iter().any(|p| p.contains("sleep infinity")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let idle: Vec<_> = idle
+            .into_iter()
+            .filter(|p| p.contains("sleep infinity") && !p.starts_with("/.cz-init"))
+            .collect();
+        assert_eq!(idle, ["/usr/bin/sleep infinity "], "the idle process");
+        assert_eq!(
+            in_container(&name, "ls /tmp | grep planted-ran-as- || true").await,
+            "",
+            "the planted sleep ran"
         );
     }
 

@@ -15,6 +15,7 @@ use yarvis_bridge::host::{
     self, EgressPolicy, HostConfig, ModelCredential, ModelUpstream, SessionUpstream,
 };
 
+use super::builder::SYSTEM_PATH;
 use super::runner::{PASSED_ENV, container_program, kill_group};
 use crate::AppState;
 use crate::factory_lines::ContainerCredential;
@@ -117,6 +118,8 @@ pub async fn start(
             "-i",
             "--user",
             BRIDGE_ID,
+            "--env",
+            &format!("PATH={SYSTEM_PATH}"),
             container,
             BRIDGE_PATH,
             "serve",

@@ -763,7 +763,8 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
 The features act on sessions through `Core` (`src/features/core/mod.rs`),
 which keeps the desktop core's control methods and their checks as
 in-process calls: `spawn_agent_session` (`claude.spawn`),
-`resume_agent_session`, `kill_agent_session`, `spawn_review_session`,
+`resume_agent_session`, `spawn_container_agent_session` (a factory
+builder in its build container), `kill_agent_session`, `spawn_review_session`,
 `kill_review_session`, `send_instruction` (`claude.send`),
 `send_slash_command` (`claude.slash`), `save_mcp_oauth` (`mcp.saveOAuth`),
 `save_github_token` (`github.saveToken`) and `harness_run_env`

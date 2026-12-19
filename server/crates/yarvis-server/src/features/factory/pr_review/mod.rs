@@ -498,19 +498,21 @@ async fn launch(
         .map_err(|e| e.to_string())?
         .ok_or("the run is gone")?;
     let pr_number = run.pr_number.ok_or("the run has no PR")?;
-    let (worktree, clone, target_branch, remote_url): (String, String, String, String) =
-        sqlx::query_as(
-            "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url
+    type Row = (String, String, String, String, bool);
+    let (worktree, clone, target_branch, remote_url, code_in_container): Row = sqlx::query_as(
+        "SELECT wr.worktree_path, r.primary_clone_path, wr.base_branch, r.clone_url,
+                    w.code_in_container
              FROM workspace_repos wr
              JOIN repos r ON r.id = wr.repo_id
+             JOIN workspaces w ON w.id = wr.workspace_id
              WHERE wr.workspace_id = $1 AND wr.repo_id = $2 LIMIT 1",
-        )
-        .bind(workspace)
-        .bind(run.repo_id)
-        .fetch_optional(db)
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the build workspace has no checkout")?;
+    )
+    .bind(workspace)
+    .bind(run.repo_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or("the build workspace has no checkout")?;
 
     // Kept until the run ends; a crash leaves it for the startup sweep.
     let context = tempfile::Builder::new()
@@ -525,6 +527,7 @@ async fn launch(
         target_branch: &target_branch,
         clone: Path::new(&clone),
         worktree: Path::new(&worktree),
+        code_in_container,
         repo_lock: snapshot::snapshot_lock(run.repo_id),
     };
     let read = snapshot::take(state, &checkout, pr_number, &head, context.path()).await?;

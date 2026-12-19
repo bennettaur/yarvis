@@ -102,6 +102,8 @@ impl ContainerRunner for Fake {
                     "exec",
                     "--user",
                     "1000:1000",
+                    "--env",
+                    _,
                     name,
                     "/usr/bin/timeout",
                     "-s",
