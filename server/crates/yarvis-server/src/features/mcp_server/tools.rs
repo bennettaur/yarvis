@@ -34,9 +34,26 @@ const ISO_DURATION_PATTERN: &str = r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(
 
 const ASK_CALLER_GUIDANCE: &str = "The user sees them in the Yarvis app, with your task and reason beside them, and can answer from wherever they are instead of switching to this session. Use it when you need a decision you can't make from the code or the request and would otherwise stop and wait.";
 
-const ASK_WAIT_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting.";
+const ASK_WAIT_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting. For a question that shouldn't hold up your work, pass wait: false: it returns at once with a questionId, the user answers from their inbox whenever they get to it, and list_questions returns the answer later. Ask that way instead of leaving an open question in a pull request description.";
+
+/// The MCP `ask_user` alone takes `wait`: the in-app agent's chat turn ends
+/// when it replies, so nothing would be left to pick up a later answer.
+fn ask_user_schema() -> Value {
+    let mut schema = ask_input_schema();
+    schema["properties"]["wait"] = serde_json::json!({
+        "description": "Wait for the answer (default true). false returns at once with a questionId, for a question you can carry on without; pick up the answer later with list_questions",
+        "type": "boolean"
+    });
+    schema
+}
 
 const WAIT_FOR_ANSWER_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day, then returns the answers, a decline, or 'pending' again.";
+
+// `list_questions` takes nothing: the caller's verified session decides
+// whose questions it lists. Not a doc comment, which would become the
+// schema's description.
+#[derive(Deserialize, JsonSchema)]
+pub struct ListQuestionsArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -280,7 +297,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "ask_user",
             "Ask the user",
             ask_description(ASK_CALLER_GUIDANCE, Some(ASK_WAIT_GUIDANCE)),
-            ask_input_schema(),
+            ask_user_schema(),
             // Not read-only: it stores the question and rings the bell.
             Hints {
                 read_only: false,
@@ -295,6 +312,14 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "Wait for an answer",
             wait_description(Some(WAIT_FOR_ANSWER_GUIDANCE)),
             wait_input_schema(),
+            READ_ONLY,
+            Needs::Nothing,
+        ),
+        def(
+            "list_questions",
+            "List your questions",
+            "List the questions this terminal's sessions asked the user with ask_user, newest first, up to 20: each one's questionId, task, status ('pending', 'answered' or 'declined'), when it was asked and answered, and the answers once there are some. Use it to pick up answers to questions asked with wait: false, and check it before finishing or opening a pull request. Only works from a terminal Yarvis launched.".into(),
+            input_schema::<ListQuestionsArgs>(),
             READ_ONLY,
             Needs::Nothing,
         ),

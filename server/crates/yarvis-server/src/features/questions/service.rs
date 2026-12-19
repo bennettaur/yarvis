@@ -195,6 +195,22 @@ pub async fn list_pending_questions(
     .await
 }
 
+/// A session's most recent questions, whatever their status, newest first.
+pub async fn list_recent_questions(
+    db: &PgPool,
+    session_key: &str,
+    limit: i64,
+) -> sqlx::Result<Vec<AgentQuestion>> {
+    sqlx::query_as(
+        "SELECT * FROM agent_questions WHERE session_key = $1
+         ORDER BY created_at DESC LIMIT $2",
+    )
+    .bind(session_key)
+    .bind(limit)
+    .fetch_all(db)
+    .await
+}
+
 #[derive(Debug, Clone)]
 pub enum QuestionReply {
     Answered(Vec<QuestionAnswer>),

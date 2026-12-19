@@ -529,6 +529,7 @@ mod endpoint {
                 "ask_user",
                 "forget",
                 "list_memories",
+                "list_questions",
                 "recall",
                 "remember",
                 "take_note",
@@ -1462,6 +1463,92 @@ mod ask_user {
             .unwrap();
             assert_eq!(stored, expected);
         }
+    }
+
+    fn ask_without_waiting() -> Value {
+        let mut args = ask_args();
+        args["wait"] = json!(false);
+        args
+    }
+
+    #[tokio::test]
+    async fn returns_at_once_and_leaves_the_question_in_the_inbox_when_told_not_to_wait() {
+        let mcp = Mcp::new().await;
+        // Nobody answers, so a call that waited would hold the test.
+        let reply = mcp
+            .ok(
+                "ask_user",
+                ask_without_waiting(),
+                &mcp.terminal_of(WORKSPACE_ID),
+            )
+            .await;
+        assert_eq!(reply["status"], "pending");
+        assert!(
+            reply["message"]
+                .as_str()
+                .unwrap()
+                .contains("list_questions")
+        );
+        let id: Uuid = serde_json::from_value(reply["questionId"].clone()).unwrap();
+        let (status, rung): (String, i64) = sqlx::query_as(
+            "SELECT q.status::text,
+                    (SELECT count(*) FROM attention_items
+                     WHERE kind = 'question' AND status = 'pending' AND session_key = q.session_key)
+             FROM agent_questions q WHERE q.id = $1",
+        )
+        .bind(id)
+        .fetch_one(mcp.api.db())
+        .await
+        .unwrap();
+        assert_eq!((status.as_str(), rung), ("pending", 1));
+    }
+
+    #[tokio::test]
+    async fn lists_the_sessions_own_questions_newest_first_with_their_answers() {
+        let mcp = Mcp::new().await;
+        let terminal = mcp.terminal_of(WORKSPACE_ID);
+        mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
+        answer_first_pending(&mcp.api.state).await;
+        let mut second = ask_without_waiting();
+        second["task"] = json!("Naming the table");
+        mcp.ok("ask_user", second, &terminal).await;
+        // Another terminal's question stays out of the list.
+        mcp.ok(
+            "ask_user",
+            ask_without_waiting(),
+            &mcp.terminal_of("22222222-2222-4222-8222-222222222222"),
+        )
+        .await;
+
+        let listed = mcp.ok("list_questions", json!({}), &terminal).await;
+        let questions = listed["questions"].as_array().unwrap();
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0]["task"], "Naming the table");
+        assert_eq!(questions[0]["status"], "pending");
+        assert_eq!(questions[0]["questions"], json!(["Which database?"]));
+        assert!(questions[0].get("answeredAt").is_none());
+        assert_eq!(questions[1]["task"], "Picking a database");
+        assert_eq!(questions[1]["status"], "answered");
+        assert_eq!(
+            questions[1]["answers"],
+            json!([{ "question": "Which database?", "selected": ["A"] }])
+        );
+        assert!(questions[1]["answeredAt"].is_string());
+    }
+
+    #[tokio::test]
+    async fn wont_list_questions_for_a_caller_without_a_verified_session() {
+        let mcp = Mcp::new().await;
+        let key = format!("ws-claude:{WORKSPACE_ID}");
+        let reply = mcp
+            .call(
+                "list_questions",
+                json!({}),
+                &[("X-Yarvis-Session-Key", key)],
+            )
+            .await;
+        assert!(reply.is_error());
+        assert!(reply.text().starts_with("list_questions only works"));
     }
 
     #[tokio::test]
