@@ -181,6 +181,26 @@ describe("rankSwitchItems", () => {
     expect(titles(rows)).toEqual(["Fix two", "Fix one"]);
   });
 
+  it("skips a recent place that no longer exists, such as an archived workspace", () => {
+    const rows = rankSwitchItems(
+      items(),
+      "",
+      [
+        { kind: "workspace", id: "w3" },
+        { kind: "workspace", id: "w2" },
+      ],
+      null,
+    );
+    expect(rows[0]?.title).toBe("Calendar sync fix");
+    expect(titles(rows)).not.toContain("Old work");
+  });
+
+  it("treats a query of only spaces as empty", () => {
+    expect(rankSwitchItems(items(), "   ", [], null)).toEqual(
+      rankSwitchItems(items(), "", [], null),
+    );
+  });
+
   it("caps the list", () => {
     const many = workspaceItems(
       Array.from({ length: MAX_SWITCH_ROWS + 10 }, (_, i) => workspace(`m${i}`, `Work ${i}`)),

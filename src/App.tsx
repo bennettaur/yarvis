@@ -131,6 +131,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (!isQuickSwitchShortcut(e)) return;
       e.preventDefault();
+      // Holding the keys would otherwise flicker it open and shut.
+      if (e.repeat) return;
       setQuickSwitchOpen((open) => !open);
     };
     window.addEventListener("keydown", onKey, true);

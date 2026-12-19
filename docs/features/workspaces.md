@@ -455,7 +455,7 @@ or narrower. The width is remembered.
 
 To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
 few words of its name, a repo name or a PR number. Press Cmd+K then Enter
-straight away to go back to the workspace you had open before. See
+straight away to go back to the workspace or review you had open before. See
 [the quick switcher](keyboard-shortcuts.md#quick-switcher).
 
 Each row shows the workspace's status and a badge for each pull request linked
