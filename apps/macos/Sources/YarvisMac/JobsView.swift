@@ -27,6 +27,25 @@ struct JobsView: View {
             }
         }
         .task { await model.appeared() }
+        .confirmationDialog("Discard unsaved changes?", isPresented: Binding(
+            get: { model.pendingSwitch != nil },
+            set: { if !$0 { model.pendingSwitch = nil } }
+        )) {
+            Button("Discard changes", role: .destructive) { model.confirmSwitch() }
+            Button("Keep editing", role: .cancel) { model.pendingSwitch = nil }
+        } message: {
+            Text("Your edits to this job haven't been saved.")
+        }
+        .confirmationDialog(
+            "Delete “\(model.pendingDelete?.job.name ?? "")”?",
+            isPresented: Binding(get: { model.pendingDelete != nil }, set: { if !$0 { model.pendingDelete = nil } }),
+            presenting: model.pendingDelete
+        ) { status in
+            Button("Delete", role: .destructive) { Task { await model.delete(status) } }
+            Button("Cancel", role: .cancel) { model.pendingDelete = nil }
+        } message: { _ in
+            Text("This can't be undone.")
+        }
     }
 
     private var jobList: some View {
@@ -35,20 +54,36 @@ struct JobsView: View {
                 Text("JOBS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 if model.loading && model.loaded { ProgressView().controlSize(.mini) }
                 Spacer()
-                Button("New job") { model.startNew() }
+                Button("New job") { model.requestNew() }
             }
+            TextField("Search jobs", text: $model.searchText)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search jobs")
             if let error = model.listError {
                 Text(error).foregroundStyle(.red).font(.callout)
             }
             if model.jobs.isEmpty && model.loaded {
                 Text("No scheduled jobs yet. A job is a prompt, a schedule, and the agent that runs it.")
                     .foregroundStyle(.secondary).font(.callout)
+            } else if model.visibleJobs.isEmpty && !model.jobs.isEmpty {
+                Text("No jobs match your search.").foregroundStyle(.secondary).font(.callout)
             }
-            List(model.jobs, selection: Binding(
+            List(model.visibleJobs, selection: Binding(
                 get: { model.selectedId },
-                set: { id in if let status = model.jobs.first(where: { $0.id == id }) { model.select(status) } }
+                set: { id in if let status = model.jobs.first(where: { $0.id == id }) { model.requestSelect(status) } }
             )) { status in
-                JobRow(status: status).tag(status.id)
+                JobRow(status: status, running: model.isRunning(status)).tag(status.id)
+                    .contextMenu {
+                        Button("Run now") { Task { await model.runNow(status.id) } }
+                            .disabled(!model.canRunNow(status.id))
+                        Button("Edit") { model.requestSelect(status) }
+                        Divider()
+                        Button("Delete…", role: .destructive) { model.pendingDelete = status }
+                    }
+                    .accessibilityActions {
+                        Button("Run now") { Task { await model.runNow(status.id) } }
+                        Button("Delete…") { model.pendingDelete = status }
+                    }
             }
             .listStyle(.sidebar)
         }
@@ -61,7 +96,11 @@ struct JobsView: View {
                 Text("RUN HISTORY").font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 if model.runsLoading && !model.runs.isEmpty { ProgressView().controlSize(.mini) }
                 Spacer()
-                Button("Run now") { Task { await model.runNow() } }
+                if let id = model.selectedId {
+                    Button("Run now") { Task { await model.runNow(id) } }
+                        .disabled(!model.canRunNow(id))
+                        .help(model.canRunNow(id) ? "Run this job now, off its schedule" : "Already running.")
+                }
             }
             if let notice = model.runNotice {
                 Text(notice).foregroundStyle(.secondary).font(.callout)
@@ -86,12 +125,14 @@ struct JobsView: View {
 
 private struct JobRow: View {
     let status: ScheduledJobStatus
+    /// Running on its schedule, or a Run now from here still waiting.
+    let running: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Text(status.job.name).lineLimit(1)
-                if status.running {
+                Text(status.job.name).lineLimit(1).help(status.job.name)
+                if running {
                     Text("running").font(.caption).foregroundStyle(.orange)
                 } else if let last = status.lastRun {
                     Text(last.status).font(.caption)

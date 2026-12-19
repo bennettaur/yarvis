@@ -5,6 +5,7 @@ import YarvisClient
 /// transcripts, and the saved plans.
 struct SessionsView: View {
     @Bindable var model: SessionsModel
+    @State private var sessionQuery = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -62,16 +63,29 @@ struct SessionsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .sessionsPanel()
+        } else if model.projects.isEmpty {
+            // Only once the read answered without error, or it would claim none.
+            if model.error == nil { SessionsEmpty(text: "No Claude Code projects found.") }
         } else {
-            List(Array(model.sessions.enumerated()), id: \.offset) { _, session in
-                Button { Task { await model.openTranscript(session) } } label: {
-                    SessionsRow(title: session.displayTitle, meta: session.metaLine)
+            TextField("Search sessions", text: $sessionQuery)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search sessions")
+            let rows = ccSessionRows(model.sessions, query: sessionQuery)
+            if model.sessions.isEmpty {
+                SessionsEmpty(text: "No sessions in this project.")
+            } else if rows.isEmpty {
+                SessionsEmpty(text: "No sessions match your search.")
+            } else {
+                List(rows) { row in
+                    Button { Task { await model.openTranscript(row.session) } } label: {
+                        SessionsRow(title: row.session.displayTitle, meta: row.session.metaLine)
+                    }
+                    .buttonStyle(.plain)
+                    // No id, no transcript to open.
+                    .disabled(row.session.id == nil)
                 }
-                .buttonStyle(.plain)
-                // No id, no transcript to open.
-                .disabled(session.id == nil)
+                .sessionsPanel()
             }
-            .sessionsPanel()
         }
     }
 
@@ -90,6 +104,8 @@ struct SessionsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .sessionsPanel()
+        } else if model.plans.isEmpty {
+            if model.error == nil { SessionsEmpty(text: "No saved plans.") }
         } else {
             List(model.plans) { plan in
                 Button { Task { await model.openPlan(plan) } } label: {
@@ -108,12 +124,20 @@ private struct SessionsRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
+            Text(title).lineLimit(1).help(title)
             Text(meta).font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+    }
+}
+
+private struct SessionsEmpty: View {
+    let text: String
+
+    var body: some View {
+        Text(text).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -235,3 +235,48 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         #expect(providerKeyLabel(false) == "Key missing")
     }
 }
+
+@Suite struct JobEditorRulesTests {
+    @Test func aDraftIsDirtyOnlyWhenItDiffersFromWhatItOpenedWith() throws {
+        let saved = ScheduledJobInput(try status().job)
+        #expect(!jobDraftIsDirty(nil, baseline: saved))
+        #expect(!jobDraftIsDirty(saved, baseline: saved))
+        var edited = saved
+        edited.prompt += " again"
+        #expect(jobDraftIsDirty(edited, baseline: saved))
+        // Typing and then undoing it leaves nothing to lose.
+        edited.prompt = saved.prompt
+        #expect(!jobDraftIsDirty(edited, baseline: saved))
+    }
+
+    @Test func aBlankNewJobIsNotDirtyUntilTypedIn() {
+        #expect(!jobDraftIsDirty(ScheduledJobInput(), baseline: ScheduledJobInput()))
+        #expect(jobDraftIsDirty(ScheduledJobInput(name: "Sweep"), baseline: ScheduledJobInput()))
+    }
+
+    @Test func aDraftWithNoBaselineCountsAsEdited() {
+        #expect(jobDraftIsDirty(ScheduledJobInput(), baseline: nil))
+    }
+
+    @Test func runNowWaitsForARunAlreadyGoing() throws {
+        var idle = try status()
+        #expect(canRunJobNow(idle, startedHere: []))
+        #expect(!canRunJobNow(idle, startedHere: ["j1"]))
+        idle.running = true
+        #expect(!canRunJobNow(idle, startedHere: []))
+        #expect(!canRunJobNow(nil, startedHere: []))
+    }
+
+    @Test func searchMatchesEveryWordInTheNameOrDescription() throws {
+        var other = try status()
+        other.job.id = "j2"
+        other.job.name = "Inbox triage"
+        other.job.description = "Reads the morning mail"
+        let jobs = [try status(), other]
+        #expect(filterJobs(jobs, query: "").map(\.id) == ["j1", "j2"])
+        #expect(filterJobs(jobs, query: "  SWEEP ").map(\.id) == ["j1"])
+        #expect(filterJobs(jobs, query: "morning").map(\.id) == ["j1", "j2"])
+        #expect(filterJobs(jobs, query: "morning mail").map(\.id) == ["j2"])
+        #expect(filterJobs(jobs, query: "nothing").isEmpty)
+    }
+}
