@@ -43,6 +43,14 @@ final class PrsModel {
     private(set) var reviewing: ReviewingList?
     private(set) var reviewingLoading = false
     private(set) var filterResults: [PrSummary]?
+    /// PRs opened lately on any device, newest first.
+    private(set) var recent: [RecentPr] = []
+    private(set) var recentError: String?
+    private(set) var openingRecent = false
+    /// Kept across launches. A view preference, so one value for every server.
+    var recentCollapsed = UserDefaults.standard.bool(forKey: "prs.recentCollapsed") {
+        didSet { UserDefaults.standard.set(recentCollapsed, forKey: "prs.recentCollapsed") }
+    }
     /// A load running behind lists already on screen, or the first one.
     private(set) var refreshing = 0
     /// Why the lists didn't load.
@@ -95,6 +103,7 @@ final class PrsModel {
         if !githubProbing { probeGithub() }
         if !azureProbing { probeAzure() }
         reloadLists()
+        loadRecent()
         if tab == .reviewing { loadReviewing() }
     }
 
@@ -258,6 +267,35 @@ final class PrsModel {
         }
     }
 
+    func loadRecent() {
+        Task { [client] in
+            do {
+                let page = try await client.events(types: ["pr.viewed"], search: nil, limit: recentPrEventsRead, offset: 0)
+                let prs = recentPrs(from: page.items)
+                if recent != prs { recent = prs }
+                recentError = nil
+            } catch {
+                recentError = "Couldn't load recently viewed PRs: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// The log holds no state or draft flag, and the detail would show a
+    /// merged PR as awaiting review without them, so the summary is read first.
+    func openRecent(_ pr: RecentPr) {
+        guard !openingRecent else { return }
+        openingRecent = true
+        recentError = nil
+        Task { [client] in
+            defer { openingRecent = false }
+            do {
+                open(try await client.prSummary(pr.ref))
+            } catch {
+                recentError = "Couldn't open \(prLabel(pr.ref)): \(error.localizedDescription)"
+            }
+        }
+    }
+
     func isCollapsed(_ repo: String) -> Bool { collapsedRepos.contains(repo) }
 
     func toggleCollapsed(_ repo: String) {
@@ -368,9 +406,9 @@ final class PrsModel {
 
     // MARK: The detail
 
-    /// Opens a PR from a list, the locator, or a stack layer.
+    /// Opens a PR from a list, the locator, the recently viewed list, or a stack layer.
     func open(_ pr: PrSummary, heldStack: PrStack? = nil) {
-        // A PR from the locator can be either provider's; the toggle follows
+        // A PR from the locator or the recently viewed list can be either provider's; the toggle follows
         // it only to a provider that works.
         if pr.ref.prProvider != provider, available.contains(pr.ref.prProvider) {
             provider = pr.ref.prProvider

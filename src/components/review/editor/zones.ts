@@ -46,7 +46,15 @@ export function originalLineInModified(line: number, changes: readonly LineChang
 export interface ZonePlacement {
   editor: DiffSide;
   afterLine: number;
+  /** Set when the zone has to sort differently from other zones on that line. */
+  ordinal?: number;
 }
+
+/**
+ * Sorts a zone after the removed lines an inline diff draws, which are zones
+ * too and have Monaco's default ordinal of 10000.
+ */
+const AFTER_REMOVED_LINES = 10001;
 
 /**
  * Places each zone in a diff. Side by side, a zone sits in the editor for its
@@ -63,9 +71,15 @@ export function placeZones(
     if (sideBySide || zone.side === "RIGHT") {
       placed.set(zone.id, { editor: zone.side, afterLine: zone.afterLine });
     } else {
+      const removed = changes.some(
+        (change) =>
+          zone.afterLine >= change.originalStartLineNumber &&
+          zone.afterLine <= change.originalEndLineNumber,
+      );
       placed.set(zone.id, {
         editor: "RIGHT",
         afterLine: originalLineInModified(zone.afterLine, changes),
+        ...(removed ? { ordinal: AFTER_REMOVED_LINES } : {}),
       });
     }
   }
