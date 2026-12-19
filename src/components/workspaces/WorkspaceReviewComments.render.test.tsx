@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { PrDetail, ReviewThread } from "../../lib/pr/types";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { prDetailKey } from "../../lib/pr/cache";
+import type { PrDetail, PrRef, ReviewThread } from "../../lib/pr/types";
+import { invalidate, primeCache } from "../../lib/resourceCache";
 import type { ReviewComment } from "../../lib/workspaceReview";
 import type { WorkspaceRepoDetail } from "../../lib/workspaces";
 import { clipboardWrites, resetClipboardWrites } from "../../test/clipboard";
-import { resetPrCache, stubPrCache } from "../../test/prFiles";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetReviewComments, stubReviewComments } from "../../test/reviewCommentsApi";
 
@@ -157,14 +158,14 @@ const REPO_WITH_PR = {
   pr: { prNumber: 12 },
 } as unknown as WorkspaceRepoDetail;
 
-describe("WorkspaceReviewComments with a pull request", () => {
-  let detailRefs: string[] = [];
+// The PR the component should build from `REPO_WITH_PR`. Its detail is primed
+// in the resource cache under this ref's key, so a component reading any other
+// PR would find nothing there and show no threads.
+const PR_REF: PrRef = { provider: "github", owner: "acme", repo: "web", number: 12 };
 
+describe("WorkspaceReviewComments with a pull request", () => {
   beforeEach(() => {
-    detailRefs = [];
-    // One object for every render, as the real cache hands back: a fresh one
-    // each time would read as new threads on every render.
-    const detail = {
+    primeCache(prDetailKey(PR_REF), {
       reviewThreads: [
         prThread(),
         prThread({
@@ -174,24 +175,11 @@ describe("WorkspaceReviewComments with a pull request", () => {
         }),
       ],
       conversation: [{ id: "cv-1", author: "lint-bot", body: "Looks fine.", createdAt: "" }],
-    } as PrDetail;
-    stubPrCache({
-      usePrDetail: (ref) => {
-        if (ref) detailRefs.push(JSON.stringify(ref));
-        return {
-          data: detail,
-          error: null,
-          loading: false,
-          refreshing: false,
-          refresh: async () => {},
-        };
-      },
-    });
+    } as PrDetail);
+    resetClipboardWrites();
   });
 
-  afterAll(resetPrCache);
-
-  beforeEach(resetClipboardWrites);
+  afterEach(() => invalidate(prDetailKey(PR_REF)));
 
   // Each test takes its own workspace id: `useReviewComments` caches comments
   // per id for the whole run, so a shared one would start a test with the
@@ -212,9 +200,6 @@ describe("WorkspaceReviewComments with a pull request", () => {
 
   it("reads the PR's threads from the provider under the local comments", async () => {
     const host = await mountWithPr("ws-review-comments-pr-1");
-    expect(detailRefs).toContain(
-      JSON.stringify({ provider: "github", owner: "acme", repo: "web", number: 12 }),
-    );
     expect(host.textContent).toContain("web #12");
     expect(host.textContent).toContain("Handle the null case.");
     expect(host.textContent).toContain("Looks fine.");
