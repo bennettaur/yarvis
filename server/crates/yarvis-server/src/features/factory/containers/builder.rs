@@ -187,14 +187,19 @@ pub async fn remove(runner: &dyn ContainerRunner, name: &str) -> Result<(), Stri
 /// Root in the container, which only the idle process and [`kill_user`] run
 /// as.
 const ROOT_ID: &str = "0:0";
-/// `PATH` for root and the bridge: system folders only. The image's own
-/// `PATH` starts with the builder's folders, where a planted `sleep` would
-/// run as root when the container starts again.
-pub const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
-/// `PATH` for the builder: its toolchains, then the system's.
-pub const BUILDER_PATH: &str = "/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:/usr/local/bin:/usr/bin:/bin";
-/// The idle process, by absolute path for the same reason.
+/// The idle process, by absolute path, so a `sleep` the builder planted in
+/// its own folders never runs as root when the container starts again.
 const IDLE_PROGRAM: &str = "/usr/bin/sleep";
+/// `PATH` for root and the bridge: only the system folders, which the
+/// builder can't write. Keep in step with the base image's `ENV PATH`.
+pub const SYSTEM_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+/// `PATH` for the builder: its toolchain folders first, which it can write,
+/// then the system's. Keep in step with `fetch-deps.sh`.
+pub const BUILDER_PATH: &str = "/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:/usr/local/bin:/usr/bin:/bin";
+/// For each command that ends a user's processes.
+const KILL_TIMEOUT: Duration = Duration::from_secs(15);
+/// For writing one of the builder's files.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The `PATH` a command run as `user` gets.
 fn path_for(user: &str) -> &'static str {
@@ -204,10 +209,6 @@ fn path_for(user: &str) -> &'static str {
         SYSTEM_PATH
     }
 }
-/// For each command that ends a user's processes.
-const KILL_TIMEOUT: Duration = Duration::from_secs(15);
-/// For writing one of the builder's files.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The base image's GNU `timeout`, which kills a command's whole process
 /// tree inside the VM.

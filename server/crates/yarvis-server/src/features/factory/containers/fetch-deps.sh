@@ -8,6 +8,7 @@
 # .npmrc. That is the user's trunk, which the build trusts.
 set -euo pipefail
 # The image's PATH is the system's alone; the toolchains are the builder's.
+# Keep in step with BUILDER_PATH in builder.rs.
 export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"
 seed=$(mktemp -d)
 trap 'rm -rf "$seed"' EXIT

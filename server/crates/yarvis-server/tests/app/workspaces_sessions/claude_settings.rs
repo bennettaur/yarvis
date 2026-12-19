@@ -774,6 +774,7 @@ fn writes_the_settings_at_the_workspace_root_keeping_the_users_keys() {
         root_path: root.clone(),
         repos: vec![],
         denied_tools: Vec::new(),
+        code_in_container: false,
     });
     let written: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join(".claude/settings.json")).unwrap())
@@ -797,6 +798,7 @@ fn a_workspaces_denied_tools_join_the_users_deny_rules_once() {
         root_path: root.clone(),
         repos: vec![],
         denied_tools: vec!["Bash".into(), "WebFetch".into()],
+        code_in_container: false,
     };
     // Written twice, as a re-provision does.
     write_claude_settings(&settings);
@@ -821,6 +823,7 @@ fn a_denied_read_of_a_home_path_also_goes_in_the_sandbox_deny_read_once() {
         denied_tools: yarvis_server::features::factory::app_identity::BUILDER_DENIED_READS
             .map(String::from)
             .into(),
+        code_in_container: false,
     };
     write_claude_settings(&settings);
     write_claude_settings(&settings);

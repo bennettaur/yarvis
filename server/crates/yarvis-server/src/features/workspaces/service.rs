@@ -42,10 +42,11 @@ pub use sync::{
 };
 pub use types::*;
 pub use workspaces::{
-    CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, create_workspace,
-    find_ready_repo, find_repo_for_pr, find_workspace_for_pr, find_workspace_on_branch,
-    get_workspace, get_workspace_repo, link_issue, link_task, list_workspaces, ready_repo_folders,
-    rename_workspace, unlink_issue, unlink_task, workspace_pr_ref,
+    CreateWorkspaceInput, LinkIssueInput, PrLocator, add_repo_to_workspace, code_in_container,
+    create_workspace, find_ready_repo, find_repo_for_pr, find_workspace_for_pr,
+    find_workspace_on_branch, get_workspace, get_workspace_repo, link_issue, link_task,
+    list_workspaces, ready_repo_folders, rename_workspace, unlink_issue, unlink_task,
+    workspace_pr_ref,
 };
 
 /// Why a workspace operation didn't happen. The message of every variant but

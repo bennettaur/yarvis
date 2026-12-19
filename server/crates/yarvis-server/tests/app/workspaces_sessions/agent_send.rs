@@ -30,6 +30,7 @@ impl Ctx {
                 root_path: PathBuf::from(root.path()),
                 repos: Vec::new(),
                 denied_tools: Vec::new(),
+                code_in_container: false,
             },
             _root: root,
         }

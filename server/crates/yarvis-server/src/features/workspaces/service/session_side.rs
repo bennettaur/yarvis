@@ -19,15 +19,6 @@ use crate::features::workspaces::mcp_config::{self, current_relay_command};
 /// (Re)writes the workspace root's `.claude/settings.json`, with the sandbox
 /// grants for its worktrees.
 pub fn write_claude_settings(detail: &WorkspaceDetail) {
-    // A container build has no host session: settings here would grant a
-    // sandbox for worktrees it doesn't have.
-    if detail.workspace.code_in_container {
-        tracing::warn!(
-            "[workspaces] not writing host settings for container build {}",
-            detail.id
-        );
-        return;
-    }
     claude_settings::write_claude_settings(&settings_view(detail));
 }
 
@@ -54,6 +45,7 @@ pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
             })
             .collect(),
         denied_tools: detail.denied_tools.clone(),
+        code_in_container: detail.workspace.code_in_container,
     }
 }
 
@@ -61,7 +53,7 @@ pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
 /// only while channel messaging is on.
 pub fn write_mcp_config(detail: &WorkspaceDetail, channel_messaging: bool) {
     if detail.workspace.code_in_container {
-        tracing::warn!(
+        tracing::debug!(
             "[workspaces] not writing .mcp.json for container build {}",
             detail.id
         );

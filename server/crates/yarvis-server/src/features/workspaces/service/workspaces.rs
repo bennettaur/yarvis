@@ -465,6 +465,17 @@ async fn last_activity(
         .collect())
 }
 
+/// Whether workspace `id` is a container build's; `false` when there is no
+/// such workspace. Callers that guard the host decide for themselves what
+/// an error means.
+pub async fn code_in_container(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar::<_, bool>("SELECT code_in_container FROM workspaces WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map(|found| found.unwrap_or(false))
+}
+
 pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<WorkspaceDetail>> {
     let Some(workspace) = sqlx::query_as::<_, Workspace>("SELECT * FROM workspaces WHERE id = $1")
         .bind(id)

@@ -178,6 +178,12 @@ pub fn layer_inputs(listing: &str) -> LayerInputs {
 /// the caches its builds read. The repo and Yarvis's layer files are bind
 /// mounts for those two steps only, so neither the source nor the setup
 /// script stays in the image: only what the script installed and the caches.
+/// `PATH` for the repo's setup script, so it finds the toolchains (cargo,
+/// bun, uv). The builder's folders hold only the base image's own copies
+/// while the layer builds, so root can trust them then. Keep them in step
+/// with [`super::builder::BUILDER_PATH`].
+const SETUP_PATH: &str = "/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> String {
     let layer = "--mount=type=bind,source=layer,target=/opt/yarvis/layer";
     // Writable so the script may work in its checkout; what it writes there
@@ -185,7 +191,7 @@ pub fn layer_containerfile(base_tag: &str, repo_id: Uuid, has_setup: bool) -> St
     let setup = if has_setup {
         format!(
             "RUN --mount=type=bind,source=repo,target=/mnt/seed,rw {layer} \\\n    \
-             cd /mnt/seed && bash -euo pipefail /opt/yarvis/layer/setup.sh\n"
+             cd /mnt/seed && PATH={SETUP_PATH} bash -euo pipefail /opt/yarvis/layer/setup.sh\n"
         )
     } else {
         String::new()
@@ -418,6 +424,8 @@ mod tests {
         );
         assert!(file.contains("--mount=type=bind,source=repo,target=/mnt/seed "));
         assert!(file.contains("--mount=type=bind,source=layer,target=/opt/yarvis/layer"));
+        // The image's PATH holds only the system folders.
+        assert!(file.contains(&format!("PATH={SETUP_PATH} bash -euo pipefail")));
     }
 
     #[test]

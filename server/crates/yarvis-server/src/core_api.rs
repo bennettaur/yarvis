@@ -174,15 +174,24 @@ async fn pty_command(
     // the factory doesn't bring it straight back, and starting it resumes the
     // session in the container, never a host one.
     if let Some(workspace_id) = container_tab_workspace(&command, &args) {
-        let handled = if command == "pty_kill" {
+        let outcome = if command == "pty_kill" {
             launch::user_stopped(&state, workspace_id).await
         } else {
             launch::user_resumed(&state, workspace_id).await
-        }
-        .map_err(|e| match e {
-            launch::TabError::Refused(why) => ApiError::bad_request(why),
-            launch::TabError::Failed(cause) => ApiError::internal(cause),
-        })?;
+        };
+        let handled = match outcome {
+            Ok(handled) => handled,
+            // Killing is always safe, so a stop the database can't record
+            // still kills the session. A start fails closed.
+            Err(launch::TabError::Failed(cause)) if command == "pty_kill" => {
+                tracing::warn!(
+                    "[core] couldn't record the stop of {workspace_id}'s session: {cause}"
+                );
+                false
+            }
+            Err(launch::TabError::Refused(why)) => return Err(ApiError::bad_request(why)),
+            Err(launch::TabError::Failed(cause)) => return Err(ApiError::internal(cause)),
+        };
         if handled {
             return Ok(None);
         }

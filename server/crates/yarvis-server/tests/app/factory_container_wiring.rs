@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 use yarvis_server::features::core::{Core, SpawnAgentSession, SpawnContainerSession};
 use yarvis_server::features::factory::containers::State as ContainerState;
 use yarvis_server::features::factory::containers::builder::{container_name, database_id};
+use yarvis_server::features::factory::containers::launch;
 use yarvis_server::features::factory::containers::reconcile::reconcile;
 use yarvis_server::features::factory::containers::runner::{
     ContainerRunner, Invocation, Output, Pipes, RunFuture,
@@ -500,8 +501,170 @@ async fn a_container_build_gets_no_worktree_on_the_host() {
     assert!(refused.to_string().contains("container"), "{refused}");
 }
 
+/// Makes `run` this instance's, seeded, with its build step at work: what
+/// the keep-alive looks after.
+async fn building_here(api: &Api, run: Uuid, workspace: Uuid) {
+    sqlx::query(
+        "UPDATE factory_runs SET builder_instance = $2, container_seeded_at = now()
+         WHERE id = $1",
+    )
+    .bind(run)
+    .bind(&api.state.instance.name)
+    .execute(api.db())
+    .await
+    .unwrap();
+    let mut conn = api.db().acquire().await.unwrap();
+    start_step(&mut conn, run, StepKind::Build, workspace)
+        .await
+        .unwrap();
+}
+
+/// A [`Listing`] showing `run`'s container running.
+async fn listing_of(api: &Api, run: Uuid) -> Arc<Listing> {
+    Arc::new(Listing {
+        name: container_name(run),
+        labels: json!({
+            "yarvis.factory": "1",
+            "yarvis.run": run.to_string(),
+            "yarvis.instance": api.state.instance.name,
+            "yarvis.database": database_id(api.db()).await.unwrap(),
+        }),
+        calls: Mutex::new(Vec::new()),
+    })
+}
+
+async fn session_stopped(api: &Api, run: Uuid) -> bool {
+    sqlx::query_scalar(
+        "SELECT container_session_stopped_at IS NOT NULL FROM factory_runs WHERE id = $1",
+    )
+    .bind(run)
+    .fetch_one(api.db())
+    .await
+    .unwrap()
+}
+
+async fn start_agent_tab(api: &Api, workspace: &service::Workspace) -> (StatusCode, Value) {
+    api.core(
+        "pty_start_claude",
+        json!({
+            "workspaceId": workspace.id.to_string(),
+            "cwd": workspace.root_path,
+            "name": workspace.name,
+        }),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn a_users_stop_sticks_until_they_start_the_session_again() {
+    let (mut api, _root) = api().await;
+    let repo = add_repo(&api).await;
+    let workspace = container_workspace(&api, repo).await;
+    let run = container_run(&api, repo, workspace.id).await;
+    building_here(&api, run, workspace.id).await;
+    let listing = listing_of(&api, run).await;
+    api.state.factory_containers = ContainerState::with_runner(listing.clone());
+    let tab = format!("ws-claude:{}", workspace.id);
+
+    let (status, body) = api.core("pty_kill", json!({ "id": tab })).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(session_stopped(&api, run).await);
+    // The builder's processes in the container end with the session.
+    let calls = std::mem::take(&mut *listing.calls.lock().unwrap());
+    assert!(
+        calls.iter().any(|c| c.contains("--reuid=1000")),
+        "{calls:?}"
+    );
+
+    // The keep-alive decides which runs to bring back before it returns,
+    // so a run it left alone has nothing still to come.
+    reconcile(&api.state, api.db()).await.unwrap();
+    let calls = listing.calls.lock().unwrap().clone();
+    assert!(calls.is_empty(), "the keep-alive restarted it: {calls:?}");
+
+    let (status, body) = start_agent_tab(&api, &workspace).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!session_stopped(&api, run).await);
+    // The keep-alive's recovery takes over: with no bridge going, its first
+    // step ends what an old one left in the container.
+    until("the recovery to act on the container", || async {
+        let calls = listing.calls.lock().unwrap().clone();
+        calls.iter().any(|c| c.starts_with("exec ")).then_some(())
+    })
+    .await;
+    assert!(
+        api.state.pty.session_harness(&tab).is_none(),
+        "a host session started"
+    );
+}
+
+#[tokio::test]
+async fn an_ended_or_another_instances_build_refuses_start() {
+    for (status, instance, refusal) in [
+        ("failed", "here", "has ended"),
+        ("building", "elsewhere", "another Yarvis instance"),
+    ] {
+        let (mut api, _root) = api().await;
+        let repo = add_repo(&api).await;
+        let workspace = container_workspace(&api, repo).await;
+        let run = container_run(&api, repo, workspace.id).await;
+        building_here(&api, run, workspace.id).await;
+        let instance = if instance == "here" {
+            api.state.instance.name.clone()
+        } else {
+            instance.to_string()
+        };
+        sqlx::query(
+            "UPDATE factory_runs SET status = $2, builder_instance = $3,
+                    container_session_stopped_at = now()
+             WHERE id = $1",
+        )
+        .bind(run)
+        .bind(status)
+        .bind(&instance)
+        .execute(api.db())
+        .await
+        .unwrap();
+        let listing = listing_of(&api, run).await;
+        api.state.factory_containers = ContainerState::with_runner(listing.clone());
+
+        let (code, body) = start_agent_tab(&api, &workspace).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.to_string().contains(refusal), "{body}");
+        // Still stopped, and nothing ran in the container.
+        assert!(session_stopped(&api, run).await);
+        assert!(listing.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_host_workspaces_agent_tab_is_left_to_the_pty() {
+    let (mut api, _root) = api().await;
+    let recorder = Arc::new(Recorder {
+        success: true,
+        calls: Mutex::new(Vec::new()),
+    });
+    api.state.factory_containers = ContainerState::with_runner(recorder.clone());
+    let (_, created) = api
+        .call(
+            "POST",
+            "/api/workspaces",
+            Some(json!({ "name": "Mine", "repoIds": [] })),
+        )
+        .await;
+    let id: Uuid = created["id"].as_str().unwrap().parse().unwrap();
+
+    assert!(!launch::user_stopped(&api.state, id).await.unwrap());
+    assert!(!launch::user_resumed(&api.state, id).await.unwrap());
+    let (status, body) = api
+        .core("pty_kill", json!({ "id": format!("ws-claude:{id}") }))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(recorder.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_still_kills_when_the_database_cant_say_and_a_start_fails_closed() {
     let (mut api, _root) = api().await;
     let recorder = Arc::new(Recorder {
         success: true,
@@ -510,16 +673,11 @@ async fn a_users_stop_sticks_until_they_start_the_session_again() {
     api.state.factory_containers = ContainerState::with_runner(recorder.clone());
     let repo = add_repo(&api).await;
     let workspace = container_workspace(&api, repo).await;
-    let run = container_run(&api, repo, workspace.id).await;
-    let stopped_at = || async {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT container_session_stopped_at IS NOT NULL FROM factory_runs WHERE id = $1",
-        )
-        .bind(run)
-        .fetch_one(api.db())
+    // Every read of whether the workspace is a container build now fails.
+    sqlx::query("ALTER TABLE workspaces RENAME COLUMN code_in_container TO unreadable")
+        .execute(api.db())
         .await
-        .unwrap()
-    };
+        .unwrap();
 
     let (status, body) = api
         .core(
@@ -528,37 +686,13 @@ async fn a_users_stop_sticks_until_they_start_the_session_again() {
         )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert!(stopped_at().await);
-    // The builder's processes in the container end with the session.
-    let calls = recorder.calls.lock().unwrap().clone();
-    assert!(
-        calls.iter().any(|c| c.join(" ").contains("--reuid=1000")),
-        "{calls:?}"
-    );
-
-    // Start resumes in the container, never a host session; where the
-    // runtime is missing it says so, but the stop is cleared either way.
-    let (status, body) = api
-        .core(
-            "pty_start_claude",
-            json!({
-                "workspaceId": workspace.id.to_string(),
-                "cwd": workspace.root_path,
-                "name": workspace.name,
-            }),
-        )
-        .await;
-    assert!(
-        status == StatusCode::NO_CONTENT || body.to_string().contains("container"),
-        "{status} {body}"
-    );
-    assert!(!stopped_at().await);
+    let (status, body) = start_agent_tab(&api, &workspace).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert!(
         api.state
             .pty
             .session_harness(&format!("ws-claude:{}", workspace.id))
-            .is_none_or(|h| serde_json::to_string(&h).unwrap().contains("container")),
-        "a host session started"
+            .is_none()
     );
 }
 

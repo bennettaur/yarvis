@@ -818,7 +818,8 @@ your Mac but its workspace:
   sync and stack, and **Start workspace** for its PR don't offer its code,
   and no session of yours can start in it. The routes behind those refuse
   it too, and the builder's own Yarvis tools leave out `add_worktree`, so
-  nothing it asks for is checked out on your Mac. Its folder holds only the brief.
+  nothing it asks for is checked out on your Mac. Its folder holds only
+  the brief.
   Archiving it removes the rows and the folder; there is no worktree or
   local branch to remove.
 - **The container.** The repo's layer image is built first if it isn't ready.
@@ -858,7 +859,8 @@ that started a build restarts it.
 Stopping the session from its agent tab sticks: the factory leaves the build
 alone, and the builder's processes in the container end too. Press **Start**
 in the agent tab to carry on; the session picks up its conversation in the
-container, never on your Mac.
+container, never on your Mac. Only the app instance that started the build
+can start it again, and not once the build has ended.
 
 Killing `container exec` on your Mac leaves what it ran going in the VM, so
 whenever a session or a bridge ends or is replaced, Yarvis ends that user's

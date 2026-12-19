@@ -83,7 +83,7 @@ RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
 # Only the system folders from here on: a process started without its own
 # PATH, as root when the container starts, must not find a program the
 # builder planted in its own folders. Yarvis gives the builder's commands
-# their PATH itself.
+# their PATH itself. Keep in step with SYSTEM_PATH in builder.rs.
 ENV PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 WORKDIR /work

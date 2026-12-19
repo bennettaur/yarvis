@@ -25,6 +25,11 @@ pub const WORK_DIR: &str = "/work";
 /// The brief, beside the checkout rather than in it.
 pub const BRIEF_PATH: &str = "/work/.yarvis/brief.md";
 
+/// Claude Code in the image, installed under npm's global prefix, which only
+/// root can write. The session starts it by this path so that a `claude`
+/// the builder put earlier in its `PATH` never runs instead.
+pub const CLAUDE_PROGRAM: &str = "/usr/local/bin/claude";
+
 /// The `container exec` argv a run's session is started with: Claude Code
 /// as the builder in `/work`, with the bridge's environment and nothing
 /// from the host's. `program` is the `container` CLI's absolute path.
@@ -32,10 +37,6 @@ pub const BRIEF_PATH: &str = "/work/.yarvis/brief.md";
 /// `resume` continues the last conversation in `/work`, for a session the
 /// tick restarts in a container that still holds its transcript.
 /// Otherwise `instruction` is the session's first prompt.
-/// Claude Code in the image: npm's global prefix, which only root can
-/// write, rather than whatever the builder's `PATH` finds first.
-pub const CLAUDE_PROGRAM: &str = "/usr/local/bin/claude";
-
 pub fn claude_argv(
     program: &Path,
     run_id: Uuid,
@@ -161,7 +162,7 @@ mod tests {
         assert_eq!(
             &argv[at + 1..],
             [
-                "/usr/local/bin/claude",
+                CLAUDE_PROGRAM,
                 "--permission-mode",
                 "auto",
                 "--",

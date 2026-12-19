@@ -650,6 +650,10 @@ mod endpoint {
         let offered = mcp.list_tools(&headers).await;
         assert!(offered.contains(&"link_pull_request".to_string()));
         assert!(!offered.contains(&"add_worktree".to_string()));
+        let init = mcp.rpc(initialize(), &headers).await;
+        let instructions = init.result()["instructions"].as_str().unwrap();
+        assert!(instructions.contains("link_pull_request"), "{instructions}");
+        assert!(!instructions.contains("add_worktree"), "{instructions}");
         let reply = mcp
             .call(
                 "add_worktree",
@@ -663,6 +667,22 @@ mod endpoint {
             reply.response()
         );
         assert!(mcp.actions.worktrees.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_workspace_cant_be_read_is_never_offered_add_worktree() {
+        let mcp = Mcp::new().await;
+        // Every read of whether the workspace is a container build fails.
+        sqlx::query("ALTER TABLE workspaces RENAME COLUMN code_in_container TO unreadable")
+            .execute(mcp.api.db())
+            .await
+            .unwrap();
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+
+        let offered = mcp.list_tools(&headers).await;
+        assert!(offered.contains(&"link_pull_request".to_string()));
+        assert!(!offered.contains(&"add_worktree".to_string()));
     }
 
     #[tokio::test]
