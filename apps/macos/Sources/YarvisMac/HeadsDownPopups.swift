@@ -186,8 +186,9 @@ private struct HeadsDownRiskBadge: View {
 
 /// Asks the user about a merge heads-down mode held back because the PR has
 /// open review feedback. Approve lets the merge run on the next pass. Review
-/// denies it and opens the PR. Escape puts it away for now; it still waits
-/// under Needs you.
+/// denies it, passing on any directions the user typed, and opens the PR. A
+/// held instruction to a workspace's session is shown with its text. Escape
+/// puts it away for now; it still waits under Needs you.
 private struct HeadsDownMergeReviewSheet: View {
     let model: HeadsDownModel
     let item: AttentionItem
@@ -196,6 +197,7 @@ private struct HeadsDownMergeReviewSheet: View {
     @State private var armed = false
     @State private var busy = false
     @State private var error: String?
+    @State private var directions = ""
     @FocusState private var reviewFocused: Bool
 
     var body: some View {
@@ -203,10 +205,23 @@ private struct HeadsDownMergeReviewSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(review.heading.uppercased()).font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    if let instruction = review.instruction {
+                        Text("It would send this to the workspace's session:").font(.caption).foregroundStyle(.secondary)
+                        Text(instruction).font(.callout.monospaced()).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+                    }
                     if let unchecked = review.unchecked {
                         Text("It couldn't check the PR for open review feedback: \(unchecked)")
                     }
                     ForEach(review.prs, id: \.number) { HeadsDownPrFeedbackView(pr: $0) }
+                    TextField("If you don't approve, what should heads down do instead? (optional)",
+                              text: $directions, axis: .vertical)
+                        .lineLimit(2...4)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy || !armed)
+                        .accessibilityLabel("Directions with a denial")
                     if let error { Text(error).foregroundStyle(.red) }
                     if remaining > 0 {
                         Text("\(remaining) more merge\(remaining > 1 ? "s" : "") waiting on you.").font(.caption).foregroundStyle(.secondary)
@@ -223,9 +238,9 @@ private struct HeadsDownMergeReviewSheet: View {
                 Spacer()
                 // Focus starts on Review, so Return can't approve a merge by accident.
                 Group {
-                    Button("Review, don't merge") { answer(approve: false) }
+                    Button(review.denyLabel) { answer(approve: false) }
                         .focused($reviewFocused)
-                    Button("Approve merge") { answer(approve: true) }
+                    Button(review.approveLabel) { answer(approve: true) }
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
                 }
@@ -235,7 +250,7 @@ private struct HeadsDownMergeReviewSheet: View {
         }
         .frame(width: 600)
         .frame(minHeight: 260, maxHeight: 700)
-        .accessibilityLabel("Heads down wants to merge \(review.label)")
+        .accessibilityLabel(review.accessibilityLabel)
         .task {
             try? await Task.sleep(for: mergePopupArmingDelay)
             armed = true
@@ -249,7 +264,7 @@ private struct HeadsDownMergeReviewSheet: View {
         Task {
             do {
                 // Stays busy on success: the item goes once the bell hears it was answered.
-                try await model.answer(review, approve: approve)
+                try await model.answer(review, approve: approve, directions: directions)
             } catch {
                 self.error = error.localizedDescription
                 busy = false

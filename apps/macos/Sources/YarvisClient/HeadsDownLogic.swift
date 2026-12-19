@@ -480,10 +480,22 @@ extension PrFeedback {
 }
 
 extension MergeReview {
+    public var sendsInstruction: Bool { instruction != nil }
+
     public var heading: String {
-        unchecked != nil
-            ? "Heads down wants to merge a PR it couldn't check for feedback"
-            : "Heads down wants to merge a PR with open feedback"
+        let whichPr = unchecked != nil ? "a PR it couldn't check for feedback" : "a PR with open feedback"
+        return sendsInstruction
+            ? "Heads down wants to send an instruction that mentions merging \(whichPr)"
+            : "Heads down wants to merge \(whichPr)"
+    }
+
+    public var approveLabel: String { sendsInstruction ? "Approve sending it" : "Approve merge" }
+    public var denyLabel: String { sendsInstruction ? "Review, don't send" : "Review, don't merge" }
+
+    public var accessibilityLabel: String {
+        sendsInstruction
+            ? "Heads down wants to send an instruction about \(label)"
+            : "Heads down wants to merge \(label)"
     }
 
     public var label: String {
@@ -688,4 +700,11 @@ extension WorkingHours {
         next.days = days.contains(day) ? days.filter { $0 != day } : (days + [day]).sorted()
         return next
     }
+}
+
+/// The words a denial carries to the next pass as the user's directions, or
+/// nil when they typed none.
+public func denialDirections(_ text: String) -> String? {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : trimmed
 }

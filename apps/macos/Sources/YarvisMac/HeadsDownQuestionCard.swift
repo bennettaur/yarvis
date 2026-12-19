@@ -4,11 +4,13 @@ import YarvisClient
 /// One thing heads-down mode is waiting on the user for. A question offers the
 /// options the pass gave plus a free-text answer; an approval shows the exact
 /// call it would make, since approving lets that call, and only that one, run.
+/// A denial can carry directions, which the next pass reads as the user's.
 struct HeadsDownQuestionCard: View {
     let model: HeadsDownModel
     let question: HeadsDownQuestion
     let onAnswered: () -> Void
     @State private var answerText = ""
+    @State private var directions = ""
     @State private var busy = false
     @State private var error: String?
 
@@ -17,7 +19,7 @@ struct HeadsDownQuestionCard: View {
             Text(question.isApproval ? "APPROVAL" : "QUESTION")
                 .font(.caption.weight(.medium)).foregroundStyle(.orange)
             HeadsDownMentionText(text: question.question).textSelection(.enabled)
-            if let situation = question.situation, !question.isApproval {
+            if let situation = question.situation {
                 HeadsDownMentionText(text: situation).font(.caption).foregroundStyle(.secondary)
             }
             if question.isApproval, let args = question.toolArgs {
@@ -28,6 +30,14 @@ struct HeadsDownQuestionCard: View {
                 .frame(maxHeight: 180)
                 .padding(8)
                 .background(.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
+            }
+            if question.isApproval {
+                TextField("If you deny it, what should heads down do instead? (optional)",
+                          text: $directions, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(busy)
+                    .accessibilityLabel("Directions with a denial")
             }
             buttons
             if !question.isApproval {
@@ -59,7 +69,10 @@ struct HeadsDownQuestionCard: View {
             if question.isApproval {
                 Button("Approve this call") { run { try await $0.answerHeadsDownQuestion(id: id, choice: "approve") } }
                     .buttonStyle(.borderedProminent)
-                Button("Deny") { run { try await $0.answerHeadsDownQuestion(id: id, choice: "deny") } }
+                let denyWith = denialDirections(directions)
+                Button(denyWith == nil ? "Deny" : "Deny with directions") {
+                    run { try await $0.answerHeadsDownQuestion(id: id, choice: "deny", answer: denyWith) }
+                }
                 if let tool = question.mcpTool {
                     Button("Always allow \(question.mcpToolName ?? tool) in heads-down mode") {
                         run {
