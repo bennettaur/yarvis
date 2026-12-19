@@ -112,10 +112,10 @@ alike. There is no pending review to submit.
    or shift-click the **+** on a second line on the same side. The selected
    lines are shaded and the composer says which lines it covers. A range stays
    on one side: shift-clicking a **+** on the other side starts a new comment
-   there.
+   there. The Mac app takes ranges by shift-click only.
 3. On GitHub, **Suggest change** in the composer inserts the selected lines of
    the new file as a `suggestion` block. Edit them, and the author can apply
-   the change from GitHub. It isn't offered on the old file or on Azure DevOps.
+   the change from GitHub. It isn't offered on the old file or on Azure DevOps. The Mac app adds the block at the end of the comment.
 4. Type the comment and press **Comment**.
 
 GitHub only takes a line comment on a line inside the diff. A comment on a

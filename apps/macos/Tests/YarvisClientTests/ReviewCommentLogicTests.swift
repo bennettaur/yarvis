@@ -48,8 +48,10 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
     }
 
     @Test func appendsASuggestionOnItsOwnLine() {
-        #expect(appendingSuggestion("", text: "x") == "```suggestion\nx\n```\n")
-        #expect(appendingSuggestion("try this:", text: "x") == "try this:\n```suggestion\nx\n```\n")
+        #expect(appendingSuggestion("", lines: "x") == "```suggestion\nx\n```\n")
+        #expect(appendingSuggestion("try this:", lines: "x") == "try this:\n```suggestion\nx\n```\n")
+        // Code with its own fence gets a longer one around it.
+        #expect(appendingSuggestion("", lines: "```ts") == "````suggestion\n```ts\n````\n")
     }
 
     @Test func providerLinksOnlyForProviderHosts() {
