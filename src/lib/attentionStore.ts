@@ -39,6 +39,8 @@ let primed = false;
 // diffing snapshots.
 const arrivalListeners = new Set<(item: AttentionItem) => void>();
 
+const notificationClickListeners = new Set<(item: AttentionItem, pending: boolean) => void>();
+
 function emit(): void {
   for (const listener of listeners) listener();
 }
@@ -53,6 +55,27 @@ export function onAttentionArrived(listener: (item: AttentionItem) => void): () 
   return () => {
     arrivalListeners.delete(listener);
   };
+}
+
+/**
+ * Calls `listener` when the user clicks the OS notification an item raised,
+ * with the item as it stands now and whether it is still pending. An item
+ * answered or dismissed since then comes as it was when it arrived, so the
+ * click can still take the user to where it came from. Returns an unsubscribe
+ * function.
+ */
+export function onAttentionNotificationClicked(
+  listener: (item: AttentionItem, pending: boolean) => void,
+): () => void {
+  notificationClickListeners.add(listener);
+  return () => {
+    notificationClickListeners.delete(listener);
+  };
+}
+
+function notificationClicked(arrived: AttentionItem): void {
+  const current = snapshot.find((i) => i.id === arrived.id);
+  for (const listener of notificationClickListeners) listener(current ?? arrived, Boolean(current));
 }
 
 const bySeqDesc = (a: AttentionItem, b: AttentionItem) => b.seq - a.seq;
@@ -121,7 +144,7 @@ function applyItem(item: AttentionItem): void {
   emit();
   if (!added || !primed) return;
   if (!isInView(getViewedScope(), item)) {
-    void notify(item.title, item.body ?? "Wants your attention");
+    void notify(item.title, item.body ?? "Wants your attention", () => notificationClicked(item));
   }
   for (const listener of arrivalListeners) {
     // Caught here so one failing listener can't skip the rest or drop the stream.
