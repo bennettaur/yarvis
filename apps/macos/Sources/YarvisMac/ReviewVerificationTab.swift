@@ -28,6 +28,16 @@ final class ReviewVerificationModel: ReviewTabModel {
     private(set) var evidenceLoading = false
     private(set) var evidenceError: String?
     private(set) var upstack: VerificationUpstack?
+    /// Side reads that failed, by what they read, shown under the top bar:
+    /// without them the harness picker, the upstack note or the add-to-workspace
+    /// buttons would just be missing.
+    private(set) var sideErrors: [SideRead: String] = [:]
+
+    enum SideRead: String, CaseIterable {
+        case harnesses = "the harnesses"
+        case upstack = "the PRs stacked on this one"
+        case linked = "the workspace on this PR's branch"
+    }
     private(set) var mutation: MutationTestingState?
     private(set) var mutationError: String?
     /// The Yarvis workspace on this PR's branch, which findings can be added to.
@@ -57,15 +67,36 @@ final class ReviewVerificationModel: ReviewTabModel {
     func loadOnce() {
         // Read on every visit, since Settings may have changed the harnesses since.
         run("config") { [self] in
-            guard let next = try? await client.verificationRunConfig() else { return }
-            runConfig = next
-            if !harness.isEmpty && !next.harnesses.contains(where: { $0.id == harness }) { harness = "" }
+            do {
+                let next = try await client.verificationRunConfig()
+                runConfig = next
+                sideErrors[.harnesses] = nil
+                if !harness.isEmpty && !next.harnesses.contains(where: { $0.id == harness }) { harness = "" }
+            } catch {
+                if !Task.isCancelled { sideErrors[.harnesses] = error.localizedDescription }
+            }
         }
         if evidence == nil && !evidenceLoading { loadEvidence() }
         if upstack == nil {
-            run("upstack") { [self] in upstack = try? await client.verificationUpstack(workspaceId: workspaceId, prId: prId) }
+            run("upstack") { [self] in
+                do {
+                    upstack = try await client.verificationUpstack(workspaceId: workspaceId, prId: prId)
+                    sideErrors[.upstack] = nil
+                } catch {
+                    if !Task.isCancelled { sideErrors[.upstack] = error.localizedDescription }
+                }
+            }
         }
-        if linked == nil { run("linked") { [self] in linked = try? await client.workspaceForPr(ref) } }
+        if linked == nil {
+            run("linked") { [self] in
+                do {
+                    linked = try await client.workspaceForPr(ref)
+                    sideErrors[.linked] = nil
+                } catch {
+                    if !Task.isCancelled { sideErrors[.linked] = error.localizedDescription }
+                }
+            }
+        }
         loadMutation()
     }
 
@@ -278,6 +309,9 @@ struct ReviewVerificationTab: View {
         let picked = model.picked ?? suggestedSections(checklist.items)
         topBar(model, checklist, picked: picked, assessment: assessment, evidence: evidence)
         if let error = model.startError { ReviewErrorText(error) }
+        ForEach(ReviewVerificationModel.SideRead.allCases, id: \.self) { read in
+            if let error = model.sideErrors[read] { ReviewErrorText("Couldn't read \(read.rawValue): \(error)") }
+        }
         ReviewDecisionPanel(context: context, model: model, assessment: assessment, report: checklist.report,
                             evidence: evidence, currentSections: currentSections)
         Text("Each check is an agent that reads every changed file's diff. Run the ones you want; each runs on its own, and the report below shows each check's newest result. Beside them is what CI, code scanners and bots already reported on the PR.")
@@ -323,6 +357,7 @@ struct ReviewVerificationTab: View {
             }
             .buttonStyle(.borderless)
             .help("Copy the whole report as Markdown, to paste into Claude")
+            .accessibilityLabel("Copy the whole report as Markdown")
             Spacer()
             if let config = model.runConfig, config.harnesses.count > 1 {
                 Picker("Harness", selection: Bindable(model).harness) {

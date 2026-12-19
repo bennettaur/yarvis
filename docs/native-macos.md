@@ -81,7 +81,12 @@ Native:
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
-  viewed files are kept on this Mac per server.
+  viewed files are kept on this Mac per server. Merge and auto-merge
+  send the `headSha` the PR bar is showing (`resolveMergePin`), and
+  ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
+  banner reads it again on `mergeabilityRecheckDelay`'s schedule
+  (3s doubling to a minute, six reads) rather than the web's single
+  recheck.
 - Issues: the GitHub, JIRA and Azure Boards views, their detail views
   and Start work, over the shared `/api/issues/:provider` routes,
   `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail

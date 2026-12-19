@@ -129,6 +129,34 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(prConflictState(nil) == .none)
     }
 
+    @Test func mergeabilityRechecksBackOffThenStop() {
+        let delays = (0..<10).compactMap { mergeabilityRecheckDelay(attempt: $0) }
+        #expect(delays == [3, 6, 12, 24, 48, 60])
+        #expect(mergeabilityRecheckDelay(attempt: 6) == nil)
+        #expect(mergeabilityRecheckDelay(attempt: -1) == nil)
+    }
+
+    @Test func mergePinsTheFullHeadOnScreenOrRefuses() {
+        let sha = String(repeating: "a", count: 40)
+        #expect(resolveMergePin(head: sha, refusal: nil) == .pinned(sha))
+        #expect(resolveMergePin(head: "abc1234", refusal: nil) == .refused("There's no reviewed commit to merge yet."))
+        #expect(resolveMergePin(head: nil, refusal: nil) == .refused("There's no reviewed commit to merge yet."))
+        #expect(resolveMergePin(head: nil, refusal: "Only part of the diff loaded.") == .refused("Only part of the diff loaded."))
+    }
+
+    @Test func mergeConfirmationNamesTheTargetAndThePinnedCommit() {
+        let head = "0123456789abcdef0123456789abcdef01234567"
+        let merge = mergeConfirmation(.merge, method: .squash, pr: "widgets#4", baseRef: "main", head: head)
+        #expect(merge.title == "Merge widgets#4 into main?")
+        #expect(merge.message.hasPrefix("Squash and merge."))
+        #expect(merge.message.contains("0123456"))
+        #expect(merge.action == "Merge")
+        let auto = mergeConfirmation(.enableAutoMerge, method: .rebase, pr: "widgets#4", baseRef: "", head: head)
+        #expect(auto.title == "Enable auto-merge for widgets#4?")
+        #expect(auto.message.contains("the base branch"))
+        #expect(auto.message.contains("0123456"))
+    }
+
     @Test func newCommitsOnlyOnceTheCheckoutIsReadyAndBehind() {
         let pr = ReviewWorkspacePr(id: "p", workspaceId: "w", ref: gh("o", "r", 1), title: "t", headSha: "aaa")
         #expect(hasNewCommits(pr, providerHead: "bbb"))

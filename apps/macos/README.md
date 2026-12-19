@@ -205,7 +205,9 @@ Native:
   files, commits, stack layers to add), a PR bar (approve, request
   changes, merge and auto-merge, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
-  and one or two tab groups you can drag tabs between.
+  and one or two tab groups you can drag tabs between. A changed file's
+  context menu has Copy path, Mark viewed and Open on GitHub (or Azure
+  DevOps).
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel and Copy as
@@ -231,7 +233,10 @@ Native:
     source.
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
-    no image export.
+    no image export. Merge and Enable auto-merge ask first, naming the
+    commit they're pinned to, and while the provider is still working
+    out mergeability the PR is read again for a few minutes, less often
+    each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
