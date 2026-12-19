@@ -59,6 +59,7 @@ struct CalendarView: View {
             switch model.mode {
             case .agenda: CalendarAgendaView(model: model)
             case .week: CalendarWeekView(model: model)
+            // Without the picker (an Omni widget) there is no way back from the day view.
             case .month: CalendarMonthView(model: model, opensDay: showsModePicker)
             case .day: CalendarDayView(model: model)
             }
@@ -247,7 +248,7 @@ struct CalendarEventDetails: View {
                 .font(.headline)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            Label(when, systemImage: "clock")
+            Label(model.grid.detailTime(event), systemImage: "clock")
             if let location = event.location, !location.isEmpty {
                 Label(location, systemImage: "mappin.and.ellipse")
                     .textSelection(.enabled)
@@ -267,21 +268,6 @@ struct CalendarEventDetails: View {
         }
         .padding(14)
         .frame(width: 320, alignment: .leading)
-    }
-
-    private var when: String {
-        let dayStyle = Date.FormatStyle.dateTime.weekday(.wide).month(.wide).day()
-        if event.allDay {
-            guard let day = model.grid.startDay(event) else { return "All day" }
-            return "All day · \(day.formatted(dayStyle))"
-        }
-        guard let start = event.startDate else { return event.start }
-        let from = start.formatted(date: .omitted, time: .shortened)
-        guard let end = event.endDate else { return "\(start.formatted(dayStyle)) · \(from)" }
-        let to = model.grid.sameDay(start, end)
-            ? end.formatted(date: .omitted, time: .shortened)
-            : end.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
-        return "\(start.formatted(dayStyle)) · \(from) – \(to)"
     }
 }
 

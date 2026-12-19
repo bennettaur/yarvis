@@ -100,6 +100,8 @@ Native:
   description, so the popover can't show them. A month cell's "+N more"
   (`CalendarGrid.monthCell`) opens that day, which loads only
   `dayRange`; in an Omni widget it lists the day in a popover instead.
+  The popover, "+N more" and the Disconnect confirm are Mac only for
+  now; the web's month view shows "+N more" as plain text.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
   is a non-activating panel on every screen.
@@ -135,8 +137,9 @@ Native:
   provider sent. Recording is `AVAudioEngine`; `ClipRecording`, the
   16 kHz mono WAV encoder and the page's rules live in `YarvisClient`,
   so they're tested without a microphone. A failed status read keeps
-  the last status for the port and buttons but labels it Unknown
-  (`speechServerPill`), so a server that died doesn't stay Running.
+  the last status for the port but labels it Unknown and holds back Use
+  for voice (`SpeechServerCheck`), so a server that died doesn't stay
+  Running. The web page keeps showing the last status.
   Voice in chat (the mic,
   Speak replies, Continuous and the turn detector socket) is still web
   only.

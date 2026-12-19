@@ -207,6 +207,28 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
         #expect(try status("occupied").label.text == "Port in use")
     }
 
+    /// The card's check across reads: a failure keeps the last status (its
+    /// port) but says Unknown and holds back Use for voice, until a read answers.
+    @Test func aFailedReadMarksTheLastStatusUnknownUntilOneAnswers() throws {
+        struct Down: LocalizedError { var errorDescription: String? { "connection refused" } }
+        var check = SpeechServerCheck()
+        #expect(check.pill == nil)
+        check.apply(.success(try status("running")))
+        #expect(check.pill?.text == "Running")
+        #expect(check.offersUseForVoice)
+
+        check.apply(.failure(Down()))
+        #expect(check.pill?.text == "Unknown")
+        #expect(check.error == "connection refused")
+        #expect(check.status?.port == 8000)
+        #expect(!check.offersUseForVoice)
+
+        check.apply(.success(try status("stopped")))
+        #expect(check.pill?.text == "Stopped")
+        #expect(check.error == nil)
+        #expect(!check.offersUseForVoice)
+    }
+
     /// A failed check must not leave a server that has died showing Running.
     @Test func aFailedCheckShowsUnknownInsteadOfTheLastStatus() throws {
         let running = try status("running")

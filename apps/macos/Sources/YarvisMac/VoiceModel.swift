@@ -22,13 +22,12 @@ final class VoiceModel {
     private(set) var providers: [VoiceProviderInfo] = []
     private(set) var chatProviders: [ProviderInfo] = []
     private(set) var takes: [StudioTake] = []
-    private(set) var server: SpeechServerStatus?
+    var server: SpeechServerStatus? { serverCheck.status }
     private(set) var localModels: [LocalModelStatus] = []
     /// A full load is running, so the page shows a spinner until the config arrives.
     private(set) var loading = false
-    /// Why the last status check failed. The card then says the state is
-    /// unknown rather than showing the last answer as current.
-    private(set) var serverCheckError: String?
+    /// The last status check; `server` is its status.
+    private(set) var serverCheck = SpeechServerCheck()
     /// The first failed read, in the web's order, or a failed config save.
     private var loadErrors: [String: String] = [:]
     private var saveError: String?
@@ -122,23 +121,17 @@ final class VoiceModel {
         }
     }
 
-    /// A failed status read keeps the last status for the port and buttons,
-    /// but marks it unknown; a failed models read keeps the last list.
+    /// A failed status read is kept as unknown (`SpeechServerCheck`); a
+    /// failed models read keeps the last list.
     func refreshServer() async {
         let client = client
-        async let status = attempt { try await client.speechServer() }
-        async let models = try? client.localSpeechModels()
-        let (s, m) = await (status, models)
+        async let statusRead = attempt { try await client.speechServer() }
+        async let modelsRead = try? client.localSpeechModels()
+        let (statusResult, models) = await (statusRead, modelsRead)
         guard !stopped else { return }
-        switch s {
-        case .success(let s):
-            if s.port != server?.port { portText = String(s.port) }
-            server = s
-            serverCheckError = nil
-        case .failure(let error):
-            serverCheckError = error.localizedDescription
-        }
-        if let m { localModels = m }
+        if case .success(let status) = statusResult, status.port != server?.port { portText = String(status.port) }
+        serverCheck.apply(statusResult)
+        if let models { localModels = models }
     }
 
     /// Polls while the server starts or a model downloads, for as long as the

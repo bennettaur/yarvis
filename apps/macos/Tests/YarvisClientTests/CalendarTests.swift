@@ -202,6 +202,14 @@ private func client(_ status: Int = 200, _ body: String) -> (YarvisClient, Strin
         let events = try await e.upcomingCalendarEvents()
         #expect(events.first?.meetLink == "https://meet.google.com/x")
         #expect(events.first?.location == nil)
+
+        let (placed, _) = client(200, """
+        [{"id":"2","title":"Lunch","start":"2026-11-24T12:00:00-05:00","end":"2026-11-24T13:00:00-05:00",
+          "allDay":false,"location":"Café","meetLink":null,"htmlLink":"https://calendar.google.com/e/2"}]
+        """)
+        let lunch = try #require(try await placed.upcomingCalendarEvents().first)
+        #expect(lunch.location == "Café")
+        #expect(lunch.htmlLink == "https://calendar.google.com/e/2")
         #expect(events.first?.startDate == local(2026, 11, 24, 9))
         let (req, _) = try #require(StubProtocol.recorded(id).first)
         #expect(req.url?.path == "/api/sidecar/api/calendar/events")
@@ -277,6 +285,25 @@ private func client(_ status: Int = 200, _ body: String) -> (YarvisClient, Strin
         #expect(fallBack.upperBound.timeIntervalSince(fallBack.lowerBound) == 25 * 3600)
         let lateEvent = timed("late", "2026-11-01T23:30:00-05:00", "2026-11-01T23:50:00-05:00")
         #expect(toronto.buckets([lateEvent], in: fallBack)["2026-11-01"]?.all.map(\.id) == ["late"])
+    }
+
+    /// The popover's time line. ICU may put a narrow space before AM, so
+    /// the checks ignore which space it is.
+    @Test func theDetailTimeNamesTheDayAndBothEnds() {
+        let us = Locale(identifier: "en_US")
+        func text(_ event: CalendarEvent) -> String {
+            toronto.detailTime(event, locale: us).replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        #expect(text(timed("a", "2026-11-24T09:00:00-05:00", "2026-11-24T10:30:00-05:00"))
+            == "Tuesday, November 24 · 9:00 AM – 10:30 AM")
+        // Past midnight, the end says which day.
+        let late = text(timed("b", "2026-11-24T23:00:00-05:00", "2026-11-25T01:00:00-05:00"))
+        #expect(late.hasPrefix("Tuesday, November 24 · 11:00 PM – "))
+        #expect(late.contains("Wed"))
+        // An all-day date is a local date, not an instant shifted by the time zone.
+        #expect(text(CalendarEvent(id: "c", title: "c", start: "2026-11-25", end: "2026-11-26", allDay: true))
+            == "All day · Wednesday, November 25")
+        #expect(text(timed("d", "soon", "")) == "soon")
     }
 
     @Test func aCellWithinItsLimitHasNoMore() {
