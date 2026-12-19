@@ -159,8 +159,14 @@ Native:
   a plain shell under its id. Programs in a terminal can't write the
   clipboard (OSC 52 is ignored), and only http(s) links open.
 - **Workspaces.** The list grouped by repo, with status, PR glyphs and the
-  attention dot. A workspace's page has rename, repos, linked PRs (link,
-  unlink, detect), Start session with a harness picker, and Archive. Its
+  attention dot. Right-clicking a row offers Open, Open PR, Copy path and
+  Archive (there is no unarchive, as on the web). A workspace's page has
+  rename, repos, linked PRs (link, unlink, detect, with their review state),
+  Start session with a harness picker, Link work… (an open task, a GitHub
+  issue from a repo with issues on, or a JIRA key or URL), and Archive. The
+  header wraps in a narrow window, and its chevron folds away the repos, PRs
+  and linked work. A page, Changes or All files list that fails to load has
+  Retry. Its
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
