@@ -28,6 +28,9 @@ pub struct Setup {
     pub ssh_agent: SshAgentConfig,
     /// What the secrets store holds at the start. Empty when unset.
     pub secrets: Option<Arc<MemoryBackend>>,
+    /// Turns on the free-space gate on new agent sessions, which tests
+    /// otherwise skip so a full runner disk can't fail them.
+    pub free_space_check: bool,
 }
 
 pub async fn serve(options: PtyOptions) -> Server {
@@ -62,6 +65,7 @@ pub async fn serve_with(setup: Setup) -> Server {
         state.pty.session_access().clone(),
         PtyOptions {
             shell: options.shell.clone().or_else(|| Some("/bin/sh".into())),
+            free_space_check: setup.free_space_check,
             ..options
         },
     );

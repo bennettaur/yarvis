@@ -50,6 +50,7 @@ use serde_json::{Map, Value};
 
 use crate::agent_policy::{self, non_blank};
 use crate::config::SecretBackendKind;
+use crate::disk;
 use crate::harness::{self, AgentHarness};
 use crate::secret_blob::{self, SecretBlob, Store, WriteGuard};
 use crate::secret_store::onepassword::{self, ItemRef};
@@ -118,6 +119,16 @@ pub struct Settings {
     /// channel. Experimental, so unset means off. Kept
     /// here for the same reason as `allowed_slash_commands`.
     pub channel_messaging: Option<bool>,
+    /// Free space, in GB, below which the attention bell warns; see
+    /// [`crate::disk`]. Zero turns the warning off.
+    pub disk_warning_free_gb: Option<u64>,
+    /// Free space, in GB, below which no new agent session starts. Zero turns
+    /// the check off.
+    pub disk_critical_free_gb: Option<u64>,
+    /// Folder every workspace terminal and agent session gets as
+    /// `CARGO_TARGET_DIR`, so worktrees share one Cargo build folder instead of
+    /// a `target/` each. Unset (the default) leaves Cargo alone.
+    pub shared_cargo_target_dir: Option<String>,
     /// Set once the Keychain migration has run, so steady-state startup never
     /// re-reads the Keychain to look for values that can no longer be there.
     keychain_settings_migrated: Option<bool>,
@@ -566,6 +577,36 @@ impl SettingsStore {
         self.update(|s| s.channel_messaging = enabled.then_some(true))
     }
 
+    /// Stores the free-space thresholds, in GB; `None` clears one back to its
+    /// default. See [`disk::validate_thresholds`] for what is refused.
+    pub fn set_disk_thresholds(
+        &self,
+        warning_gb: Option<u64>,
+        critical_gb: Option<u64>,
+    ) -> Result<(), String> {
+        disk::validate_thresholds(warning_gb, critical_gb)?;
+        self.update(|s| {
+            s.disk_warning_free_gb = warning_gb;
+            s.disk_critical_free_gb = critical_gb;
+        })
+    }
+
+    /// Stores the shared Cargo build folder, or clears it (back to each
+    /// worktree building its own) with `None` or a blank value. It is put in
+    /// a shell's environment as is, so it must be an absolute path on one line.
+    pub fn set_shared_cargo_target_dir(&self, value: Option<String>) -> Result<(), String> {
+        let value = non_blank(value);
+        if let Some(dir) = &value {
+            if dir.chars().any(char::is_control) {
+                return Err("the shared Cargo folder must not contain control characters".into());
+            }
+            if !Path::new(dir).is_absolute() {
+                return Err("the shared Cargo folder must be an absolute path".into());
+            }
+        }
+        self.update(|s| s.shared_cargo_target_dir = value)
+    }
+
     /// Stores whether the top bar's attention animation runs, or clears it
     /// back to the default (on) with `None`.
     pub fn set_attention_animation(&self, value: Option<bool>) -> Result<(), String> {
@@ -880,6 +921,9 @@ const SERVER_FIELDS: &[&str] = &[
     "attentionAnimation",
     "allowedSlashCommands",
     "channelMessaging",
+    "diskWarningFreeGb",
+    "diskCriticalFreeGb",
+    "sharedCargoTargetDir",
     "keychainSettingsMigrated",
 ];
 
@@ -1146,6 +1190,8 @@ pub struct SettingsView {
     agent_command_overridden_by_env: bool,
     default_telegram_otp_window_minutes: u32,
     default_allowed_slash_commands: &'static [&'static str],
+    default_disk_warning_free_gb: u64,
+    default_disk_critical_free_gb: u64,
     /// The backend `server.toml` sets, or `None` when `secretBackend` decides.
     /// When set, it is the store in use and the only one a switch accepts.
     configured_secret_backend: Option<SecretBackendKind>,
@@ -1163,6 +1209,8 @@ impl SettingsView {
             agent_command_overridden_by_env: agent_policy::agent_command_env().is_some(),
             default_telegram_otp_window_minutes: DEFAULT_TELEGRAM_OTP_WINDOW_MINUTES,
             default_allowed_slash_commands: agent_policy::DEFAULT_ALLOWED_SLASH_COMMANDS,
+            default_disk_warning_free_gb: disk::DEFAULT_WARNING_FREE_GB,
+            default_disk_critical_free_gb: disk::DEFAULT_CRITICAL_FREE_GB,
         }
     }
 }
@@ -1183,6 +1231,43 @@ mod tests {
 
     fn read_document(store: &SettingsStore) -> Value {
         serde_json::from_str(&std::fs::read_to_string(store.path()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn disk_settings_round_trip_and_bad_values_are_rejected() {
+        let (_dir, store) = temp_store();
+        store.set_disk_thresholds(Some(80), Some(20)).unwrap();
+        let s = store.snapshot();
+        assert_eq!(
+            (s.disk_warning_free_gb, s.disk_critical_free_gb),
+            (Some(80), Some(20))
+        );
+        assert!(store.set_disk_thresholds(Some(10), Some(20)).is_err());
+        assert_eq!(store.snapshot().disk_critical_free_gb, Some(20));
+        store.set_disk_thresholds(None, None).unwrap();
+        assert_eq!(store.snapshot().disk_warning_free_gb, None);
+
+        store
+            .set_shared_cargo_target_dir(Some(" /shared/target ".into()))
+            .unwrap();
+        assert_eq!(
+            store.snapshot().shared_cargo_target_dir.as_deref(),
+            Some("/shared/target")
+        );
+        assert!(
+            store
+                .set_shared_cargo_target_dir(Some("relative/target".into()))
+                .is_err()
+        );
+        assert!(
+            store
+                .set_shared_cargo_target_dir(Some("/a\nexport X=1".into()))
+                .is_err()
+        );
+        store
+            .set_shared_cargo_target_dir(Some("  ".into()))
+            .unwrap();
+        assert_eq!(store.snapshot().shared_cargo_target_dir, None);
     }
 
     /// Fails when a field is added to [`Settings`] without being added to the

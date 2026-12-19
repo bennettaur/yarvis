@@ -740,6 +740,57 @@ to.
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.
 
+## Disk space
+
+Each workspace builds in its own worktrees, so a Rust repo grows a `target/`
+and a Swift package a `.build/` in every workspace. Many agents at once can
+fill the disk overnight. Yarvis watches the free space on the disks holding
+the workspaces folder and the temp folder:
+
+- **Below the warning line** (50 GB free by default), the attention bell gets a
+  "Disk space is running low" item. It rings once per drop in level, not on
+  every check, and resolves itself once space is back. The
+  `disk-watchdog` job checks every five minutes.
+- **Below the pause line** (10 GB by default), new agent sessions don't start,
+  whether you start them, the assistant does, or an issue's **Start work**
+  does. The refusal says how much is free and where. Sessions already running
+  keep running, a session a restart cut off is still resumed, and terminals
+  always open, since a terminal is how you free space.
+
+Set both under **Settings → Repositories → Disk space**, in whole GB. Blank
+uses the default and 0 turns that check off. The pause line can't be above the
+warning line. They are stored as `diskWarningFreeGb` and `diskCriticalFreeGb`
+in `~/.yarvis/settings.json`.
+
+### Cleaning build folders
+
+**Scan build folders** on the same page lists the largest Cargo `target/`
+folders (beside a `Cargo.toml`) and SwiftPM `.build/` folders (beside a
+`Package.swift`) in every workspace folder, largest first. Those of a
+workspace that is archived, or whose every repo's PR has merged, are marked,
+and **Clean** deletes those, after you confirm. They are build caches: the
+next build in that workspace makes them again.
+
+Nothing else is ever deleted, and nothing is deleted on its own. The cleanup
+finds each folder again itself rather than taking a path from the page,
+never follows a symlink, and skips a workspace whose folder isn't inside the
+workspaces folder or that is no longer archived or merged by the time you
+click.
+
+### A shared Cargo build folder
+
+**Shared Cargo build folder** takes an absolute path, such as
+`~/dev/yarvis-workspaces/.cargo-target` written out in full. Workspace
+terminals and agent sessions started after the save get it as
+`CARGO_TARGET_DIR`, so every Rust worktree builds into one folder instead of
+one each, and a crate built for one workspace is reused by the next. It is
+off by default, because sharing has costs: two workspaces building at once
+wait on each other's lock, and a binary at a fixed path such as
+`target/debug/yarvis-server` is overwritten by whichever workspace built last.
+A harness that sets its own `CARGO_TARGET_DIR` keeps it, and the Terminal tab
+is left alone. The scan shows the shared folder's size but never cleans it;
+run `cargo clean` with `CARGO_TARGET_DIR` set to it when you want it gone.
+
 ## Working across workspaces with the assistant
 
 ### Merging main into many workspaces

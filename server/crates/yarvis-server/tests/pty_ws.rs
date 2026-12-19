@@ -850,6 +850,59 @@ async fn the_session_cap_refuses_one_more_shell() {
 }
 
 #[tokio::test]
+async fn a_new_agent_session_waits_for_disk_space_but_a_shell_still_opens() {
+    let server = serve_with(Setup {
+        free_space_check: true,
+        ..Setup::default()
+    })
+    .await;
+    // No disk has 100 TB free, so this is always under the critical line.
+    server.write_settings(json!({"diskWarningFreeGb": 100000, "diskCriticalFreeGb": 100000}));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let workspace = "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70";
+    let cwd = server.dir.path().to_string_lossy().into_owned();
+    let (status, body) = core(
+        &server,
+        &token,
+        "pty_start_claude",
+        json!({"workspaceId": workspace, "cwd": cwd, "name": "Fix it", "remoteControl": false}),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not starting an agent session"),
+        "{body}"
+    );
+    assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+    // A terminal is how the user frees space, so it is never refused.
+    let mut shell = Client::connect(&server, "tab:terminal/t1/p1", hello(&token, &server)).await;
+    shell.wait_for_text("attached").await;
+}
+
+#[tokio::test]
+async fn a_workspace_terminal_gets_the_shared_cargo_folder() {
+    let server = serve(PtyOptions::default()).await;
+    server.write_settings(json!({"sharedCargoTargetDir": "/shared/cargo-target"}));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let report = "printf 'cargo=[%s]\\n' \"$CARGO_TARGET_DIR\"\n";
+
+    let mut workspace = Client::connect(
+        &server,
+        "ws:0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70/t1/p1",
+        hello(&token, &server),
+    )
+    .await;
+    workspace.wait_for_text("attached").await;
+    workspace.input(report).await;
+    workspace
+        .wait_for_output("cargo=[/shared/cargo-target]")
+        .await;
+}
+
+#[tokio::test]
 async fn input_over_the_write_limit_closes_the_socket() {
     let server = serve(PtyOptions::default()).await;
     let (_, token) = device(&server.state, &[Scope::Terminal]).await;
