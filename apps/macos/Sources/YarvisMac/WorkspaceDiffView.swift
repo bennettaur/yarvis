@@ -3,9 +3,10 @@ import SwiftUI
 import YarvisClient
 
 /// One file's diff in the review's code view, rebuilt from the file on disk
-/// and its patch. Clicking a new-file line's + starts a comment there;
-/// shift-clicking another stretches it to a range. When the code view can't
-/// show the file, the patch is drawn as plain rows instead.
+/// and its patch. When the code view can't show the file, the patch is drawn
+/// as plain rows instead. A click on a new-file line (its + in the code view,
+/// its number in the rows) starts a comment; shift-click stretches it to a
+/// range.
 struct WorkspaceDiffView: View {
     @Bindable var model: WorkspaceDiffModel
     let detail: WorkspaceDetailModel
@@ -32,6 +33,19 @@ struct WorkspaceDiffView: View {
             .padding(8)
             Divider()
             if find.shown && model.document != nil { ReviewFindBar(state: $find) }
+            if let notice = model.notice {
+                HStack(spacing: 6) {
+                    Text(notice).foregroundStyle(.secondary)
+                    Button(action: model.dismissNotice) { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .help("Dismiss")
+                }
+                .font(.caption)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Divider()
+            }
             if let error = model.error {
                 Text(error).foregroundStyle(.red).padding()
                 Spacer()
@@ -55,9 +69,9 @@ struct WorkspaceDiffView: View {
     }
 
     private func codeView(_ document: ReviewCodeDocument, comments: [ReviewComment]) -> some View {
-        var lines = Set(comments.map(\.endLine))
-        if let selection = model.selection { lines.insert(selection.upperBound) }
-        let slots = lines.sorted().map { CodeAnnotationSlot(kind: .comment, side: .right, line: $0) }
+        var annotatedLines = Set(comments.map(\.endLine))
+        if let selection = model.selection { annotatedLines.insert(selection.upperBound) }
+        let slots = annotatedLines.sorted().map { CodeAnnotationSlot(kind: .comment, side: .right, line: $0) }
         let (model, detail) = (model, detail)
         let annotation: @MainActor (CodeAnnotationSlot) -> AnyView = { slot in
             AnyView(WorkspaceLineAnnotations(model: model, detail: detail, line: slot.line))
