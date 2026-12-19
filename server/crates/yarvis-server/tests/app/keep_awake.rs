@@ -160,3 +160,88 @@ async fn saving_the_settings_needs_admin() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn stopping_heads_down_or_unticking_the_setting_lets_it_sleep() {
+    let (api, dir) = with_fake().await;
+    let config = |during: bool| json!({ "keepDisplayOn": false, "duringHeadsDown": during });
+    api.call("PUT", "/api/keep-awake/config", Some(config(true)))
+        .await;
+    keep_awake::start(&api.state);
+
+    let (status, _) = api.call("POST", "/api/heads-down/start", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (pid, args) = started(dir.path(), None).await;
+    let (status, _) = api.call("POST", "/api/heads-down/stop", None).await;
+    assert_eq!(status, StatusCode::OK);
+    until("caffeinate to stop with heads-down", || async {
+        (!alive(&pid)).then_some(())
+    })
+    .await;
+
+    let (status, _) = api.call("POST", "/api/heads-down/start", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (pid, _) = started(dir.path(), Some(&format!("{pid} {args}\n"))).await;
+    let (status, _) = api
+        .call("PUT", "/api/keep-awake/config", Some(config(false)))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!alive(&pid), "caffeinate outlived the setting");
+}
+
+#[tokio::test]
+async fn an_instance_that_runs_no_passes_stays_out_of_heads_down() {
+    let (mut api, _dir) = with_fake().await;
+    api.state.instance.background_workers = false;
+    api.call(
+        "PUT",
+        "/api/keep-awake/config",
+        Some(json!({ "keepDisplayOn": false, "duringHeadsDown": true })),
+    )
+    .await;
+    let (status, _) = api.call("POST", "/api/heads-down/start", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = api.get("/api/keep-awake").await;
+    assert_eq!(body["forHeadsDown"], false);
+    assert_eq!(body["active"], false);
+}
+
+#[tokio::test]
+async fn a_caffeinate_killed_from_outside_is_started_again() {
+    let (api, dir) = with_fake().await;
+    api.call("PUT", "/api/keep-awake", Some(json!({ "on": true })))
+        .await;
+    let (pid, args) = started(dir.path(), None).await;
+    std::process::Command::new("kill")
+        .arg(&pid)
+        .status()
+        .unwrap();
+    // The next look replaces it, once it has gone.
+    let first = format!("{pid} {args}\n");
+    let (second, _) = until("a new caffeinate", || async {
+        api.get("/api/keep-awake").await;
+        std::fs::read_to_string(dir.path().join("started"))
+            .ok()
+            .filter(|line| *line != first)
+    })
+    .await
+    .trim()
+    .split_once(' ')
+    .map(|(pid, args)| (pid.to_string(), args.to_string()))
+    .unwrap();
+    assert!(alive(&second));
+}
+
+#[tokio::test]
+async fn a_switch_that_couldnt_start_caffeinate_stays_off() {
+    let mut api = Api::new().await;
+    api.state.keep_awake =
+        keep_awake::State::with_program(Some(PathBuf::from("/nonexistent/caffeinate")));
+    let (status, _) = api
+        .call("PUT", "/api/keep-awake", Some(json!({ "on": true })))
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let (_, body) = api.get("/api/keep-awake").await;
+    assert_eq!(body["on"], false);
+    assert_eq!(body["active"], false);
+}

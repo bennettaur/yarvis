@@ -59,8 +59,8 @@ export default function KeepAwakeSettings() {
   };
 
   return (
-    <section className="space-y-1 rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
-      <h2 className="mb-1 text-sm font-medium uppercase tracking-wide text-zinc-500">Keep awake</h2>
+    <section className="space-y-1">
+      <h2 className="mb-2 text-sm font-medium uppercase tracking-wide text-zinc-500">Keep awake</h2>
       <p className="text-xs text-zinc-500">
         The Keep awake button in the nav stops the Mac Yarvis's server runs on from sleeping while
         idle, so its agents keep working. Closing a laptop's lid still puts it to sleep, and it

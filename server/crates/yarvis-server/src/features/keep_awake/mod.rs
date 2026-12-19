@@ -37,8 +37,8 @@ const RECHECK: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct State {
-    /// What holds the assertion, given caffeinate's arguments. `None` on a
-    /// machine without caffeinate, where the switch is refused.
+    /// The caffeinate to run. `None` on a machine without one, where the
+    /// switch is refused.
     program: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
 }
@@ -56,6 +56,13 @@ struct Held {
     display: bool,
 }
 
+impl Held {
+    /// Gone on its own (killed from outside, say), so it holds nothing.
+    fn exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self::with_program(cfg!(target_os = "macos").then(|| PathBuf::from(CAFFEINATE)))
@@ -69,6 +76,11 @@ impl State {
             inner: Arc::default(),
         }
     }
+
+    /// Whether this machine has a caffeinate to run.
+    pub fn supported(&self) -> bool {
+        self.program.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -76,11 +88,12 @@ impl State {
 pub struct KeepAwakeStatus {
     /// Whether this server can keep its machine awake at all.
     pub supported: bool,
-    /// The user's switch.
+    /// The user's switch. Not the same as `active`: heads-down mode can
+    /// keep the machine awake with the switch off.
     pub on: bool,
     /// Heads-down mode is running and the settings ask to stay awake for it.
     pub for_heads_down: bool,
-    /// Whether the machine is being kept awake right now.
+    /// Whether the machine is being kept awake right now, for either reason.
     pub active: bool,
 }
 
@@ -99,7 +112,10 @@ async fn apply(state: &AppState, switch: Option<bool>) -> Result<KeepAwakeStatus
     let config = keep_awake_config_or_default(&state.settings).await;
     let for_heads_down = config.during_heads_down && heads_down_running(state).await;
     let keep = &state.keep_awake;
+    // Held across the kill and the spawn, so the watcher and a request can't
+    // both start one.
     let mut inner = keep.inner.lock().await;
+    let was_on = inner.on;
     if let Some(on) = switch {
         inner.on = on;
     }
@@ -107,24 +123,29 @@ async fn apply(state: &AppState, switch: Option<bool>) -> Result<KeepAwakeStatus
     let display = config.keep_display_on;
     // One that exited, or that was started for the other display choice, is
     // replaced; caffeinate can't change its flags while it runs.
-    let stale = inner.held.as_mut().is_some_and(|held| {
-        !want || held.display != display || !matches!(held.child.try_wait(), Ok(None))
-    });
+    let stale = inner
+        .held
+        .as_mut()
+        .is_some_and(|held| !want || held.display != display || held.exited());
     if stale && let Some(mut held) = inner.held.take() {
+        // One that already exited has nothing left to kill.
         let _ = held.child.kill().await;
     }
-    let mut failed = None;
     if want
         && inner.held.is_none()
         && let Some(program) = &keep.program
     {
         match spawn(program, display) {
             Ok(child) => inner.held = Some(Held { child, display }),
-            Err(e) => failed = Some(format!("couldn't start {}: {e}", program.display())),
+            Err(e) => {
+                // A switch that couldn't take effect stays as it was, rather
+                // than claiming to be on and retrying behind the user's back.
+                if switch.is_some() {
+                    inner.on = was_on;
+                }
+                return Err(format!("couldn't start {}: {e}", program.display()));
+            }
         }
-    }
-    if let Some(e) = failed {
-        return Err(e);
     }
     Ok(KeepAwakeStatus {
         supported: keep.program.is_some(),
@@ -185,6 +206,7 @@ pub fn start(state: &AppState) {
                 event = events.recv() => match event {
                     Ok(event) if matches!(*event, HeadsDownStreamEvent::Changed) => {}
                     Ok(_) => continue,
+                    // Missed events may include a start or stop, so look again.
                     Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => return,
                 },

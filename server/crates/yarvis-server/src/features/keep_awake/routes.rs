@@ -38,7 +38,7 @@ async fn switch_route(
     body: Bytes,
 ) -> ApiResult<Json<KeepAwakeStatus>> {
     let body: SwitchBody = json_body(&body)?;
-    if body.on && !reconcile(&state).await.is_ok_and(|s| s.supported) {
+    if body.on && !state.keep_awake.supported() {
         return Err(ApiError::bad_request(UNSUPPORTED));
     }
     set_switch(&state, body.on)
@@ -58,7 +58,9 @@ async fn save_config_route(
     let body: KeepAwakeConfig = json_body(&body)?;
     let saved = save_keep_awake_config(&state.settings, body).await?;
     // The display choice or heads-down mode may have just started or ended
-    // the assertion.
-    reconcile(&state).await.map_err(ApiError::internal)?;
+    // the assertion. The save stands either way, and the next look retries.
+    if let Err(e) = reconcile(&state).await {
+        tracing::error!("[keep-awake] {e}");
+    }
     Ok(Json(saved))
 }

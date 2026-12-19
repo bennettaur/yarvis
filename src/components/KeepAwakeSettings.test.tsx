@@ -38,5 +38,13 @@ describe("KeepAwakeSettings", () => {
     await waitFor(() => saves.length === 1, "the save");
     expect(saves[0]).toEqual({ keepDisplayOn: true, duringHeadsDown: true });
     await waitFor(() => box("Keep the display on too")?.checked === true, "the saved tick");
+
+    box("Keep awake while heads-down mode runs")?.click();
+    await waitFor(() => saves.length === 2, "the second save");
+    expect(saves[1]).toEqual({ keepDisplayOn: true, duringHeadsDown: false });
+    await waitFor(
+      () => box("Keep awake while heads-down mode runs")?.checked === false,
+      "the second saved tick",
+    );
   });
 });

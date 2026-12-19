@@ -672,7 +672,7 @@ export default function HeadsDownPanel() {
               )}
             </div>
           </Section>
-          <div className="mt-4 max-w-3xl">
+          <div className="mt-4 max-w-3xl rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
             <KeepAwakeSettings />
           </div>
         </div>

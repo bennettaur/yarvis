@@ -11,7 +11,8 @@ struct KeepAwakeToggle: View {
     @State private var busy = false
 
     var body: some View {
-        Group {
+        // A stack rather than a Group, so `.task` runs while nothing shows yet.
+        VStack(spacing: 0) {
             if let status, status.supported {
                 Button { toggle(status) } label: {
                     Label("Keep awake", systemImage: status.active ? "cup.and.saucer.fill" : "cup.and.saucer")
