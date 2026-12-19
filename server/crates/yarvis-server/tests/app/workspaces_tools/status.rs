@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use yarvis_forge::types::pr::AllPrFiles;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::FutureExt;
@@ -740,7 +741,7 @@ mod pr_detail {
             let detail = self.detail.clone().map_err(PrSourceError::Failed);
             Box::pin(async move { detail })
         }
-        fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
+        fn files(&self) -> SourceResult<'_, AllPrFiles> {
             unreachable!()
         }
         fn file_diff<'a>(&'a self, _: &'a str) -> SourceResult<'a, PrFile> {

@@ -15,6 +15,8 @@ use yarvis_llm::types::{
     AssistantPart, FinishReason, ModelEvent, ModelRequest, ModelResponse, ToolCall, Usage,
 };
 
+use yarvis_forge::types::pr::AllPrFiles;
+
 use super::source::{CodeHit, DirEntry, PrCodeSource, PrSourceError, SourceResult, Upstack};
 use super::types::{
     CheckAnnotation, CheckItem, CheckRunOutput, PrDetail, PrFile, PrRef, ScanAlert, TicketRef,
@@ -91,8 +93,11 @@ impl PrCodeSource for FakeSource {
         ready(Ok(self.detail.clone()))
     }
 
-    fn files(&self) -> SourceResult<'_, Vec<PrFile>> {
-        ready(Ok(self.files.clone()))
+    fn files(&self) -> SourceResult<'_, AllPrFiles> {
+        ready(Ok(AllPrFiles {
+            files: self.files.clone(),
+            incomplete: false,
+        }))
     }
 
     fn file_diff<'a>(&'a self, path: &'a str) -> SourceResult<'a, PrFile> {
