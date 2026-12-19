@@ -601,6 +601,38 @@ mod endpoint {
     }
 
     #[tokio::test]
+    async fn takes_a_purpose_off_the_arguments_before_the_tool_runs() {
+        let mcp = Mcp::new().await;
+        let stored = mcp
+            .ok(
+                "remember",
+                json!({ "content": "Mike takes his tea green", "purpose": "The user said so" }),
+                &[],
+            )
+            .await;
+        assert!(stored["id"].is_string());
+        // `wait_for_answer` doesn't list it and refuses unknown fields, so a
+        // purpose left on would fail the call as malformed instead.
+        let reply = mcp
+            .call(
+                "wait_for_answer",
+                json!({ "questionId": Uuid::new_v4(), "purpose": "Waiting on the user" }),
+                &[],
+            )
+            .await;
+        assert_eq!(reply.text(), "No question with that id.");
+        let too_long = mcp
+            .call(
+                "recall",
+                json!({ "query": "tea", "purpose": "x".repeat(301) }),
+                &[],
+            )
+            .await;
+        assert!(too_long.is_error());
+        assert!(too_long.text().starts_with("Input validation error"));
+    }
+
+    #[tokio::test]
     async fn refuses_to_run_a_tool_the_caller_isnt_offered() {
         let mcp = Mcp::with_actions(FakeActions {
             worktree_reply: Some(Box::new(|| panic!("add_worktree must not run"))),

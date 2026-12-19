@@ -20,7 +20,8 @@ use super::actions::{ActionError, Backends};
 use super::origin::QuestionOrigin;
 use super::tools::{
     AddWorktreeArgs, ForgetArgs, LinkPullRequestArgs, ListMemoriesArgs, ListReviewCommentsArgs,
-    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, offered,
+    MAX_PURPOSE_CHARS, PURPOSE_FIELD, RecallArgs, RememberArgs, ResolveReviewCommentArgs,
+    TakeNoteArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -147,10 +148,18 @@ impl ServerHandler for YarvisMcp {
                 None,
             ));
         };
-        let args = Value::Object(request.arguments.clone().unwrap_or_default());
-        if let Err(problem) = def.validator.validate(&args) {
+        let mut arguments = request.arguments.clone().unwrap_or_default();
+        if let Err(problem) = def.validator.validate(&Value::Object(arguments.clone())) {
             return Ok(caller_error(format!("Input validation error: {problem}")).into());
         }
+        // Taken off for every tool, so one that doesn't list it (`ask_user`
+        // refuses unknown fields) still runs when a client sends it anyway.
+        if let Some(Value::String(purpose)) = arguments.remove(PURPOSE_FIELD) {
+            // The log is the only record of a call over this endpoint.
+            let purpose: String = purpose.chars().take(MAX_PURPOSE_CHARS).collect();
+            tracing::info!("[mcp] {} called for: {purpose:?}", def.name());
+        }
+        let args = Value::Object(arguments);
         let call = Call {
             caller,
             backends: self.backends.clone(),

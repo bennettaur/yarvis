@@ -19,6 +19,9 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use crate::features::mcp_server::MCP_SERVER_NAME;
+use crate::features::mcp_server::tools::{MAX_PURPOSE_CHARS, PURPOSE_FIELD};
+
 /// Most requests held at once. Each can hold a socket for up to a day, and
 /// any process in a Yarvis terminal holds the token that opens one. Past
 /// this, a new request goes straight to Claude Code's own dialog.
@@ -71,6 +74,9 @@ pub struct PermissionRequestInfo {
     pub last_reply: Option<String>,
     /// The last prompt the user typed in the session.
     pub last_prompt: Option<String>,
+    /// Why the agent says it is calling one of Yarvis's own MCP tools, from
+    /// the call's `purpose` argument. The agent's claim, not the user's.
+    pub purpose: Option<String>,
     pub created_at: Timestamp,
 }
 
@@ -155,6 +161,7 @@ impl PendingPermissions {
     /// dropped. `None` when the caps are already reached, checked under the
     /// same lock that inserts, so two requests can't both take the last slot.
     pub fn park(&self, request: NewPermissionRequest) -> Option<ParkedPermission> {
+        let purpose = stated_purpose(&request.tool_name, &request.tool_input);
         let info = PermissionRequestInfo {
             id: Uuid::new_v4().to_string(),
             session_key: request.session_key,
@@ -166,6 +173,7 @@ impl PendingPermissions {
             permission_mode: request.permission_mode,
             last_reply: request.last_reply,
             last_prompt: request.last_prompt,
+            purpose,
             created_at: Timestamp::now(),
         };
         let (reply, decision) = oneshot::channel();
@@ -342,6 +350,18 @@ pub fn summarize_permission(tool_name: &str, tool_input: &Map<String, Value>) ->
     truncate(&line, MAX_SUMMARY_CHARS)
 }
 
+/// The `purpose` a call to one of Yarvis's own MCP tools carries. Only those:
+/// another server's tool may have an argument of that name that means
+/// something else.
+pub fn stated_purpose(tool_name: &str, tool_input: &Map<String, Value>) -> Option<String> {
+    let tool = tool_name.strip_prefix(&format!("mcp__{MCP_SERVER_NAME}__"))?;
+    if tool.is_empty() {
+        return None;
+    }
+    let purpose = tool_input.get(PURPOSE_FIELD)?.as_str()?.trim();
+    (!purpose.is_empty()).then(|| truncate(purpose, MAX_PURPOSE_CHARS))
+}
+
 /// The stdout a `PermissionRequest` hook prints to apply a decision, or
 /// `None` for no decision, which leaves the prompt to Claude Code's own
 /// dialog (or, once settled, to the answer the user already gave there).
@@ -411,6 +431,34 @@ mod tests {
         let long = summarize_permission("Bash", &input(json!({ "command": "x".repeat(500) })));
         assert_eq!(long.chars().count(), MAX_SUMMARY_CHARS);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn reads_the_purpose_only_from_yarvis_own_tools() {
+        let with_purpose =
+            input(json!({ "repo": "yarvis", "purpose": "  Show the PR in Yarvis " }));
+        assert_eq!(
+            stated_purpose("mcp__yarvis__link_pull_request", &with_purpose).as_deref(),
+            Some("Show the PR in Yarvis")
+        );
+        assert_eq!(stated_purpose("mcp__other__post", &with_purpose), None);
+        assert_eq!(stated_purpose("Bash", &with_purpose), None);
+        assert_eq!(
+            stated_purpose("mcp__yarvis__forget", &input(json!({ "purpose": " " }))),
+            None
+        );
+        assert_eq!(
+            stated_purpose("mcp__yarvis__forget", &input(json!({ "purpose": 3 }))),
+            None
+        );
+        let long = input(json!({ "purpose": "x".repeat(500) }));
+        assert_eq!(
+            stated_purpose("mcp__yarvis__forget", &long)
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_PURPOSE_CHARS
+        );
     }
 
     #[test]

@@ -220,6 +220,9 @@ struct PermissionForm: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 220)
+                if let purpose = request.purpose {
+                    Text("Claude says it's for: \(purpose)").font(.caption).foregroundStyle(.secondary)
+                }
                 if let cwd = request.cwd { Text("in \(cwd)").font(.caption).foregroundStyle(.secondary) }
                 TextField("Reason for denying (optional)", text: $denyMessage)
                 HStack {
