@@ -11,6 +11,11 @@ use serde_json::Value;
 use yarvis_llm::schema::{DRAFT_07, InputValidator, input_schema};
 
 use super::origin::UUID_SHAPE;
+use crate::features::factory::protocol::{
+    ASK_HUMAN_DESCRIPTION, COMPLETE_STEP_DESCRIPTION, GET_CONTEXT_DESCRIPTION,
+};
+use crate::features::factory::requests::{MAX_OPTION_CHARS, MAX_OPTIONS, MAX_REQUEST_BODY_CHARS};
+use crate::features::factory::steps::{MAX_SUMMARY_CHARS, StepOutcome};
 use crate::features::memory::MemoryKind;
 use crate::features::questions::contract::{
     ask_description, ask_input_schema, wait_description, wait_input_schema,
@@ -148,6 +153,43 @@ pub struct AddWorktreeArgs {
     pub base: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct GetContextArgs {}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct CompleteStepArgs {
+    /// done: the step's work is finished. waiting_for_human: you asked with
+    /// factory_ask_human and are ending your turn. blocked: you can't go on
+    /// without the user. failed: the work can't be done.
+    pub outcome: StepOutcome,
+    /// What you did, or why you stopped, in a few sentences
+    #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
+    pub summary: String,
+    /// The step's own result fields. For a build step: prNumber, the pull
+    /// request you opened and linked. For a refine step reporting done:
+    /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
+    /// acceptance criteria, needed unless the verdict is vague) and notes
+    pub data: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct AskOptionArgs {
+    #[schemars(length(min = 1, max = MAX_OPTION_CHARS))]
+    pub label: String,
+    /// Mark the option you would pick
+    pub recommended: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct AskHumanArgs {
+    /// The decision you need, with the context the user needs to make it
+    #[schemars(length(min = 1, max = MAX_REQUEST_BODY_CHARS))]
+    pub question: String,
+    /// Answers the user can pick with one click; they can always write their own
+    #[schemars(length(max = MAX_OPTIONS))]
+    pub options: Option<Vec<AskOptionArgs>>,
+}
+
 /// What a caller needs to be offered a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -156,6 +198,46 @@ pub enum Needs {
     Workspace,
     /// One of that workspace's own terminals, proven by its session token.
     WorkspaceTerminal,
+    /// A terminal bound to a live factory step, proven by its session token.
+    /// Listed while the step runs or waits, so the list doesn't change under
+    /// a reconnect; calls are refused while it waits.
+    FactoryStep,
+}
+
+/// Hidden from a factory session, while its run is in flight. It asks
+/// the user only through factory_ask_human, which never blocks, and writes no
+/// memories, since a ticket's text could otherwise steer what later sessions
+/// recall as the user's own words.
+const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
+    "remember",
+    "take_note",
+    "forget",
+    "ask_user",
+    "wait_for_answer",
+];
+
+/// Also hidden from a factory session on a public repo, where anyone can
+/// write the ticket it is acting on, so it can't read the user's memories.
+const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] = &["recall", "list_memories"];
+
+/// A terminal's live factory step, as far as choosing tools goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactoryAccess {
+    /// The run's repo was private when queued. Unknown counts as public.
+    pub private_repo: bool,
+}
+
+/// What the endpoint knows about a caller when choosing its tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub workspace: bool,
+    pub proven_terminal: bool,
+    /// The terminal is bound to a live (running or waiting) factory step.
+    pub factory_step: Option<FactoryAccess>,
+    /// The terminal's workspace belongs to a factory run still in flight,
+    /// with or without a live step. Its memory and blocking tools stay
+    /// hidden between steps too.
+    pub factory_run: Option<FactoryAccess>,
 }
 
 pub struct ToolDef {
@@ -385,15 +467,60 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             },
             Needs::WorkspaceTerminal,
         ),
+        def(
+            "factory_get_context",
+            "Get factory context",
+            GET_CONTEXT_DESCRIPTION.into(),
+            input_schema::<GetContextArgs>(),
+            READ_ONLY,
+            Needs::FactoryStep,
+        ),
+        def(
+            "factory_complete_step",
+            "Report a factory step",
+            COMPLETE_STEP_DESCRIPTION.join(" "),
+            input_schema::<CompleteStepArgs>(),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::FactoryStep,
+        ),
+        def(
+            "factory_ask_human",
+            "Ask the user (factory)",
+            ASK_HUMAN_DESCRIPTION.into(),
+            input_schema::<AskHumanArgs>(),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::FactoryStep,
+        ),
     ]
 });
 
 /// The tools offered to a caller, in the order they are listed.
-pub fn offered(workspace: bool, proven_terminal: bool) -> impl Iterator<Item = &'static ToolDef> {
-    TOOLS.iter().filter(move |t| match t.needs {
-        Needs::Nothing => true,
-        Needs::Workspace => workspace,
-        Needs::WorkspaceTerminal => workspace && proven_terminal,
+pub fn offered(access: Access) -> impl Iterator<Item = &'static ToolDef> {
+    TOOLS.iter().filter(move |t| {
+        if let Some(step) = access.factory_step.or(access.factory_run) {
+            let name = t.name();
+            if HIDDEN_FROM_FACTORY_STEPS.contains(&name)
+                || (!step.private_repo && HIDDEN_FROM_PUBLIC_FACTORY_STEPS.contains(&name))
+            {
+                return false;
+            }
+        }
+        match t.needs {
+            Needs::Nothing => true,
+            Needs::Workspace => access.workspace,
+            Needs::WorkspaceTerminal => access.workspace && access.proven_terminal,
+            Needs::FactoryStep => access.factory_step.is_some(),
+        }
     })
 }
 

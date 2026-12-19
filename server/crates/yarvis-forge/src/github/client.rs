@@ -34,8 +34,9 @@ use super::transport::{HttpRequest, HttpResponse};
 use crate::types::issues::{IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary};
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
-    NewComment, PrDetail, PrFile, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
+    NewComment, PrDetail, PrFile, PrHead, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
     ReviewDecision, ReviewThread, ReviewerState, ScanAlert, StackEntry, Viewer, ViewerReview,
+    is_commit_sha,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -48,6 +49,10 @@ const VIEWER_LOGIN_TTL_MS: i64 = 10 * 60_000;
 /// How long the PR lists wait for branch names before rendering without them.
 /// Nesting is a nicety, so it must not hold the list itself hostage.
 const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A caller that acts on a PR's exact head (the factory's PR reviewer) waits
+/// this long for it, so a stalled GitHub can't hold up its tick.
+const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1081,6 +1086,47 @@ impl GithubClient {
             || self.pr_status_via_rest(&path, number),
         )
         .await
+    }
+
+    /// A PR's head commit, base branch and state, from one REST read. For a
+    /// caller that has to act on exactly the commit the PR holds now. A head
+    /// that isn't a full commit SHA is an error rather than a guess.
+    pub async fn pr_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<PrHead, ClientError> {
+        let path = repo_path(owner, repo)?;
+        let request_path = format!("{path}/pulls/{number}");
+        let request = self
+            .rest_request(
+                Method::GET,
+                format!("{}{request_path}", self.api_base()),
+                JSON_MEDIA_TYPE,
+            )
+            .timeout(PR_HEAD_TIMEOUT);
+        let response = self.rest_send(request).await?;
+        if !response.ok() {
+            return Err(self.error_from(&response, &request_path));
+        }
+        let pr = Self::parse_json(&response, &request_path)?;
+        let head_sha = str_or(&pr["head"]["sha"], "");
+        if !is_commit_sha(&head_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
+        }
+        let base_sha = str_or(&pr["base"]["sha"], "");
+        if !is_commit_sha(&base_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s base commit")));
+        }
+        Ok(PrHead {
+            head_sha,
+            base_sha,
+            node_id: str_or(&pr["node_id"], ""),
+            base_ref: str_or(&pr["base"]["ref"], ""),
+            state: str_or(&pr["state"], "open"),
+            merged: truthy(&pr["merged"]),
+        })
     }
 
     async fn pr_status_via_rest(&self, path: &str, number: i64) -> Result<PrStatus, ClientError> {
@@ -2283,6 +2329,16 @@ impl GithubClient {
     pub async fn default_branch(&self, owner: &str, repo: &str) -> Result<String, ClientError> {
         let data = self.api(&repo_path(owner, repo)?).await?;
         Ok(str_or(&data["default_branch"], "main"))
+    }
+
+    /// Whether the repo is private, or `None` when GitHub's answer doesn't say.
+    pub async fn repo_is_private(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["private"].as_bool())
     }
 
     /// The reviews the viewer submitted between `from` and `to`, wherever they

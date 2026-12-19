@@ -1,0 +1,1098 @@
+//! Tests for a factory run's steps and requests: the factory's MCP tools, the
+//! session hooks (turn ends and activity), answering from the Factory page,
+//! and the migration that gave existing runs their steps.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use hmac::{Hmac, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use tower::ServiceExt;
+use uuid::Uuid;
+use yarvis_server::auth::Scope;
+use yarvis_server::features::attention::service::{
+    AttentionItem, AttentionStatus, ListAttention, list_attention,
+};
+use yarvis_server::features::factory::engine::tick;
+use yarvis_server::features::factory::requests::FAILED_BY_USER;
+use yarvis_server::features::factory::steps::{FactoryStep, StepStatus};
+use yarvis_server::features::factory::turn_end::{TurnEnd, on_tool_use, on_turn_end};
+use yarvis_server::features::session_router;
+
+use crate::common::features::Api;
+use crate::common::until;
+use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
+use crate::issues::offline_workspaces;
+use crate::mcp_server::Mcp;
+
+const FACTORY_TOOLS: [&str; 3] = [
+    "factory_get_context",
+    "factory_complete_step",
+    "factory_ask_human",
+];
+const HIDDEN_WHILE_BOUND: [&str; 5] = [
+    "remember",
+    "take_note",
+    "forget",
+    "ask_user",
+    "wait_for_answer",
+];
+const HIDDEN_ON_PUBLIC_REPOS: [&str; 2] = ["recall", "list_memories"];
+
+/// A building run, its workspace, and the endpoint, with no background tick.
+struct Build {
+    mcp: Mcp,
+    run_id: Uuid,
+    workspace_id: Uuid,
+    _root: tempfile::TempDir,
+}
+
+impl Build {
+    async fn start() -> Self {
+        let mut api = Api::new().await;
+        let root = offline_workspaces(&mut api);
+        no_background_ticks(&mut api);
+        let repo = add_repo(&api).await;
+        let queued = queue(&api, repo, 7).await;
+        let workspace_id = tick_to_build(&api, queued.id).await;
+        Self {
+            mcp: Mcp::on_api(api),
+            run_id: queued.id,
+            workspace_id,
+            _root: root,
+        }
+    }
+
+    fn api(&self) -> &Api {
+        &self.mcp.api
+    }
+
+    fn db(&self) -> &sqlx::PgPool {
+        self.api().db()
+    }
+
+    fn terminal(&self) -> Vec<(&'static str, String)> {
+        self.mcp.terminal_of(&self.workspace_id.to_string())
+    }
+
+    fn session_key(&self) -> String {
+        format!("ws-claude:{}", self.workspace_id)
+    }
+
+    async fn tools(&self) -> Vec<String> {
+        self.mcp.list_tools(&self.terminal()).await
+    }
+
+    async fn set_private(&self, private: Option<bool>) {
+        sqlx::query("UPDATE factory_runs SET repo_private = $2 WHERE id = $1")
+            .bind(self.run_id)
+            .bind(private)
+            .execute(self.db())
+            .await
+            .unwrap();
+    }
+
+    async fn step(&self) -> FactoryStep {
+        sqlx::query_as("SELECT * FROM factory_steps WHERE run_id = $1 AND kind = 'build'")
+            .bind(self.run_id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn run_status(&self) -> String {
+        run(self.api(), self.run_id).await.status
+    }
+
+    async fn link_pr(&self, number: i32, state: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, pr_state)
+             SELECT id, $2, 'https://github.com/acme/widget/pull/' || $2, $3
+             FROM workspace_repos WHERE workspace_id = $1",
+        )
+        .bind(self.workspace_id)
+        .bind(number)
+        .bind(state)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+
+    /// Holds the workspace active, once its offline provisioning has given up,
+    /// so only the factory's own rules can end the build.
+    async fn hold_workspace_active(&self) {
+        until("provisioning to finish", || async {
+            let status: String =
+                sqlx::query_scalar("SELECT status::text FROM workspaces WHERE id = $1")
+                    .bind(self.workspace_id)
+                    .fetch_one(self.db())
+                    .await
+                    .unwrap();
+            (status != "creating").then_some(())
+        })
+        .await;
+        sqlx::query("UPDATE workspaces SET status = 'active', error = NULL WHERE id = $1")
+            .bind(self.workspace_id)
+            .execute(self.db())
+            .await
+            .unwrap();
+    }
+
+    async fn age_step_clock(&self, hours: i32) {
+        sqlx::query(
+            "UPDATE factory_steps SET running_since = now() - make_interval(hours => $2)
+             WHERE run_id = $1",
+        )
+        .bind(self.run_id)
+        .bind(hours)
+        .execute(self.db())
+        .await
+        .unwrap();
+    }
+
+    async fn complete(&self, args: Value) -> (bool, String) {
+        let reply = self
+            .mcp
+            .call("factory_complete_step", args, &self.terminal())
+            .await;
+        (reply.is_error(), reply.text())
+    }
+
+    async fn report(&self, outcome: &str, summary: &str) {
+        let (error, text) = self
+            .complete(json!({ "outcome": outcome, "summary": summary }))
+            .await;
+        assert!(!error, "{outcome} was refused: {text}");
+    }
+
+    async fn ask(&self, args: Value) -> String {
+        let asked = self
+            .mcp
+            .ok("factory_ask_human", args, &self.terminal())
+            .await;
+        asked["requestId"].as_str().unwrap().to_string()
+    }
+
+    /// A call the endpoint refuses outright, because the tool isn't offered.
+    async fn unoffered(&self, name: &str, args: Value) -> bool {
+        let reply = self
+            .mcp
+            .rpc(
+                json!({
+                    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": { "name": name, "arguments": args },
+                }),
+                &self.terminal(),
+            )
+            .await;
+        reply.response()["error"].is_object()
+    }
+
+    async fn open_requests(&self) -> Vec<Value> {
+        let (status, body) = self.api().get("/api/factory/requests").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["requests"].as_array().unwrap().clone()
+    }
+
+    async fn request_row(&self, id: &str) -> (String, Option<String>) {
+        sqlx::query_as("SELECT status, choice FROM factory_requests WHERE id = $1::uuid")
+            .bind(id)
+            .fetch_one(self.db())
+            .await
+            .unwrap()
+    }
+
+    async fn answer(&self, id: &str, body: Value) -> (StatusCode, Value) {
+        self.api()
+            .call(
+                "POST",
+                &format!("/api/factory/requests/{id}/answer"),
+                Some(body),
+            )
+            .await
+    }
+
+    async fn pending_bells(&self) -> Vec<AttentionItem> {
+        list_attention(
+            self.db(),
+            &ListAttention {
+                status: Some(AttentionStatus::Pending),
+                ..ListAttention::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn has_bell(&self, prefix: &str) -> bool {
+        self.pending_bells()
+            .await
+            .iter()
+            .any(|i| i.title.starts_with(prefix))
+    }
+
+    async fn turn_end(&self) -> TurnEnd {
+        on_turn_end(&self.api().state, &self.session_key())
+            .await
+            .unwrap()
+    }
+
+    /// Escalates the build: two turn ends without a report.
+    async fn escalate(&self) -> String {
+        self.turn_end().await;
+        assert_eq!(self.turn_end().await, TurnEnd::Escalated);
+        self.open_requests().await[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    async fn cancel(&self) {
+        let (status, _) = self
+            .api()
+            .call(
+                "POST",
+                &format!("/api/factory/runs/{}/cancel", self.run_id),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Posts a hook the way the terminal's hook commands do.
+    async fn hook(&self, body: Value) -> StatusCode {
+        let key = self.session_key();
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(self.api().state.session_tokens.signing_key.as_bytes())
+                .unwrap();
+        mac.update(format!("session:{key}").as_bytes());
+        let token: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let request = Request::post("/ingest/permission/settled")
+            .header("content-type", "application/json")
+            .header(
+                "authorization",
+                format!("Bearer {}", self.api().state.session_tokens.attention),
+            )
+            .header("x-yarvis-workspace-id", self.workspace_id.to_string())
+            .header("x-yarvis-session-key", key)
+            .header("x-yarvis-session-token", token)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let router = session_router(&self.api().state).with_state(self.api().state.clone());
+        router.oneshot(request).await.unwrap().status()
+    }
+}
+
+fn has(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| n == name)
+}
+
+// ---- binding and the tool list ----
+
+#[tokio::test]
+async fn a_build_starts_a_running_step_bound_to_its_agent_terminal() {
+    let build = Build::start().await;
+    let step = build.step().await;
+    assert_eq!(
+        (step.kind.as_str(), step.status),
+        ("build", StepStatus::Running)
+    );
+    assert_eq!(step.workspace_id, Some(build.workspace_id));
+}
+
+#[tokio::test]
+async fn only_the_bound_terminal_is_offered_the_factory_tools() {
+    let build = Build::start().await;
+    let bound = build.tools().await;
+    for tool in FACTORY_TOOLS {
+        assert!(has(&bound, tool), "{tool} missing: {bound:?}");
+    }
+
+    let other = Uuid::new_v4().to_string();
+    let strangers = [vec![], build.mcp.terminal_of(&other), {
+        let mut forged = build.terminal();
+        forged[0].1 = "0".repeat(64);
+        forged
+    }];
+    for headers in strangers {
+        let tools = build.mcp.list_tools(&headers).await;
+        for tool in FACTORY_TOOLS {
+            assert!(!has(&tools, tool), "{tool} offered to {headers:?}");
+        }
+    }
+    // Listing isn't authorization: the call is refused too.
+    let refused = build
+        .mcp
+        .rpc(
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "factory_complete_step",
+                            "arguments": { "outcome": "failed", "summary": "x" } },
+            }),
+            &[],
+        )
+        .await;
+    assert!(refused.response()["error"].is_object());
+    assert_eq!(build.step().await.status, StepStatus::Running);
+}
+
+#[tokio::test]
+async fn a_bound_session_loses_the_memory_writes_and_blocking_asks_while_its_step_is_live() {
+    let build = Build::start().await;
+    build.set_private(Some(true)).await;
+    let bound = build.tools().await;
+    for tool in HIDDEN_WHILE_BOUND {
+        assert!(!has(&bound, tool), "{tool} offered while bound");
+    }
+    assert!(
+        has(&bound, "recall"),
+        "a private repo's builder keeps recall"
+    );
+    assert!(
+        build
+            .unoffered("remember", json!({ "content": "a ticket said so" }))
+            .await
+    );
+
+    // Still hidden while the step waits, and the factory tools stay listed.
+    build.report("blocked", "Stuck.").await;
+    let waiting = build.tools().await;
+    for tool in HIDDEN_WHILE_BOUND {
+        assert!(!has(&waiting, tool), "{tool} offered while waiting");
+    }
+    for tool in FACTORY_TOOLS {
+        assert!(has(&waiting, tool), "{tool} unlisted while waiting");
+    }
+    let refused = build
+        .mcp
+        .call("factory_get_context", json!({}), &build.terminal())
+        .await;
+    assert!(refused.is_error());
+    assert!(
+        refused.text().contains("waiting on the user"),
+        "{}",
+        refused.text()
+    );
+
+    let id = build.open_requests().await[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    build
+        .answer(&id, json!({ "choice": "Continue the build" }))
+        .await;
+    build.report("failed", "The repo doesn't build.").await;
+    let after = build.tools().await;
+    for tool in HIDDEN_WHILE_BOUND {
+        assert!(has(&after, tool), "{tool} still hidden: {after:?}");
+    }
+    for tool in FACTORY_TOOLS {
+        assert!(
+            !has(&after, tool),
+            "{tool} still offered after the step ended"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_builder_on_a_public_or_unknown_repo_cant_read_memories() {
+    let build = Build::start().await;
+    for private in [Some(false), None] {
+        build.set_private(private).await;
+        let tools = build.tools().await;
+        for tool in HIDDEN_ON_PUBLIC_REPOS {
+            assert!(
+                !has(&tools, tool),
+                "{tool} offered with repo_private {private:?}"
+            );
+        }
+        assert!(
+            build
+                .unoffered("recall", json!({ "query": "anything" }))
+                .await
+        );
+    }
+    build.set_private(Some(true)).await;
+    let tools = build.tools().await;
+    for tool in HIDDEN_ON_PUBLIC_REPOS {
+        assert!(has(&tools, tool), "{tool} hidden on a private repo");
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_run_unbinds_its_terminal() {
+    let build = Build::start().await;
+    build.cancel().await;
+    let tools = build.tools().await;
+    for tool in FACTORY_TOOLS {
+        assert!(!has(&tools, tool), "{tool} still offered after cancel");
+    }
+    assert!(has(&tools, "remember"));
+    assert!(
+        build
+            .unoffered(
+                "factory_complete_step",
+                json!({ "outcome": "failed", "summary": "late" })
+            )
+            .await,
+        "a report after cancel is refused"
+    );
+}
+
+// ---- reports ----
+
+#[tokio::test]
+async fn done_needs_an_open_linked_pr_then_sends_it_to_review() {
+    let build = Build::start().await;
+    let (error, text) = build
+        .complete(json!({ "outcome": "done", "summary": "Fixed it." }))
+        .await;
+    assert!(error);
+    assert!(text.contains("link_pull_request"), "{text}");
+
+    build.link_pr(40, Some("merged")).await;
+    let (error, _) = build
+        .complete(json!({ "outcome": "done", "summary": "Fixed it.", "data": { "prNumber": 40 } }))
+        .await;
+    assert!(error, "a merged PR is refused");
+
+    build.link_pr(41, Some("open")).await;
+    let (error, text) = build
+        .complete(json!({ "outcome": "done", "summary": "Fixed it.", "data": { "prNumber": 99 } }))
+        .await;
+    assert!(error, "a PR that isn't linked is refused");
+    assert!(text.contains("#99"), "{text}");
+
+    build.report("done", "Fixed it.").await;
+    let step = build.step().await;
+    assert_eq!(step.status, StepStatus::Done);
+    assert_eq!(step.outcome.as_deref(), Some("done"));
+    assert_eq!(step.summary.as_deref(), Some("Fixed it."));
+    let finished = run(build.api(), build.run_id).await;
+    assert_eq!(
+        (
+            finished.status.as_str(),
+            finished.stage.as_deref(),
+            finished.pr_number
+        ),
+        ("building", Some("pr_review"), Some(41))
+    );
+    // The bell rings once the PR reviewer passes it.
+    assert!(!build.has_bell("Factory PR ready").await);
+    // The review step has no session, so the builder's tools go away.
+    assert!(
+        build
+            .unoffered(
+                "factory_complete_step",
+                json!({ "outcome": "failed", "summary": "again" })
+            )
+            .await
+    );
+    assert_eq!(build.run_status().await, "building");
+}
+
+#[tokio::test]
+async fn done_is_refused_while_a_question_is_open() {
+    let build = Build::start().await;
+    build.link_pr(41, None).await;
+    build.ask(json!({ "question": "Which table?" })).await;
+    let (error, text) = build
+        .complete(json!({ "outcome": "done", "summary": "Done anyway." }))
+        .await;
+    assert!(error);
+    assert!(text.contains("open question"), "{text}");
+    assert_eq!(build.run_status().await, "building");
+}
+
+#[tokio::test]
+async fn data_that_doesnt_fit_the_steps_schema_is_refused() {
+    let build = Build::start().await;
+    build.link_pr(41, None).await;
+    for data in [json!({ "prNumber": "41" }), json!({ "branch": "main" })] {
+        let (error, text) = build
+            .complete(json!({ "outcome": "done", "summary": "Done.", "data": data }))
+            .await;
+        assert!(error, "{data} was accepted");
+        assert!(!text.is_empty());
+    }
+    assert_eq!(build.step().await.status, StepStatus::Running);
+    assert_eq!(build.run_status().await, "building");
+}
+
+#[tokio::test]
+async fn failed_ends_the_step_and_the_run() {
+    let build = Build::start().await;
+    build.report("failed", "The repo doesn't build.").await;
+    assert_eq!(build.step().await.status, StepStatus::Failed);
+    let failed = run(build.api(), build.run_id).await;
+    assert_eq!(failed.status, "failed");
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("the builder reported that it failed")
+    );
+}
+
+#[tokio::test]
+async fn the_context_names_the_ticket_fenced_and_the_steps_task() {
+    let build = Build::start().await;
+    let context = build
+        .mcp
+        .ok("factory_get_context", json!({}), &build.terminal())
+        .await;
+    assert_eq!(context["run"]["repo"], "acme/widget");
+    assert_eq!(context["run"]["ticket"]["number"], 7);
+    let body = context["run"]["ticket"]["body"].as_str().unwrap();
+    assert!(body.contains("Do the thing."));
+    assert!(body.contains("<ticket"));
+    assert_eq!(context["step"]["kind"], "build");
+    assert!(
+        context["step"]["task"]
+            .as_str()
+            .unwrap()
+            .contains("factory_complete_step")
+    );
+}
+
+#[tokio::test]
+async fn ask_human_refuses_bad_options() {
+    let build = Build::start().await;
+    for options in [
+        json!([{ "label": "Keep\nit" }]),
+        json!([{ "label": "A", "recommended": true }, { "label": "B", "recommended": true }]),
+        json!([{ "label": "A" }, { "label": "A" }]),
+    ] {
+        let reply = build
+            .mcp
+            .call(
+                "factory_ask_human",
+                json!({ "question": "Which?", "options": options }),
+                &build.terminal(),
+            )
+            .await;
+        assert!(reply.is_error(), "{options} was accepted");
+    }
+    assert!(build.open_requests().await.is_empty());
+}
+
+// ---- questions and answers ----
+
+#[tokio::test]
+async fn a_question_waits_for_the_users_answer_and_resumes_the_step() {
+    let build = Build::start().await;
+    let (error, text) = build
+        .complete(json!({ "outcome": "waiting_for_human", "summary": "Need a call." }))
+        .await;
+    assert!(error, "waiting needs a question first");
+    assert!(text.contains("factory_ask_human"), "{text}");
+
+    let request_id = build
+        .ask(json!({
+            "question": "Keep the old table or drop it?",
+            "options": [{ "label": "Keep it", "recommended": true }, { "label": "Drop it" }],
+        }))
+        .await;
+    let second = build
+        .mcp
+        .call(
+            "factory_ask_human",
+            json!({ "question": "Another?" }),
+            &build.terminal(),
+        )
+        .await;
+    assert!(second.is_error(), "one open question per step");
+
+    build
+        .report("waiting_for_human", "Asked about the table.")
+        .await;
+    let held = build.step().await;
+    assert_eq!(held.status, StepStatus::Waiting);
+
+    let open = build.open_requests().await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["title"], "Factory question: acme/widget#7");
+    assert_eq!(open[0]["body"], "Keep the old table or drop it?");
+    assert_eq!(open[0]["bodySource"], "builder");
+    let bell = build
+        .pending_bells()
+        .await
+        .into_iter()
+        .find(|i| i.title == "Factory question: acme/widget#7")
+        .expect("the question rings the bell");
+    assert_eq!(
+        bell.body.as_deref(),
+        Some("The builder asks: Keep the old table or drop it?")
+    );
+    assert_eq!(
+        bell.nav_target,
+        Some(json!({ "type": "factory", "runId": build.run_id.to_string() }))
+    );
+
+    let (status, body) = build.answer(&request_id, json!({ "choice": "Nope" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = build
+        .answer(
+            &request_id,
+            json!({ "choice": "Keep it", "answer": "and add an index" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let resumed = build.step().await;
+    assert_eq!(
+        (resumed.status, resumed.unreported_turns),
+        (StepStatus::Running, 0)
+    );
+    assert!(
+        resumed.running_since.0 > held.running_since.0,
+        "a fresh clock"
+    );
+    assert_eq!(
+        build.request_row(&request_id).await,
+        ("answered".into(), Some("Keep it".into()))
+    );
+    assert!(build.open_requests().await.is_empty());
+    assert!(!build.has_bell("Factory question").await);
+    let (status, _) = build
+        .answer(&request_id, json!({ "answer": "again" }))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn an_answer_to_a_session_still_working_is_delivered_without_a_resume() {
+    let build = Build::start().await;
+    let id = build.ask(json!({ "question": "Which?" })).await;
+    build.turn_end().await;
+    assert_eq!(build.step().await.unreported_turns, 1);
+
+    let (status, body) = build.answer(&id, json!({ "answer": "The first." })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let step = build.step().await;
+    assert_eq!(
+        (step.status, step.unreported_turns),
+        (StepStatus::Running, 0)
+    );
+
+    // Its question is answered, so a waiting report now has nothing to wait on.
+    let (error, text) = build
+        .complete(json!({ "outcome": "waiting_for_human", "summary": "Asked." }))
+        .await;
+    assert!(error);
+    assert!(text.contains("already answered"), "{text}");
+    assert_eq!(build.step().await.status, StepStatus::Running);
+}
+
+#[tokio::test]
+async fn answering_takes_the_approve_scope() {
+    let build = Build::start().await;
+    let id = build.ask(json!({ "question": "Which?" })).await;
+    let path = format!("/api/factory/requests/{id}/answer");
+    let chat_only = build.api().token_with(&[Scope::Read, Scope::Chat]).await;
+    let (status, _) = build
+        .api()
+        .call_as(
+            Some(&chat_only),
+            "POST",
+            &path,
+            Some(json!({ "answer": "A" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let approver = build.api().token_with(&[Scope::Read, Scope::Approve]).await;
+    let (status, body) = build
+        .api()
+        .call_as(
+            Some(&approver),
+            "POST",
+            &path,
+            Some(json!({ "answer": "A" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn answering_after_a_cancel_is_a_conflict() {
+    let build = Build::start().await;
+    let id = build.ask(json!({ "question": "Which?" })).await;
+    build.cancel().await;
+    let (status, _) = build.answer(&id, json!({ "answer": "A" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(!build.has_bell("Factory question").await);
+    assert_eq!(build.step().await.status, StepStatus::Cancelled);
+    assert!(build.open_requests().await.is_empty());
+}
+
+// ---- turn ends, escalations and activity ----
+
+#[tokio::test]
+async fn a_turn_without_a_report_is_reminded_once_then_escalated() {
+    let build = Build::start().await;
+    assert!(matches!(build.turn_end().await, TurnEnd::Reminded { .. }));
+    assert_eq!(build.step().await.status, StepStatus::Running);
+    assert!(build.open_requests().await.is_empty());
+
+    assert_eq!(build.turn_end().await, TurnEnd::Escalated);
+    assert_eq!(build.step().await.status, StepStatus::Waiting);
+    let open = build.open_requests().await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["kind"], "escalation");
+    assert_eq!(open[0]["bodySource"], "app");
+    assert_eq!(open[0]["title"], "Factory build needs you: acme/widget#7");
+    assert!(open[0]["body"].as_str().unwrap().contains("2 times"));
+
+    let id = open[0]["id"].as_str().unwrap();
+    let (status, body) = build
+        .answer(id, json!({ "choice": "Continue the build" }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let step = build.step().await;
+    assert_eq!(
+        (step.status, step.unreported_turns),
+        (StepStatus::Running, 0)
+    );
+    assert_eq!(
+        build.request_row(id).await,
+        ("answered".into(), Some("Continue the build".into()))
+    );
+    assert!(!build.has_bell("Factory build needs you").await);
+}
+
+#[tokio::test]
+async fn failing_the_run_from_an_escalation_ends_it_as_failed() {
+    let build = Build::start().await;
+    let id = build.escalate().await;
+    let (status, body) = build.answer(&id, json!({ "answer": "no option" })).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "an escalation needs a choice: {body}"
+    );
+
+    let (status, body) = build.answer(&id, json!({ "choice": "Fail the run" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["failed"], true);
+    let failed = run(build.api(), build.run_id).await;
+    assert_eq!(failed.status, "failed");
+    assert_eq!(failed.error.as_deref(), Some(FAILED_BY_USER));
+    assert_eq!(build.step().await.status, StepStatus::Failed);
+    assert_eq!(
+        build.request_row(&id).await,
+        ("answered".into(), Some("Fail the run".into()))
+    );
+    assert!(build.open_requests().await.is_empty());
+    assert!(!build.has_bell("Factory build needs you").await);
+}
+
+#[tokio::test]
+async fn blocked_holds_the_step_and_continuing_resumes_it() {
+    let build = Build::start().await;
+    build.report("blocked", "The CI secrets are missing.").await;
+    assert_eq!(build.step().await.status, StepStatus::Waiting);
+    let open = build.open_requests().await;
+    assert_eq!(open[0]["kind"], "escalation");
+    assert_eq!(open[0]["title"], "Factory build blocked: acme/widget#7");
+    assert_eq!(open[0]["body"], "The CI secrets are missing.");
+    assert_eq!(open[0]["bodySource"], "builder");
+    let bell = build
+        .pending_bells()
+        .await
+        .into_iter()
+        .find(|i| i.title.starts_with("Factory build blocked"))
+        .unwrap();
+    assert_eq!(
+        bell.body.as_deref(),
+        Some("The builder says: The CI secrets are missing.")
+    );
+
+    let id = open[0]["id"].as_str().unwrap();
+    let (status, _) = build
+        .answer(
+            id,
+            json!({ "choice": "Continue the build", "answer": "Added them." }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(build.step().await.status, StepStatus::Running);
+}
+
+#[tokio::test]
+async fn the_turn_that_went_waiting_ending_doesnt_wake_the_step() {
+    let build = Build::start().await;
+    build.ask(json!({ "question": "Which?" })).await;
+    build.report("waiting_for_human", "Asked.").await;
+    // The hook for the report itself is not work.
+    assert!(
+        !on_tool_use(
+            &build.api().state,
+            &build.session_key(),
+            "mcp__yarvis__factory_complete_step"
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(build.turn_end().await, TurnEnd::HeldTurnClosed);
+    assert_eq!(build.step().await.status, StepStatus::Waiting);
+
+    // Another turn end means the session worked again without reporting.
+    assert!(matches!(build.turn_end().await, TurnEnd::Reminded { .. }));
+    let step = build.step().await;
+    assert_eq!(
+        (step.status, step.unreported_turns),
+        (StepStatus::Running, 1)
+    );
+    assert_eq!(
+        build.open_requests().await.len(),
+        1,
+        "the question stays open"
+    );
+}
+
+#[tokio::test]
+async fn an_idle_waiting_step_never_times_out_but_activity_puts_it_back_under_the_limit() {
+    let build = Build::start().await;
+    build.hold_workspace_active().await;
+    build.report("blocked", "Stuck.").await;
+    build.age_step_clock(30).await;
+    tick(&build.api().state).await.unwrap();
+    let after = run(build.api(), build.run_id).await;
+    assert_eq!(after.status, "building", "{:?}", after.error);
+    assert_eq!(build.step().await.status, StepStatus::Waiting);
+
+    assert!(
+        on_tool_use(&build.api().state, &build.session_key(), "Bash")
+            .await
+            .unwrap()
+    );
+    let step = build.step().await;
+    assert_eq!(step.status, StepStatus::Running);
+    assert!(
+        chrono::Utc::now() - step.running_since.0 < chrono::Duration::minutes(1),
+        "the clock restarts"
+    );
+    assert_eq!(
+        build.open_requests().await.len(),
+        1,
+        "the escalation stays open"
+    );
+
+    build.age_step_clock(3).await;
+    assert_eq!(tick(&build.api().state).await.unwrap().failed, 1);
+    assert_eq!(build.run_status().await, "failed");
+}
+
+#[tokio::test]
+async fn the_stop_hook_counts_a_turn_and_a_prompt_doesnt() {
+    let build = Build::start().await;
+    let prompt = json!({ "hook_event_name": "UserPromptSubmit" });
+    assert_eq!(build.hook(prompt).await, StatusCode::NO_CONTENT);
+    let stop = json!({ "hook_event_name": "Stop" });
+    assert_eq!(build.hook(stop).await, StatusCode::NO_CONTENT);
+    // The reminder's event is written last, so once it's there nothing else
+    // from these hooks is still running.
+    until("the reminder", || async {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM factory_events WHERE run_id = $1 AND kind = 'reminded'",
+        )
+        .bind(build.run_id)
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+        (n == 1).then_some(())
+    })
+    .await;
+    assert_eq!(build.step().await.unreported_turns, 1);
+}
+
+#[tokio::test]
+async fn a_tool_call_hook_wakes_a_waiting_step() {
+    let build = Build::start().await;
+    build.report("blocked", "Stuck.").await;
+    let used = json!({ "hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {} });
+    assert_eq!(build.hook(used).await, StatusCode::NO_CONTENT);
+    until("the step to run again", || async {
+        (build.step().await.status == StepStatus::Running).then_some(())
+    })
+    .await;
+}
+
+// ---- the linked-PR fallback ----
+
+#[tokio::test]
+async fn a_pr_linked_without_a_report_finishes_the_build_after_the_turn_ends() {
+    let build = Build::start().await;
+    build.link_pr(41, None).await;
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 0);
+    build.turn_end().await;
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 1);
+    let step = build.step().await;
+    assert_eq!(step.status, StepStatus::Done);
+    assert_eq!(step.outcome, None);
+    assert_eq!(
+        step.summary.as_deref(),
+        Some("A PR was linked, but the builder didn't report the build.")
+    );
+}
+
+#[tokio::test]
+async fn a_pr_linked_by_a_step_still_running_past_its_limit_fails_for_time() {
+    let build = Build::start().await;
+    build.hold_workspace_active().await;
+    build.link_pr(41, None).await;
+    build.age_step_clock(30).await;
+    assert_eq!(tick(&build.api().state).await.unwrap().failed, 1);
+    assert_eq!(build.run_status().await, "failed");
+    assert_eq!(build.step().await.status, StepStatus::Failed);
+}
+
+#[tokio::test]
+async fn a_pr_linked_then_reported_keeps_the_sessions_summary() {
+    let build = Build::start().await;
+    build.link_pr(41, None).await;
+    tick(&build.api().state).await.unwrap();
+    build.report("done", "Added the index.").await;
+    let step = build.step().await;
+    assert_eq!(step.summary.as_deref(), Some("Added the index."));
+    assert_eq!(
+        run(build.api(), build.run_id).await.stage.as_deref(),
+        Some("pr_review")
+    );
+}
+
+#[tokio::test]
+async fn a_pr_linked_while_waiting_doesnt_settle_the_run() {
+    let build = Build::start().await;
+    build.report("blocked", "Stuck.").await;
+    build.link_pr(41, None).await;
+    sqlx::query("UPDATE factory_steps SET unreported_turns = 1 WHERE run_id = $1")
+        .bind(build.run_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 0);
+    assert_eq!(build.run_status().await, "building");
+}
+
+#[tokio::test]
+async fn cancelling_a_run_closes_its_requests_and_clears_their_bells() {
+    let build = Build::start().await;
+    build.ask(json!({ "question": "Which?" })).await;
+    build.cancel().await;
+    assert!(build.open_requests().await.is_empty());
+    assert_eq!(build.step().await.status, StepStatus::Cancelled);
+    assert!(!build.has_bell("Factory question").await);
+}
+
+#[tokio::test]
+async fn the_runs_list_carries_each_runs_steps() {
+    let build = Build::start().await;
+    let (status, body) = build.api().get("/api/factory/runs").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ours = body["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == build.run_id.to_string())
+        .unwrap()
+        .clone();
+    assert_eq!(ours["steps"][0]["kind"], "refine");
+    assert_eq!(ours["steps"][0]["status"], "done");
+    assert_eq!(ours["steps"][1]["kind"], "build");
+    assert_eq!(ours["steps"][1]["status"], "running");
+    assert!(ours["steps"][1].get("sessionKey").is_none());
+    assert_eq!(ours["stage"], "build");
+    assert_eq!(ours["criteria"], json!(["It works"]));
+    assert_eq!(ours["refineVerdict"], "complete");
+}
+
+// ---- the 0133 backfill ----
+
+#[tokio::test]
+async fn the_migration_gives_each_run_with_a_workspace_its_build_step() {
+    let db = yarvis_db::testing::db_migrated_through(132).await;
+    let pool = db.pool().unwrap().clone();
+    let repo: Uuid = sqlx::query_scalar(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+         VALUES ('widget', 'acme', 'widget', 'git@github.com:acme/widget.git', '/tmp/widget')
+         RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let cases = [
+        ("queued", false),
+        ("building", false),
+        ("building", true),
+        ("pr_open", true),
+        ("failed", true),
+        ("cancelled", true),
+        ("cancelled", false),
+    ];
+    let mut runs = Vec::new();
+    for (n, (status, with_workspace)) in cases.into_iter().enumerate() {
+        let workspace: Option<Uuid> = if with_workspace {
+            Some(
+                sqlx::query_scalar(
+                    "INSERT INTO workspaces (name, slug, root_path)
+                     VALUES ($1, $1, '/tmp/' || $1) RETURNING id",
+                )
+                .bind(format!("w{n}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            )
+        } else {
+            None
+        };
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO factory_runs
+                (repo_id, source_kind, source_number, source_title, source_body, source_url,
+                 status, workspace_id, error, started_at, position)
+             VALUES ($1, 'github_issue', $2, 't', 'b', 'u', $3, $4,
+                     CASE WHEN $3 = 'failed' THEN 'clone failed' END,
+                     CASE WHEN $3 <> 'queued' THEN now() END, $2)
+             RETURNING id",
+        )
+        .bind(repo)
+        .bind(n as i32 + 1)
+        .bind(status)
+        .bind(workspace)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        runs.push((status, workspace, id));
+    }
+
+    db.migrate().await.unwrap();
+
+    for (status, workspace, id) in runs {
+        let step: Option<(StepStatus, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT status, summary, session_key FROM factory_steps WHERE run_id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        match (status, workspace) {
+            (_, None) => assert_eq!(step, None, "a {status} run with no workspace"),
+            ("building", Some(ws)) => assert_eq!(
+                step,
+                Some((StepStatus::Running, None, Some(format!("ws-claude:{ws}"))))
+            ),
+            ("pr_open", Some(_)) => assert_eq!(step, Some((StepStatus::Done, None, None))),
+            ("failed", Some(_)) => assert_eq!(
+                step,
+                Some((StepStatus::Failed, Some("clone failed".into()), None))
+            ),
+            ("cancelled", Some(_)) => {
+                assert_eq!(step, Some((StepStatus::Cancelled, None, None)))
+            }
+            other => panic!("unexpected case {other:?}"),
+        }
+    }
+}

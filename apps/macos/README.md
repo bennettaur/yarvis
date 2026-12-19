@@ -90,19 +90,25 @@ A server that isn't set up yet needs the web UI first: setup (the setup
 code, the passphrase, the authenticator, the backup codes) isn't built here.
 
 When a route needs a recent code check (`403 reauth_required`), the app asks
-for a code, sends it to `/api/auth/reverify`, and retries once. A `401`, or a
-socket closed with `4401`, signs the app out.
+for a code, sends it to `/api/auth/reverify`, and retries once. The prompt
+ignores clicks and Return for its first second, so a key meant for what was
+in front can't answer it. A `401`, or a socket closed with `4401`, signs
+the app out.
 
 ## What's native and what's web
 
-The sidebar lists the pages in the web UI's order, with Dashboard and
-Settings pinned to the bottom. Cmd-1 to Cmd-9 open Chat, Omni, Terminal,
-Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
+There is one main window, holding the one connection; closing it leaves
+the app signed in, and Window › Yarvis or any Go menu item brings it
+back. The sidebar lists the pages in the web UI's order, with Dashboard
+and Settings in their own group at the bottom; arrow keys move through
+all of them. Cmd-1 to Cmd-9 open Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and Calendar. Review takes no
 digit, as on the web, and only the first nine pages that do get one, so
 Alarms, Jobs, Sessions, Heads down, Voice and Agent Field have none; the
 Go menu lists them without a shortcut. These are the web UI's digits
 too. Cmd-, opens Settings, and Cmd-Shift-] / Cmd-Shift-[ step through
-every page.
+every page. Help › Keyboard Shortcuts (Cmd-/) lists every shortcut,
+worded as the web's cheat sheet. The Dock icon's badge counts what the
+bell does: attention items plus ringing alarms.
 
 Open chat tabs, the model pick, terminal layouts and the selected
 workspace are saved on this Mac per server, since they hold that
@@ -172,11 +178,12 @@ Native:
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Open tasks show under Overdue, Today, Upcoming or This week
-  with a date chip. The circle completes a task. Hovering a task shows
-  Create workspace and Start work, which open the New workspace form
-  for it (Start work also starts the agent on the task once the
-  workspace is ready), and Delete, which deletes at once with no
-  confirmation. "Today" is the UTC day, as on the web.
+  with a date chip. The circle completes a task. Hovering a task, or
+  tabbing to its actions, shows Create workspace and Start work, which
+  open the New workspace form for it (Start work also starts the agent
+  on the task once the workspace is ready), and Delete, which deletes
+  at once with no confirmation. Right-click a task for the same
+  actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -199,7 +206,9 @@ Native:
   files, commits, stack layers to add), a PR bar (approve, request
   changes, merge and auto-merge, start or open the PR's workspace,
   update the checkout, remove a PR, conflict and new-commits banners)
-  and one or two tab groups you can drag tabs between.
+  and one or two tab groups you can drag tabs between. A changed file's
+  context menu has Copy path, Mark viewed and Open on GitHub (or Azure
+  DevOps).
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel and Copy as
@@ -225,12 +234,16 @@ Native:
     source.
   - Not as on the web: images in descriptions and comments show as
     their alt text, not the picture, and the guided review's graph has
-    no image export.
+    no image export. Merge and Enable auto-merge ask first, naming the
+    commit they're pinned to, and while the provider is still working
+    out mergeability the PR is read again for a few minutes, less often
+    each time, rather than once.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
   Created by me, Search (JQL or a key, or WIQL, title text or an id) and
-  Starred on the other two. Rows star, open, and Start work (▶). A
+  Starred on the other two. Rows star, open, and Start work (▶), and
+  right-clicking one also offers opening it externally and Copy link. A
   detail view edits the title, description, labels and assignees, and
   closes or reopens a GitHub issue; changes a JIRA ticket's status,
   assignee and labels; and changes a work item's state and tags,
@@ -270,37 +283,52 @@ Native:
   a second and none answers Return, so a stray click or key can't answer
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
-  alarm then stays under Ringing.
+  alarm then stays under Ringing. Right-click a ringing alarm to snooze
+  or dismiss it, or an upcoming one to cancel it. When the list can't
+  be read and none is on screen, Upcoming says so instead of "No alarms
+  set."
 - **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
   agent that runs it (Yarvis with an optional specialist, or a headless
   Claude Code session with a directory, model and permission mode). Create,
   edit and delete a job (Delete asks a second time), pick a schedule
-  preset, and Run now, which waits for the run to end. Each job's run
-  history opens a run in place to show its output. The editor warns
-  beside the permission modes that ask for nothing.
+  preset, and Run now, which waits for the run to end and is off while
+  the job is running. Each job's run history opens a run in place to
+  show its output. The editor warns beside the permission modes that
+  ask for nothing. A search box filters the list by name or
+  description, and right-clicking a job offers Run now, Edit and Delete
+  (with a confirm). Opening another job or New job with unsaved edits
+  asks before dropping them. Not on the web: the search, the menu and
+  the unsaved-edits check.
 - **Sessions.** Claude Code's sessions on the server's machine, by
   project, with each one's transcript, and its saved plans. Read-only.
+  A search box filters a project's sessions by title, prompt, branch or
+  directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,
   then pause, resume, stop, change the stop time or clear old work. The
-  header names the model passes run on. Needs you lists the pass's
+  header says when it looks next (or that today's pass limit is reached),
+  counts today's passes against the limit, and names the model passes
+  run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop), the live pass and the latest three passes (Show N
-    earlier passes opens History), and messages to the agent.
+    earlier passes opens History), messages to the agent, and the review
+    stream: the PRs review prep holds a slot for, with their state and
+    risk, and the backlog behind them.
   - Routines: what the next pass runs and why the rest wait, each
     routine's cadence, status, tools, settings and instructions, Turn
     on / Turn off, Add routine, Delete file for your own, and Reload
     files.
   - History: every pass, with its transcript.
-  - Settings: the heads-down settings.
+  - Settings: the heads-down settings, always on, night shift, the
+    daily pass limit and ship watching included. Always on is sent only
+    when you change it, so saving after Stop doesn't turn it back on.
 
-  A held merge, a merge it made, and a heads-down question from the
-  bell pop up as a sheet over whatever page is open. Not yet here: the
-  web's review stream on Overview, the passes-today line, and the
-  newer settings (always on, night shift, pass limit, ship watching),
-  which the web UI keeps.
+  The live pass reconnects on its own, backing off up to 30 seconds,
+  and keeps what it showed across a drop unless the pass finished
+  meanwhile. A held merge, a merge it made, and a heads-down question
+  from the bell pop up as a sheet over whatever page is open.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
   read again every 2 seconds while it starts or a model downloads. Voices:

@@ -13,6 +13,7 @@ pub mod embeddings_secrets;
 pub mod endpoints;
 pub mod error;
 pub mod events;
+pub mod factory_lines;
 pub mod features;
 pub mod harness;
 pub mod http_guard;

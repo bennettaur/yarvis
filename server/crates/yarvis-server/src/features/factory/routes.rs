@@ -11,14 +11,13 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
-use super::store::{
-    Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
-};
+use super::queue::{QueueError, QueueTicket, queue_ticket};
+use super::refine::stop_run_sessions;
+use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
+use super::ship::drop_ship_stream;
+use super::store::{Direction, cancel_run, get_run, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
-use crate::features::github::github_client;
-use crate::features::workspaces::claude_session::stop_claude_session;
-use crate::features::workspaces::service::get_repo;
 use crate::features::{json_body, parse_uuid};
 
 /// Finished runs the list shows below the live ones.
@@ -30,6 +29,8 @@ pub fn router() -> Router<AppState> {
         .route("/runs/{id}/events", get(events_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
+        .route("/requests", get(requests_route))
+        .route("/requests/{id}/answer", post(answer_route))
         .route("/config", get(get_config_route).put(put_config_route))
 }
 
@@ -45,56 +46,35 @@ async fn list_route(State(state): State<AppState>) -> ApiResult<Response> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EnqueueBody {
+    line_id: String,
     repo_id: String,
     number: i64,
-    #[serde(default)]
-    priority: i32,
+    /// The line's priority when left out.
+    priority: Option<i32>,
 }
 
-/// Queues a GitHub issue. The issue's title and body are copied now, and the
-/// builder works from that copy.
+/// Queues a GitHub issue on a line ([`queue_ticket`]).
 async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Response> {
-    let db = state.db.pool()?;
     let input: EnqueueBody = json_body(&body)?;
     let repo_id =
         parse_uuid(&input.repo_id).ok_or_else(|| ApiError::bad_request("invalid repoId"))?;
-    let number = i32::try_from(input.number)
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or_else(|| ApiError::bad_request("number must be a positive issue number"))?;
-    let repo = get_repo(db, repo_id)
-        .await?
-        .ok_or_else(|| ApiError::bad_request("repo not found"))?;
-    let github = github_client(&state)
-        .await
-        .map_err(ApiError::internal)?
-        .ok_or_else(|| ApiError::bad_request("GitHub token not configured"))?;
-    let issue = github
-        .issue_detail(&repo.owner, &repo.repo, i64::from(number))
-        .await
-        .map_err(|e| ApiError::bad_request(format!("couldn't load issue #{number}: {e}")))?;
-    if issue.summary.state != "open" {
-        return Err(ApiError::bad_request(format!("issue #{number} isn't open")));
-    }
-    let queued = enqueue(
-        db,
-        &NewRun {
+    // Out of range reads as not positive, which queue_ticket refuses.
+    let number = i32::try_from(input.number).unwrap_or(-1);
+    let run = queue_ticket(
+        &state,
+        QueueTicket {
+            line_id: &input.line_id,
             repo_id,
-            source_kind: "github_issue",
-            source_number: number,
-            source_title: &issue.summary.title,
-            source_body: &issue.body,
-            source_url: &issue.summary.url,
+            number,
             priority: input.priority,
         },
     )
-    .await?;
-    let Some(run) = queued else {
-        return Err(ApiError::conflict(format!(
-            "issue #{number} is already queued or building"
-        )));
-    };
-    tick_soon(&state);
+    .await
+    .map_err(|e| match e {
+        QueueError::Refused(why) => ApiError::bad_request(why),
+        QueueError::AlreadyQueued(why) => ApiError::conflict(why),
+        QueueError::Internal(why) => ApiError::internal(why),
+    })?;
     Ok(Json(json!({ "run": run })).into_response())
 }
 
@@ -120,12 +100,18 @@ async fn cancel_route(
     let Some(cancelled) = cancel_run(db, id).await? else {
         return Err(ApiError::conflict("not found, or already finished"));
     };
-    // A cancelled build's session is stopped, or it would carry on, open a PR
-    // nobody is waiting for, and run beside the next build past the limit.
-    if let Some(workspace_id) = cancelled.workspace_id
-        && let Err(e) = stop_claude_session(&state, workspace_id).await
-    {
-        tracing::warn!("[factory] couldn't stop the cancelled build's session: {e}");
+    // A cancelled run's sessions are stopped, or the builder would carry on,
+    // open a PR nobody is waiting for, and run beside the next build past the
+    // limit. The engine archives the planning workspace.
+    stop_run_sessions(
+        &state,
+        id,
+        [cancelled.workspace_id, cancelled.planning_workspace_id],
+    )
+    .await;
+    // A shipping run's stream is dropped; its PR stays for the user.
+    if let Some(stream) = cancelled.owned_stream_id {
+        drop_ship_stream(db, stream).await;
     }
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
@@ -175,4 +161,60 @@ async fn put_config_route(
     let saved = save_factory_config(&state, input).await?;
     tick_soon(&state);
     Ok(Json(saved))
+}
+
+/// The requests waiting on the user, oldest first.
+async fn requests_route(State(state): State<AppState>) -> ApiResult<Response> {
+    let requests = open_requests(state.db.pool()?).await?;
+    Ok(Json(json!({ "requests": requests })).into_response())
+}
+
+#[derive(Deserialize)]
+struct AnswerBody {
+    /// One of the request's option labels.
+    choice: Option<String>,
+    /// The user's own words.
+    answer: Option<String>,
+}
+
+/// Answers a request and unblocks what it held up. Answering takes the same
+/// scope as answering an agent's question.
+async fn answer_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let id = run_id(&id)?;
+    let input: AnswerBody = json_body(&body)?;
+    let answered = answer_request(
+        &state,
+        id,
+        Answer {
+            choice: input.choice,
+            text: input.answer,
+        },
+    )
+    .await
+    .map_err(|e| match e {
+        AnswerError::NotFound => ApiError::not_found(),
+        AnswerError::Closed => ApiError::conflict("that request was already answered"),
+        AnswerError::Invalid(message) => ApiError::bad_request(message),
+        AnswerError::Db(e) => e.into(),
+    })?;
+    Ok(Json(match answered {
+        Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+        Answered::Approved => json!({ "ok": true, "approved": true }),
+        Answered::Restarted => json!({ "ok": true, "restarted": true }),
+        Answered::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
+        Answered::Failed => json!({ "ok": true, "failed": true }),
+        Answered::Shipped => json!({ "ok": true, "shipped": true }),
+        Answered::Ended => json!({ "ok": true, "ended": true }),
+        Answered::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
+        Answered::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
+        Answered::RequeueRefused { reason } => {
+            json!({ "ok": true, "ended": true, "requeueRefused": reason })
+        }
+        Answered::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
+    })
+    .into_response())
 }

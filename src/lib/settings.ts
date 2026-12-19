@@ -75,7 +75,61 @@ export interface Settings {
   /** Experimental: whether the assistant may message workspace sessions over a
    *  Claude Code channel and read their replies; null means off. */
   channelMessaging: boolean | null;
+  /** The factory's lines; null means none yet. Only `setFactoryLines` writes
+   *  them, never a feature route, so the assistant can't change what the
+   *  factory runs unattended. */
+  factoryLines: FactoryLine[] | null;
+  /** Runs building across every line past which the Factory page warns; null
+   *  means no warning. */
+  factoryInFlightWarning: number | null;
 }
+
+export type FactoryLinePriority = "low" | "normal" | "high" | "urgent";
+export type FactoryLineInFlightMode = "hold" | "warn";
+
+/** One factory line; mirrors `FactoryLine` in the server's `factory_lines.rs`. */
+export interface FactoryLine {
+  /** Lower-case letters, digits and dashes. Runs record it. */
+  id: string;
+  name: string;
+  priority: FactoryLinePriority;
+  /** Registered repo ids the line builds in. */
+  repos: string[];
+  /** The harness its builder sessions start with. */
+  harness: string;
+  /** Only `ask` for now: the user merges every PR. */
+  merge: "ask";
+  /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */
+  inFlight: { limit: number; mode: FactoryLineInFlightMode };
+  /** How many questions refine may ask the user, across the run. */
+  maxQuestionRounds: number;
+  /** A ticket refine finds too vague: `stop` fails the run, `ask` waits for
+   *  the user to fill it in. */
+  onVague: "stop" | "ask";
+  /** Run gate A: `ask` waits for the user to approve the criteria, `auto`
+   *  starts the build once they are written. */
+  gateA: "auto" | "ask";
+  /** Whether the criteria checker reviews refine's criteria. */
+  criteriaReview: "on" | "skip";
+  /** How many times the checker may send the criteria back before the
+   *  user decides at gate A. */
+  criteriaReviewRounds: number;
+  /** How many times the PR reviewer may send the PR back to the builder
+   *  before the user decides. 0 sends its first fix to the user. */
+  fixRounds: number;
+}
+
+/** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
+export const MAX_LINE_IN_FLIGHT = 8;
+
+/** The server's `MAX_QUESTION_ROUNDS`: the most questions a line lets refine ask. */
+export const MAX_QUESTION_ROUNDS = 10;
+
+/** The server's `MAX_CRITERIA_REVIEW_ROUNDS`. */
+export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
+
+/** The server's `MAX_FIX_ROUNDS`. */
+export const MAX_FIX_ROUNDS = 5;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */
@@ -173,6 +227,16 @@ export const setAllowedSlashCommands = (commands: string[]) =>
  * needed. */
 export const setChannelMessaging = (enabled: boolean) =>
   core<Settings>("set_channel_messaging", { enabled });
+
+/** Replaces the factory's lines; an empty list clears them. Rejected as a
+ * whole when any line is invalid, including one naming a repo that isn't
+ * registered or a harness the assistant may not start. */
+export const setFactoryLines = (lines: FactoryLine[]) =>
+  core<Settings>("set_factory_lines", { lines });
+
+/** Stores the factory-wide in-flight warning, or clears it with `null`. */
+export const setFactoryInFlightWarning = (value: number | null) =>
+  core<Settings>("set_factory_in_flight_warning", { value });
 
 /** Stores the colour theme; `null` clears it back to the default. The webview
  * applies a theme as it is chosen, so this only makes it survive a restart. */

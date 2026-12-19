@@ -19,6 +19,11 @@ web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
 bell as a panel.
+`AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
+returns nothing while a client exists, and `connect` stops the old
+connection's sockets and tasks before replacing its models. The shortcut
+list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
+Cmd-digit rule in `PageShortcuts.swift`.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -76,7 +81,12 @@ Native:
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
-  viewed files are kept on this Mac per server.
+  viewed files are kept on this Mac per server. Merge and auto-merge
+  send the `headSha` the PR bar is showing (`resolveMergePin`), and
+  ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
+  banner reads it again on `mergeabilityRecheckDelay`'s schedule
+  (3s doubling to a minute, six reads) rather than the web's single
+  recheck.
 - Issues: the GitHub, JIRA and Azure Boards views, their detail views
   and Start work, over the shared `/api/issues/:provider` routes,
   `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
@@ -95,30 +105,45 @@ Native:
 - Calendar: agenda, week, month and day views, and meeting alarms.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
-  is a non-activating panel on every screen.
+  is a non-activating panel on every screen. A failed list read is kept
+  for the page (`alarmListState`), so an empty list it couldn't read
+  isn't shown as "No alarms set.".
 - Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
   the server sends for a job already running is read as the `busy`
   outcome and shown as "Already running."; the web treats that 409 as
   an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
-  enabled task specialists.
+  enabled task specialists. Run now is off while the job's status says
+  it is running or a Run now from this app is still waiting
+  (`canRunJobNow`), and switching away from an edited draft asks first
+  (`jobDraftIsDirty`, against what the editor opened with). The list's
+  search (`filterJobs`) is client-side.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
-  a session's transcript, and the plans.
+  a session's transcript, and the plans. Rows are keyed by session id
+  (`ccSessionRows`, which also does the client-side search), so a reload
+  that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
   approvals, then the web's Overview, Routines, History and Settings
   tabs, and the merge pop-ups. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
-  connects, so the lists are read again on each connect. Every routine
+  connects, so the lists are read again on each connect. A drop keeps
+  the live pass; the read after the reconnect drops it once the pass
+  list shows it finished or the run is gone (`HeadsDownLive.reconcile`).
+  Reconnects back off from 1 to 30 seconds (`Backoff`). Every routine
   route (`GET`, `POST /routines`, `POST /routines/reload`,
   `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
   the whole list, which replaces the one shown. A routine's status
   label (`routineStatus`), cadence and the summary line follow
   `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
   switch in the heads-down settings, not a file write, and the settings
-  form doesn't send those switches. The review stream and the newer
-  settings (always on, night shift, the pass limit, ship watching) are
-  still web only.
+  form doesn't send those switches. The form does send night shift
+  and the pass limit as `null` to clear them, and `alwaysOn` only
+  when it differs from the config the form opened with, since Stop
+  turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
+  web's `HeadsDownSettings.tsx`). The header's `passesToday` and
+  `maxPassesPerDay` come from the state. The Overview's review stream
+  reads `/api/review-prep/stream` with the lists.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and

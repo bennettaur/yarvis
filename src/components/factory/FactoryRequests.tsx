@@ -1,0 +1,208 @@
+import { useEffect, useState } from "react";
+import {
+  answerFactoryRequest,
+  FACTORY_CACHE_KEYS,
+  type FactoryRequest,
+  type FactoryRequestPurpose,
+  FIX_AGAIN_OPTION,
+  listFactoryRequests,
+  REFINE_AGAIN_OPTION,
+  SEND_BACK_OPTION,
+} from "../../lib/factory";
+import { useCachedResource } from "../../lib/resourceCache";
+
+const NO_REQUESTS: FactoryRequest[] = [];
+
+/** The option the server refuses without the user's own words, by the app's
+ *  purpose for the request. A label alone never counts: a session's question
+ *  may offer a button called "Send back". */
+function needsText(request: FactoryRequest, label: string): boolean {
+  if (request.purpose === "gate") return label === SEND_BACK_OPTION;
+  if (request.purpose === "vague_refine") return label === REFINE_AGAIN_OPTION;
+  if (request.purpose === "pr_review_unresolved") return label === FIX_AGAIN_OPTION;
+  return false;
+}
+
+/** Whose words a request's notes are, by the app's purpose for it. Purposes
+ *  with no notes list no speaker. */
+const NOTES_SPEAKER: Record<FactoryRequestPurpose, string | null> = {
+  question: null,
+  blocked: null,
+  unreported: null,
+  gate: "The criteria checker says:",
+  vague_refine: "The criteria checker says:",
+  review_failed: "The criteria checker says:",
+  pr_review_unresolved: "The PR reviewer says:",
+  pr_review_failed: "The PR reviewer says:",
+  ship_stalled: null,
+  pr_closed: null,
+  stream_dropped: null,
+  pr_head_changed: null,
+};
+
+/** Who wrote a request's body, as its label says. The title is the app's. */
+function bodyLabel(request: FactoryRequest): string | null {
+  const speaker =
+    request.bodySource === "builder"
+      ? "The builder"
+      : request.bodySource === "planner"
+        ? "The planner"
+        : null;
+  if (!speaker) return null;
+  if (request.kind === "question") return `${speaker} asks:`;
+  if (request.purpose === "gate") return `${speaker} wrote:`;
+  return `${speaker} says:`;
+}
+
+function notePlaceholder(request: FactoryRequest): string {
+  switch (request.purpose) {
+    case "question":
+      return "Write your own answer";
+    case "gate":
+      return "What the planner should change (needed to send back)";
+    case "vague_refine":
+      return "What the ticket is missing (needed to refine again)";
+    case "pr_review_unresolved":
+      return "What the builder should fix (needed to fix again)";
+    default:
+      return "Optional note, sent with your choice";
+  }
+}
+
+/** Builders ask in the background, so the list re-reads on its own. */
+const POLL_MS = 10_000;
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function RequestCard({
+  request,
+  onAnswered,
+}: {
+  request: FactoryRequest;
+  onAnswered: () => Promise<unknown>;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const isQuestion = request.kind === "question";
+  const label = bodyLabel(request);
+
+  const send = async (choice?: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const answer = text.trim();
+      await answerFactoryRequest(request.id, {
+        ...(choice ? { choice } : {}),
+        ...(answer ? { answer } : {}),
+      });
+      setText("");
+      await onAnswered();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <li className="space-y-2 rounded-xl border border-amber-900/60 bg-amber-950/20 px-4 py-3">
+      <p className="text-sm font-medium text-zinc-100">{request.title}</p>
+      <p className="text-xs text-zinc-500">{request.sourceTitle}</p>
+      {request.body ? (
+        <div className="space-y-1">
+          {label ? <p className="text-xs text-zinc-500">{label}</p> : null}
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.body}</p>
+        </div>
+      ) : null}
+      {request.checkerNotes ? (
+        <div className="space-y-1">
+          {NOTES_SPEAKER[request.purpose] ? (
+            <p className="text-xs text-zinc-500">{NOTES_SPEAKER[request.purpose]}</p>
+          ) : null}
+          <p className="whitespace-pre-wrap text-sm text-zinc-300">{request.checkerNotes}</p>
+        </div>
+      ) : null}
+      {request.options.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {request.options.map((option) => (
+            <button
+              key={option.label}
+              type="button"
+              disabled={busy || (needsText(request, option.label) && !text.trim())}
+              className={`rounded-lg border px-2 py-1 text-xs disabled:opacity-50 ${
+                option.recommended
+                  ? "border-indigo-700 text-indigo-200 hover:border-indigo-500"
+                  : "border-zinc-700 text-zinc-300 hover:border-zinc-500"
+              }`}
+              onClick={() => void send(option.label)}
+            >
+              {option.label}
+              {option.recommended ? " (recommended)" : ""}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <form
+        className="flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          // An escalation is answered by picking an option; Enter in its note
+          // field would send a note with no choice, which the server refuses.
+          if (isQuestion && text.trim()) void send();
+        }}
+      >
+        <input
+          aria-label={isQuestion ? "Your answer" : "A note for the session"}
+          className="min-w-0 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
+          placeholder={notePlaceholder(request)}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+        />
+        {isQuestion ? (
+          <button
+            type="submit"
+            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm text-white hover:bg-indigo-500 disabled:opacity-50"
+            disabled={busy || !text.trim()}
+          >
+            Send
+          </button>
+        ) : null}
+      </form>
+      {error ? <p className="text-xs text-red-400">{error}</p> : null}
+    </li>
+  );
+}
+
+/**
+ * What the factory is waiting on the user for: a session's question, an
+ * escalation, or gate A's criteria to approve. The title is the app's; a body
+ * a session wrote is labelled as that session's words.
+ */
+export default function FactoryRequests({ onAnswered }: { onAnswered: () => Promise<unknown> }) {
+  const res = useCachedResource<FactoryRequest[]>(FACTORY_CACHE_KEYS.requests, listFactoryRequests);
+  const requests = res.data ?? NO_REQUESTS;
+  const { refresh } = res;
+  useEffect(() => {
+    const timer = setInterval(() => void refresh(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [refresh]);
+  if (requests.length === 0) {
+    return res.error ? <p className="text-sm text-red-400">{res.error}</p> : null;
+  }
+  const answered = async () => {
+    await Promise.all([refresh(), onAnswered()]);
+  };
+  return (
+    <section className="space-y-2">
+      <h2 className="text-sm font-semibold text-zinc-200">Waiting on you ({requests.length})</h2>
+      <ul className="space-y-2">
+        {requests.map((request) => (
+          <RequestCard key={request.id} request={request} onAnswered={answered} />
+        ))}
+      </ul>
+    </section>
+  );
+}

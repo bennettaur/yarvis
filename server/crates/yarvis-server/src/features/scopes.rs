@@ -68,6 +68,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/questions", Methods::Writes, Scope::Approve),
     ("/api/heads-down/questions", Methods::Writes, Scope::Approve),
+    // Answering a factory request is answering an agent's question.
+    ("/api/factory/requests", Methods::Writes, Scope::Approve),
     (
         "/api/review-workspaces/*/prs/*/setup",
         Methods::Writes,
@@ -113,6 +115,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
+    // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
 ];
 
@@ -430,6 +433,7 @@ mod tests {
             "/api/attention/permissions/p1",
             "/api/questions/q1/answer",
             "/api/heads-down/questions/q1/dismiss",
+            "/api/factory/requests/r1/answer",
             "/api/review-workspaces/w1/prs/p1/setup",
         ] {
             assert_eq!(

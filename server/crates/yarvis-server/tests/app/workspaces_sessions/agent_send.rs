@@ -29,6 +29,7 @@ impl Ctx {
                 id: Uuid::new_v4().to_string(),
                 root_path: PathBuf::from(root.path()),
                 repos: Vec::new(),
+                denied_tools: Vec::new(),
             },
             _root: root,
         }

@@ -475,6 +475,45 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  The agent terminal of a live factory step (`features/factory/`) also gets
+  the `factory_*` tools; its step comes from the session token, never the
+  model. While its run is in flight, step or no step,
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
+  asks from the terminals of the run's workspaces, and on a repo not known to
+  be private `recall` and `list_memories` go too, since a ticket can be
+  written by anyone. The text those tools show the agent lives in
+  `factory/protocol.rs`. Answers to a factory request are routed on the
+  purpose the app filed it with, never on an option's label, and a session
+  can't offer the app's own labels. A run's planner works in a planning
+  workspace whose `denied_tools` put Bash, the edit tools and the web tools
+  in its settings' `permissions.deny` (a planner on another harness has only
+  its brief), and the factory never reads a PR or commit from it
+  (`factory/refine.rs`). The criteria checker that reviews the planner's
+  criteria is a `start_claude_run` run in that checkout with `--tools`
+  limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
+  no session or factory tools (`factory/criteria_review/`). Its safety flag
+  sends the criteria to the user at gate A whatever the line says. The PR
+  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
+  builder's live checkout: it reads an export (`git archive`, links removed)
+  of the PR head GitHub reports, plus the diff and changed-file list beside
+  it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
+  server keeps per repo beside `settings.json` (`factory/snapshots/`),
+  fetched from the remote: reviewer snapshots never read the shared object
+  store, which every workspace session can write and git doesn't re-hash.
+  That repo is in no sandbox grant and no workspace folder, borrows no
+  objects, and is read with `--git-dir`, `--bare` and the empty tree as
+  attribute source. The review runs only after `check_before_write` finds
+  nothing on the build's checkout, and only for a PR whose base is the
+  run's branch. A pass is checked against GitHub's head and base again
+  before the hand-off, and a head or base that changes while the PR ships
+  asks the user. Its findings reach the builder fenced, as the
+  reviewer's words. Its safety flag, or the app's own from the files the PR
+  touches (`pr_review/floor.rs`), sends the PR to the user whatever the
+  verdict. A passed PR goes to a ship stream the factory opens itself
+  (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
+  those as work the user handed over, and `heads_down/policy.rs` makes it
+  ask before acting on a PR only the factory linked. The PR stays a draft
+  and the user merges it.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

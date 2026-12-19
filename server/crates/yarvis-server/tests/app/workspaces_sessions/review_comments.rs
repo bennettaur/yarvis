@@ -91,6 +91,7 @@ impl Ctx {
                 task_id: None,
                 brief: None,
                 harness: None,
+                denied_tools: Vec::new(),
             },
         )
         .await

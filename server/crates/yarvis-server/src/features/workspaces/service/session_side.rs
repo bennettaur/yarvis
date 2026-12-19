@@ -44,6 +44,7 @@ pub(crate) fn settings_view(detail: &WorkspaceDetail) -> WorkspaceForSettings {
                     .collect(),
             })
             .collect(),
+        denied_tools: detail.denied_tools.clone(),
     }
 }
 

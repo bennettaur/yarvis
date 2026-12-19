@@ -170,6 +170,23 @@ pub struct PrStatus {
     pub checks: ChecksSummary,
 }
 
+/// Where a pull request's branches point, read fresh from the forge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrHead {
+    /// The head commit, a full SHA.
+    pub head_sha: String,
+    /// The commit the base branch is at, a full SHA.
+    pub base_sha: String,
+    /// GitHub's GraphQL node ID for the PR, which other API calls can name it by.
+    pub node_id: String,
+    /// The branch the PR targets.
+    pub base_ref: String,
+    /// "open" | "closed".
+    pub state: String,
+    pub merged: bool,
+}
+
 /// A merge strategy the repo allows, in GitHub's GraphQL vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -474,6 +491,9 @@ pub struct StackEntry {
     /// Branch this layer targets: the head of the layer below, or the trunk.
     pub base_ref: String,
     pub head_ref: String,
+    /// The layer's head commit, as GitHub reported it. Empty when unknown.
+    #[serde(default)]
+    pub head_sha: String,
     /// "open" | "closed" | "merged", or "none" for a branch with no pull request.
     pub state: String,
     pub merged: bool,

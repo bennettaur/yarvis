@@ -177,6 +177,60 @@ public func prConflictState(_ detail: PrDetail?) -> PrConflictState {
     return .none
 }
 
+/// How long to wait before reading the PR again while the provider is still
+/// working out whether it can merge, after `attempt` reads already made:
+/// soon at first, then less often, and nil once it is time to stop asking.
+/// GitHub usually answers within seconds, but a busy repo can take minutes.
+public func mergeabilityRecheckDelay(attempt: Int) -> Int? {
+    let delays = [3, 6, 12, 24, 48, 60]
+    return delays.indices.contains(attempt) ? delays[attempt] : nil
+}
+
+public enum MergePin: Sendable, Equatable {
+    case pinned(String)
+    case refused(String)
+}
+
+/// The commit a merge is pinned to, so a push since can't merge unseen. With
+/// no full commit on screen (a checkout still cloning, a diff still loading)
+/// it refuses rather than merge unpinned.
+public func resolveMergePin(head: String?, refusal: String?) -> MergePin {
+    if let head, isFullSha(head) { return .pinned(head) }
+    return .refused(refusal ?? "There's no reviewed commit to merge yet.")
+}
+
+public enum MergeOperation: Sendable, Equatable {
+    case merge, enableAutoMerge
+}
+
+/// What the merge confirmation asks, naming the commit it is pinned to.
+public struct MergeConfirmation: Sendable, Equatable {
+    public var title: String
+    public var message: String
+    public var action: String
+    public var busyLabel: String
+}
+
+public func mergeConfirmation(_ op: MergeOperation, method: MergeMethod, pr: String, baseRef: String,
+                              head: String) -> MergeConfirmation {
+    let base = baseRef.isEmpty ? "the base branch" : baseRef
+    let pin = "It is pinned to \(head.prefix(7)), the commit on screen, and is refused if the pull request has "
+        + "moved past it."
+    switch op {
+    case .merge:
+        return MergeConfirmation(
+            title: "Merge \(pr) into \(base)?",
+            message: "\(method.menuLabel). \(pin)",
+            action: "Merge", busyLabel: "Merging…")
+    case .enableAutoMerge:
+        return MergeConfirmation(
+            title: "Enable auto-merge for \(pr)?",
+            message: "It merges into \(base) on its own (\(method.menuLabel.lowercased())) once its required "
+                + "checks and reviews pass. \(pin)",
+            action: "Enable auto-merge", busyLabel: "Enabling…")
+    }
+}
+
 /// What the conflict banner says once the agent has the conflicts.
 public func handOffMessage(_ handOff: AgentHandOff) -> String {
     switch handOff.outcome {
