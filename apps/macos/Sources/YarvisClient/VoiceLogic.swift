@@ -50,6 +50,39 @@ extension SpeechServerStatus {
     }
 }
 
+/// The server card's pill. A status check that failed says so rather than
+/// keeping the last answer, since a server last seen running may have died.
+public func speechServerPill(_ status: SpeechServerStatus?, checkFailed: Bool) -> (text: String, tone: SpeechServerTone)? {
+    if checkFailed { return ("Unknown", .bad) }
+    return status?.label
+}
+
+/// The speech server card's last status check. A failure keeps the last
+/// status, whose port the field still shows, but marks it unknown until a
+/// check answers again.
+public struct SpeechServerCheck: Sendable {
+    public private(set) var status: SpeechServerStatus?
+    /// Why the last check failed; nil once one answers.
+    public private(set) var error: String?
+
+    public init() {}
+
+    public mutating func apply(_ result: Result<SpeechServerStatus, Error>) {
+        switch result {
+        case .success(let status):
+            self.status = status
+            error = nil
+        case .failure(let failure):
+            error = failure.localizedDescription
+        }
+    }
+
+    public var failed: Bool { error != nil }
+    public var pill: (text: String, tone: SpeechServerTone)? { speechServerPill(status, checkFailed: failed) }
+    /// Use for voice registers the server, so it waits for a check that says it answers.
+    public var offersUseForVoice: Bool { !failed && status?.isUsable == true }
+}
+
 /// True while the server starts or a model downloads, so the page polls.
 public func speechServerIsChanging(_ status: SpeechServerStatus?, _ models: [LocalModelStatus]) -> Bool {
     status?.state == .starting || models.contains { $0.state == .downloading }

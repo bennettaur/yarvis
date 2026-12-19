@@ -112,8 +112,17 @@ Native:
 - Memory: the web's Memories, Activity, Agent todos, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
-  since `JSONDecoder` doesn't keep the server's order.
+  since `JSONDecoder` doesn't keep the server's order. Deleting a
+  memory, an agent todo or one artifact asks first; the web deletes
+  those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
+  `CalendarEvent` also decodes `location` and `htmlLink` for the
+  event popover. `/api/calendar/events` sends no guest list or
+  description, so the popover can't show them. A month cell's "+N more"
+  (`CalendarGrid.monthCell`) opens that day, which loads only
+  `dayRange`; in an Omni widget it lists the day in a popover instead.
+  The popover, "+N more" and the Disconnect confirm are Mac only for
+  now; the web's month view shows "+N more" as plain text.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
   is a non-activating panel on every screen. A failed list read is kept
@@ -163,7 +172,11 @@ Native:
   a clip, a test phrase or a take comes back in whatever format the
   provider sent. Recording is `AVAudioEngine`; `ClipRecording`, the
   16 kHz mono WAV encoder and the page's rules live in `YarvisClient`,
-  so they're tested without a microphone. Voice in chat (the mic,
+  so they're tested without a microphone. A failed status read keeps
+  the last status for the port but labels it Unknown and holds back Use
+  for voice (`SpeechServerCheck`), so a server that died doesn't stay
+  Running. The web page keeps showing the last status.
+  Voice in chat (the mic,
   Speak replies, Continuous and the turn detector socket) is still web
   only.
 - Agent Field: the visualizer and its chiptune, from the
@@ -175,7 +188,8 @@ Native:
   compressor's place. F makes the window full screen rather than only the
   field.
 - Dashboard: the System card from `/health`, `/api/status` and
-  `/api/db/health`, polled every 5 seconds while it shows.
+  `/api/db/health`, polled every 5 seconds while it shows, with a
+  spinner until the first read answers.
 - Settings: every web tab, plus devices, pairing tokens and the account.
   The core commands (`get_settings`, the `set_*` and secret commands)
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
