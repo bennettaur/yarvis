@@ -72,7 +72,8 @@ struct SessionsView: View {
                 .accessibilityLabel("Search sessions")
             let rows = ccSessionRows(model.sessions, query: sessionQuery)
             if model.sessions.isEmpty {
-                SessionsEmpty(text: "No sessions in this project.")
+                // Only once the read answered without error, or it would claim none.
+                if model.error == nil { SessionsEmpty(text: "No sessions in this project.") }
             } else if rows.isEmpty {
                 SessionsEmpty(text: "No sessions match your search.")
             } else {

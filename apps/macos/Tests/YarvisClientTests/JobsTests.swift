@@ -260,6 +260,8 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
 
     @Test func runNowWaitsForARunAlreadyGoing() throws {
         var idle = try status()
+        #expect(!jobIsRunning(idle, startedHere: []))
+        #expect(jobIsRunning(idle, startedHere: ["j1"]))
         #expect(canRunJobNow(idle, startedHere: []))
         #expect(!canRunJobNow(idle, startedHere: ["j1"]))
         idle.running = true

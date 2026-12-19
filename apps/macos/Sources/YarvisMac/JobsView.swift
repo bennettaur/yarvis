@@ -41,7 +41,7 @@ struct JobsView: View {
             isPresented: Binding(get: { model.pendingDelete != nil }, set: { if !$0 { model.pendingDelete = nil } }),
             presenting: model.pendingDelete
         ) { status in
-            Button("Delete", role: .destructive) { Task { await model.delete(status) } }
+            Button("Delete", role: .destructive) { Task { await model.deleteJob(status) } }
             Button("Cancel", role: .cancel) { model.pendingDelete = nil }
         } message: { _ in
             Text("This can't be undone.")
@@ -81,8 +81,11 @@ struct JobsView: View {
                         Button("Delete…", role: .destructive) { model.pendingDelete = status }
                     }
                     .accessibilityActions {
-                        Button("Run now") { Task { await model.runNow(status.id) } }
-                        Button("Delete…") { model.pendingDelete = status }
+                        if model.canRunNow(status.id) {
+                            Button("Run now") { Task { await model.runNow(status.id) } }
+                        }
+                        Button("Edit") { model.requestSelect(status) }
+                        Button("Delete…", role: .destructive) { model.pendingDelete = status }
                     }
             }
             .listStyle(.sidebar)
@@ -281,7 +284,7 @@ private struct JobEditor: View {
                         Spacer()
                         Button(model.confirmingDelete ? "Delete for good?" : "Delete", role: .destructive) {
                             if model.confirmingDelete {
-                                Task { await model.delete() }
+                                Task { await model.deleteOpenJob() }
                             } else {
                                 model.confirmingDelete = true
                             }

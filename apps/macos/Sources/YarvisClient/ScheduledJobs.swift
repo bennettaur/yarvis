@@ -275,11 +275,17 @@ public func jobDraftIsDirty(_ draft: ScheduledJobInput?, baseline: ScheduledJobI
     return draft != baseline
 }
 
-/// Run now answers only when the run ends, so a job already running, here or
-/// on its schedule, would only answer "Already running.".
+/// Running on its schedule, or a Run now from this app still waiting. The
+/// list's `running` only changes when it is read again, after the run.
+public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {
+    status.running || startedHere.contains(status.id)
+}
+
+/// Run now answers only when the run ends, so a job already running would
+/// only answer "Already running.".
 public func canRunJobNow(_ status: ScheduledJobStatus?, startedHere: Set<String>) -> Bool {
     guard let status else { return false }
-    return !status.running && !startedHere.contains(status.id)
+    return !jobIsRunning(status, startedHere: startedHere)
 }
 
 /// The jobs whose name or description holds every word of `query`.

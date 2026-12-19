@@ -127,7 +127,7 @@ final class JobsModel {
     }
 
     func isRunning(_ status: ScheduledJobStatus) -> Bool {
-        status.running || runsStartedHere.contains(status.id)
+        jobIsRunning(status, startedHere: runsStartedHere)
     }
 
     func canRunNow(_ id: String) -> Bool {
@@ -196,7 +196,7 @@ final class JobsModel {
         }
     }
 
-    func delete() async {
+    func deleteOpenJob() async {
         guard let id = selectedId else { return }
         let generation = editorGeneration
         do {
@@ -210,7 +210,7 @@ final class JobsModel {
     }
 
     /// Delete from the list's menu, once confirmed. It may not be the open job.
-    func delete(_ status: ScheduledJobStatus) async {
+    func deleteJob(_ status: ScheduledJobStatus) async {
         do {
             try await client.deleteScheduledJob(id: status.id)
             if status.id == selectedId { cancel() }
@@ -253,8 +253,13 @@ final class JobsModel {
             }
             await list
         } catch {
-            guard id == selectedId else { return }
-            runNotice = error.localizedDescription
+            // A run started from the list's menu for another job has no
+            // notice to show in, so it reports with the list.
+            if id == selectedId {
+                runNotice = error.localizedDescription
+            } else {
+                listError = error.localizedDescription
+            }
         }
     }
 }
