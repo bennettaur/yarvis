@@ -179,7 +179,10 @@ async fn pty_command(
         } else {
             launch::user_resumed(&state, workspace_id).await
         }
-        .map_err(ApiError::bad_request)?;
+        .map_err(|e| match e {
+            launch::TabError::Refused(why) => ApiError::bad_request(why),
+            launch::TabError::Failed(cause) => ApiError::internal(cause),
+        })?;
         if handled {
             return Ok(None);
         }

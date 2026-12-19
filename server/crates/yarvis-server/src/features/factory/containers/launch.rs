@@ -631,9 +631,12 @@ async fn keep_run_alive(
 /// keep-alive leaves the run alone until they start it again, and the
 /// builder's processes in the container end with the session. `false` when
 /// `workspace_id` isn't a container build's.
-pub async fn user_stopped(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
-    let db = state.db.pool().map_err(|e| e.to_string())?;
-    if !in_container(db, workspace_id).await? {
+pub async fn user_stopped(state: &AppState, workspace_id: Uuid) -> Result<bool, TabError> {
+    let db = state.db.pool().map_err(TabError::failed)?;
+    if !in_container(db, workspace_id)
+        .await
+        .map_err(TabError::Failed)?
+    {
         return Ok(false);
     }
     sqlx::query(
@@ -643,20 +646,38 @@ pub async fn user_stopped(state: &AppState, workspace_id: Uuid) -> Result<bool, 
     .bind(workspace_id)
     .execute(db)
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(TabError::failed)?;
     Core::new(state)
         .kill_agent_session(&workspace_id.to_string())
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(TabError::failed)?;
     Ok(true)
+}
+
+/// Why a container build's agent tab couldn't be stopped or started.
+#[derive(Debug)]
+pub enum TabError {
+    /// The request can't be met, such as starting an ended build's session.
+    Refused(&'static str),
+    /// The server couldn't do it: the database or the container failed.
+    Failed(String),
+}
+
+impl TabError {
+    fn failed(e: impl std::fmt::Display) -> Self {
+        Self::Failed(e.to_string())
+    }
 }
 
 /// The user started a container build's session from its agent tab: it
 /// carries on its conversation, and the keep-alive looks after it again.
 /// `false` when `workspace_id` isn't a container build's.
-pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
-    let db = state.db.pool().map_err(|e| e.to_string())?;
-    if !in_container(db, workspace_id).await? {
+pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, TabError> {
+    let db = state.db.pool().map_err(TabError::failed)?;
+    if !in_container(db, workspace_id)
+        .await
+        .map_err(TabError::Failed)?
+    {
         return Ok(false);
     }
     let run_id: Option<Uuid> = sqlx::query_scalar(
@@ -668,17 +689,21 @@ pub async fn user_resumed(state: &AppState, workspace_id: Uuid) -> Result<bool, 
     .bind(workspace_id)
     .fetch_optional(db)
     .await
-    .map_err(|e| e.to_string())?;
-    let run_id = run_id.ok_or("this build has ended, so its session can't start again")?;
+    .map_err(TabError::failed)?;
+    let run_id = run_id.ok_or(TabError::Refused(
+        "this build has ended, so its session can't start again",
+    ))?;
     // Already coming back through the keep-alive.
     let Some(_guard) = state.factory_containers.live.start_recovery(run_id) else {
         return Ok(true);
     };
     let run = get_run(db, run_id)
         .await
-        .map_err(|e| e.to_string())?
-        .ok_or("the run is gone")?;
-    spawn_session(state, &run, true).await?;
+        .map_err(TabError::failed)?
+        .ok_or(TabError::Refused("the run is gone"))?;
+    spawn_session(state, &run, true)
+        .await
+        .map_err(TabError::Failed)?;
     Ok(true)
 }
 
