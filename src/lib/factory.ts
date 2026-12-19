@@ -10,18 +10,22 @@ export type FactoryRunStatus = "queued" | "building" | "pr_open" | "failed" | "c
 
 export type FactoryStepStatus = "running" | "waiting" | "done" | "failed" | "cancelled";
 
+export type FactoryStepKind = "refine" | "criteria_review" | "build";
+
 /** What a step's session reported with `factory_complete_step`. */
 export type FactoryStepOutcome = "done" | "waiting_for_human" | "blocked" | "failed";
 
-/** One agent session doing one job for a run. Only `build` steps exist so far. */
+/** One agent session doing one job for a run: `refine` (the planner writes
+ *  the acceptance criteria), `criteria_review` (the checker reviews them; no
+ *  session, so it never reports) or `build`. */
 export interface FactoryStep {
   id: string;
   runId: string;
-  kind: string;
+  kind: FactoryStepKind;
   status: FactoryStepStatus;
   /** Null until the session reports, and on a step the app settled. */
   outcome: FactoryStepOutcome | null;
-  /** The builder's own words when `outcome` is set, else the app's. */
+  /** The session's own words when `outcome` is set, else the app's. */
   summary: string | null;
   data: Record<string, unknown> | null;
   workspaceId: string | null;
@@ -29,6 +33,65 @@ export interface FactoryStep {
   finishedAt: string | null;
   updatedAt: string;
 }
+
+export type FactoryBodySource = "builder" | "planner" | "app";
+
+/** Where a building run is: the planner writing criteria, the checker
+ *  reviewing them, the criteria waiting at gate A, approved and about to
+ *  build, or building. */
+export type FactoryStage = "refine" | "criteria_review" | "gate_a" | "build_queued" | "build";
+
+/** One thing the criteria checker found, in its words. */
+export interface CriteriaProblem {
+  kind: "missing" | "untestable" | "contradicts_ticket" | "beyond_ticket" | "other";
+  /** The 1-based criterion it is about; null for the criteria as a whole. */
+  criterion: number | null;
+  detail: string;
+}
+
+/** One attempt by the criteria checker at reviewing a run's criteria. */
+export interface CriteriaReview {
+  id: string;
+  runId: string;
+  stepId: string;
+  round: number;
+  agentRunId: string | null;
+  /** Null while it runs and when it failed. */
+  verdict: "pass" | "revise" | null;
+  problems: CriteriaProblem[] | null;
+  /** The criteria it reviewed, as they were then. */
+  criteria: string[];
+  /** The checker asks for a person to look at the criteria. */
+  needsHuman: boolean | null;
+  needsHumanReason: string | null;
+  /** The checker's verdict on each criterion, in its words. */
+  evidence: { n: number; ok: boolean; evidence: string }[] | null;
+  /** Whether the planner's checkout had uncommitted changes; null if unknown. */
+  checkoutDirty: boolean | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+
+/** How complete refine judged the ticket. */
+export type RefineVerdict = "complete" | "gaps" | "vague" | "too_big";
+
+/** The options of gate A and of the escalation for a vague ticket that the
+ *  server refuses without the user's words. They mean something only on a
+ *  request whose `purpose` is `gate` or `vague_refine`: a session may offer a
+ *  button of any name. */
+export const SEND_BACK_OPTION = "Send back";
+export const REFINE_AGAIN_OPTION = "Answer and refine again";
+
+/** Why the app made a request. Set only by the app, never by a session, so
+ *  it is what to key behaviour on, not an option's label. */
+export type FactoryRequestPurpose =
+  | "question"
+  | "blocked"
+  | "unreported"
+  | "gate"
+  | "vague_refine"
+  | "review_failed";
 
 export interface FactoryRequestOption {
   label: string;
@@ -40,14 +103,20 @@ export interface FactoryRequest {
   id: string;
   runId: string;
   stepId: string | null;
-  kind: "question" | "escalation";
+  /** `gate` is run gate A: the user approves the criteria before the build. */
+  kind: "question" | "escalation" | "gate";
   status: "open" | "answered" | "cancelled";
   /** Written by the app. */
   title: string;
   /** Written by whoever `bodySource` names. */
   body: string | null;
-  /** `builder` when the body is model-written, `app` when Yarvis wrote it. */
-  bodySource: "builder" | "app";
+  /** `builder` or `planner` when a session wrote the body, `app` when Yarvis
+   *  wrote it. */
+  bodySource: FactoryBodySource;
+  /** Set by the app only. */
+  purpose: FactoryRequestPurpose;
+  /** The criteria checker's words on a gate, apart from the planner's body. */
+  checkerNotes: string | null;
   options: FactoryRequestOption[];
   answer: string | null;
   choice: string | null;
@@ -73,8 +142,22 @@ export interface FactoryRun {
   /** The line's name when the run was queued, kept after a rename or delete. */
   lineName: string | null;
   status: FactoryRunStatus;
+  /** Where a building run is; null outside `building`. */
+  stage: FactoryStage | null;
+  /** Where the planner reads the repo. It makes no PRs. */
+  planningWorkspaceId: string | null;
+  /** The acceptance criteria, the planner's words. */
+  criteria: string[] | null;
+  refineVerdict: RefineVerdict | null;
+  /** The planner's notes beside its criteria. */
+  refineNotes: string | null;
+  /** Who let the criteria through gate A; null before it. */
+  gateAPassedBy: "user" | "auto" | "auto_after_checker" | null;
+  /** Refine said the ticket is too big for one PR. */
+  tooBig: boolean;
   priority: number;
   position: number;
+  /** The build's workspace, once the build starts. */
   workspaceId: string | null;
   prNumber: number | null;
   prUrl: string | null;
@@ -85,6 +168,8 @@ export interface FactoryRun {
   updatedAt: string;
   /** Oldest first. */
   steps: FactoryStep[];
+  /** The criteria checker's attempts, oldest first. */
+  criteriaReviews: CriteriaReview[];
 }
 
 export interface FactoryEvent {

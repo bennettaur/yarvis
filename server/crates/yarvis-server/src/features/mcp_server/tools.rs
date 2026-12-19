@@ -149,7 +149,9 @@ pub struct CompleteStepArgs {
     #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
     pub summary: String,
     /// The step's own result fields. For a build step: prNumber, the pull
-    /// request you opened and linked
+    /// request you opened and linked. For a refine step reporting done:
+    /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
+    /// acceptance criteria, needed unless the verdict is vague) and notes
     pub data: Option<serde_json::Map<String, Value>>,
 }
 
@@ -185,7 +187,7 @@ pub enum Needs {
     FactoryStep,
 }
 
-/// Hidden from a session bound to a live factory step. A factory session asks
+/// Hidden from a factory session, while its run is in flight. It asks
 /// the user only through factory_ask_human, which never blocks, and writes no
 /// memories, since a ticket's text could otherwise steer what later sessions
 /// recall as the user's own words.
@@ -215,6 +217,10 @@ pub struct Access {
     pub proven_terminal: bool,
     /// The terminal is bound to a live (running or waiting) factory step.
     pub factory_step: Option<FactoryAccess>,
+    /// The terminal's workspace belongs to a factory run still in flight,
+    /// with or without a live step. Its memory and blocking tools stay
+    /// hidden between steps too.
+    pub factory_run: Option<FactoryAccess>,
 }
 
 pub struct ToolDef {
@@ -476,7 +482,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
 /// The tools offered to a caller, in the order they are listed.
 pub fn offered(access: Access) -> impl Iterator<Item = &'static ToolDef> {
     TOOLS.iter().filter(move |t| {
-        if let Some(step) = access.factory_step {
+        if let Some(step) = access.factory_step.or(access.factory_run) {
             let name = t.name();
             if HIDDEN_FROM_FACTORY_STEPS.contains(&name)
                 || (!step.private_repo && HIDDEN_FROM_PUBLIC_FACTORY_STEPS.contains(&name))

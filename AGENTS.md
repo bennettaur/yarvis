@@ -477,11 +477,22 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   writer gets a source of its own rather than `user`.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
-  model. While the step runs or waits, `HIDDEN_FROM_FACTORY_STEPS` takes away
-  the memory writes and the blocking asks, and on a repo not known to be
-  private `recall` and `list_memories` go too, since a ticket can be written
-  by anyone. The text those tools show the agent lives in
-  `factory/protocol.rs`.
+  model. While its run is in flight, step or no step,
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes and the blocking
+  asks from the terminals of the run's workspaces, and on a repo not known to
+  be private `recall` and `list_memories` go too, since a ticket can be
+  written by anyone. The text those tools show the agent lives in
+  `factory/protocol.rs`. Answers to a factory request are routed on the
+  purpose the app filed it with, never on an option's label, and a session
+  can't offer the app's own labels. A run's planner works in a planning
+  workspace whose `denied_tools` put Bash, the edit tools and the web tools
+  in its settings' `permissions.deny` (a planner on another harness has only
+  its brief), and the factory never reads a PR or commit from it
+  (`factory/refine.rs`). The criteria checker that reviews the planner's
+  criteria is a `start_claude_run` run in that checkout with `--tools`
+  limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
+  no session or factory tools (`factory/criteria_review/`). Its safety flag
+  sends the criteria to the user at gate A whatever the line says.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

@@ -9,10 +9,12 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
-use super::protocol::{resume_message, send_to_builder};
+use super::protocol::{resume_message, send_to_session};
+use super::refine::{answer_gate, answer_vague, stop_run_sessions};
 use super::steps::{
-    StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
+    StepKind, StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
 use super::store::{clear_request_bells, fail_run_in, record_event};
 use crate::AppState;
@@ -21,7 +23,6 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
-use crate::features::workspaces::claude_session::stop_claude_session;
 
 /// Longest question a session may write.
 pub const MAX_REQUEST_BODY_CHARS: usize = 4000;
@@ -35,12 +36,108 @@ pub const MAX_ANSWER_CHARS: usize = 4000;
 /// second ends the run as failed.
 pub const CONTINUE_OPTION: &str = "Continue the build";
 pub const FAIL_OPTION: &str = "Fail the run";
+/// Gate A's options, beside [`FAIL_OPTION`].
+pub const APPROVE_OPTION: &str = "Approve";
+pub const SEND_BACK_OPTION: &str = "Send back";
+/// The first option on the escalation for a ticket too vague to refine.
+pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
+/// The first option on the escalation after the criteria checker failed
+/// twice.
+pub const REVIEW_AGAIN_OPTION: &str = "Review again";
+
+/// Labels only the app's own requests offer. A session can't offer them, so
+/// a button with one of these labels is always the app's.
+const RESERVED_OPTIONS: [&str; 6] = [
+    CONTINUE_OPTION,
+    FAIL_OPTION,
+    APPROVE_OPTION,
+    SEND_BACK_OPTION,
+    REFINE_AGAIN_OPTION,
+    REVIEW_AGAIN_OPTION,
+];
+
+/// What a request is for. Set by the app when it files the request, so an
+/// answer is routed on this, never on the label of the option picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPurpose {
+    /// A session's question.
+    Question,
+    /// A session's blocked report.
+    Blocked,
+    /// The app's escalation after a session ended turns without reporting.
+    Unreported,
+    /// Run gate A.
+    Gate,
+    /// The escalation for a ticket too vague to refine.
+    VagueRefine,
+    /// The escalation after the criteria checker failed twice.
+    ReviewFailed,
+}
+
+impl RequestPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Question => "question",
+            Self::Blocked => "blocked",
+            Self::Unreported => "unreported",
+            Self::Gate => "gate",
+            Self::VagueRefine => "vague_refine",
+            Self::ReviewFailed => "review_failed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "question" => Self::Question,
+            "blocked" => Self::Blocked,
+            "unreported" => Self::Unreported,
+            "gate" => Self::Gate,
+            "vague_refine" => Self::VagueRefine,
+            "review_failed" => Self::ReviewFailed,
+            _ => return None,
+        })
+    }
+}
 
 /// The run's error when the user fails it from an escalation.
 pub const FAILED_BY_USER: &str = "Failed by the user from an escalation";
 
-const BODY_FROM_BUILDER: &str = "builder";
-const BODY_FROM_APP: &str = "app";
+/// Whose words a request's body is. The title is always the app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodySource {
+    App,
+    /// A build step's session.
+    Builder,
+    /// A refine step's session, or the criteria and notes it wrote.
+    Planner,
+}
+
+impl BodySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Builder => "builder",
+            Self::Planner => "planner",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "builder" => Self::Builder,
+            "planner" => Self::Planner,
+            _ => Self::App,
+        }
+    }
+
+    /// Who the bell names as the body's writer. `None` for the app's own text.
+    fn speaker(self) -> Option<&'static str> {
+        match self {
+            Self::App => None,
+            Self::Builder => Some("The builder"),
+            Self::Planner => Some("The planner"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +145,8 @@ const BODY_FROM_APP: &str = "app";
 pub enum RequestKind {
     Question,
     Escalation,
+    /// A run gate: the user approves the run's plan before it goes on.
+    Gate,
 }
 
 /// One of a request's answer buttons.
@@ -71,9 +170,15 @@ pub struct FactoryRequest {
     /// Written by the app.
     pub title: String,
     /// The builder's words when `body_source` is `builder` (a question, or a
-    /// blocked report's summary); the app's when it is `app`.
+    /// blocked report's summary), the planner's when it is `planner` (its
+    /// question, or the criteria at a gate), and the app's when it is `app`.
     pub body: Option<String>,
     pub body_source: String,
+    /// What the request is for ([`RequestPurpose`]).
+    pub purpose: String,
+    /// On a gate the checker opened, the checker's words, shown labelled as
+    /// its own beside the planner's body.
+    pub checker_notes: Option<String>,
     pub options: Json<Vec<RequestOption>>,
     pub answer: Option<String>,
     pub choice: Option<String>,
@@ -89,8 +194,12 @@ pub struct FactoryRequest {
 }
 
 impl FactoryRequest {
-    fn body_from_builder(&self) -> bool {
-        self.body_source == BODY_FROM_BUILDER
+    fn body_source(&self) -> BodySource {
+        BodySource::parse(&self.body_source)
+    }
+
+    fn purpose(&self) -> Option<RequestPurpose> {
+        RequestPurpose::parse(&self.purpose)
     }
 }
 
@@ -131,7 +240,8 @@ pub fn escalation_options() -> Vec<RequestOption> {
 }
 
 /// Checks the options a builder offered with its question. Labels show on
-/// buttons and come back in the resume message, so they are one short line.
+/// buttons and come back in the resume message, so they are one short line,
+/// and never one of the app's own labels.
 pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
     if options.len() > MAX_OPTIONS {
         return Err(format!("at most {MAX_OPTIONS} options"));
@@ -151,6 +261,14 @@ pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
         }
         if options[..i].iter().any(|o| o.label.trim() == label) {
             return Err("option labels must differ".into());
+        }
+        if RESERVED_OPTIONS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(label))
+        {
+            return Err(format!(
+                "\"{label}\" is one of the factory's own options; label yours differently"
+            ));
         }
     }
     Ok(())
@@ -191,8 +309,8 @@ pub struct NewRequest<'a> {
     pub kind: RequestKind,
     pub title: &'a str,
     pub body: &'a str,
-    /// The body is the builder's words, not the app's.
-    pub body_from_builder: bool,
+    pub body_source: BodySource,
+    pub purpose: RequestPurpose,
     pub options: &'a [RequestOption],
 }
 
@@ -202,15 +320,11 @@ pub async fn insert_request(
     conn: &mut PgConnection,
     input: &NewRequest<'_>,
 ) -> sqlx::Result<Option<Uuid>> {
-    let source = if input.body_from_builder {
-        BODY_FROM_BUILDER
-    } else {
-        BODY_FROM_APP
-    };
+    let source = input.body_source.as_str();
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options)
-         SELECT $1, $2, $3, $4, $5, $6, $7
+            (run_id, step_id, kind, title, body, body_source, options, purpose)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8
          WHERE EXISTS (SELECT 1 FROM factory_steps
                        WHERE id = $2 AND status IN ('running', 'waiting'))
          ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
@@ -223,6 +337,54 @@ pub async fn insert_request(
     .bind(input.body)
     .bind(source)
     .bind(Json(input.options))
+    .bind(input.purpose.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
+/// A request held between steps, when the run has no live step: a run gate,
+/// or the escalation for a ticket too vague to refine.
+pub struct NewRunRequest<'a> {
+    pub run_id: Uuid,
+    /// The finished step it is about, for the record.
+    pub step_id: Option<Uuid>,
+    pub kind: RequestKind,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub body_source: BodySource,
+    pub purpose: RequestPurpose,
+    pub checker_notes: Option<&'a str>,
+    pub options: &'a [RequestOption],
+}
+
+/// Files a request on a building run that has no live step. The caller
+/// holds the run lock. `None` when the run already has an open request.
+pub async fn insert_run_request(
+    conn: &mut PgConnection,
+    input: &NewRunRequest<'_>,
+) -> sqlx::Result<Option<Uuid>> {
+    // The step is only recorded, so a finished one doesn't trip the one open
+    // request per step index; the guard below holds one per run instead.
+    sqlx::query_scalar(
+        "INSERT INTO factory_requests
+            (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+         WHERE EXISTS (SELECT 1 FROM factory_runs WHERE id = $1 AND status = 'building')
+           AND NOT EXISTS (SELECT 1 FROM factory_requests
+                           WHERE run_id = $1 AND status = 'open')
+           AND NOT EXISTS (SELECT 1 FROM factory_steps
+                           WHERE run_id = $1 AND status IN ('running', 'waiting'))
+         RETURNING id",
+    )
+    .bind(input.run_id)
+    .bind(input.step_id)
+    .bind(input.kind)
+    .bind(input.title)
+    .bind(input.body)
+    .bind(input.body_source.as_str())
+    .bind(Json(input.options))
+    .bind(input.purpose.as_str())
+    .bind(input.checker_notes)
     .fetch_optional(conn)
     .await
 }
@@ -244,7 +406,7 @@ pub async fn cancel_open_requests(
 
 /// Records the user's answer on an open request. False when it was already
 /// answered or cancelled.
-async fn record_answer(
+pub(super) async fn record_answer(
     conn: &mut PgConnection,
     id: Uuid,
     answer: Option<&str>,
@@ -265,16 +427,23 @@ async fn record_answer(
     Ok(rows == 1)
 }
 
-/// The bell item's body: the builder's words labelled as theirs.
+/// The bell item's body: a session's words labelled as theirs.
 fn bell_body(request: &FactoryRequest) -> Option<String> {
     let body = request.body.as_deref()?;
-    Some(if !request.body_from_builder() {
-        body.to_string()
-    } else if request.kind == RequestKind::Question {
-        format!("The builder asks: {body}")
-    } else {
-        format!("The builder says: {body}")
-    })
+    let mut text = match request.body_source().speaker() {
+        None => body.to_string(),
+        Some(speaker) if request.kind == RequestKind::Question => {
+            format!("{speaker} asks: {body}")
+        }
+        Some(speaker) if request.kind == RequestKind::Gate => {
+            format!("{speaker} wrote: {body}")
+        }
+        Some(speaker) => format!("{speaker} says: {body}"),
+    };
+    if let Some(notes) = request.checker_notes.as_deref() {
+        text.push_str(&format!("\n\nThe criteria checker says: {notes}"));
+    }
+    Some(text)
 }
 
 async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::Result<()> {
@@ -343,9 +512,13 @@ impl From<sqlx::Error> for AnswerError {
 /// What answering did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answered {
-    /// The builder was given the answer. False when its session couldn't be
-    /// reached; the step runs again anyway and the time limit covers it.
+    /// The session was given the answer. False when it couldn't be reached;
+    /// the step runs again anyway and the time limit covers it.
     Resumed { delivered: bool },
+    /// The criteria checker runs again after failing twice.
+    Restarted,
+    /// The user approved the run's criteria at a gate; the build starts.
+    Approved,
     /// The user failed the run.
     Failed,
 }
@@ -354,6 +527,17 @@ pub enum Answered {
 pub struct Answer {
     pub choice: Option<String>,
     pub text: Option<String>,
+}
+
+/// The refusal for an answer that picked no option where one is needed.
+pub(super) fn choose_one_of(request: &FactoryRequest) -> String {
+    let labels: Vec<String> = request
+        .options
+        .0
+        .iter()
+        .map(|o| format!("\"{}\"", o.label))
+        .collect();
+    format!("choose {}", labels.join(" or "))
 }
 
 /// Records the user's answer and unblocks what the request held up.
@@ -388,6 +572,24 @@ pub async fn answer_request(
             "\"{choice}\" isn't one of this request's options"
         )));
     }
+    // Requests held between steps start the next step rather than resuming
+    // a live one. Routed on what the app filed them as, never on the label
+    // picked, which a session could otherwise have written.
+    let escalation = request.kind == RequestKind::Escalation;
+    match request.purpose() {
+        Some(RequestPurpose::Gate) if request.kind == RequestKind::Gate => {
+            return answer_gate(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::VagueRefine) if escalation => {
+            return answer_vague(state, &request, choice, text).await;
+        }
+        Some(RequestPurpose::ReviewFailed)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return answer_review_failed(state, &request, choice, text).await;
+        }
+        _ => {}
+    }
     let question = request.kind == RequestKind::Question;
     if question && choice.is_none() && text.is_none() {
         return Err(AnswerError::Invalid(
@@ -395,9 +597,7 @@ pub async fn answer_request(
         ));
     }
     if !question && choice.is_none() {
-        return Err(AnswerError::Invalid(format!(
-            "choose \"{CONTINUE_OPTION}\" or \"{FAIL_OPTION}\""
-        )));
+        return Err(AnswerError::Invalid(choose_one_of(&request)));
     }
 
     let mut tx = db.begin().await?;
@@ -419,13 +619,8 @@ pub async fn answer_request(
         bells.push(id);
         clear_request_bells(db, &bells).await;
         // Ended like Cancel, so the session doesn't carry on.
-        let workspace = super::store::get_run(db, request.run_id)
-            .await?
-            .and_then(|run| run.workspace_id);
-        if let Some(workspace_id) = workspace
-            && let Err(e) = stop_claude_session(state, workspace_id).await
-        {
-            tracing::warn!("[factory] couldn't stop the failed build's session: {e}");
+        if let Some(run) = super::store::get_run(db, request.run_id).await? {
+            stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
         }
         tick_soon(state);
         return Ok(Answered::Failed);
@@ -444,14 +639,17 @@ pub async fn answer_request(
     tx.commit().await?;
     clear_request_bells(db, &[id]).await;
 
-    let workspace_id = match request.step_id {
-        Some(step_id) if live => get_step(db, step_id).await?.and_then(|s| s.workspace_id),
+    let step = match request.step_id {
+        Some(step_id) if live => get_step(db, step_id).await?,
         _ => None,
     };
-    let delivered = match workspace_id {
-        Some(workspace_id) => {
-            let message = resume_message(question, choice, text);
-            let delivered = send_to_builder(state, workspace_id, &message).await;
+    let delivered = match step
+        .as_ref()
+        .and_then(|s| Some((s.workspace_id?, StepKind::parse(&s.kind)?)))
+    {
+        Some((workspace_id, work)) => {
+            let message = resume_message(question, work, choice, text);
+            let delivered = send_to_session(state, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
             } else {

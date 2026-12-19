@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
 use super::lines::current_lines;
+use super::refine::stop_run_sessions;
 use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
 use super::store::{
     Direction, NewRun, cancel_run, enqueue, get_run, list_events, list_runs, move_run,
@@ -20,7 +21,6 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::factory_lines::LinePriority;
 use crate::features::github::github_client;
-use crate::features::workspaces::claude_session::stop_claude_session;
 use crate::features::workspaces::service::get_repo;
 use crate::features::{json_body, parse_uuid};
 
@@ -167,13 +167,15 @@ async fn cancel_route(
     let Some(cancelled) = cancel_run(db, id).await? else {
         return Err(ApiError::conflict("not found, or already finished"));
     };
-    // A cancelled build's session is stopped, or it would carry on, open a PR
-    // nobody is waiting for, and run beside the next build past the limit.
-    if let Some(workspace_id) = cancelled.workspace_id
-        && let Err(e) = stop_claude_session(&state, workspace_id).await
-    {
-        tracing::warn!("[factory] couldn't stop the cancelled build's session: {e}");
-    }
+    // A cancelled run's sessions are stopped, or the builder would carry on,
+    // open a PR nobody is waiting for, and run beside the next build past the
+    // limit. The engine archives the planning workspace.
+    stop_run_sessions(
+        &state,
+        id,
+        [cancelled.workspace_id, cancelled.planning_workspace_id],
+    )
+    .await;
     tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
 }
@@ -264,6 +266,8 @@ async fn answer_route(
     })?;
     Ok(Json(match answered {
         Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+        Answered::Approved => json!({ "ok": true, "approved": true }),
+        Answered::Restarted => json!({ "ok": true, "restarted": true }),
         Answered::Failed => json!({ "ok": true, "failed": true }),
     })
     .into_response())

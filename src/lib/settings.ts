@@ -101,10 +101,29 @@ export interface FactoryLine {
   merge: "ask";
   /** `hold` waits at `limit` builds; `warn` starts anyway and shows a warning. */
   inFlight: { limit: number; mode: FactoryLineInFlightMode };
+  /** How many questions refine may ask the user, across the run. */
+  maxQuestionRounds: number;
+  /** A ticket refine finds too vague: `stop` fails the run, `ask` waits for
+   *  the user to fill it in. */
+  onVague: "stop" | "ask";
+  /** Run gate A: `ask` waits for the user to approve the criteria, `auto`
+   *  starts the build once they are written. */
+  gateA: "auto" | "ask";
+  /** Whether the criteria checker reviews refine's criteria. */
+  criteriaReview: "on" | "skip";
+  /** How many times the checker may send the criteria back before the
+   *  user decides at gate A. */
+  criteriaReviewRounds: number;
 }
 
 /** The server's `MAX_LINE_IN_FLIGHT`: the highest in-flight limit a line takes. */
 export const MAX_LINE_IN_FLIGHT = 8;
+
+/** The server's `MAX_QUESTION_ROUNDS`: the most questions a line lets refine ask. */
+export const MAX_QUESTION_ROUNDS = 10;
+
+/** The server's `MAX_CRITERIA_REVIEW_ROUNDS`. */
+export const MAX_CRITERIA_REVIEW_ROUNDS = 5;
 
 /** The agent programs a harness can run; mirrors `HarnessKind` in `harness.rs`.
  *  `claude-code` is the only kind that takes `--resume` and Remote Control. */

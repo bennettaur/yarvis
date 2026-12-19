@@ -21,7 +21,7 @@ use yarvis_server::features::session_router;
 
 use crate::common::features::Api;
 use crate::common::until;
-use crate::factory::{add_repo, no_background_ticks, queue, run};
+use crate::factory::{add_repo, no_background_ticks, queue, run, tick_to_build};
 use crate::issues::offline_workspaces;
 use crate::mcp_server::Mcp;
 
@@ -54,8 +54,7 @@ impl Build {
         no_background_ticks(&mut api);
         let repo = add_repo(&api).await;
         let queued = queue(&api, repo, 7).await;
-        tick(&api.state).await.unwrap();
-        let workspace_id = run(&api, queued.id).await.workspace_id.unwrap();
+        let workspace_id = tick_to_build(&api, queued.id).await;
         Self {
             mcp: Mcp::on_api(api),
             run_id: queued.id,
@@ -94,7 +93,7 @@ impl Build {
     }
 
     async fn step(&self) -> FactoryStep {
-        sqlx::query_as("SELECT * FROM factory_steps WHERE run_id = $1")
+        sqlx::query_as("SELECT * FROM factory_steps WHERE run_id = $1 AND kind = 'build'")
             .bind(self.run_id)
             .fetch_one(self.db())
             .await
@@ -992,9 +991,14 @@ async fn the_runs_list_carries_each_runs_steps() {
         .find(|r| r["id"] == build.run_id.to_string())
         .unwrap()
         .clone();
-    assert_eq!(ours["steps"][0]["kind"], "build");
-    assert_eq!(ours["steps"][0]["status"], "running");
-    assert!(ours["steps"][0].get("sessionKey").is_none());
+    assert_eq!(ours["steps"][0]["kind"], "refine");
+    assert_eq!(ours["steps"][0]["status"], "done");
+    assert_eq!(ours["steps"][1]["kind"], "build");
+    assert_eq!(ours["steps"][1]["status"], "running");
+    assert!(ours["steps"][1].get("sessionKey").is_none());
+    assert_eq!(ours["stage"], "build");
+    assert_eq!(ours["criteria"], json!(["It works"]));
+    assert_eq!(ours["refineVerdict"], "complete");
 }
 
 // ---- the 0133 backfill ----

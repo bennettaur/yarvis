@@ -1,9 +1,10 @@
 # Factory
 
-The factory works through a queue of GitHub issues for you. Each one gets a
-workspace of its own and an agent session that builds it. When the session has
-opened a draft pull request, the factory tells you it is ready for review and
-starts the next ticket.
+The factory works through a queue of GitHub issues for you. For each one, a
+planner session first writes acceptance criteria. Then a builder session in a
+workspace of its own builds to them. When the builder has opened a draft pull
+request, the factory tells you it is ready for review and starts the next
+ticket.
 
 ## Lines
 
@@ -16,7 +17,20 @@ Every ticket is queued on a line. A line is a named profile that says:
 - its priority (low, normal, high or urgent), which tickets queued on it get;
 - how many of its tickets build at once, and what happens at that limit
   (see [How many at once](#how-many-at-once));
+- how many questions refine may ask you per ticket (**Questions the planner may
+  ask**, 0 to 10, 3 to start with);
+- what happens to a ticket refine finds too vague (**Too vague to build**):
+  **Stop** fails the run, **Ask** waits for you to fill it in;
+- whether the criteria checker reviews the criteria (**Criteria checker**,
+  on to start with), and how many times it may send them back to the
+  planner (**Checker rounds**, 1 to 5, 2 to start with);
+- whether you approve the criteria before the build (**Criteria approval**):
+  **Auto** starts the build once they are written and checked, **Ask** waits
+  for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
+
+See [Refine](#refine) and [The criteria checker](#the-criteria-checker) for
+what the refine settings do.
 
 Add, edit and delete lines under **Settings → Repositories → Factory
 lines**, and press **Save lines**. Settings refuses the whole list when a line
@@ -46,20 +60,117 @@ Before the first build, trust your workspaces folder in Claude Code once: run
 new folder under it, and an untrusted one stops at that question with nobody
 there to answer it. The run then fails when its time limit runs out.
 
-## What a build does
+## Refine
 
 When a ticket reaches the front of the queue and there's room, the factory
-opens a workspace for it, the same way **Start work** does on an issue. The
-ticket's text reaches the session fenced, as the requirements for the change,
-so a ticket can't change how the build runs. The repo's **Build and test** and
+opens a planning workspace for it, named "Plan: " and the ticket's title, and
+starts a planner session there. The planner reads the ticket and the code and
+writes acceptance criteria: 1 to 20 one-line outcomes someone could check
+against the finished change. It doesn't build anything. A Claude Code planner
+starts with Bash, the edit tools (Edit, Write, NotebookEdit) and the web tools
+(WebFetch, WebSearch) denied in its workspace's settings, so it can only read,
+search, list files and use the factory's tools. A planner on another harness
+has only its brief telling it not to change files, commit, push or open a PR.
+Either way, the factory never reads a PR or a commit from the planning
+workspace, and archives it, discarding anything left in it, once the run ends.
+A planning workspace that won't archive is tried again with growing waits,
+five times in all, then left for you.
+
+The planner also judges the ticket:
+
+- **complete**: it could write criteria without asking anything.
+- **had gaps**: something missing changed what gets built, so it asked you.
+  It asks with `factory_ask_human`, one question at a time, up to the line's
+  **Questions the planner may ask** across the whole run, send-backs included. After that, it has to
+  write criteria from what it has.
+- **too big for one PR**: the run is flagged on the Factory page and still
+  builds as one PR. The planner's notes say how it would split the ticket.
+- **too vague**: there isn't enough to say what to build. With **Stop**, the
+  run fails ("The ticket is too vague to build") and the planner's notes show
+  why. With **Ask**, the run waits on you (see [Waiting on you](#waiting-on-you)).
+
+The criteria and the planner's notes show on the run's row, labelled as the
+planner's words. With the criteria checker on, they go to it next. Once they
+are through, with **Criteria approval** set to **Ask**, they wait for you at
+gate A. With **Auto**, the build starts on the next check.
+
+Refine has the same time limit as a build, and the same reminders when the
+planner ends a turn without reporting. Press **Planner** on a refining run's
+row to watch it.
+
+## The criteria checker
+
+After the planner reports its criteria, a separate Claude Code run reviews
+them before gate A. It reads the ticket and the planner's checkout and says
+whether the criteria are right for the ticket. It looks for something the
+ticket asks for that no criterion covers, a criterion nobody could check, one
+that goes against the ticket, and one that asks for more than the ticket
+does. For each criterion it says whether it holds up and what in the ticket or
+the code it rests on. It doesn't rewrite the criteria.
+
+It sees the ticket the way the planner and you did, with hidden text such as
+HTML comments taken out. It is told to judge the criteria against the repo's
+committed code. If the planner's checkout had uncommitted changes, or commits
+that aren't on the remote, when the check started, the run's row says so, the
+checker is told to ignore them, and the check still runs.
+
+The checker has only Read, Grep and Glob, kept to the checkout. It gets no
+MCP servers, so no Yarvis memory or other tools, and no plugins or settings
+files. Each check has 15 minutes.
+
+- **Pass**: the criteria go on to gate A or the build, as **Criteria
+  approval** says. Anything the checker noted on a pass is kept, shown on
+  the row, and shown at gate A if the gate opens.
+- **Revise**: the planner gets what the checker found, fenced and labelled as
+  the checker's words, as material to weigh rather than instructions, in the
+  same session. It revises the criteria, and they are checked again.
+  **Checker rounds** is how many times the checker may send them back: with
+  2, a third revise goes to you. Then the criteria wait for you at gate A
+  even on an **Auto** line, titled "Factory criteria to approve, the checker
+  still has concerns". When you send criteria back from gate A, or answer a
+  ticket that was too vague, the checker gets its full rounds again.
+- **Needs a person**: whatever its verdict, the checker flags criteria that
+  would have the build touch CI or workflow files, secrets or credentials,
+  authentication or permissions, add a dependency or a network endpoint,
+  delete or weaken a test or check, or change anything outside the repo.
+  Then the criteria wait for you at gate A, even on an **Auto** line and
+  even on a pass, titled "Factory criteria to approve, the checker wants a
+  person to look". A flagged revise goes to you, not back to the planner.
+
+At gate A, what the checker said shows below the planner's criteria,
+labelled as the checker's words. Each round shows on the run's row. A check
+that crashes, times out or answers in the wrong shape runs once more. If that
+fails too, the run waits on you ("Factory criteria review failed") with
+**Review again** and **Fail the run**.
+
+Set **Criteria checker** to **Skip** to go from refine straight to gate A.
+With the checker skipped and **Criteria approval** on **Auto**, the build
+follows whatever criteria the planner writes from the ticket, so whoever can
+write the repo's tickets defines the spec. The line editor warns about that
+pairing.
+
+The build's brief says who let the criteria through: you, the line, or the
+line after the checker passed them. When nobody approved them, the builder
+is told to report blocked rather than satisfy a criterion that would weaken
+security, touch secrets or CI, or go beyond what the ticket plausibly asks
+for.
+
+## What a build does
+
+Once the criteria are through, the factory stops the planner and opens a
+workspace for the build, the same way **Start work** does on an issue. The
+ticket's text and the criteria reach the builder fenced, as the requirements
+for the change, so neither can change how the build runs. The brief says
+whether you approved the criteria or the line let them through. The repo's **Build and test** and
 **Tooling** [playbook](workspaces.md#repo-playbooks) text goes in too, under
 headings of its own and unfenced: you wrote it in Settings, so the session
 follows it as your own instructions. The session is told to:
 
-1. write acceptance criteria to `.yarvis/criteria.md` before writing code;
+1. read the acceptance criteria and satisfy each one;
 2. make the change, with tests;
 3. run the repo's checks;
-4. commit, push and open a **draft** pull request that closes the ticket;
+4. commit, push and open a **draft** pull request that closes the ticket and
+   lists each criterion with how the change meets it;
 5. link the PR to the workspace with `link_pull_request`;
 6. report to the factory with `factory_complete_step`.
 
@@ -76,19 +187,23 @@ and its terminal.
 
 ## Steps and reports
 
-Each run is made of steps. A build is one step: one agent session doing one
-job. Each run's row on the Factory page lists its steps, where each one
-stands, and the summary its session wrote.
+Each run is made of steps, each one agent session doing one job. A refine
+step is the planner writing criteria. It runs again in the same planner
+session when you send the criteria back or fill in a vague ticket. A build
+step is the builder. Each run's row on the Factory page lists its steps,
+where each one stands, and the summary its session wrote.
 
 A step's session reports back through three Yarvis MCP tools, offered only to
 the agent terminal of a step that is running or waiting on you:
 
-- `factory_get_context` reads the ticket, the step's task and the PRs linked
-  so far.
-- `factory_complete_step` reports the outcome: **done** (a build has to have
-  linked an open PR first, and have no question still open), **waiting for
+- `factory_get_context` reads the ticket, the step's task and, for a build,
+  the acceptance criteria and the PRs linked so far. For refine, it also says
+  how many question rounds are left.
+- `factory_complete_step` reports the outcome: **done**, **waiting for
   human** (after asking a question), **blocked** or **failed**, with a short
-  summary.
+  summary. A build has to have linked an open PR before it reports done. A
+  refine step reports done with its verdict, its criteria and its notes. No
+  step can report done while one of its questions is still open.
 - `factory_ask_human` files a question for you and returns at once. The
   session never sits waiting on you.
 
@@ -115,18 +230,29 @@ its time limit starts again from then. Its question or escalation stays open.
 
 ## Waiting on you
 
-A builder's question, or a build the factory paused, shows on the Factory page
-under **Waiting on you** and in the attention bell's Build group, opening the
-Factory page. The title is always the app's. Text the builder wrote, a
-question or the reason it gave for being blocked, is labelled as the
-builder's words.
+A session's question, a step the factory paused, criteria waiting at gate A,
+or a ticket too vague to refine shows on the Factory page under **Waiting on
+you** and in the attention bell's Build group, opening the Factory page. The
+title is always the app's. Text a session wrote, such as a question, the reason it
+gave for being blocked, or the planner's criteria, is labelled as the
+builder's or the planner's words.
 
 - Answer a question by picking one of its options, writing your own answer, or
-  both. The builder gets it as its next instruction and carries on.
-- A paused or blocked build offers **Continue the build**, which sends the
-  builder back to work with your note if you write one, and **Fail the run**,
+  both. The session gets it as its next instruction and carries on.
+- A paused or blocked step offers **Continue the build**, which sends the
+  session back to work with your note if you write one, and **Fail the run**,
   which ends the run as failed ("Failed by the user from an escalation") and
   stops its session.
+- Gate A ("Factory criteria to approve") shows the planner's verdict,
+  criteria and notes. **Approve** starts the build. **Send back** needs a
+  note: the planner gets it in the same session, revises the criteria, and
+  they come back to you. **Fail the run** ends it ("Failed by the user at
+  criteria approval").
+- A ticket too vague to refine, on a line set to **Ask**, shows the planner's
+  notes on what is missing. **Answer and refine again** needs your answer: the
+  planner gets it and writes criteria. **Fail the run** ends it.
+
+Neither gate A nor a vague ticket has a time limit while it waits on you.
 
 Answering needs the same permission as answering an agent's question, so a
 device without it can read the requests but can't answer them. Cancelling a
@@ -135,18 +261,28 @@ run closes its open requests and clears their bell items.
 ## Run states
 
 - **Queued**: waiting its turn. Use the arrows to reorder the queue.
+- **Refining**: the planner is writing its criteria, or waiting on you.
+- **Checking criteria**: the criteria checker is reviewing them, or the run
+  waits on you after the check failed twice.
+- **Criteria to approve**: the criteria wait for you at gate A.
+- **Starting build**: the criteria are through and the build starts on the
+  next check. This happens even while the factory is paused, since the run is
+  already in flight.
 - **Building**: a session is working on it in its workspace, or it is waiting
   on you (see [Waiting on you](#waiting-on-you)).
 - **PR ready**: the session reported the build done with its linked PR, or
   linked a PR without reporting. The attention bell shows
   "Factory PR ready" with a link to the PR.
-- **Failed**: the row says why. A build fails when its workspace couldn't be
-  created or didn't provision, when the workspace was archived or deleted
-  before a PR was linked, when no PR was linked within the time limit, when
-  the builder reported that it failed, or when you chose **Fail the run**.
-  A build that times out has its session stopped.
-- **Cancelled**: you cancelled it. Cancelling a build stops its session. The
-  workspace stays, so you can look at it or archive it.
+- **Failed**: the row says why. A run fails when its planning or build
+  workspace couldn't be created or didn't provision, or was archived or
+  deleted before refine finished or a PR was linked. It also fails when
+  refine or the build ran past the time limit, when the planner or the
+  builder reported that it failed, when the ticket was too vague on a line
+  set to **Stop**, or when you chose **Fail the run**. A run that times out
+  has its session stopped.
+- **Cancelled**: you cancelled it. Cancelling stops the planner's and the
+  builder's sessions. The build's workspace stays, so you can look at it or
+  archive it. The planning workspace is archived.
 
 The factory checks its builds once a minute, so a run moves to **PR ready**
 within about a minute of the PR being linked.
@@ -155,7 +291,8 @@ within about a minute of the PR being linked.
 
 The queue runs highest priority first, then in queue order, across every
 line. Each line has its own limit on builds at once (1 to 8) and a mode for
-what happens at it:
+what happens at it. A run counts against it from the moment refine starts
+until it ends, gate A included:
 
 - **Hold**: a ticket waits while its line already has that many building. A
   ticket on another line can still start.
@@ -178,11 +315,12 @@ limit, and the total. **Warn past this many building**, in the same Settings
 section, sets a threshold across every line: past it, the total shows in
 amber. It only warns. It never stops a ticket from starting.
 
-**Time limit** is how long a build may run without linking a PR before it
-fails, two hours to start with. It is what frees the slot when a session
-stops early or sits waiting at a prompt. Time spent waiting on your answer
-doesn't count: the clock starts again when the builder carries on. **Pause** stops new builds from
-starting. Builds already running carry on.
+**Time limit** is how long a refine or build step may run before it fails,
+two hours to start with: refine without reporting its criteria, a build
+without linking a PR. It is what frees the slot when a session stops early or
+sits waiting at a prompt. Time spent waiting on your answer doesn't count:
+the clock starts again when the session carries on. **Pause** stops queued
+tickets from starting. Runs already in flight carry on.
 
 Both are kept in the `factory` section of `settings.json`. The lines and the
 warning threshold are `factoryLines` and `factoryInFlightWarning`; see
@@ -197,7 +335,8 @@ The factory is being built in steps; `docs/factory-design.md` has the full
 design. Not yet built:
 
 - feeding tickets in automatically, or from a description rather than an issue;
-- breaking a ticket into smaller ones, and review steps between them;
+- breaking a ticket refine found too big into smaller ones, and review steps
+  between them;
 - checking the change in a test environment;
 - merging, and the line settings that go with it. You review and merge
   factory PRs as you would any other.

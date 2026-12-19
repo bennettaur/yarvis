@@ -3,9 +3,11 @@
 //! `docs/features/factory.md` describes it for users.
 
 pub mod config;
+pub mod criteria_review;
 pub mod engine;
 pub mod lines;
 pub mod protocol;
+pub mod refine;
 pub mod report;
 pub mod requests;
 pub mod routes;

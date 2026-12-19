@@ -1,5 +1,28 @@
-//! A run's steps. A step is one agent session doing one job; requests, what a
-//! run waits on the user for, are in `requests.rs`.
+//! A run's steps. A step is one job in a run: a planner or builder session's
+//! turn at refining or building, bound to that session's terminal, or one
+//! review by the criteria checker, which has no session. Requests, what a run
+//! waits on the user for, are in `requests.rs`.
+//!
+//! A building run's `stage` says where it is. Gate A is the user's approval
+//! of the criteria before anything is built; it is "A" because the factory's
+//! design adds gates B and C later in a run.
+//!
+//! | Stage           | Next                | When                                        |
+//! |-----------------|---------------------|---------------------------------------------|
+//! | refine          | criteria_review     | refine done, the line's checker on          |
+//! | refine          | gate_a/build_queued | refine done, the checker off                |
+//! | refine          | (run fails or waits)| the ticket too vague (`onVague`)            |
+//! | criteria_review | refine              | the checker revised, rounds left            |
+//! | criteria_review | gate_a              | the checker wants a person, ran out of      |
+//! |                 |                     | rounds, or passed on an `ask` line          |
+//! | criteria_review | build_queued        | the checker passed on an `auto` line        |
+//! | gate_a          | build_queued        | the user approved                           |
+//! | gate_a          | refine              | the user sent the criteria back             |
+//! | build_queued    | build               | the tick created the build workspace        |
+//!
+//! A run can wait on a request with no live step: at gate A, on the
+//! escalation for a vague ticket, and on the one after the checker failed
+//! twice. Those requests are filed with `insert_run_request`.
 //!
 //! Who moves each status:
 //!
@@ -41,16 +64,30 @@ use crate::features::workspaces::poller::MAX_PR_NUMBER;
 /// Longest summary a session may report. It shows on the run's row.
 pub const MAX_SUMMARY_CHARS: usize = 2000;
 
+/// The most acceptance criteria refine may write for one run.
+pub const MAX_CRITERIA: usize = 20;
+/// Longest single criterion. Each is one checkable outcome on one line.
+pub const MAX_CRITERION_CHARS: usize = 500;
+/// Longest note refine may leave beside its criteria.
+pub const MAX_REFINE_NOTES_CHARS: usize = 2000;
+
 /// What a step does. Each kind has its own schema for the `data` a session
 /// reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepKind {
+    /// The planner writes the run's acceptance criteria.
+    Refine,
+    /// A read-only Claude Code run judges the criteria. It has no session,
+    /// so it never reports through the factory tools.
+    CriteriaReview,
     Build,
 }
 
 impl StepKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
+            "refine" => Some(Self::Refine),
+            "criteria_review" => Some(Self::CriteriaReview),
             "build" => Some(Self::Build),
             _ => None,
         }
@@ -58,18 +95,129 @@ impl StepKind {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Refine => "refine",
+            Self::CriteriaReview => "criteria_review",
             Self::Build => "build",
         }
     }
 
+    /// Whether an agent session does the step and reports it.
+    pub fn has_session(self) -> bool {
+        self != Self::CriteriaReview
+    }
+
     /// Checks the `data` a session reported for a step of this kind.
     pub fn check_data(self, data: &Value) -> Result<(), String> {
-        let validator = match self {
-            Self::Build => &*BUILD_DATA,
-        };
-        validator.validate(data)
+        match self {
+            Self::Refine => RefineData::parse(data).map(|_| ()),
+            Self::CriteriaReview => Err("the criteria checker doesn't report this way".into()),
+            Self::Build => BUILD_DATA.validate(data),
+        }
     }
 }
+
+/// How complete refine judged the ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefineVerdict {
+    /// Complete enough to write criteria from, with no questions.
+    Complete,
+    /// It had gaps that change what gets built; refine asked about them.
+    Gaps,
+    /// Too vague to build. The line's `onVague` decides what happens.
+    Vague,
+    /// Too big for one PR. Recorded on the run, which still builds.
+    TooBig,
+}
+
+impl RefineVerdict {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::Gaps => "gaps",
+            Self::Vague => "vague",
+            Self::TooBig => "too_big",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "complete" => Some(Self::Complete),
+            "gaps" => Some(Self::Gaps),
+            "vague" => Some(Self::Vague),
+            "too_big" => Some(Self::TooBig),
+            _ => None,
+        }
+    }
+}
+
+/// What a refine step reports with done.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefineData {
+    pub verdict: RefineVerdict,
+    #[serde(default)]
+    pub criteria: Vec<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl RefineData {
+    /// Checks the shape, then what a schema can't say: criteria are needed
+    /// unless the ticket is too vague, and each one is a single line.
+    /// Criteria and notes come back trimmed.
+    pub fn parse(data: &Value) -> Result<Self, String> {
+        REFINE_DATA.validate(data)?;
+        let mut parsed: Self = serde_json::from_value(data.clone()).map_err(|e| e.to_string())?;
+        parsed.criteria = parsed
+            .criteria
+            .iter()
+            .map(|c| c.trim().to_string())
+            .collect();
+        if parsed.criteria.iter().any(|c| c.is_empty()) {
+            return Err("a criterion can't be empty".into());
+        }
+        if parsed
+            .criteria
+            .iter()
+            .any(|c| c.chars().any(char::is_control))
+        {
+            return Err("each criterion is one line, with no line breaks".into());
+        }
+        parsed.notes = parsed
+            .notes
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        match parsed.verdict {
+            RefineVerdict::Vague if parsed.notes.is_none() => {
+                Err("a vague verdict needs notes saying what is missing".into())
+            }
+            RefineVerdict::Vague => Ok(parsed),
+            _ if parsed.criteria.is_empty() => {
+                Err("write at least one acceptance criterion".into())
+            }
+            _ => Ok(parsed),
+        }
+    }
+}
+
+static REFINE_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
+    InputValidator::new(&json!({
+        "type": "object",
+        "required": ["verdict"],
+        "properties": {
+            "verdict": { "enum": ["complete", "gaps", "vague", "too_big"] },
+            "criteria": {
+                "type": "array",
+                "maxItems": MAX_CRITERIA,
+                "items": { "type": "string", "maxLength": MAX_CRITERION_CHARS },
+            },
+            "notes": { "type": "string", "maxLength": MAX_REFINE_NOTES_CHARS },
+        },
+        "propertyNames": { "enum": ["verdict", "criteria", "notes"] },
+    }))
+    .expect("the refine data schema compiles")
+});
 
 static BUILD_DATA: LazyLock<InputValidator> = LazyLock::new(|| {
     InputValidator::new(&json!({
@@ -165,9 +313,11 @@ pub struct BoundStep {
     pub private_repo: bool,
 }
 
+const AGENT_SESSION_PREFIX: &str = "ws-claude:";
+
 /// The session key a build step's workspace agent runs under.
 pub fn agent_session_key(workspace_id: Uuid) -> String {
-    format!("ws-claude:{workspace_id}")
+    format!("{AGENT_SESSION_PREFIX}{workspace_id}")
 }
 
 /// Locks a run's row for the rest of the transaction and returns its status.
@@ -187,22 +337,26 @@ pub async fn lock_step(conn: &mut PgConnection, step_id: Uuid) -> sqlx::Result<O
         .await
 }
 
-/// Starts a run's build step, bound to its workspace's agent terminal.
-pub async fn start_build_step(
+/// Starts a step of `kind` in `workspace_id`. A step with a session is bound
+/// to the workspace's agent terminal; the criteria checker's isn't, so the
+/// planner's terminal never gets the factory tools for it.
+pub async fn start_step(
     conn: &mut PgConnection,
     run_id: Uuid,
+    kind: StepKind,
     workspace_id: Uuid,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
         "INSERT INTO factory_steps (run_id, kind, workspace_id, session_key)
-         VALUES ($1, 'build', $2, $3)",
+         VALUES ($1, $2, $3, $4)
+         RETURNING id",
     )
     .bind(run_id)
+    .bind(kind.as_str())
     .bind(workspace_id)
-    .bind(agent_session_key(workspace_id))
-    .execute(conn)
-    .await?;
-    Ok(())
+    .bind(kind.has_session().then(|| agent_session_key(workspace_id)))
+    .fetch_one(conn)
+    .await
 }
 
 /// The live step `session_key` is bound to.
@@ -224,6 +378,38 @@ pub async fn bound_step(db: &PgPool, session_key: &str) -> sqlx::Result<Option<B
             private_repo: private == Some(true),
         })
     }))
+}
+
+/// Whether any of `workspace_ids` is the planning or build workspace of a run
+/// still in flight, and if so whether every such run's repo is known to be
+/// private. A planner's terminal keeps its session between steps (at gate A,
+/// in review), so its tool limits follow the run, not only a live step.
+pub async fn in_flight_run_workspace(
+    db: &PgPool,
+    workspace_ids: &[Uuid],
+) -> sqlx::Result<Option<bool>> {
+    if workspace_ids.is_empty() {
+        return Ok(None);
+    }
+    let private: Vec<Option<bool>> = sqlx::query_scalar(
+        "SELECT repo_private FROM factory_runs
+         WHERE status = 'building'
+           AND (planning_workspace_id = ANY($1) OR workspace_id = ANY($1))",
+    )
+    .bind(workspace_ids)
+    .fetch_all(db)
+    .await?;
+    if private.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(private.iter().all(|p| *p == Some(true))))
+}
+
+/// The workspace a session key names, for an agent terminal's key.
+pub fn session_key_workspace(session_key: &str) -> Option<Uuid> {
+    session_key
+        .strip_prefix(AGENT_SESSION_PREFIX)
+        .and_then(|id| Uuid::parse_str(id).ok())
 }
 
 /// The live step `session_key` is bound to, as a full row.
@@ -416,6 +602,32 @@ mod tests {
         );
         assert!(StepKind::Build.check_data(&json!({ "other": 1 })).is_err());
         assert!(StepKind::Build.check_data(&json!([1])).is_err());
+    }
+
+    #[test]
+    fn refine_data_needs_criteria_unless_the_ticket_is_vague() {
+        let ok = RefineData::parse(&json!({
+            "verdict": "complete",
+            "criteria": ["  The README lists the Devices page  "],
+        }))
+        .unwrap();
+        assert_eq!(ok.criteria, ["The README lists the Devices page"]);
+        assert!(RefineData::parse(&json!({ "verdict": "gaps", "criteria": [] })).is_err());
+        assert!(
+            RefineData::parse(&json!({ "verdict": "vague", "notes": "No expected behaviour." }))
+                .is_ok()
+        );
+        assert!(RefineData::parse(&json!({ "verdict": "vague" })).is_err());
+        let bad = [
+            json!({ "verdict": "complete", "criteria": ["two\nlines"] }),
+            json!({ "verdict": "complete", "criteria": ["  "] }),
+            json!({ "verdict": "maybe", "criteria": ["x"] }),
+            json!({ "verdict": "complete", "criteria": ["x"], "extra": 1 }),
+            json!({ "verdict": "complete", "criteria": vec!["x"; MAX_CRITERIA + 1] }),
+        ];
+        for data in bad {
+            assert!(RefineData::parse(&data).is_err(), "{data} was accepted");
+        }
     }
 
     #[test]

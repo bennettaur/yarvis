@@ -8,7 +8,9 @@ import {
   type FactoryLineInFlightMode,
   type FactoryLinePriority,
   getSettings,
+  MAX_CRITERIA_REVIEW_ROUNDS,
   MAX_LINE_IN_FLIGHT,
+  MAX_QUESTION_ROUNDS,
   type Settings,
   setFactoryInFlightWarning,
   setFactoryLines,
@@ -55,6 +57,11 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     harness: BUILTIN_HARNESS_ID,
     merge: "ask",
     inFlight: { limit: 1, mode: "hold" },
+    maxQuestionRounds: 3,
+    onVague: "stop",
+    gateA: "auto",
+    criteriaReview: "on",
+    criteriaReviewRounds: 2,
   };
 }
 
@@ -158,6 +165,72 @@ function LineEditor({
             <option value="warn">Warn: start anyway</option>
           </select>
         </Field>
+        <Field label="Questions the planner may ask">
+          <input
+            aria-label="Question rounds"
+            type="number"
+            min={0}
+            max={MAX_QUESTION_ROUNDS}
+            value={line.maxQuestionRounds}
+            onChange={(e) => onChange({ ...line, maxQuestionRounds: Number(e.target.value) })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Too vague to build">
+          <select
+            aria-label="Too vague to build"
+            value={line.onVague}
+            onChange={(e) =>
+              onChange({ ...line, onVague: e.target.value as FactoryLine["onVague"] })
+            }
+            className={inputClass}
+          >
+            <option value="stop">Stop: fail the run</option>
+            <option value="ask">Ask: wait for me</option>
+          </select>
+        </Field>
+        <Field label="Criteria approval">
+          <select
+            aria-label="Criteria approval"
+            value={line.gateA}
+            onChange={(e) => onChange({ ...line, gateA: e.target.value as FactoryLine["gateA"] })}
+            className={inputClass}
+          >
+            <option value="auto">Auto: build once written</option>
+            <option value="ask">Ask: I approve first</option>
+          </select>
+        </Field>
+        <Field label="Criteria checker">
+          <select
+            aria-label="Criteria checker"
+            value={line.criteriaReview}
+            onChange={(e) =>
+              onChange({ ...line, criteriaReview: e.target.value as FactoryLine["criteriaReview"] })
+            }
+            className={inputClass}
+          >
+            <option value="on">On: review the criteria</option>
+            <option value="skip">Skip</option>
+          </select>
+        </Field>
+        <Field label="Checker rounds">
+          <input
+            aria-label="Checker rounds"
+            type="number"
+            min={1}
+            max={MAX_CRITERIA_REVIEW_ROUNDS}
+            value={line.criteriaReviewRounds}
+            disabled={line.criteriaReview === "skip"}
+            onChange={(e) => onChange({ ...line, criteriaReviewRounds: Number(e.target.value) })}
+            className={inputClass}
+          />
+        </Field>
+        {line.criteriaReview === "skip" && line.gateA === "auto" ? (
+          <p role="alert" className="col-span-full text-xs text-amber-400">
+            With the checker off and gate A automatic, the build follows whatever criteria the
+            planner writes from the ticket, so whoever writes the ticket defines the spec.
+          </p>
+        ) : null}
         <div className="text-xs text-zinc-400">
           <span className="mb-1 block">Merge</span>
           <span className="block py-1 text-sm text-zinc-300">You merge every PR</span>
