@@ -151,6 +151,13 @@ extension YarvisClient {
         try await get(SyncStatus.self, Self.repoPath(id, workspaceRepoId, "/sync"))
     }
 
+    /// Pulls (fast-forward only), merges the base into, or pushes a repo's
+    /// branch. A refusal throws with the server's reason; a conflicted merge
+    /// returns, with the conflicts listed.
+    public func runWorkspaceRepoAction(id: String, repo workspaceRepoId: String, _ action: WorkspaceRepoAction) async throws -> RepoActionResult {
+        try await post(RepoActionResult.self, Self.repoPath(id, workspaceRepoId, "/\(action.rawValue)"))
+    }
+
     // MARK: PRs
 
     public func detectWorkspacePrs(id: String) async throws -> DetectedPrs {

@@ -523,6 +523,20 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Runs a pull, base merge or push and takes the counts it answers with.
+    /// Returns what to show beside the buttons: the result, or why it failed.
+    func runRepoAction(repo workspaceRepoId: String, _ action: WorkspaceRepoAction) async -> SyncActionNote {
+        do {
+            let result = try await app.withFreshCode { [client = self.client, id = self.id] in
+                try await client.runWorkspaceRepoAction(id: id, repo: workspaceRepoId, action)
+            }
+            if !stopped { sync[workspaceRepoId] = result.sync }
+            return SyncActionNote(text: result.message, tone: result.conflictCount > 0 ? .warning : .ok)
+        } catch {
+            return SyncActionNote(text: error.localizedDescription, tone: .error)
+        }
+    }
+
     /// Links a PR by number. Returns the failure, or nil.
     func linkPr(repo workspaceRepoId: String, input: String) async -> String? {
         guard let number = parsePrNumberInput(input) else { return "Enter a PR number, such as 123." }

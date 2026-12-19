@@ -538,6 +538,34 @@ The agent in the workspace can link a PR too, with the MCP tool
 `link_pull_request` ([MCP](mcp.md#linking-a-pull-request)). Its `AGENTS.md`
 tells it to link each PR it opens.
 
+### Pulling, merging the base and pushing
+
+The status line also says how each repo's branch stands, about every 30
+seconds, after a fetch: `↓ 2 to pull` when the remote branch has commits the
+worktree lacks, `base moved +3` when the base branch has moved on, and
+`↑ 1 to push` when the worktree has commits the remote lacks. Beside them is a
+button for each:
+
+- **Pull** fast-forwards the branch to its remote branch. It never merges: if
+  the branch has commits of its own as well, it says how far each side has
+  moved and leaves the branch alone, for you or the agent to merge or rebase.
+- **Merge `<base>`** merges the remote base branch into the branch, without
+  pushing. A merge that conflicts is left in the worktree with its conflict
+  markers, and the status line lists how many files. Resolve them yourself, or
+  ask the agent to.
+- **Push** pushes the branch and sets it as upstream. A rejected push shows
+  git's reason.
+
+Pull and **Merge** are refused while the worktree has uncommitted changes, is
+part-way through a merge, rebase, cherry-pick or revert, or isn't on the
+workspace's own branch. All three are refused when the clone's git data looks
+tampered with (see [What provisioning does](#what-provisioning-does)).
+
+Yarvis runs these with the repo's git hooks off, because the agent can write a
+hook manager's config in the worktree and these commands run outside its
+sandbox. Git LFS needs those hooks, so for a repo that stores files in LFS all
+three are refused. Use a terminal there.
+
 ## The right column
 
 The column beside the terminals shows the workspace's files and PR state.

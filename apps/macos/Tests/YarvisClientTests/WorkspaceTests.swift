@@ -191,6 +191,14 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
             == ["↓ 4 to pull", "↑ 1 to push (new branch)"])
     }
 
+    @Test func syncActionsOfferOnlyWhatHasWork() {
+        #expect(syncActions(SyncStatus(ahead: 0, behind: 0, baseBehind: 0, hasRemote: true), branch: "topic", base: "main").isEmpty)
+        let all = syncActions(SyncStatus(ahead: 1, behind: 2, baseBehind: 3, hasRemote: true), branch: "topic", base: "main")
+        #expect(all.map(\.label) == ["Pull", "Merge main", "Push"])
+        #expect(all.map(\.action) == [.pull, .mergeBase, .push])
+        #expect(all[0].help == "Fast-forward topic to origin/topic")
+    }
+
     @Test func prNumbersMayStartWithAHash() {
         #expect(parsePrNumberInput("#42") == 42)
         #expect(parsePrNumberInput(" 7 ") == 7)
