@@ -19,6 +19,7 @@ pub fn all_jobs() -> Vec<JobDefinition> {
         scheduled_tasks::jobs(),
         review_prep::jobs(),
         digest::jobs(),
+        workspaces::disk::jobs(),
     ]
     .concat()
 }

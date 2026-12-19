@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use crate::AppState;
 use crate::config::Config;
+use crate::pty::{PtyManager, PtyOptions};
 use crate::secret_blob::{SecretBlob, Store as SecretStore};
 use crate::secret_store::memory::MemoryBackend;
 use crate::settings::SettingsStore;
@@ -47,6 +48,20 @@ pub fn state_with_secrets(
         crate::features::heads_down::routines::Routines::with_dir(dir.join("routines"));
     // The default is the user's real specialists folder.
     state.agents = crate::features::agents::State::with_dir(dir.join("agents"));
+    state.pty = PtyManager::new(
+        state.settings.clone(),
+        state.secrets.clone(),
+        state.events.clone(),
+        state.config.ssh_agent.clone(),
+        state.pty.session_access().clone(),
+        PtyOptions {
+            free_space_check: false,
+            ..state.pty.options().clone()
+        },
+    );
+    state
+        .pty
+        .set_server_ssh_agent(crate::ssh_agent::configured_socket(&state.config));
     state
 }
 

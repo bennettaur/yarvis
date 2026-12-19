@@ -114,6 +114,9 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
     ("/api/repos", Methods::Writes, Scope::Admin),
+    // Deletes build folders. Only caches of finished workspaces, but still
+    // the one route that removes files in bulk.
+    ("/api/workspaces/disk", Methods::Writes, Scope::Admin),
 ];
 
 /// The scope a request to `path` (no query) needs.
