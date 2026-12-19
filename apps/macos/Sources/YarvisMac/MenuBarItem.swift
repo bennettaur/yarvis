@@ -19,9 +19,9 @@ struct MenuBarMenu: View {
         }
         .disabled(app.client == nil)
         Divider()
-        Toggle("\(quickChat.combo?.display ?? "") opens Omni Chat", isOn: $quickChat.hotKeyEnabled)
+        Toggle("\(quickChat.combo.display) opens Omni Chat", isOn: $quickChat.hotKeyEnabled)
         if quickChat.hotKeyRefused {
-            Text("Another app is using \(quickChat.combo?.display ?? "the shortcut").")
+            Text("Another app is using \(quickChat.combo.display).")
         }
         Divider()
         Button("Quit Yarvis") { NSApplication.shared.terminate(nil) }

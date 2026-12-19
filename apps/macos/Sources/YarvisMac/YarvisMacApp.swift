@@ -265,3 +265,19 @@ struct CodePromptView: View {
         app.answerCode(trimmed)
     }
 }
+
+/// Brings the main window forward, leaving the panel and the web UI window
+/// alone. False when it was closed, which only a view can reopen.
+@MainActor @discardableResult
+func showMainWindow() -> Bool {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    let main = NSApplication.shared.windows.first {
+        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
+    }
+    main?.makeKeyAndOrderFront(nil)
+    return main != nil
+}
+
+/// The `WindowGroup` id of the main window. SwiftUI gives its windows
+/// identifiers that start with it.
+let mainWindowId = "main"

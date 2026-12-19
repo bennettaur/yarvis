@@ -16,6 +16,14 @@ import Testing
         #expect(combo.display == "⌃⌥⌘K")
     }
 
+    @Test(arguments: [("Cmd+1", UInt32(0x12), "⌘1"), ("Cmd+5", 0x17, "⌘5"), ("Cmd+6", 0x16, "⌘6"),
+                      ("Ctrl+Return", 0x24, "⌃Return"), ("ctrl+enter", 0x24, "⌃Enter"), ("Alt+Tab", 0x30, "⌥Tab")])
+    func digitsAndNamedKeysUseCarbonsCodes(accelerator: String, keyCode: UInt32, display: String) throws {
+        let combo = try #require(parseHotKey(accelerator))
+        #expect(combo.keyCode == keyCode)
+        #expect(combo.display == display)
+    }
+
     @Test func refusesWhatCarbonCouldNotRegisterOrWouldBeAmbiguous() {
         #expect(parseHotKey("Space") == nil)
         #expect(parseHotKey("Control+Shift") == nil)
@@ -24,6 +32,7 @@ import Testing
         #expect(parseHotKey("Control+F13") == nil)
         #expect(parseHotKey("Hyper+A") == nil)
         #expect(parseHotKey("Control++A") == nil)
+        #expect(parseHotKey("Control+ +A") == nil)
         #expect(parseHotKey("") == nil)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Observation
 import SwiftUI
 import YarvisClient
@@ -28,20 +29,20 @@ final class QuickChatController {
     private(set) var hotKeyRefused = false
     @ObservationIgnored private var hotKey: GlobalHotKey?
 
-    let combo = parseHotKey(omniChatHotKey)
+    // A constant the tests parse, so it can't be nil.
+    let combo = parseHotKey(omniChatHotKey)!
     private static let hotKeyKey = "yarvis.omniChat.hotKey"
 
     init(app: AppModel) {
         self.app = app
         hotKeyEnabled = UserDefaults.standard.object(forKey: Self.hotKeyKey) as? Bool ?? true
+        // didSet doesn't run for the assignment in init.
         registerHotKey()
         followSection()
     }
 
-    var isShown: Bool { panel?.isVisible ?? false }
-
     func toggle() {
-        if isShown { hide() } else { show() }
+        if panel?.isVisible == true { hide() } else { show() }
     }
 
     /// Brings the panel up over whatever app is in front. Signed out, it
@@ -52,10 +53,10 @@ final class QuickChatController {
             return
         }
         if threadOwner !== chat || thread == nil {
-            // A new sign-in: the old thread went with the old ChatModel.
-            thread = chat.detachedThread()
+            // A new sign-in: the old thread went with the old ChatModel,
+            // whose stop() ended its turn.
+            thread = makeThread(chat)
             threadOwner = chat
-            thread?.screenContext = { [weak self] in self?.screenContext }
         }
         let panel = self.panel ?? makePanel()
         self.panel = panel
@@ -72,28 +73,29 @@ final class QuickChatController {
     func newChat() {
         guard let chat = app.chat, let thread, threadOwner === chat else { return }
         chat.releaseDetached(thread)
-        let fresh = chat.detachedThread()
-        fresh.screenContext = { [weak self] in self?.screenContext }
-        self.thread = fresh
+        self.thread = makeThread(chat)
+    }
+
+    private func makeThread(_ chat: ChatModel) -> ChatThread {
+        let thread = chat.detachedThread()
+        thread.screenContext = { [weak self] in self?.screenContext }
+        return thread
     }
 
     /// Follows a link in a reply. One to a place in Yarvis hides the panel
     /// so the page it opens can be seen.
     func follow(_ url: URL) {
         guard let chat = app.chat else { return }
+        chat.follow(url)
         switch chatLinkAction(url) {
-        case .openPlace:
-            chat.follow(url)
-            hide()
-            showMainWindow()
-        case .openArtifact:
-            // The panel has no artifact pane; the Chat page's shows it.
-            chat.follow(url)
-            app.section = .chat
+        case .openPlace, .openArtifact:
+            // The panel has no artifact pane, so an artifact opens in the
+            // Chat page's.
+            if case .openArtifact = chatLinkAction(url) { app.section = .chat }
             hide()
             showMainWindow()
         case .openInBrowser, .ignore:
-            chat.follow(url)
+            break
         }
     }
 
@@ -124,7 +126,7 @@ final class QuickChatController {
         hotKey?.unregister()
         hotKey = nil
         hotKeyRefused = false
-        guard hotKeyEnabled, let combo else { return }
+        guard hotKeyEnabled else { return }
         hotKey = GlobalHotKey(combo) { [weak self] in self?.toggle() }
         hotKeyRefused = hotKey == nil
     }
@@ -132,6 +134,7 @@ final class QuickChatController {
     /// Hides the panel when the app moves to another page, as a link does
     /// from anywhere, so the panel isn't left covering the page asked for.
     private func followSection() {
+        // Tracking fires once, so each change re-arms it.
         _ = withObservationTracking { app.section } onChange: { [weak self] in
             Task { @MainActor in
                 self?.hide()
@@ -140,22 +143,6 @@ final class QuickChatController {
         }
     }
 }
-
-/// Brings the main window forward, leaving the panel and the web UI window
-/// alone. False when it was closed, which only a view can reopen.
-@MainActor @discardableResult
-func showMainWindow() -> Bool {
-    NSApplication.shared.activate(ignoringOtherApps: true)
-    let main = NSApplication.shared.windows.first {
-        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
-    }
-    main?.makeKeyAndOrderFront(nil)
-    return main != nil
-}
-
-/// The `WindowGroup` id of the main window. SwiftUI gives its windows
-/// identifiers that start with it.
-let mainWindowId = "main"
 
 /// A panel that takes typing without bringing the rest of Yarvis forward,
 /// hides on Esc, and tells its controller when another window takes focus,
@@ -166,10 +153,12 @@ private final class QuickChatWindow: NSPanel {
     override var canBecomeKey: Bool { true }
 
     /// Esc is caught here rather than in `cancelOperation`, since the
-    /// composer's text view takes Esc for word completion first.
+    /// composer's text view takes Esc for word completion first. Text an
+    /// input method is still composing gets the Esc instead.
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == 53,
-           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+        if event.type == .keyDown, event.keyCode == UInt16(kVK_Escape),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           (firstResponder as? NSTextView)?.hasMarkedText() != true {
             orderOut(nil)
             return
         }
