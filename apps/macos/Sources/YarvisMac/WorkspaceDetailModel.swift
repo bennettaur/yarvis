@@ -615,9 +615,9 @@ final class WorkspaceDetailModel {
     }
 
     /// Puts the open comments on the clipboard for pasting into the agent,
-    /// with the PRs' open review threads after them when `includePr` is set.
-    func copyCommentsForClaude(includePr: Bool) -> Bool {
-        let groups = includePr ? prThreadGroups : []
+    /// with the PRs' open review threads after them when `includePrThreads` is set.
+    func copyCommentsForClaude(includePrThreads: Bool) -> Bool {
+        let groups = includePrThreads ? prThreadGroups : []
         let text = formatReviewComments(comments, repoName: repoNames, prThreads: groups)
         guard !text.isEmpty else { return false }
         return copyToPasteboard(text)
@@ -629,7 +629,9 @@ final class WorkspaceDetailModel {
     }
 
     /// Matches the Comments tab's PR readers to the PR each repo's workspace
-    /// branch has now, keeping readers already loaded, and reads any not yet read.
+    /// branch has now, keeping readers already loaded, and reads each one.
+    /// A reader already holding threads is read again behind them, so opening
+    /// the tab never copies threads from an old read.
     func syncPrThreadSources() {
         let wanted = (detail?.repos ?? []).compactMap { repo -> (ref: PrRef, label: String)? in
             guard let pr = repo.pr, let number = pr.prNumber else { return nil }
@@ -641,6 +643,6 @@ final class WorkspaceDetailModel {
                 ?? WorkspacePrThreadsSource(client: client, ref: want.ref, label: want.label)
         }
         if next.map(\.ref) != prThreadSources.map(\.ref) { prThreadSources = next }
-        for source in next { source.loadDetail() }
+        for source in next { source.loadDetail(force: source.detail.value != nil) }
     }
 }
