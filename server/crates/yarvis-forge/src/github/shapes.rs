@@ -281,7 +281,7 @@ pub(crate) fn to_check_item(node: &Value) -> CheckItem {
 
 /// The repo-level merge settings that gate which strategies the merge and
 /// auto-merge UI may offer.
-fn allowed_merge_methods(repo: &Value) -> Vec<MergeMethod> {
+pub(crate) fn allowed_merge_methods(repo: &Value) -> Vec<MergeMethod> {
     let mut methods = Vec::new();
     if truthy(&repo["mergeCommitAllowed"]) {
         methods.push(MergeMethod::Merge);

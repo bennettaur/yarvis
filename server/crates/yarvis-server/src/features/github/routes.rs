@@ -48,6 +48,8 @@ pub fn router() -> Router<AppState> {
         .route("/viewer", get(viewer))
         .route("/search", get(search))
         .route("/reviewing", get(reviewing))
+        .route("/merge-queue", get(merge_queue))
+        .route("/merge-queue/merge", post(merge_queue_merge))
         .route("/pr/{owner}/{repo}/{number}", get(pr_status))
         .route("/pr/{owner}/{repo}/{number}/summary", get(pr_summary))
         .route("/pr/{owner}/{repo}/{number}/detail", get(pr_detail))
@@ -573,13 +575,141 @@ async fn merge(
         let merge = merge_body(&body)?;
         let db = db(&state)?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
-        gh.merge_pull_request(&pr.owner, &pr.repo, pr.number, strategy, &merge.head_sha)
-            .await?;
-        let pr_ref = pr.pr_ref();
-        retire_guide(&db, &pr_ref).await;
-        let payload = json!({ "ref": pr_ref.key(), "method": method_name(strategy) });
-        emit(&db, EventType::PrMerged, payload, None).await;
+        merge_and_record(&gh, &db, &pr, strategy, &merge.head_sha).await?;
         Ok(ok())
+    }
+    .await;
+    logged(&method, &uri, result)
+}
+
+/// Merges a PR pinned to `head_sha` and records it, as every merge from the
+/// PRs page does.
+async fn merge_and_record(
+    gh: &GithubClient,
+    db: &PgPool,
+    pr: &Pr,
+    strategy: MergeMethod,
+    head_sha: &str,
+) -> Result<(), ClientError> {
+    gh.merge_pull_request(&pr.owner, &pr.repo, pr.number, strategy, head_sha)
+        .await?;
+    let pr_ref = pr.pr_ref();
+    retire_guide(db, &pr_ref).await;
+    let payload = json!({ "ref": pr_ref.key(), "method": method_name(strategy) });
+    emit(db, EventType::PrMerged, payload, None).await;
+    Ok(())
+}
+
+/// The user's open PRs, which could merge now and what holds up the rest.
+async fn merge_queue(State(state): State<AppState>, method: Method, uri: Uri) -> Response {
+    let result = async {
+        let gh = client(&state).await?;
+        Ok(Json(super::merge_queue::load(&gh).await?).into_response())
+    }
+    .await;
+    logged(&method, &uri, result)
+}
+
+/// The most PRs one "Merge all" may name: as many as the queue lists.
+const MAX_QUEUE_MERGES: usize = 50;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedMerge {
+    owner: String,
+    repo: String,
+    number: i64,
+    head_sha: String,
+}
+
+#[derive(Deserialize)]
+struct QueueMergeBody {
+    prs: Vec<QueuedMerge>,
+}
+
+fn queue_merge_body(body: &Bytes) -> Result<Vec<(Pr, String)>, ApiError> {
+    let parsed: QueueMergeBody = serde_json::from_value(json_body(body)?)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if parsed.prs.is_empty() || parsed.prs.len() > MAX_QUEUE_MERGES {
+        return Err(ApiError::bad_request(format!(
+            "expected 1 to {MAX_QUEUE_MERGES} pull requests"
+        )));
+    }
+    parsed
+        .prs
+        .into_iter()
+        .map(|p| {
+            if !FULL_SHA.is_match(&p.head_sha) {
+                return Err(ApiError::bad_request("expected a commit sha"));
+            }
+            Ok((
+                Pr::parse(p.owner, p.repo, &p.number.to_string())?,
+                p.head_sha,
+            ))
+        })
+        .collect()
+}
+
+/// Merges the named PRs one at a time, in the order given, and stops at the
+/// first that can't merge. Each is judged afresh first, so a PR that stopped
+/// being ready since the page loaded — or was pushed to — isn't merged on the
+/// strength of what the page showed: GitHub lets an admin merge past its rules,
+/// so its refusal alone isn't enough. Answers what merged and where it stopped.
+async fn merge_queue_merge(
+    State(state): State<AppState>,
+    method: Method,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    let result = async {
+        let requested = queue_merge_body(&body)?;
+        let gh = client(&state).await?;
+        let db = db(&state)?;
+        let queue = super::merge_queue::load(&gh).await?;
+        let mut merged = Vec::new();
+        for (pr, head_sha) in requested {
+            let entry = queue.entries.iter().find(|e| {
+                e.summary.owner == pr.owner
+                    && e.summary.repo == pr.repo
+                    && e.summary.number == pr.number
+            });
+            let refusal = match entry {
+                None => Some("It's no longer one of your open pull requests".to_string()),
+                Some(e) if e.head_sha != head_sha => {
+                    Some("It was pushed to since the queue loaded".to_string())
+                }
+                Some(e) if !e.ready => Some(
+                    e.blockers
+                        .iter()
+                        .map(|b| b.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
+                Some(_) => None,
+            };
+            let outcome = match (refusal, entry.and_then(|e| e.merge_method)) {
+                (Some(reason), _) => Err(reason),
+                (None, None) => Err("The repo allows no merge method Yarvis can use".into()),
+                (None, Some(strategy)) => merge_and_record(&gh, &db, &pr, strategy, &head_sha)
+                    .await
+                    .map_err(|e| match e {
+                        ClientError::Github(e) => e.explanation,
+                        other => other.to_string(),
+                    }),
+            };
+            let key = json!({ "owner": pr.owner, "repo": pr.repo, "number": pr.number });
+            match outcome {
+                Ok(()) => merged.push(key),
+                Err(reason) => {
+                    let mut stopped = key;
+                    stopped["reason"] = json!(reason);
+                    return Ok(
+                        Json(json!({ "merged": merged, "stopped": stopped })).into_response()
+                    );
+                }
+            }
+        }
+        Ok(Json(json!({ "merged": merged, "stopped": null })).into_response())
     }
     .await;
     logged(&method, &uri, result)
