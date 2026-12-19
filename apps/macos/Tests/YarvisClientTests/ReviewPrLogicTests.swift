@@ -54,6 +54,30 @@ private func gh(_ owner: String, _ repo: String, _ n: Int) -> PrRef { .github(ow
         }
     }
 
+    @Test func readsAnAzureCloneUrlInEveryForm() {
+        for url in [
+            "https://dev.azure.com/acme/Shop/_git/web",
+            "https://acme@dev.azure.com/acme/Shop/_git/web",
+            "git@ssh.dev.azure.com:v3/acme/Shop/web",
+            "https://acme.visualstudio.com/Shop/_git/web.git",
+        ] {
+            let remote = azureRemote(url)
+            #expect(remote?.org == "acme" && remote?.project == "Shop" && remote?.repo == "web", "\(url)")
+        }
+        #expect(azureRemote("git@github.com:acme/widgets.git") == nil)
+        #expect(azureRemote("https://dev.azure.com/acme/%2E%2E/_git/web") == nil)
+    }
+
+    @Test func resolvesShorthandsForARegisteredAzureRepoToAzurePrs() {
+        let shop = KnownRepo(owner: "Shop", repo: "web", azureOrg: "acme")
+        let azure = PrRef.azure(org: "acme", project: "Shop", repo: "web", prId: 7)
+        #expect(resolvePrLocator("web#7", knownRepos: repos + [shop]) == [azure])
+        #expect(resolvePrLocator("shop/WEB#7", knownRepos: [shop]) == [azure])
+        #expect(resolvePrLocator("Shop/web#7", knownRepos: [KnownRepo(owner: "Shop", repo: "web"), shop])
+            == [gh("Shop", "web", 7), azure])
+        #expect(resolvePrLocator("acme/widgets#7", knownRepos: [shop]) == [gh("acme", "widgets", 7)])
+    }
+
     @Test func rejectsLinksThatArentPrs() {
         #expect(resolvePrLocator("https://github.com/acme/widgets/issues/42").isEmpty)
         #expect(resolvePrLocator("https://example.com/acme/widgets/pull/42").isEmpty)

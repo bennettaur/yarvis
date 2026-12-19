@@ -2,15 +2,70 @@ import Foundation
 
 // MARK: Finding a PR from what the user pasted
 
-/// A registered repo, enough to resolve a bare repo name.
+/// A registered repo, enough to resolve a shorthand. On Azure DevOps `owner`
+/// is the project and `azureOrg` is set; on GitHub it is nil.
 public struct KnownRepo: Sendable, Equatable {
     public var owner: String
     public var repo: String
+    public var azureOrg: String?
 
-    public init(owner: String, repo: String) {
+    public init(owner: String, repo: String, azureOrg: String? = nil) {
         self.owner = owner
         self.repo = repo
+        self.azureOrg = azureOrg
     }
+
+    /// The clone URL decides the provider, as for the workspace PR badge: the
+    /// stored owner of an Azure repo is read off the URL's path as if it were
+    /// GitHub's (`_git` for an HTTPS remote), so it can't address an Azure PR.
+    public init(_ repo: Repo) {
+        if let azure = azureRemote(repo.cloneUrl) {
+            self.init(owner: azure.project, repo: azure.repo, azureOrg: azure.org)
+        } else {
+            self.init(owner: repo.owner, repo: repo.repo)
+        }
+    }
+
+    func ref(number: Int) -> PrRef {
+        if let azureOrg { return .azure(org: azureOrg, project: owner, repo: repo, prId: number) }
+        return .github(owner: owner, repo: repo, number: number)
+    }
+}
+
+/// An Azure DevOps clone URL's org, project and repo; nil for any other host.
+/// Reads the forms `parseRepoRemote` in src/lib/repos.ts and the server's
+/// `parse_repo_remote` read: `dev.azure.com/{org}/{project}/_git/{repo}`, SSH
+/// `v3/{org}/{project}/{repo}` and legacy `{org}.visualstudio.com`.
+public func azureRemote(_ cloneUrl: String) -> (org: String, project: String, repo: String)? {
+    var trimmed = cloneUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.hasSuffix(".git") { trimmed.removeLast(4) }
+    let host: String
+    let path: String
+    if let scp = firstMatch("^[^/]+@([^/:]+):(.+)$", trimmed) {
+        host = scp[1]
+        path = scp[2]
+    } else if let url = URLComponents(string: trimmed), let h = url.host {
+        host = h
+        path = url.percentEncodedPath
+    } else {
+        return nil
+    }
+    let azureHost = host == "dev.azure.com" || host == "ssh.dev.azure.com"
+        || host == "vs-ssh.visualstudio.com" || host.hasSuffix(".visualstudio.com")
+    guard azureHost else { return nil }
+    var segments: [String] = []
+    for raw in path.split(separator: "/") {
+        let decoded = String(raw).removingPercentEncoding ?? String(raw)
+        // These would escape their place in the API paths built from them.
+        if isDotSegment(decoded) || decoded.contains("/") || decoded.contains("\\") { return nil }
+        segments.append(decoded)
+    }
+    if segments.first == "v3" && segments.count >= 4 {
+        return (segments[1], segments[2], segments[3])
+    }
+    guard let gitIdx = segments.firstIndex(of: "_git"), gitIdx >= 1, segments.count > gitIdx + 1 else { return nil }
+    let org = host.hasSuffix(".visualstudio.com") ? String(host.split(separator: ".").first ?? "") : segments[0]
+    return (org, segments[gitIdx - 1], segments[gitIdx + 1])
 }
 
 // The server's route validation uses the same character classes, so a
@@ -72,7 +127,9 @@ private func isDotSegment(_ s: String) -> Bool { s == "." || s == ".." }
 /// `owner/repo#123` (or ` 123`, `/123`), or `repo#123` resolved against the
 /// registered repos. Empty when nothing was recognized; several when a bare
 /// repo name matches several owners, and the user should pick. A bare number
-/// is refused: there is no repo to attach it to.
+/// is refused: there is no repo to attach it to. A shorthand names an Azure
+/// DevOps PR only through a registered Azure repo (`project/repo#123` or
+/// `repo#123`), since its org is in no shorthand.
 public func resolvePrLocator(_ input: String, knownRepos: [KnownRepo] = []) -> [PrRef] {
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
@@ -86,11 +143,18 @@ public func resolvePrLocator(_ input: String, knownRepos: [KnownRepo] = []) -> [
     if let ref = parsePrLink(hasScheme ? trimmed : "https://\(trimmed)"), case .azure = ref { return [ref] }
     if let m = firstMatch("^(\(ownerPattern))/(\(repoPattern))(?:/|#|\\s+)#?(\\d+)$", trimmed), let n = Int(m[3]),
        !isDotSegment(m[2]) {
+        // Unregistered GitHub repos still resolve, so only an Azure match
+        // changes the answer; a GitHub repo registered under the same name
+        // stays a choice.
+        let registered = knownRepos.filter {
+            $0.owner.lowercased() == m[1].lowercased() && $0.repo.lowercased() == m[2].lowercased()
+        }
+        if registered.contains(where: { $0.azureOrg != nil }) { return registered.map { $0.ref(number: n) } }
         return [.github(owner: m[1], repo: m[2], number: n)]
     }
     if let m = firstMatch("^(\(repoPattern))(?:#|\\s+)#?(\\d+)$", trimmed), let n = Int(m[2]), !isDotSegment(m[1]) {
         let name = m[1].lowercased()
-        return knownRepos.filter { $0.repo.lowercased() == name }.map { .github(owner: $0.owner, repo: $0.repo, number: n) }
+        return knownRepos.filter { $0.repo.lowercased() == name }.map { $0.ref(number: n) }
     }
     return []
 }
