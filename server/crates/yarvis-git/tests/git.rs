@@ -1701,6 +1701,12 @@ async fn merges_the_remote_base_branch_never_a_local_ref() {
         &[
             "-c",
             "core.hooksPath=/dev/null",
+            "-c",
+            "filter.lfs.process=",
+            "-c",
+            "filter.lfs.smudge=",
+            "-c",
+            "filter.lfs.required=false",
             "merge",
             "--no-edit",
             "refs/remotes/origin/main",
@@ -1722,7 +1728,7 @@ async fn distinguishes_an_already_merged_base_from_a_real_merge() {
 #[tokio::test]
 async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
     let runner = FakeGitRunner::new(|args| match args[0].as_str() {
-        "-c" if args[2] == "merge" => exit(1, "Automatic merge failed"),
+        "-c" if args.iter().any(|a| a == "merge") => exit(1, "Automatic merge failed"),
         "diff" => stdout("src/app.ts\nREADME.md\n"),
         _ => GitRunResult::default(),
     });
@@ -1746,7 +1752,7 @@ async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
 #[tokio::test]
 async fn fails_when_the_merge_failed_for_a_reason_other_than_conflicts() {
     let runner = FakeGitRunner::new(|args| {
-        if args[2] == "merge" {
+        if args.iter().any(|a| a == "merge") {
             return exit(128, "fatal: refusing to merge unrelated histories");
         }
         // No unmerged paths.
@@ -1883,6 +1889,31 @@ async fn fails_rather_than_guessing_when_the_remote_branch_is_missing() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("merge-base"), "{err}");
+}
+
+#[tokio::test]
+async fn merges_the_base_without_running_hooks() {
+    let t = clone_with_origin();
+    std::fs::write(t.clone.join("base.txt"), "base").unwrap();
+    git(&t.clone, &["add", "-A"]);
+    git(&t.clone, &["commit", "-qm", "base moved"]);
+    git(
+        &t.clone,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    t.commit("local.txt");
+    let marker = plant_hook(&t.clone, "post-merge");
+
+    // The hook exits 1, which would also fail the merge's commit hooks had
+    // they run.
+    assert_eq!(
+        merge_base_into_worktree(default_git_runner(), &t.own, "main")
+            .await
+            .unwrap(),
+        MergeOutcome::Merged
+    );
+    assert!(t.own.join("base.txt").exists());
+    assert!(!marker.exists());
 }
 
 // tracksLfsFiles

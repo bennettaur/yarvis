@@ -41,6 +41,8 @@ struct SyncScript {
     diverged: bool,
     /// A `.gitattributes` routes files through Git LFS.
     lfs: bool,
+    /// The branch has no remote-tracking branch yet.
+    unpushed: bool,
 }
 
 /// Git scripted for the sync. `per_worktree` keys a script by a fragment of
@@ -83,7 +85,9 @@ fn sync_git(
             // pushed (a refs/remotes/ ref).
             "rev-parse" => {
                 let wanted = arg(3);
-                if wanted.starts_with("refs/remotes/") || Some(wanted) == script.in_progress_ref {
+                if (wanted.starts_with("refs/remotes/") && !script.unpushed)
+                    || Some(wanted) == script.in_progress_ref
+                {
                     stdout("abc123\n")
                 } else {
                     fail("")
@@ -193,6 +197,32 @@ mod sync {
                 && c.last().is_some_and(|a| a == "refs/remotes/origin/main")
         }));
         assert!(any_call(&git, "push"));
+    }
+
+    #[tokio::test]
+    async fn skips_a_repo_that_uses_git_lfs_since_its_hooks_are_off() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Large files").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                lfs: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let result = sync(
+            &mut ctx,
+            &git,
+            json!({ "workspaceIds": [id], "push": true }),
+        )
+        .await;
+
+        let repo = only_repo(&result);
+        assert_eq!(repo["merge"], "skipped", "{result}");
+        assert!(note(repo).contains("Git LFS"), "{result}");
+        assert!(!any_call(&git, "merge") && !any_call(&git, "push"));
     }
 
     #[tokio::test]
@@ -1251,6 +1281,107 @@ mod repo_actions {
                 .contains("won't pull, merge or push")
         );
         assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn pull_says_there_is_nothing_to_pull_for_a_branch_never_pushed() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Unpushed").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                unpushed: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "pull").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("hasn't been pushed yet")
+        );
+        assert!(call_with(&git, "merge").is_none());
+    }
+
+    #[tokio::test]
+    async fn pull_and_merge_wont_run_when_the_integrity_check_cant_read_the_clone() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Unchecked pull").await;
+        let clone = ctx.detail(id).await.repos[0]
+            .repo
+            .primary_clone_path
+            .clone();
+        std::fs::create_dir_all(Path::new(&clone).join(".git")).unwrap();
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                refs_unreadable: true,
+                behind: Some(1),
+                ..script()
+            },
+            vec![],
+        );
+
+        for action in ["pull", "merge-base"] {
+            let (status, body) = act(&mut ctx, &git, id, action).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{action}: {body}");
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("won't pull, merge or push"),
+                "{action}: {body}"
+            );
+        }
+        assert!(call_with(&git, "merge").is_none());
+    }
+
+    #[tokio::test]
+    async fn push_refuses_a_worktree_checked_out_on_another_branch() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Elsewhere").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                head_branch: Some("scratch"),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("worktree is on scratch")
+        );
+        assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_workspace_that_isnt_active() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Archiving").await;
+        sqlx::query("UPDATE workspaces SET status = 'archiving' WHERE id = $1")
+            .bind(id)
+            .execute(ctx.api.db())
+            .await
+            .unwrap();
+        let git = sync_git(&branch, script(), vec![]);
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("not active"));
+        assert!(!any_call(&git, "fetch"));
     }
 
     #[tokio::test]

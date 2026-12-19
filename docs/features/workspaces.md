@@ -556,15 +556,18 @@ button for each:
 - **Push** pushes the branch and sets it as upstream. A rejected push shows
   git's reason.
 
-Pull and **Merge** are refused while the worktree has uncommitted changes, is
-part-way through a merge, rebase, cherry-pick or revert, or isn't on the
-workspace's own branch. All three are refused when the clone's git data looks
-tampered with (see [What provisioning does](#what-provisioning-does)).
+Pull and **Merge** are refused while the worktree has uncommitted changes or
+is part-way through a merge, rebase, cherry-pick or revert. All three are
+refused when the worktree isn't on the workspace's own branch, or when the
+clone's git data looks tampered with (see
+[What provisioning does](#what-provisioning-does)).
 
 Yarvis runs these with the repo's git hooks off, because the agent can write a
 hook manager's config in the worktree and these commands run outside its
-sandbox. Git LFS needs those hooks, so for a repo that stores files in LFS all
-three are refused. Use a terminal there.
+sandbox. That includes your own hooks, such as a secret scanner on
+`pre-push`: run those from a terminal if you rely on them. Git LFS needs the
+hooks too, so for a repo that stores files in LFS all three are refused. Use a
+terminal there.
 
 ## The right column
 
@@ -781,7 +784,9 @@ A repo is skipped, with the reason reported, when its worktree:
 
 - has uncommitted changes,
 - is part-way through a merge, rebase, cherry-pick or revert,
-- isn't on the workspace's own branch, or
+- isn't on the workspace's own branch,
+- stores files in Git LFS (the merge and push run with the repo's hooks off,
+  which LFS needs), or
 - hasn't finished provisioning.
 
 **A branch you never pushed gets published by this.** It counts as ahead of a

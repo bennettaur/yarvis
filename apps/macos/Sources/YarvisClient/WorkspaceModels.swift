@@ -224,7 +224,6 @@ public struct ReviewComment: Codable, Sendable, Identifiable, Equatable, Hashabl
     }
 }
 
-/// How a workspace repo's branch stands against its remote and its base.
 /// A button beside a repo's push/pull counts; the raw value is its route.
 public enum WorkspaceRepoAction: String, Sendable, CaseIterable {
     case pull
@@ -241,6 +240,7 @@ public struct RepoActionResult: Codable, Sendable, Equatable {
     public var sync: SyncStatus
 }
 
+/// How a workspace repo's branch stands against its remote and its base.
 public struct SyncStatus: Codable, Sendable, Equatable {
     public var ahead: Int
     public var behind: Int
