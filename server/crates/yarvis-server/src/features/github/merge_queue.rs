@@ -17,8 +17,9 @@ use yarvis_forge::github::{
 use yarvis_forge::types::pr::{MergeMethod, PrSummary, ReviewDecision};
 
 /// The same PRs the "My PRs" list shows.
-pub const QUEUE_QUERY: &str = "is:open is:pr author:@me";
-const QUEUE_LIMIT: i64 = 50;
+/// Newest first, so a user with more open PRs than the limit gets their newest.
+const QUEUE_QUERY: &str = "is:open is:pr author:@me sort:created-desc";
+pub const QUEUE_LIMIT: i64 = 50;
 
 /// Why a PR can't merge yet. The `label` that comes with it is the text every
 /// client shows, so the web page and the Mac app say the same thing.
@@ -104,7 +105,7 @@ fn stacked_on(candidate: &MergeCandidate, base: Option<&BaseBranchFacts>) -> Opt
 }
 
 /// Everything the search and the base branch's rules say holds `candidate` up.
-pub fn blockers_for(candidate: &MergeCandidate, base: Option<&BaseBranchFacts>) -> Vec<Blocker> {
+fn blockers_for(candidate: &MergeCandidate, base: Option<&BaseBranchFacts>) -> Vec<Blocker> {
     use BlockerKind::*;
     let c = candidate;
     let base_name = c.summary.base_ref.as_deref().unwrap_or("the base branch");
@@ -193,9 +194,10 @@ pub fn blockers_for(candidate: &MergeCandidate, base: Option<&BaseBranchFacts>) 
     out
 }
 
-/// What GitHub's own verdict adds for a PR that passed everything else.
-pub fn merge_state_blocker(
-    candidate: &MergeCandidate,
+/// What GitHub's own verdict adds for a PR, at `head_sha`, that passed everything else.
+fn merge_state_blocker(
+    head_sha: &str,
+    base_ref: Option<&str>,
     state: Option<&MergeState>,
 ) -> Option<Blocker> {
     use BlockerKind::*;
@@ -205,17 +207,13 @@ pub fn merge_state_blocker(
             "Couldn't confirm with GitHub; refresh to retry",
         ));
     };
-    if state.head_sha != candidate.head_sha {
+    if state.head_sha != head_sha {
         return Some(blocker(
             Unconfirmed,
             "Pushed to while the queue loaded; refresh",
         ));
     }
-    let base_name = candidate
-        .summary
-        .base_ref
-        .as_deref()
-        .unwrap_or("the base branch");
+    let base_name = base_ref.unwrap_or("the base branch");
     match state.status.as_str() {
         // UNSTABLE is a failing check that isn't required, which GitHub merges past.
         "CLEAN" | "HAS_HOOKS" | "UNSTABLE" => None,
@@ -231,6 +229,28 @@ pub fn merge_state_blocker(
             "GitHub hasn't decided whether it can merge yet",
         )),
     }
+}
+
+/// Asks GitHub again whether a queue entry can merge, for a run of merges
+/// where an earlier one may have moved its base.
+pub async fn recheck(gh: &GithubClient, entry: &QueueEntry) -> Option<Blocker> {
+    let pr = PrNumberRef {
+        owner: entry.summary.owner.clone(),
+        repo: entry.summary.repo.clone(),
+        number: entry.summary.number,
+    };
+    let state = match gh.merge_states(&[pr]).await {
+        Ok(mut states) => states.pop().flatten(),
+        Err(e) => {
+            tracing::warn!("[github] merge queue couldn't recheck a merge state: {e}");
+            None
+        }
+    };
+    merge_state_blocker(
+        &entry.head_sha,
+        entry.summary.base_ref.as_deref(),
+        state.as_ref(),
+    )
 }
 
 fn branch_key(owner: &str, repo: &str, branch: &str) -> (String, String, String) {
@@ -302,7 +322,9 @@ pub async fn load(gh: &GithubClient) -> Result<MergeQueue, ClientError> {
             vec![None; refs.len()]
         });
         for (&i, state) in unblocked.iter().zip(states) {
-            if let Some(b) = merge_state_blocker(&judged[i].0, state.as_ref()) {
+            let c = &judged[i].0;
+            let base = c.summary.base_ref.as_deref();
+            if let Some(b) = merge_state_blocker(&c.head_sha, base, state.as_ref()) {
                 judged[i].1.push(b);
             }
         }
@@ -310,13 +332,13 @@ pub async fn load(gh: &GithubClient) -> Result<MergeQueue, ClientError> {
 
     let (mut ready, rest): (Vec<_>, Vec<_>) = judged
         .into_iter()
-        .map(|(c, blockers, stacked_on)| QueueEntry {
+        .map(|(c, blockers, below)| QueueEntry {
             ready: blockers.is_empty(),
             summary: c.summary,
             head_sha: c.head_sha,
             merge_method: c.merge_method,
             blockers,
-            stacked_on,
+            stacked_on: below,
         })
         .partition(|e| e.ready);
     ready.sort_by(|a, b| a.summary.created_at.cmp(&b.summary.created_at));
@@ -474,9 +496,10 @@ mod tests {
             status: status.into(),
             head_sha: c.head_sha.clone(),
         };
-        assert_eq!(merge_state_blocker(&c, Some(&state("CLEAN"))), None);
-        assert_eq!(merge_state_blocker(&c, Some(&state("UNSTABLE"))), None);
-        let kind = |s: &MergeState| merge_state_blocker(&c, Some(s)).map(|b| b.kind);
+        let verdict = |s: Option<&MergeState>| merge_state_blocker(&c.head_sha, Some("main"), s);
+        assert_eq!(verdict(Some(&state("CLEAN"))), None);
+        assert_eq!(verdict(Some(&state("UNSTABLE"))), None);
+        let kind = |s: &MergeState| verdict(Some(s)).map(|b| b.kind);
         assert_eq!(kind(&state("BEHIND")), Some(BlockerKind::Behind));
         assert_eq!(kind(&state("BLOCKED")), Some(BlockerKind::BlockedByRule));
         assert_eq!(
@@ -489,7 +512,7 @@ mod tests {
         };
         assert_eq!(kind(&moved), Some(BlockerKind::Unconfirmed));
         assert_eq!(
-            merge_state_blocker(&c, None).map(|b| b.kind),
+            verdict(None).map(|b| b.kind),
             Some(BlockerKind::Unconfirmed)
         );
     }

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { prsListPrefix } from "../../lib/pr/cacheKeys";
 import { ghMergeQueue, ghMergeQueued } from "../../lib/pr/github";
 import { refDisplayRepo, refNumber } from "../../lib/pr/ref";
@@ -63,9 +63,9 @@ export default function MergeQueueSection({
   const [message, setMessage] = useState<string | null>(null);
   const [mergeError, setMergeError] = useState<string | null>(null);
 
-  const entries = queue.data?.entries ?? [];
-  const ready = entries.filter((e) => e.ready);
-  const blocked = entries.filter((e) => !e.ready);
+  const entries = queue.data?.entries;
+  const ready = useMemo(() => (entries ?? []).filter((e) => e.ready), [entries]);
+  const blocked = useMemo(() => (entries ?? []).filter((e) => !e.ready), [entries]);
 
   const { refresh } = queue;
   const mergeAll = useCallback(async () => {

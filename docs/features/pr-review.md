@@ -83,8 +83,10 @@ it can merge.
 - Each merge uses the repo's merge method: your default on that repo when the
   repo allows it, otherwise the first one it allows. It is pinned to the commit
   the section showed, so a PR pushed to since doesn't merge.
-- Before merging, the server checks every PR again and stops at the first one
-  that is no longer ready, or that GitHub refuses. The section says what merged
+- Before merging, the server checks every PR again, and asks GitHub again
+  before each one after the first, since landing one PR can leave the next
+  behind its base. It stops at the first that is no longer ready, or that
+  GitHub refuses. The section says what merged
   and where it stopped. This holds even where your account could merge past the
   repo's rules.
 - **Not ready** lists the rest with what holds each one up: a draft, conflicts,
