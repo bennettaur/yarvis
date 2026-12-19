@@ -43,7 +43,7 @@ use env::{harness_token, session_env, ssh_auth_sock};
 pub(crate) use guards::{MAX_INSTRUCTION_CHARS, sanitize_prompt_text};
 use guards::{
     agent_launch_command, check_remote_control, check_resume, prepare_instruction,
-    prepare_slash_command,
+    prepare_slash_command, shell_single_quote,
 };
 pub use review::review_session_id;
 use review::{
@@ -71,6 +71,48 @@ const CLIENT_QUEUE: usize = 256;
 /// pause lets the paste settle so the Enter arrives as its own keypress. The
 /// value is a margin chosen by hand, not a measured threshold.
 const INSTRUCTION_SUBMIT_DELAY: Duration = Duration::from_millis(250);
+
+/// The argument the `gh` wrapper runs the server binary with.
+pub const GITHUB_CREDENTIAL_ARG: &str = "github-credential";
+
+/// The folder, under the settings folder's `bin`, holding the factory's `gh`
+/// wrapper. The wrapper drops it from `PATH` to find the real `gh`.
+pub const FACTORY_GH_SHIM_DIR: &str = "factory-github";
+
+/// The empty folder, beside `settings.json`, that a factory builder's
+/// `GH_CONFIG_DIR` points at, so the real `gh` finds no stored login.
+pub const FACTORY_GH_CONFIG_DIR: &str = "factory-gh-config";
+
+/// What a factory builder on a repo that uses the GitHub App identity runs
+/// before its launch command, so its shell holds as little of the user's
+/// GitHub access as Yarvis can take away:
+///
+/// - `PATH` starts with the folder holding the read-only `gh` wrapper;
+/// - `GH_CONFIG_DIR` is an empty folder, so the real `gh` run by path finds
+///   no login;
+/// - no SSH agent, and git runs ssh with no agent, so a push can't use the
+///   user's keys through it;
+/// - git has no credential helper and never prompts;
+/// - commits aren't signed, so the user's key never signs a builder's work:
+///   the engine publishes it as commits GitHub signs.
+///
+/// Typed after the login shell's profile has run, since the profile can set
+/// `PATH` or `SSH_AUTH_SOCK` again. The whole line runs under `/bin/sh -c`
+/// with each step chained by `&&`, so a login shell that isn't POSIX (fish,
+/// say) can't skip a step and still start the agent. Commands the session
+/// runs can still set any of these back; the shell only starts without them.
+fn factory_app_launch_line(shim_dir: &Path, gh_config_dir: &Path, command: &str) -> String {
+    let script = format!(
+        "unset SSH_AUTH_SOCK GH_TOKEN GITHUB_TOKEN && export GH_CONFIG_DIR={config} \
+         GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o IdentityAgent=none' \
+         GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+         GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1= && \
+         export PATH={shim}:\"$PATH\" && exec env {command}",
+        config = shell_single_quote(&gh_config_dir.to_string_lossy()),
+        shim = shell_single_quote(&shim_dir.to_string_lossy()),
+    );
+    format!("/bin/sh -c {}", shell_single_quote(&script))
+}
 
 /// Variable carrying an agent session's harness id into its shell.
 const AGENT_HARNESS_ENV: &str = "YARVIS_AGENT_HARNESS";
@@ -100,6 +142,9 @@ struct SpawnSpec {
     /// API-key auth). A harness that sets the key itself still gets it: its
     /// variables are applied after the strip.
     strip_provider_secrets: bool,
+    /// Give the shell no SSH agent, for a factory builder that must not push
+    /// with the user's keys.
+    no_ssh_agent: bool,
     /// The harness an agent session runs and the environment it adds. `None`
     /// for a plain terminal.
     agent: Option<SpawnAgent>,
@@ -433,8 +478,8 @@ impl PtyManager {
             server_agent.as_deref(),
             std::env::var_os("SSH_AUTH_SOCK"),
         ) {
-            Some(socket) => cmd.env("SSH_AUTH_SOCK", socket),
-            None => cmd.env_remove("SSH_AUTH_SOCK"),
+            Some(socket) if !spec.no_ssh_agent => cmd.env("SSH_AUTH_SOCK", socket),
+            _ => cmd.env_remove("SSH_AUTH_SOCK"),
         }
         if spec.strip_provider_secrets {
             cmd.env_remove("ANTHROPIC_API_KEY");
@@ -627,6 +672,15 @@ impl PtyManager {
         Ok(end)
     }
 
+    /// The live session `id`, never spawning one. For an id a plain shell
+    /// mustn't take, such as a factory builder's agent tab, where it would
+    /// run with the user's `gh`, SSH agent and signing.
+    pub fn attach_live(&self, id: &str) -> Result<Arc<Session>, String> {
+        self.get(id)
+            .filter(|s| s.is_running())
+            .ok_or_else(|| "the factory builder's session has ended".to_string())
+    }
+
     /// The live session `id`, spawning a plain shell there when there is none
     /// or its shell has exited. The new shell carries on the dead one's offsets
     /// (see `SpawnSpec::start_offset`).
@@ -647,6 +701,7 @@ impl PtyManager {
                 cwd,
                 initial_command: None,
                 strip_provider_secrets: false,
+                no_ssh_agent: false,
                 agent: None,
                 start_offset,
             },
@@ -702,6 +757,52 @@ impl PtyManager {
         }
     }
 
+    /// Writes the `gh` a factory builder on an app-identity repo runs, and
+    /// returns its folder. The script runs this server binary as
+    /// `github-credential`, which asks the session listener for a read-only
+    /// installation token on every call and runs the real `gh` with it. It
+    /// sits beside `settings.json`, outside every workspace. Also makes the
+    /// empty folder the builder's `GH_CONFIG_DIR` points at, and returns both.
+    fn write_factory_gh_shim(&self) -> Result<(PathBuf, PathBuf), String> {
+        static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let base = self
+            .inner
+            .settings
+            .path()
+            .parent()
+            .ok_or("the settings file has no folder")?;
+        let config_dir = base.join(FACTORY_GH_CONFIG_DIR);
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("couldn't create {}: {e}", config_dir.display()))?;
+        let dir = base.join("bin").join(FACTORY_GH_SHIM_DIR);
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("couldn't find the server binary for the gh wrapper: {e}"))?;
+        let script = format!(
+            "#!/bin/sh\nexec {} {} \"$@\"\n",
+            shell_single_quote(&exe.to_string_lossy()),
+            GITHUB_CREDENTIAL_ARG
+        );
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
+        let path = dir.join("gh");
+        // Written under a temp name and renamed, so a session starting now
+        // never runs a half-written script. The counter keeps two spawns in
+        // this process from sharing a temp file.
+        let n = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp = dir.join(format!(".gh.{}.{n}", std::process::id()));
+        std::fs::write(&temp, script)
+            .and_then(|()| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))
+            })
+            .and_then(|()| std::fs::rename(&temp, &path))
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&temp);
+                format!("couldn't write the gh wrapper: {e}")
+            })?;
+        Ok((dir, config_dir))
+    }
+
     /// Starts an agent session in `cwd` under the stable id
     /// `ws-claude:<workspace_id>`, which clients later attach to. Returns once
     /// the session is registered; it keeps running until killed or the server
@@ -727,6 +828,9 @@ impl PtyManager {
     /// `harness` is the id of a saved harness; `None` means the default. An id
     /// that names no saved harness is refused rather than replaced by the
     /// default.
+    ///
+    /// `github_app` marks a factory builder on a repo that uses the GitHub App
+    /// identity: see [`factory_app_launch_line`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_claude_session(
         &self,
@@ -737,12 +841,13 @@ impl PtyManager {
         resume: Option<&str>,
         instruction: Option<&str>,
         harness: Option<&str>,
+        github_app: bool,
     ) -> Result<(), String> {
         let (harness, env) = self.launch_harness(harness)?;
         check_resume(harness.kind, resume)?;
         check_remote_control(harness.kind, remote_control)?;
         let id = format!("ws-claude:{workspace_id}");
-        let command = agent_launch_command(
+        let mut command = agent_launch_command(
             &harness.command,
             name,
             remote_control,
@@ -750,6 +855,15 @@ impl PtyManager {
             instruction,
             harness.prompt_args.as_deref(),
         );
+        if github_app {
+            let (shim_dir, gh_config_dir) = self.write_factory_gh_shim()?;
+            command = factory_app_launch_line(&shim_dir, &gh_config_dir, &command);
+            // macOS drops what passes 1024 bytes of a line typed before the
+            // shell's editor starts, which would lose the agent command.
+            if command.len() > review::MAX_LAUNCH_LINE_BYTES {
+                return Err("the factory builder's launch line is too long to type".into());
+            }
+        }
         self.spawn_into_state(
             &id,
             SpawnSpec {
@@ -760,6 +874,7 @@ impl PtyManager {
                 cwd: Some(cwd),
                 initial_command: Some(command),
                 strip_provider_secrets: true,
+                no_ssh_agent: github_app,
                 agent: Some(SpawnAgent {
                     identity: SessionAgent {
                         program: harness.program(),
@@ -835,6 +950,7 @@ impl PtyManager {
                 cwd: Some(cwd),
                 initial_command: Some(launch),
                 strip_provider_secrets: true,
+                no_ssh_agent: false,
                 start_offset,
                 agent: None,
             },
@@ -1043,5 +1159,34 @@ mod list_tests {
             assert_eq!(session_kind(id), kind, "{id}");
             assert_eq!(session_workspace_id(id), workspace, "{id}");
         }
+    }
+}
+
+#[cfg(test)]
+mod launch_line_tests {
+    use std::path::Path;
+
+    use super::factory_app_launch_line;
+
+    #[test]
+    fn the_builders_launch_line_hardens_the_shell_then_execs_the_agent() {
+        let line = factory_app_launch_line(
+            Path::new("/opt/shim dir"),
+            Path::new("/opt/it's config"),
+            "FOO=bar sh -c 'printf \"%s|%s|%s|%s\" \"${SSH_AUTH_SOCK-unset}\" \"$GH_CONFIG_DIR\" \"$FOO\" \"${PATH%%:*}\"'",
+        );
+        assert!(line.starts_with("/bin/sh -c '"), "{line}");
+        // The login shell only has to run one quoted command, which every
+        // shell parses the same way.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &line])
+            .env("SSH_AUTH_SOCK", "/tmp/agent.sock")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "unset|/opt/it's config|bar|/opt/shim dir"
+        );
     }
 }

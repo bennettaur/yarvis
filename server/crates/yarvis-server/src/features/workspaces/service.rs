@@ -62,6 +62,9 @@ pub enum WorkspaceError {
     /// once it ends.
     #[error("{0}")]
     Busy(String),
+    /// The device lacks a scope the request needs.
+    #[error("{0}")]
+    Forbidden(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
     #[error(transparent)]
@@ -82,6 +85,7 @@ impl WorkspaceError {
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Busy(_) => StatusCode::CONFLICT,
+            Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::Db(_) | Self::Unavailable(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

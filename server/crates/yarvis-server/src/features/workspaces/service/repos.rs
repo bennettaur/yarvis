@@ -12,6 +12,7 @@ use super::remote::{
 };
 use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
+use crate::features::factory::app_identity::GithubIdentity;
 use crate::features::workspaces::tracker::RepoTracker;
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +42,7 @@ pub struct UpdateRepoInput {
     /// Already normalized; replaces every prompt.
     pub playbooks: Option<Value>,
     pub verification_checks: Option<Option<Vec<String>>>,
+    pub github_identity: Option<GithubIdentity>,
 }
 
 fn json_or_null<T: serde::Serialize>(value: Option<&T>) -> Option<Value> {
@@ -160,6 +162,11 @@ pub async fn update_repo(
         query
             .push(", tracker = ")
             .push_bind(json_or_null(tracker.as_ref()));
+    }
+    if let Some(identity) = patch.github_identity {
+        query
+            .push(", github_identity = ")
+            .push_bind(identity.as_str());
     }
     if let Some(playbooks) = patch.playbooks {
         query.push(", playbooks = ").push_bind(playbooks);

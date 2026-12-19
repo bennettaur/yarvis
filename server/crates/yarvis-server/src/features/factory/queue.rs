@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 use super::engine::tick_soon;
 use super::lines::current_lines;
+use super::notes::send_step_message_with;
+use super::protocol::RESUMED_PUBLISH;
+use super::protocol::send_to_session;
 use super::refine::stop_run_sessions;
 use super::review_run::pool;
 use super::ship::drop_ship_stream;
@@ -155,6 +158,9 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
     if let Some(stream) = cancelled.owned_stream_id {
         drop_ship_stream(db, stream).await;
     }
+    // An approval Yarvis submitted for an app run no longer stands for
+    // anything.
+    super::app_identity::approve::dismiss_approval(state, &cancelled.run).await;
     tick_soon(state);
     Ok(true)
 }
@@ -164,11 +170,48 @@ pub async fn abandon_run(state: &AppState, id: Uuid) -> sqlx::Result<bool> {
 /// picked up on the next tick, so it ticks soon. `false` when nothing
 /// changed.
 pub async fn pause_run(state: &AppState, id: Uuid, paused: bool) -> sqlx::Result<bool> {
-    let changed = set_paused(pool(state)?, id, paused).await?;
+    let db = pool(state)?;
+    let changed = set_paused(db, id, paused).await?;
     if changed && !paused {
+        nudge_paused_publish(state, id, |workspace, text| async move {
+            send_to_session(state, workspace, &text).await
+        })
+        .await?;
         tick_soon(state);
     }
     Ok(changed)
+}
+
+/// Tells an app builder whose done report was refused while the run was
+/// paused to report again, typing through `send`. The flag stays set until
+/// a send gets through.
+pub async fn nudge_paused_publish<F, Fut>(
+    state: &AppState,
+    run_id: Uuid,
+    mut send: F,
+) -> sqlx::Result<()>
+where
+    F: FnMut(Uuid, String) -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let db = pool(state)?;
+    let waiting: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, workspace_id FROM factory_steps
+         WHERE run_id = $1 AND kind = 'build' AND status = 'running'
+           AND publish_paused AND workspace_id IS NOT NULL",
+    )
+    .bind(run_id)
+    .fetch_all(db)
+    .await?;
+    for (step, workspace) in waiting {
+        if send_step_message_with(state, run_id, workspace, RESUMED_PUBLISH, &mut send).await {
+            sqlx::query("UPDATE factory_steps SET publish_paused = false WHERE id = $1")
+                .bind(step)
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Why pausing or resuming a run changed nothing, for the route and the

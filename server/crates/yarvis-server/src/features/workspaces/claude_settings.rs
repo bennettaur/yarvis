@@ -509,4 +509,55 @@ fn add_denied_tools(settings: &mut Map<String, Value>, denied: &[String]) {
             deny.push(Value::String(tool.clone()));
         }
     }
+    add_sandbox_read_denies(settings, denied);
+}
+
+/// A `Read(~/<path>)` rule only stops the Read tool, so each such rule's path
+/// also goes in the sandbox's `denyRead`, which covers what Bash runs. Rules
+/// with a glob are left to the Read tool, since `denyRead` takes plain paths.
+fn add_sandbox_read_denies(settings: &mut Map<String, Value>, denied: &[String]) {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return;
+    };
+    let paths: Vec<String> = denied
+        .iter()
+        .filter_map(|rule| rule.strip_prefix("Read(~/")?.strip_suffix(')'))
+        .filter(|path| !path.contains(['*', '?', '[']))
+        .map(|path| home.join(path).to_string_lossy().into_owned())
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    let sandbox = settings
+        .entry("sandbox")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !sandbox.is_object() {
+        *sandbox = Value::Object(Map::new());
+    }
+    let Some(filesystem) = sandbox.as_object_mut().map(|s| {
+        s.entry("filesystem")
+            .or_insert_with(|| Value::Object(Map::new()))
+    }) else {
+        return;
+    };
+    if !filesystem.is_object() {
+        *filesystem = Value::Object(Map::new());
+    }
+    let Some(deny_read) = filesystem.as_object_mut().map(|f| {
+        f.entry("denyRead")
+            .or_insert_with(|| Value::Array(Vec::new()))
+    }) else {
+        return;
+    };
+    if !deny_read.is_array() {
+        *deny_read = Value::Array(Vec::new());
+    }
+    let Some(deny_read) = deny_read.as_array_mut() else {
+        return;
+    };
+    for path in paths {
+        if !deny_read.iter().any(|d| d.as_str() == Some(path.as_str())) {
+            deny_read.push(Value::String(path));
+        }
+    }
 }
