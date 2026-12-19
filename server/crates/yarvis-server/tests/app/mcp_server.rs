@@ -1414,7 +1414,10 @@ mod ask_user {
     async fn answers_without_progress_for_a_client_without_a_progress_token() {
         let mcp = Mcp::new().await;
         let answering = answer_after(&mcp, Duration::from_millis(100));
-        let reply = mcp.call("ask_user", ask_args(), &[]).await;
+        // An explicit wait: true waits like the default.
+        let mut args = ask_args();
+        args["wait"] = json!(true);
+        let reply = mcp.call("ask_user", args, &[]).await;
         answering.await.unwrap();
         assert_eq!(reply.payload()["status"], "answered");
         assert!(reply.progress().is_empty());
@@ -1507,33 +1510,95 @@ mod ask_user {
     async fn lists_the_sessions_own_questions_newest_first_with_their_answers() {
         let mcp = Mcp::new().await;
         let terminal = mcp.terminal_of(WORKSPACE_ID);
-        mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
+        let ask = |task: &str| {
+            let mut args = ask_without_waiting();
+            args["task"] = json!(task);
+            args
+        };
+        mcp.ok("ask_user", ask("Picking a database"), &terminal)
+            .await;
         answer_first_pending(&mcp.api.state).await;
-        let mut second = ask_without_waiting();
-        second["task"] = json!("Naming the table");
-        mcp.ok("ask_user", second, &terminal).await;
-        // Another terminal's question stays out of the list.
+        let declined = mcp.ok("ask_user", ask("Picking a cache"), &terminal).await;
+        let declined: Uuid = serde_json::from_value(declined["questionId"].clone()).unwrap();
+        reply_to_question(
+            mcp.api.db(),
+            &mcp.api.state.questions,
+            declined,
+            QuestionReply::Declined,
+        )
+        .await
+        .unwrap();
+        mcp.ok("ask_user", ask("Naming the table"), &terminal).await;
+        // Another terminal's question and a sessionless one stay out of the list.
         mcp.ok(
             "ask_user",
             ask_without_waiting(),
             &mcp.terminal_of("22222222-2222-4222-8222-222222222222"),
         )
         .await;
+        yarvis_server::features::questions::service::ask_questions(
+            mcp.api.db(),
+            yarvis_server::features::questions::service::AskQuestions {
+                from: yarvis_server::features::questions::service::Asker::CodingAgent,
+                session_key: None,
+                workspace_id: None,
+                context: serde_json::from_value(json!({ "task": "Outside client" })).unwrap(),
+                questions: serde_json::from_value(ask_args()["questions"].clone()).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
 
         let listed = mcp.ok("list_questions", json!({}), &terminal).await;
         let questions = listed["questions"].as_array().unwrap();
-        assert_eq!(questions.len(), 2);
-        assert_eq!(questions[0]["task"], "Naming the table");
+        let tasks: Vec<&str> = questions
+            .iter()
+            .map(|q| q["task"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            tasks,
+            ["Naming the table", "Picking a cache", "Picking a database"]
+        );
+
         assert_eq!(questions[0]["status"], "pending");
         assert_eq!(questions[0]["questions"], json!(["Which database?"]));
         assert!(questions[0].get("answeredAt").is_none());
-        assert_eq!(questions[1]["task"], "Picking a database");
-        assert_eq!(questions[1]["status"], "answered");
+
+        assert_eq!(questions[1]["status"], "declined");
+        assert_eq!(questions[1]["questions"], json!(["Which database?"]));
+        assert!(questions[1].get("answers").is_none());
+        assert!(questions[1]["answeredAt"].is_string());
+
+        assert_eq!(questions[2]["status"], "answered");
         assert_eq!(
-            questions[1]["answers"],
+            questions[2]["answers"],
             json!([{ "question": "Which database?", "selected": ["A"] }])
         );
-        assert!(questions[1]["answeredAt"].is_string());
+        assert!(questions[2]["answeredAt"].is_string());
+    }
+
+    #[tokio::test]
+    async fn wont_ask_without_waiting_for_a_caller_without_a_verified_session() {
+        let mcp = Mcp::new().await;
+        let key = format!("ws-claude:{WORKSPACE_ID}");
+        let reply = mcp
+            .call(
+                "ask_user",
+                ask_without_waiting(),
+                &[("X-Yarvis-Session-Key", key)],
+            )
+            .await;
+        assert!(reply.is_error());
+        assert!(
+            reply
+                .text()
+                .starts_with("ask_user with wait: false only works")
+        );
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_questions")
+            .fetch_one(mcp.api.db())
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
     }
 
     #[tokio::test]

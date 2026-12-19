@@ -243,8 +243,9 @@ up with `list_questions`. Agents are told to check it again before they finish
 or open a pull request, and to list a question still unanswered there as open
 rather than decide it themselves, so open questions reach you in the inbox
 instead of sitting in a PR description. Yarvis doesn't type the answer into the
-session: the agent sees it only when it asks. `list_questions` works only from a
-terminal Yarvis launched, since it lists by the terminal's verified session; the
+session: the agent sees it only when it asks. Asking without waiting and
+`list_questions` both work only from a terminal Yarvis launched, since the
+answers are listed by the terminal's verified session; the
 questions of every session that ran in that terminal show, so a restarted
 session can still pick up an answer its predecessor asked for.
 

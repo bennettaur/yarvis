@@ -59,9 +59,11 @@ const WORKTREE_INSTRUCTIONS: &str =
 pub const LONG_ANSWER_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Most questions one `list_questions` call returns.
-const LISTED_QUESTIONS: i64 = 20;
+const MAX_LISTED_QUESTIONS: i64 = 20;
 
 const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarvis launched, which proves its session. Check a question you asked with wait_for_answer and its questionId instead.";
+
+const NOT_WAITING_NEEDS_SESSION: &str = "ask_user with wait: false only works from a terminal Yarvis launched, which proves its session. Ask with the default wait instead.";
 
 /// Marks memories written through this endpoint rather than by the user directly.
 const MCP_SOURCE: &str = "mcp";
@@ -197,6 +199,8 @@ impl ServerHandler for YarvisMcp {
 
 /// Splits `ask_user`'s `wait` off its arguments. The rest parse into the
 /// `AskInput` the in-app agent's `ask_user` shares, which has no `wait`.
+/// The schema has already refused a `wait` that isn't a boolean, so the
+/// default only stands in for one left out.
 fn take_wait(mut args: Value) -> (bool, Value) {
     let wait = args
         .as_object_mut()
@@ -435,6 +439,13 @@ impl Call {
     async fn ask_user(&self, args: AskInput, wait: bool) -> Outcome {
         args.validate().map_err(Failure::Caller)?;
         let origin = &self.caller.origin;
+        // A question that doesn't wait holds no connection, so nothing else
+        // limits how fast a client can ring the bell with them. A verified
+        // session's items coalesce into one, and only it can list the
+        // answers; an outside client would get an item per question.
+        if !wait && origin.session_key.is_none() {
+            return Err(Failure::Caller(NOT_WAITING_NEEDS_SESSION.into()));
+        }
         let row = ask_questions(
             self.db()?,
             AskQuestions {
@@ -485,7 +496,7 @@ impl Call {
             .session_key
             .as_deref()
             .ok_or_else(|| Failure::Caller(LIST_NEEDS_SESSION.into()))?;
-        let rows = list_recent_questions(self.db()?, session_key, LISTED_QUESTIONS)
+        let rows = list_recent_questions(self.db()?, session_key, MAX_LISTED_QUESTIONS)
             .await
             .map_err(internal)?;
         let questions: Vec<Value> = rows.iter().map(question_summary).collect();

@@ -311,8 +311,9 @@ fn answers_payload(row: &AgentQuestion) -> Vec<Value> {
         .collect()
 }
 
-/// One entry of `list_questions`: what was asked and where it stands, with
-/// the answers once there are some. Unfenced for the same reason as
+/// One entry of `list_questions`: what was asked and where it stands. An
+/// answered question pairs each question with its answer; a pending or
+/// declined one lists the questions asked. Unfenced for the same reason as
 /// [`reply_payload`].
 pub fn question_summary(row: &AgentQuestion) -> Value {
     let mut out = json!({
@@ -332,8 +333,8 @@ pub fn question_summary(row: &AgentQuestion) -> Value {
             .collect();
         out["questions"] = json!(asked);
     }
-    if row.answered_at.is_some() {
-        out["answeredAt"] = json!(row.answered_at);
+    if let Some(answered_at) = row.answered_at {
+        out["answeredAt"] = json!(answered_at);
     }
     out
 }
