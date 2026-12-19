@@ -8,6 +8,7 @@ use super::app_identity::approve::{follow_app_prs, retire_failed_app_prs};
 use super::app_identity::publish::sweep_quarantine;
 use super::app_identity::{BUILDER_DENIED_READS, GithubIdentity, snapshot_identity};
 use super::config::get_factory_config;
+use super::containers::reconcile::reconcile as reconcile_containers;
 use super::criteria_review::advance_all;
 use super::isolation::{IsolationError, snapshot_isolation};
 use super::lines::current_lines;
@@ -50,6 +51,9 @@ impl TickSummary {
     }
 }
 
+/// The most one tick spends reconciling build containers.
+const RECONCILE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
 /// Settles building runs, then starts queued ones while there is room.
 /// Settling happens even while paused, so finished builds are still reported.
 pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
@@ -84,6 +88,13 @@ pub async fn tick(state: &AppState) -> Result<TickSummary, String> {
     // The first tick after startup sweeps what a crash left too.
     if let Err(e) = sweep_quarantine(state, db).await {
         tracing::warn!("[factory] couldn't sweep the quarantine repos: {e}");
+    }
+    // Bounded, so a hung `container` runtime holds up the rest of the tick
+    // only so long.
+    match tokio::time::timeout(RECONCILE_DEADLINE, reconcile_containers(state, db)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("[factory] couldn't reconcile the build containers: {e}"),
+        Err(_) => tracing::warn!("[factory] reconciling the build containers took too long"),
     }
     if let Err(e) = follow_app_prs(state, db).await {
         tracing::warn!("[factory] couldn't check the app identity's PRs: {e}");

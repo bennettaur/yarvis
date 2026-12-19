@@ -32,6 +32,7 @@
 //! the user's own login.
 
 pub mod approve;
+mod container_build;
 pub mod publish;
 
 use std::sync::Arc;

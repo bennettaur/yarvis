@@ -44,6 +44,30 @@ pub fn router() -> Router<AppState> {
     routes::router().nest("/containers", containers::router())
 }
 
+/// Every minute, on every instance: this instance's factory heartbeat. Its
+/// lease is named for the instance, so instances sharing a database don't
+/// take turns at it as they do at the factory's tick. The reconcile reads it
+/// to tell a live instance's build containers from a gone one's.
+pub fn instance_jobs(state: &AppState) -> Vec<JobDefinition> {
+    vec![JobDefinition {
+        name: format!("factory-heartbeat:{}", state.instance.name).into(),
+        description: "Every minute, record that this instance is running, so the factory keeps its build containers.".into(),
+        schedule: JobSchedule::Interval(Duration::from_secs(60)),
+        run: Arc::new(|ctx| {
+            async move {
+                containers::reconcile::record_heartbeat(&ctx.state).await?;
+                Ok(JobResult {
+                    cursor: None,
+                    skipped: true,
+                    detail: None,
+                })
+            }
+            .boxed()
+        }),
+        lease: None,
+    }]
+}
+
 /// Every minute: settle building runs and start queued ones. Queueing a
 /// ticket also ticks straight away, so this mostly catches finished builds.
 pub fn jobs() -> Vec<JobDefinition> {
