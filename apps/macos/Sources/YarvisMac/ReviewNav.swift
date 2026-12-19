@@ -277,7 +277,7 @@ private struct ReviewChangedFileRow: View, Equatable {
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.file == b.file && a.depth == b.depth && a.viewed == b.viewed && a.webURL == b.webURL
-            && a.mustReadReason == b.mustReadReason
+            && a.providerName == b.providerName && a.mustReadReason == b.mustReadReason
             && a.comments == b.comments && a.hasOpenThreads == b.hasOpenThreads && a.active == b.active
     }
 

@@ -136,10 +136,16 @@ final class ReviewPrBarModel {
     /// A merge or auto-merge waiting on the user's confirmation, pinned to
     /// the commit that was on screen when they picked it.
     struct PendingMerge: Identifiable, Equatable {
+        let id = UUID()
         let op: MergeOperation
         let method: MergeMethod
         let head: String
-        var id: String { "\(op)-\(method)-\(head)" }
+    }
+
+    /// Why a confirmed merge didn't go out, so the sheet stays open saying so
+    /// rather than closing as if it had.
+    struct MergeNotSent: LocalizedError {
+        let errorDescription: String?
     }
 
     var pendingMerge: PendingMerge?
@@ -164,7 +170,8 @@ final class ReviewPrBarModel {
     /// The confirmation's action. Throws so the sheet keeps the error and
     /// stays open for a retry.
     func confirmMerge(_ pending: PendingMerge) async throws {
-        guard let pr = source, !busy else { return }
+        guard let pr = source else { throw MergeNotSent(errorDescription: "This pull request is no longer open here.") }
+        guard !busy else { throw MergeNotSent(errorDescription: "Another action on this PR is still in progress") }
         busy = true
         defer { busy = false }
         actionError = nil

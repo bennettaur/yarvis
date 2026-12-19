@@ -84,7 +84,10 @@ final class ReviewGuideModel: ReviewTabModel {
                 _ = try await client.setPrGuideProgress(ref, step: step)
                 progressError = nil
             } catch {
-                progressError = "Couldn't save your place in the guide: \(error.localizedDescription)"
+                // A later move's save supersedes this one.
+                if step == self.step {
+                    progressError = "Couldn't save your place in the guide: \(error.localizedDescription)"
+                }
             }
         }
         let s = guide.steps[step]

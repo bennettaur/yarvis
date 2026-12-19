@@ -31,7 +31,13 @@ final class ReviewVerificationModel: ReviewTabModel {
     /// Side reads that failed, by what they read, shown under the top bar:
     /// without them the harness picker, the upstack note or the add-to-workspace
     /// buttons would just be missing.
-    private(set) var sideErrors: [String: String] = [:]
+    private(set) var sideErrors: [SideRead: String] = [:]
+
+    enum SideRead: String, CaseIterable {
+        case harnesses = "the harnesses"
+        case upstack = "the PRs stacked on this one"
+        case linked = "the workspace on this PR's branch"
+    }
     private(set) var mutation: MutationTestingState?
     private(set) var mutationError: String?
     /// The Yarvis workspace on this PR's branch, which findings can be added to.
@@ -64,10 +70,10 @@ final class ReviewVerificationModel: ReviewTabModel {
             do {
                 let next = try await client.verificationRunConfig()
                 runConfig = next
-                sideErrors["harnesses"] = nil
+                sideErrors[.harnesses] = nil
                 if !harness.isEmpty && !next.harnesses.contains(where: { $0.id == harness }) { harness = "" }
             } catch {
-                if !Task.isCancelled { sideErrors["harnesses"] = error.localizedDescription }
+                if !Task.isCancelled { sideErrors[.harnesses] = error.localizedDescription }
             }
         }
         if evidence == nil && !evidenceLoading { loadEvidence() }
@@ -75,9 +81,9 @@ final class ReviewVerificationModel: ReviewTabModel {
             run("upstack") { [self] in
                 do {
                     upstack = try await client.verificationUpstack(workspaceId: workspaceId, prId: prId)
-                    sideErrors["the PRs stacked on this one"] = nil
+                    sideErrors[.upstack] = nil
                 } catch {
-                    if !Task.isCancelled { sideErrors["the PRs stacked on this one"] = error.localizedDescription }
+                    if !Task.isCancelled { sideErrors[.upstack] = error.localizedDescription }
                 }
             }
         }
@@ -85,9 +91,9 @@ final class ReviewVerificationModel: ReviewTabModel {
             run("linked") { [self] in
                 do {
                     linked = try await client.workspaceForPr(ref)
-                    sideErrors["the workspace on this PR's branch"] = nil
+                    sideErrors[.linked] = nil
                 } catch {
-                    if !Task.isCancelled { sideErrors["the workspace on this PR's branch"] = error.localizedDescription }
+                    if !Task.isCancelled { sideErrors[.linked] = error.localizedDescription }
                 }
             }
         }
@@ -303,8 +309,8 @@ struct ReviewVerificationTab: View {
         let picked = model.picked ?? suggestedSections(checklist.items)
         topBar(model, checklist, picked: picked, assessment: assessment, evidence: evidence)
         if let error = model.startError { ReviewErrorText(error) }
-        ForEach(model.sideErrors.sorted(by: { $0.key < $1.key }), id: \.key) { what, error in
-            ReviewErrorText("Couldn't read \(what): \(error)")
+        ForEach(ReviewVerificationModel.SideRead.allCases, id: \.self) { read in
+            if let error = model.sideErrors[read] { ReviewErrorText("Couldn't read \(read.rawValue): \(error)") }
         }
         ReviewDecisionPanel(context: context, model: model, assessment: assessment, report: checklist.report,
                             evidence: evidence, currentSections: currentSections)
