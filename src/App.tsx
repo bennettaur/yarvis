@@ -392,10 +392,12 @@ export default function App() {
 
   // Clicking an item's OS notification opens it as clicking its row in the
   // bell would. One already answered or dismissed only takes the user there.
+  // A dialog opens as "auto": the window comes up under a pointer that was
+  // aimed at the banner, so it needs the longer guard against a stray click.
   useEffect(
     () =>
-      onAttentionNotificationClicked((item, pending) => {
-        if (pending) openAttentionItem(item);
+      onAttentionNotificationClicked((item, stillPending) => {
+        if (stillPending) openAttentionItem(item, "auto");
         else navigateTo(item.navTarget, item.title);
       }),
     [openAttentionItem, navigateTo],

@@ -76,11 +76,14 @@ fn focus_main_window(app: tauri::AppHandle) {
 fn focus_on_notification_click(app: &tauri::AppHandle) {
     use tauri_plugin_notification::NotificationExt;
     let handle = app.clone();
-    let _ = app.notification().on_action(move |performed| {
+    let registered = app.notification().on_action(move |performed| {
         if performed.action_id() == "tap" {
             focus_main_window(handle.clone());
         }
     });
+    if let Err(e) = registered {
+        eprintln!("[notify] couldn't listen for notification clicks: {e}");
+    }
 }
 
 /// The tray menu: reopen the window, change which server it talks to, quit.
