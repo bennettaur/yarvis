@@ -292,10 +292,13 @@ final class HeadsDownModel {
                               questionsOpen: questionFlow != nil)
     }
 
-    /// Answers a held merge. Review denies it and opens the PR, so the user
-    /// can look at the feedback themselves.
-    func answer(_ review: MergeReview, approve: Bool) async throws {
-        try await client.answerHeadsDownQuestion(id: review.questionId, choice: approve ? "approve" : "deny")
+    /// Answers a held merge. Review denies it, passing on any directions the
+    /// user typed, and opens the PR so they can look at the feedback themselves.
+    func answer(_ review: MergeReview, approve: Bool, directions: String = "") async throws {
+        try await client.answerHeadsDownQuestion(
+            id: review.questionId,
+            choice: approve ? "approve" : "deny",
+            answer: approve ? nil : denialDirections(directions))
         app.attention?.reload()
         if following { reload() }
         guard !approve else { return }
