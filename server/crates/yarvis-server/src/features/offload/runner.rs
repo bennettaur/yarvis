@@ -2,9 +2,11 @@
 //! keeps a task's claim alive and notices a cancel, and the executors that do
 //! the work.
 
+use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::complexity::resolve_complexity_model;
 
@@ -14,8 +16,8 @@ use crate::AppState;
 use crate::features::agents::run::{RunSpecialist, run_specialist};
 use crate::features::llm::{get_complexity_model_config, provider_context};
 
-/// How often a running task shows it is alive. Well under
-/// [`store::STALE_AFTER_SECS`], which is what fails a task whose server died.
+/// How often a running task shows it is alive. Well under the store's stale
+/// cutoff, which is what fails a task whose server died.
 const HEARTBEAT: Duration = Duration::from_secs(15);
 
 /// The shipped specialist the Yarvis agent runs a task as.
@@ -61,11 +63,23 @@ impl Executor for YarvisExecutor {
                 material: task.context.clone(),
                 cancel: Some(cancel),
                 model: Some(model),
-                ..RunSpecialist::new(OFFLOAD_SPECIALIST, task.task.clone())
+                ..RunSpecialist::new(OFFLOAD_SPECIALIST, task_line(task))
             },
         )
         .await?;
         Ok(run.text)
+    }
+}
+
+/// The task as the agent reads it, with the caller's workspace so it looks
+/// there first.
+fn task_line(task: &OffloadTask) -> String {
+    match task.workspace_id {
+        Some(id) => format!(
+            "The session that sent this task works in workspace {id}.\n\n{}",
+            task.task
+        ),
+        None => task.task.clone(),
     }
 }
 
@@ -90,32 +104,42 @@ pub async fn pump(state: &AppState) -> Result<usize, String> {
         .map_err(|e| e.to_string())?
     {
         let timeout = Duration::from_secs(u64::from(config.timeout_minutes) * 60);
-        tokio::spawn(run_task(state.clone(), task, timeout));
+        tokio::spawn(run_task(state.clone(), db.clone(), task, timeout));
         started += 1;
     }
     Ok(started)
 }
 
-async fn run_task(state: AppState, task: OffloadTask, timeout: Duration) {
-    let Ok(db) = state.db.pool().cloned() else {
-        return;
-    };
+async fn run_task(state: AppState, db: sqlx::PgPool, task: OffloadTask, timeout: Duration) {
     let id = task.id;
     let cancel = CancellationToken::new();
     state.offload.track(id, cancel.clone());
-    let heartbeat = tokio::spawn(keep_alive(db.clone(), id, cancel.clone()));
+    // The heartbeat stops however this function ends, so a task whose run
+    // went wrong can't keep its claim alive.
+    let beating = CancellationToken::new();
+    let _stop_beating = beating.clone().drop_guard();
+    tokio::spawn(keep_alive(db.clone(), id, cancel.clone(), beating));
 
-    let work = state.offload.executor.run(&state, &task, cancel.clone());
+    // A panic is caught, so the task still finishes and frees its slot.
+    let work =
+        AssertUnwindSafe(state.offload.executor.run(&state, &task, cancel.clone())).catch_unwind();
     let outcome = tokio::select! {
-        outcome = work => outcome,
+        // The executor's own outcome first, so one that watches the token
+        // gets to finish its cancel.
+        biased;
+        outcome = work => outcome.unwrap_or_else(|_| {
+            tracing::error!("[offload] task {id} panicked");
+            Err("the assistant crashed".into())
+        }),
         // An executor that doesn't watch the token still lets go of the slot.
+        // `finish` leaves a row already marked cancelled alone, so this text
+        // is only stored when a timeout raced the cancel.
         _ = cancel.cancelled() => Err("cancelled".into()),
         _ = tokio::time::sleep(timeout) => {
             cancel.cancel();
             Err(format!("timed out after {} minutes", timeout.as_secs() / 60))
         }
     };
-    heartbeat.abort();
     state.offload.untrack(id);
     if let Err(e) = store::finish(&db, id, outcome).await {
         tracing::error!("[offload] couldn't record how task {id} ended: {e}");
@@ -124,17 +148,27 @@ async fn run_task(state: AppState, task: OffloadTask, timeout: Duration) {
     pump_soon(&state);
 }
 
-/// Beats until aborted. Stops the task when its row is no longer running,
-/// which is how a cancel sent through another instance reaches it.
-async fn keep_alive(db: sqlx::PgPool, id: uuid::Uuid, cancel: CancellationToken) {
+/// Beats until `stop` fires. Stops the task when its row is no longer
+/// running, which is how a cancel sent through another instance reaches it.
+async fn keep_alive(
+    db: sqlx::PgPool,
+    id: uuid::Uuid,
+    cancel: CancellationToken,
+    stop: CancellationToken,
+) {
     loop {
-        tokio::time::sleep(HEARTBEAT).await;
+        tokio::select! {
+            _ = tokio::time::sleep(HEARTBEAT) => {}
+            _ = stop.cancelled() => return,
+        }
         match store::heartbeat(&db, id).await {
             Ok(Some(TaskStatus::Running)) => {}
             Ok(_) => {
                 cancel.cancel();
                 return;
             }
+            // Keep beating: one that lands before the stale cutoff keeps the
+            // task alive.
             Err(e) => tracing::warn!("[offload] heartbeat for task {id} failed: {e}"),
         }
     }

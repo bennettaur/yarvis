@@ -42,7 +42,8 @@ use crate::features::memory::validity::{
 use crate::features::offload::config::get_offload_config;
 use crate::features::offload::runner::{YARVIS_ASSISTANT, pump_soon};
 use crate::features::offload::store::{
-    self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, NewTask, OffloadTask, TaskStatus,
+    self as offload_store, EnqueueError, MAX_QUEUED_PER_WORKSPACE, MAX_QUEUED_TOTAL, NewTask,
+    OffloadTask, TaskStatus,
 };
 use crate::features::questions::contract::{
     ANSWER_WAIT, AskInput, NO_SUCH_QUESTION, PENDING_MESSAGE, WaitInput, may_wait_on, reply_payload,
@@ -337,9 +338,15 @@ impl Call {
         )
         .await
         .map_err(|e| match e {
-            EnqueueError::QueueFull => Failure::Caller(format!(
+            EnqueueError::WorkspaceFull => Failure::Caller(format!(
                 "This workspace already has {MAX_QUEUED_PER_WORKSPACE} offloaded tasks waiting. Wait for some to finish, or cancel one with offload_cancel."
             )),
+            EnqueueError::QueueFull => Failure::Caller(format!(
+                "{MAX_QUEUED_TOTAL} offloaded tasks are already waiting across every workspace. Try again once some finish."
+            )),
+            EnqueueError::NoSuchWorkspace => Failure::Caller(
+                "The workspace this session names doesn't exist in Yarvis.".into(),
+            ),
             EnqueueError::Db(e) => internal(e),
         })?;
         pump_soon(self.state());
@@ -350,16 +357,22 @@ impl Call {
         let id = offload_task_id(&args.task_id)?;
         let wait = Duration::from_secs(u64::from(args.wait_seconds.unwrap_or(0)));
         let deadline = tokio::time::Instant::now() + wait;
+        // Polls only the status while waiting, then reads the whole row once.
         loop {
-            let task = offload_store::get_task(self.db()?, id, self.caller.workspace_id)
+            let status = offload_store::task_status(self.db()?, id, self.caller.workspace_id)
                 .await
                 .map_err(internal)?
                 .ok_or_else(|| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))?;
-            if task.status.is_finished() || tokio::time::Instant::now() >= deadline {
-                return self.offload_view(&task).await;
+            if status.is_finished() || tokio::time::Instant::now() >= deadline {
+                break;
             }
             tokio::time::sleep(OFFLOAD_POLL.min(deadline - tokio::time::Instant::now())).await;
         }
+        let task = offload_store::get_task(self.db()?, id, self.caller.workspace_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| Failure::Caller(NO_SUCH_OFFLOAD_TASK.into()))?;
+        self.offload_view(&task).await
     }
 
     async fn offload_cancel(&self, args: OffloadCancelArgs) -> Outcome {
@@ -409,7 +422,17 @@ impl Call {
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
             TaskStatus::Failed => {
-                out.insert("error".into(), json!(task.error));
+                // Fenced too: a provider's error can quote what it was sent.
+                let nonce = new_nonce();
+                let error = task.error.as_deref().unwrap_or("");
+                out.insert(
+                    "error".into(),
+                    json!(fence(error, &nonce, OFFLOAD_RESULT_TAG)),
+                );
+                out.insert(
+                    "warning".into(),
+                    json!(untrusted_warning(&nonce, OFFLOAD_RESULT_TAG)),
+                );
                 out.insert("finishedAt".into(), json!(task.finished_at));
             }
             TaskStatus::Cancelled => {

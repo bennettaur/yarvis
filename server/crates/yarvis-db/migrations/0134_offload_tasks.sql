@@ -32,3 +32,6 @@ CREATE TABLE offload_tasks (
 
 CREATE INDEX offload_tasks_queued ON offload_tasks (created_at) WHERE status = 'queued';
 CREATE INDEX offload_tasks_workspace ON offload_tasks (workspace_id, created_at DESC);
+
+-- The stale sweep and the running counts, without scanning finished history.
+CREATE INDEX offload_tasks_running ON offload_tasks (heartbeat_at) WHERE status = 'running';

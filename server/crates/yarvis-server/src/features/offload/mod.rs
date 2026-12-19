@@ -78,15 +78,20 @@ impl State {
 pub fn jobs() -> Vec<JobDefinition> {
     vec![JobDefinition {
         name: "offload".into(),
-        description: "Every minute, fail offloaded tasks whose server stopped and start queued ones when there is room.".into(),
+        description: "Every minute, fail offloaded tasks whose server stopped, start queued ones when there is room, and remove finished ones older than a week.".into(),
         schedule: JobSchedule::Interval(Duration::from_secs(60)),
         run: Arc::new(|ctx| {
             async move {
                 let started = runner::pump(&ctx.state).await?;
+                let pruned = match ctx.state.db.pool() {
+                    Ok(db) => store::prune_finished(db).await.map_err(|e| e.to_string())?,
+                    Err(_) => 0,
+                };
                 Ok(JobResult {
                     cursor: None,
-                    skipped: started == 0,
-                    detail: (started > 0).then(|| format!("started {started}")),
+                    skipped: started == 0 && pruned == 0,
+                    detail: (started > 0 || pruned > 0)
+                        .then(|| format!("started {started}, removed {pruned} old")),
                 })
             }
             .boxed()

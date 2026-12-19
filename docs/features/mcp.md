@@ -318,7 +318,7 @@ back a short answer.
 
 The Yarvis agent does the work as the `offload-agent` specialist. It can read
 your workspaces, pull requests with their CI checks and reviews, tickets
-(GitHub, Jira, Azure Boards), memory and the activity log. It can't edit
+(GitHub, Jira, Azure Boards) and memory. It can't edit
 files, run commands or post anything. To give it more tools, extend it with a
 file in `~/.yarvis/agents` (see
 [Extending a shipped specialist](assistant.md#extending-a-shipped-specialist)).
@@ -337,8 +337,16 @@ Set how it runs under **Settings → Assistant → Offloaded tasks**:
 A task belongs to the workspace whose session queued it, and only a session
 of that workspace can check on it or cancel it. A session that names no
 workspace sees only tasks queued without one. A workspace can have at most 20
-tasks waiting. If the server running a task stops, the task fails within a
-couple of minutes and the next one starts.
+tasks waiting, and at most 50 wait across every workspace. If the server
+running a task stops, the task fails within a couple of minutes and the next
+one starts. Finished tasks are deleted after a week, and text shaped like a
+credential is redacted before a task's context or answer is stored.
+
+The workspace only tells the agent where to look first. The agent can read
+every workspace, ticket and memory, so any client holding the MCP token can
+read all of that through `offload_task`, not just its own workspace. Factory
+steps don't get the offload tools, but that holds only while the builder sends
+its session token, as with the rest of the tools hidden from them.
 
 The answer is written by a model that read other people's text (PR comments,
 check output, tickets), so it comes back fenced like a recalled memory, for
