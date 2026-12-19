@@ -120,6 +120,28 @@ pub struct RevertPr {
     pub merged_at: String,
 }
 
+/// A GitHub Actions job, as `actions_job` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionsJob {
+    pub id: i64,
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub html_url: Option<String>,
+    pub steps: Vec<ActionsStep>,
+}
+
+/// One step of a job. Its times are RFC 3339 to the second, as GitHub sends them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionsStep {
+    pub number: i64,
+    pub name: String,
+    pub conclusion: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchCommit {
     pub sha: String,
@@ -381,6 +403,33 @@ fn repo_path(owner: &str, repo: &str) -> Result<String, ClientError> {
         encode_uri_component(owner),
         encode_uri_component(repo)
     ))
+}
+
+/// The hosts GitHub sends a job log download to: Actions' results service
+/// and the Azure blob storage behind it. A redirect anywhere else isn't
+/// followed, since the link is GitHub's to choose and nothing else's.
+const LOG_HOST_SUFFIXES: [&str; 2] = [".actions.githubusercontent.com", ".blob.core.windows.net"];
+
+/// A job log download covers the whole log, which can be tens of megabytes.
+const LOG_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The redirect's target, when it is https on one of [`LOG_HOST_SUFFIXES`].
+fn log_download_url(location: &str) -> Result<String, ClientError> {
+    let refused = || {
+        ClientError::Other(
+            "GitHub sent the job's log somewhere other than its log storage, so it wasn't fetched"
+                .into(),
+        )
+    };
+    let url = url::Url::parse(location).map_err(|_| refused())?;
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let on_log_storage = LOG_HOST_SUFFIXES
+        .iter()
+        .any(|suffix| host.ends_with(suffix));
+    if url.scheme() != "https" || !on_log_storage {
+        return Err(refused());
+    }
+    Ok(url.into())
 }
 
 /// A refused review comment whose line isn't part of the diff: an unchanged
@@ -1823,6 +1872,82 @@ impl GithubClient {
                 message: str_or(&a["message"], ""),
             })
             .collect())
+    }
+
+    /// A GitHub Actions job with its steps. A check run made by Actions has
+    /// the same id as its job; any other app's check run answers 404 here.
+    pub async fn actions_job(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: i64,
+    ) -> Result<ActionsJob, ClientError> {
+        let data = self
+            .api(&format!(
+                "{}/actions/jobs/{job_id}",
+                repo_path(owner, repo)?
+            ))
+            .await?;
+        Ok(ActionsJob {
+            id: number_or_zero(&data["id"]),
+            name: str_or(&data["name"], "job"),
+            conclusion: opt_str(&data["conclusion"]),
+            html_url: opt_str(&data["html_url"]),
+            steps: arr(&data["steps"])
+                .iter()
+                .map(|step| ActionsStep {
+                    number: number_or_zero(&step["number"]),
+                    name: str_or(&step["name"], "step"),
+                    conclusion: opt_str(&step["conclusion"]),
+                    started_at: opt_str(&step["started_at"]),
+                    completed_at: opt_str(&step["completed_at"]),
+                })
+                .collect(),
+        })
+    }
+
+    /// A GitHub Actions job's whole log, as plain text. GitHub answers with a
+    /// redirect to a signed link on its log storage, which is fetched without
+    /// the token, and only on a host GitHub keeps its logs on.
+    pub async fn actions_job_log(
+        &self,
+        owner: &str,
+        repo: &str,
+        job_id: i64,
+    ) -> Result<String, ClientError> {
+        let path = format!("{}/actions/jobs/{job_id}/logs", repo_path(owner, repo)?);
+        let request = self.rest_request(
+            Method::GET,
+            format!("{}{path}", self.api_base()),
+            JSON_MEDIA_TYPE,
+        );
+        let response = self.rest_send(request).await?;
+        // A stand-in on this machine may serve the log itself.
+        if response.ok() {
+            return Ok(response.text());
+        }
+        if !(300..400).contains(&response.status) {
+            return Err(self.error_from(&response, &path));
+        }
+        let location = response
+            .headers
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                ClientError::Other(format!("GitHub redirected {path} without saying where"))
+            })?;
+        let url = log_download_url(location)?;
+        let download = HttpRequest::new(Method::GET, url).timeout(LOG_DOWNLOAD_TIMEOUT);
+        let response = self.config.0.download.send(download).await.map_err(|e| {
+            ClientError::Other(format!("Couldn't download the job's log: {}", e.message))
+        })?;
+        if !response.ok() {
+            return Err(ClientError::Other(format!(
+                "GitHub's log storage answered {} for the job's log",
+                response.status
+            )));
+        }
+        Ok(response.text())
     }
 
     /// Open code-scanning alerts found on the PR. Scanners analyse a PR at its

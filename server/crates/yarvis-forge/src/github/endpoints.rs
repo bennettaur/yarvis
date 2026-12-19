@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use super::client::ViewerEntry;
 use super::rate_limit::RateLimits;
-use super::transport::{ReqwestTransport, SharedTransport};
+use super::transport::{DownloadTransport, ReqwestTransport, SharedTransport};
 
 const DEFAULT_API: &str = "https://api.github.com";
 const DEFAULT_GRAPHQL: &str = "https://api.github.com/graphql";
@@ -99,6 +99,8 @@ pub struct GithubConfig(pub(crate) Arc<ConfigInner>);
 pub(crate) struct ConfigInner {
     pub endpoints: GithubEndpoints,
     pub transport: SharedTransport,
+    /// Fetches the signed links GitHub redirects downloads to, without the token.
+    pub download: SharedTransport,
     pub clock: Clock,
     pub rate_limits: RateLimits,
     pub viewer_logins: Mutex<HashMap<u64, ViewerEntry>>,
@@ -112,9 +114,14 @@ pub(crate) struct ConfigInner {
 impl GithubConfig {
     pub fn new(endpoints: GithubEndpoints) -> Self {
         let transport = ReqwestTransport::for_origins([endpoints.api(), endpoints.graphql()]);
-        Self::with_transport(endpoints, Arc::new(transport), system_clock())
+        let mut config = Self::with_transport(endpoints, Arc::new(transport), system_clock());
+        Arc::get_mut(&mut config.0)
+            .expect("the config was just built")
+            .download = Arc::new(DownloadTransport);
+        config
     }
 
+    /// A config whose every request, downloads included, goes to `transport`.
     pub(crate) fn with_transport(
         endpoints: GithubEndpoints,
         transport: SharedTransport,
@@ -122,6 +129,7 @@ impl GithubConfig {
     ) -> Self {
         Self(Arc::new(ConfigInner {
             endpoints,
+            download: transport.clone(),
             transport,
             clock,
             rate_limits: RateLimits::default(),

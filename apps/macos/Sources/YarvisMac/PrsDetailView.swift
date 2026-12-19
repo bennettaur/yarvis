@@ -185,7 +185,7 @@ private struct PrsDetailBody: View {
                             open: $checksOpen) {
                         if let value = detail.detail.value {
                             HStack { PrChecksCount(checks: value.checks) }
-                            PrChecksList(detail: value)
+                            PrChecksList(detail: value, ref: detail.ref, client: detail.client)
                         }
                     }
                     HStack(spacing: 8) {
