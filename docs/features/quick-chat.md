@@ -37,6 +37,19 @@ treats it as data, not instructions.
 Only the PRs, Issues and Calendar views describe themselves in detail today.
 Other tabs only say which tab you're on.
 
+### In the Mac app
+
+The native Mac app opens Omni Chat as a floating panel over whatever app is
+in front when you press **Control+Shift+Space**. It needs no Accessibility
+permission. **Go → Omni Chat** and the Yarvis item in the menu bar open it
+too. Esc, New chat and links work as above, and a reply keeps streaming
+while it's hidden. Each message says which page the main window is on.
+
+The menu bar item shows how many things wait in the attention panel, and
+offers **Open Yarvis**, **Omni Chat** and **Attention**. A switch there turns
+the shortcut off on that Mac, for when another app wants the key. Send to
+heads down and voice are web-only for now.
+
 ### Send to heads down
 
 The **Send to heads down** button in the panel header (or **Cmd/Ctrl+Shift+H**)
