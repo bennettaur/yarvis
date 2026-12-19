@@ -1,9 +1,9 @@
 //! Routes for work streams, mounted under `/api/work-streams`.
 //!
 //! The UI reads them to show what heads-down mode is pushing forward, and the
-//! user can reprioritize, pause or close a stream, or add one from Omni Chat
-//! with its first note. Everything else, later notes included, is written by
-//! the agent through its tools.
+//! user can reprioritize, pause or close a stream, mark a ship stream's PR
+//! safe to ship, or add one from Omni Chat with its first note. Everything
+//! else, later notes included, is written by the agent through its tools.
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -12,6 +12,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
+use yarvis_db::Timestamp;
 
 use super::quick_task::{
     Decider, ProposeInput, QuickTaskProposal, create_stream_for_kind, llm_decider,
@@ -21,6 +22,7 @@ use super::service::{
     ListStreamsOptions, UpdateOptions, UpdateStreamInput, WorkStream, WorkStreamWithLinks,
     get_stream, list_streams, update_stream,
 };
+use super::ship::{ShipUpdateError, clear_safe_to_ship, github_pr_state_check, mark_safe_to_ship};
 use super::types::{WorkStreamLinkRef, WorkStreamStatus};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
@@ -46,6 +48,10 @@ pub fn router_with(decider: Option<Decider>) -> Router<AppState> {
         )
         .route("/quick-task", post(quick_task_route))
         .route("/{id}", get(get_route).patch(patch_route))
+        .route(
+            "/{id}/safe-to-ship",
+            post(mark_safe_route).delete(clear_safe_route),
+        )
 }
 
 async fn list_route(
@@ -141,6 +147,40 @@ async fn patch_route(
     };
     update_stream(state.db.pool()?, id, patch, UpdateOptions::default())
         .await?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+fn ship_error(e: ShipUpdateError) -> ApiError {
+    match e {
+        ShipUpdateError::Refused(message) => ApiError::bad_request(message),
+        ShipUpdateError::Db(e) => e.into(),
+    }
+}
+
+/// The user marking a ship stream's PR safe to ship at its current head
+/// commit. Only the user does this, from the Heads down page.
+async fn mark_safe_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<WorkStream>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    let check_pr = github_pr_state_check(state.clone());
+    mark_safe_to_ship(state.db.pool()?, id, &check_pr, Timestamp::now())
+        .await
+        .map_err(ship_error)?
+        .map(Json)
+        .ok_or_else(ApiError::not_found)
+}
+
+async fn clear_safe_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<WorkStream>> {
+    let id = parse_uuid(&id).ok_or_else(ApiError::not_found)?;
+    clear_safe_to_ship(state.db.pool()?, id)
+        .await
+        .map_err(ship_error)?
         .map(Json)
         .ok_or_else(ApiError::not_found)
 }

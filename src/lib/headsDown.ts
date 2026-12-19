@@ -267,6 +267,8 @@ export interface WorkStreamShip {
   stages: Partial<Record<ShipStage, { status: "done" | "skipped" | "failed"; at: string }>>;
   monitorUntil?: string;
   log: { at: string; stage: ShipStage; text: string }[];
+  /** The user's go-ahead to ship the PR at this head commit; a push ends it. */
+  safeToShip?: { headSha: string; at: string };
 }
 
 export interface WorkStream {
@@ -553,6 +555,13 @@ export interface WorkStreamPatch {
 
 export const updateWorkStream = (id: string, patch: WorkStreamPatch) =>
   request<WorkStream>(`/api/work-streams/${id}`, "PATCH", patch);
+
+/** Marks a ship stream's PR safe to ship at the head commit GitHub shows now. */
+export const markSafeToShip = (id: string) =>
+  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "POST");
+
+export const unmarkSafeToShip = (id: string) =>
+  request<WorkStream>(`/api/work-streams/${id}/safe-to-ship`, "DELETE");
 
 /** Live updates for the page; forward only, so a reconnect re-reads the lists. */
 export async function* streamHeadsDown(signal: AbortSignal): AsyncGenerator<HeadsDownStreamEvent> {

@@ -640,6 +640,7 @@ mod reverts_and_deploys {
             monitor_until: None,
             log: Vec::new(),
             review_gate: None,
+            safe_to_ship: None,
         };
         let stream = create_stream(
             api.db(),
