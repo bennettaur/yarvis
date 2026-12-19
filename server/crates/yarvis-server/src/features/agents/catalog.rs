@@ -127,6 +127,7 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("merge-reviewer"),
     definition!("complexity-router"),
     definition!("specialist-picker"),
+    definition!("offload-agent"),
 ];
 
 /// `~/.yarvis/agents`, or `YARVIS_AGENTS_DIR` so a second instance can point

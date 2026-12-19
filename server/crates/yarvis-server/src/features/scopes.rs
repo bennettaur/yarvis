@@ -98,6 +98,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ("/api/chat/config", Methods::Writes, Scope::Admin),
     ("/api/wip/config", Methods::Writes, Scope::Admin),
     ("/api/factory/config", Methods::Writes, Scope::Admin),
+    ("/api/offload/config", Methods::Writes, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),

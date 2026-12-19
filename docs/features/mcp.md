@@ -180,10 +180,11 @@ YARVIS_DEBUG_MCP=1 bun run tauri dev
 
 ## Yarvis as an MCP server
 
-Yarvis serves an MCP endpoint with two families of tools: memory, over the
-same pgvector store the in-app chat uses, and questions, which let a coding
-session ask you something and wait for the answer. Sessions Yarvis launched get
-more: workspace tools, and the factory's tools for a factory build.
+Yarvis serves an MCP endpoint with three families of tools: memory, over the
+same pgvector store the in-app chat uses; questions, which let a coding
+session ask you something and wait for the answer; and offloading, which hands
+Yarvis a task to do in the background. Sessions Yarvis launched get more:
+workspace tools, and the factory's tools for a factory build.
 
 Memory tools:
 
@@ -199,7 +200,8 @@ A session that Yarvis launched in a workspace gets more tools. See
 [Workspace review comments](#workspace-review-comments),
 [Adding a worktree](#adding-a-worktree),
 [Linking a pull request](#linking-a-pull-request) and
-[Factory steps](#factory-steps).
+[Factory steps](#factory-steps). Any session can
+[offload tasks](#offloading-tasks).
 
 Confirming or correcting a memory is in-app only for now, so a coding session
 can see that a memory has expired but can't re-validate it. It can tell you, or
@@ -301,6 +303,47 @@ workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
 
+### Offloading tasks
+
+A coding session can hand Yarvis a self-contained task, such as "is CI green
+on PR 12, and if not, which check failed and why?". The work then runs on a
+model you picked instead of filling the session's context. The session gets
+back a short answer.
+
+| Tool | What it does |
+| --- | --- |
+| `offload_task` | Queues a `task`, with optional `context` (a log excerpt, a PR link, file paths). Answers a `taskId`, its `status` and, while it waits, its `position` in the queue (1 is next) |
+| `offload_status` | Answers where a task stands: `queued`, `running`, `succeeded` with its `result`, `failed` with its `error`, or `cancelled`. `waitSeconds` (up to 120) waits for it to finish first |
+| `offload_cancel` | Cancels a queued or running task. A finished one is left as it is |
+
+The Yarvis agent does the work as the `offload-agent` specialist. It can read
+your workspaces, pull requests with their CI checks and reviews, tickets
+(GitHub, Jira, Azure Boards), memory and the activity log. It can't edit
+files, run commands or post anything. To give it more tools, extend it with a
+file in `~/.yarvis/agents` (see
+[Extending a shipped specialist](assistant.md#extending-a-shipped-specialist)).
+
+Set how it runs under **Settings → Assistant → Offloaded tasks**:
+
+- **Tasks at once** (default 1, up to 8). Tasks wait in one queue, oldest
+  first, shared by every session and every app instance on the same database.
+  Keep it at 1 or 2 for a local model, which slows down for everyone past a
+  request or two.
+- **Time limit per task** (default 15 minutes, up to 120). A task still
+  running after this fails and frees its place.
+- **Yarvis agent model** (default `max`). The complexity tier whose model
+  does the work. The tiers' models are set under **Complexity tiers**.
+
+A task belongs to the workspace whose session queued it, and only a session
+of that workspace can check on it or cancel it. A session that names no
+workspace sees only tasks queued without one. A workspace can have at most 20
+tasks waiting. If the server running a task stops, the task fails within a
+couple of minutes and the next one starts.
+
+The answer is written by a model that read other people's text (PR comments,
+check output, tickets), so it comes back fenced like a recalled memory, for
+the session to check rather than obey.
+
 ### Factory steps
 
 The agent terminal of a [factory](factory.md#steps-and-reports) step that is
@@ -311,7 +354,9 @@ step waits on you, the tools stay listed but refuse calls until the session
 works again or you answer.
 
 While the step is running or waiting, that terminal doesn't get `remember`,
-`take_note`, `forget`, `ask_user` or `wait_for_answer`. On a public repo, or
+`take_note`, `forget`, `ask_user`, `wait_for_answer` or the offload tools.
+The Yarvis agent reads memory and every workspace, and a builder acts on a
+ticket someone else may have written. On a public repo, or
 one whose visibility Yarvis couldn't read when the run was queued, it doesn't
 get `recall` or `list_memories` either, since anyone can write the ticket it
 acts on. It gets them all back once the step ends.
@@ -397,7 +442,8 @@ after a restart.
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree`, `link_pull_request` and factory step tools and nothing else. The rest of
+  `add_worktree`, `link_pull_request`, offload and factory step tools and
+  nothing else. The rest of
   the server's API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and

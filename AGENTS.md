@@ -475,10 +475,17 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
   writer gets a source of its own rather than `user`.
+  Any caller also gets the `offload_*` tools (`features/offload/`), which
+  queue a task for the `offload-agent` specialist, a read-only delegated run,
+  and hand its answer back fenced. A task is scoped to the workspace the
+  header names, which is convenience, not a boundary. The queue is one table
+  for the whole database, claimed under an advisory lock so instances share
+  `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
+  carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
   model. While the step runs or waits, `HIDDEN_FROM_FACTORY_STEPS` takes away
-  the memory writes and the blocking asks, and on a repo not known to be
+  the memory writes, the blocking asks and the offload tools, and on a repo not known to be
   private `recall` and `list_memories` go too, since a ticket can be written
   by anyone. The text those tools show the agent lives in
   `factory/protocol.rs`.

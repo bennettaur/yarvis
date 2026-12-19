@@ -23,6 +23,21 @@ public struct ChatConfig: Codable, Sendable, Equatable {
     public static let defaultOutputCap = 8000
 }
 
+/// How Yarvis runs the tasks Claude Code sessions offload to it.
+public struct OffloadConfig: Codable, Sendable, Equatable {
+    /// Tasks running at once, across every app instance sharing the database.
+    public var maxConcurrent: Int
+    public var timeoutMinutes: Int
+    /// The complexity tier whose model the Yarvis agent uses: low, medium or max.
+    public var yarvisTier: String
+
+    public init(maxConcurrent: Int, timeoutMinutes: Int, yarvisTier: String) {
+        self.maxConcurrent = maxConcurrent
+        self.timeoutMinutes = timeoutMinutes
+        self.yarvisTier = yarvisTier
+    }
+}
+
 /// A whole number typed into a Settings field. The field holds text until
 /// Save, so Save sends what is on screen; the server checks the range.
 public enum SettingsNumber {
@@ -148,6 +163,17 @@ extension YarvisClient {
     public func saveComplexityModel(tier: String, _ selection: ModelSelection?) async throws -> [String: ModelSelection?] {
         try Self.decode([String: ModelSelection?].self, await send(
             "PATCH", Self.sidecar("/api/complexity-models"), body: .object([tier: selection.json])))
+    }
+
+    // MARK: Offloaded tasks
+
+    public func offloadConfig() async throws -> OffloadConfig {
+        try await get(OffloadConfig.self, Self.sidecar("/api/offload/config"))
+    }
+
+    public func saveOffloadConfig(_ config: OffloadConfig) async throws -> OffloadConfig {
+        let body = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(config))
+        return try Self.decode(OffloadConfig.self, await send("PUT", Self.sidecar("/api/offload/config"), body: body))
     }
 
     // MARK: Specialists
