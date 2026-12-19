@@ -21,6 +21,7 @@ use yarvis_server::harness::{AgentHarness, HarnessKind};
 
 use crate::common::features::Api;
 use crate::common::until;
+use crate::factory_steps::call_factory_tool;
 use crate::github::{json_reply, setup};
 use crate::issues::offline_workspaces;
 
@@ -353,11 +354,7 @@ async fn a_queued_run_can_be_cancelled_once() {
     assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, body) = api
-        .call(
-            "GET",
-            &format!("/api/factory/runs/{}/events", queued.id),
-            None,
-        )
+        .call("GET", &format!("/api/factory/runs/{}", queued.id), None)
         .await;
     assert_eq!(status, StatusCode::OK);
     let kinds: Vec<&str> = body["events"]
@@ -488,6 +485,48 @@ async fn queueing_an_issue_copies_it_and_refuses_it_twice() {
 
     let (status, _) = api.call("POST", "/api/factory/runs", Some(body)).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn the_assistant_queues_an_issue_by_repo_name_once() {
+    let (mut api, fake) = setup(Some("ghp_test")).await;
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    // Known to Yarvis, but not on the line.
+    add_repo_named(&api, "gadget").await;
+    one_line(&api, repo).await;
+    fake.answer(|seen| match seen.path.as_str() {
+        "/repos/acme/widget" => json_reply(200, &json!({ "private": true })),
+        "/repos/acme/widget/issues/5" => json_reply(200, &issue_json(5, "open")),
+        "/repos/acme/widget/issues/5/comments" => json_reply(200, &json!([])),
+        _ => json_reply(500, &json!({ "message": "use REST" })),
+    });
+    let enqueue = |repo: &str, number: i64| {
+        let api = &api;
+        let input = json!({ "lineId": "main", "repo": repo, "number": number });
+        async move { call_factory_tool(api, "factory_enqueue", input).await }
+    };
+
+    let queued = enqueue("Acme/Widget", 5).await.unwrap();
+    assert_eq!(queued["queued"]["ticket"], "acme/widget#5", "{queued}");
+    assert_eq!(queued["queued"]["status"], "queued");
+    let again = enqueue("acme/widget", 5).await.unwrap();
+    assert!(
+        again["error"].as_str().unwrap().contains("already"),
+        "{again}"
+    );
+
+    let off_line = enqueue("acme/gadget", 5).await.unwrap();
+    assert_eq!(
+        off_line["error"],
+        "acme/gadget isn't one of line main's repos"
+    );
+    let bad_name = enqueue("gadget", 5).await.unwrap();
+    assert!(bad_name["error"].as_str().unwrap().contains("owner/name"));
+    let too_big = enqueue("acme/widget", i64::from(i32::MAX) + 1)
+        .await
+        .unwrap_err();
+    assert!(too_big.to_string().contains("2147483647"), "{too_big}");
 }
 
 async fn repo_private(api: &Api, run_id: Uuid) -> Option<bool> {

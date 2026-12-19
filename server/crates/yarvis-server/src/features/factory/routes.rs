@@ -11,11 +11,13 @@ use uuid::Uuid;
 
 use super::config::{FactoryConfig, get_factory_config, save_factory_config};
 use super::engine::tick_soon;
-use super::queue::{QueueError, QueueTicket, queue_ticket};
-use super::refine::stop_run_sessions;
-use super::requests::{Answer, AnswerError, Answered, answer_request, open_requests};
-use super::ship::drop_ship_stream;
-use super::store::{Direction, cancel_run, get_run, list_events, list_runs, move_run};
+use super::notes::{NoteError, NoteOutcome, add_note, unread_note_ids};
+use super::queue::{QueueError, QueueTicket, abandon_run, pause_refusal, pause_run, queue_ticket};
+use super::requests::{
+    Answer, AnswerError, AnswerVia, PAUSED_REFUSAL, answer_request, choose_one_of_text,
+    open_requests, run_requests,
+};
+use super::store::{Direction, get_run_detail, list_events, list_runs, move_run};
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::{json_body, parse_uuid};
@@ -26,9 +28,12 @@ const FINISHED_SHOWN: i64 = 20;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/runs", get(list_route).post(enqueue_route))
-        .route("/runs/{id}/events", get(events_route))
+        .route("/runs/{id}", get(detail_route))
         .route("/runs/{id}/cancel", post(cancel_route))
         .route("/runs/{id}/move", post(move_route))
+        .route("/runs/{id}/pause", post(pause_route))
+        .route("/runs/{id}/resume", post(resume_route))
+        .route("/runs/{id}/notes", post(note_route))
         .route("/requests", get(requests_route))
         .route("/requests/{id}/answer", post(answer_route))
         .route("/config", get(get_config_route).put(put_config_route))
@@ -78,42 +83,37 @@ async fn enqueue_route(State(state): State<AppState>, body: Bytes) -> ApiResult<
     Ok(Json(json!({ "run": run })).into_response())
 }
 
-async fn events_route(
+/// One run for its page: the run with its steps and reviews, its events,
+/// and every request it made.
+async fn detail_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     let db = state.db.pool()?;
     let id = run_id(&id)?;
-    if get_run(db, id).await?.is_none() {
+    let Some(run) = get_run_detail(db, id).await? else {
         return Err(ApiError::not_found());
-    }
+    };
     let events = list_events(db, id).await?;
-    Ok(Json(json!({ "events": events })).into_response())
+    let requests = run_requests(db, id).await?;
+    let unread_notes = unread_note_ids(db, id).await?;
+    Ok(Json(json!({
+        "run": run,
+        "events": events,
+        "requests": requests,
+        "unreadNoteIds": unread_notes,
+    }))
+    .into_response())
 }
 
 async fn cancel_route(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
-    let db = state.db.pool()?;
     let id = run_id(&id)?;
-    let Some(cancelled) = cancel_run(db, id).await? else {
+    if !abandon_run(&state, id).await? {
         return Err(ApiError::conflict("not found, or already finished"));
-    };
-    // A cancelled run's sessions are stopped, or the builder would carry on,
-    // open a PR nobody is waiting for, and run beside the next build past the
-    // limit. The engine archives the planning workspace.
-    stop_run_sessions(
-        &state,
-        id,
-        [cancelled.workspace_id, cancelled.planning_workspace_id],
-    )
-    .await;
-    // A shipping run's stream is dropped; its PR stays for the user.
-    if let Some(stream) = cancelled.owned_stream_id {
-        drop_ship_stream(db, stream).await;
     }
-    tick_soon(&state);
     Ok(Json(json!({ "ok": true })).into_response())
 }
 
@@ -143,6 +143,45 @@ async fn move_route(
     };
     let moved = move_run(db, id, direction).await?;
     Ok(Json(json!({ "moved": moved })).into_response())
+}
+
+async fn pause_route(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    pause_or_resume(&state, &id, true).await
+}
+
+async fn resume_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    pause_or_resume(&state, &id, false).await
+}
+
+async fn pause_or_resume(state: &AppState, id: &str, paused: bool) -> ApiResult<Response> {
+    let id = run_id(id)?;
+    if !pause_run(state, id, paused).await? {
+        return Err(ApiError::conflict(pause_refusal(paused)));
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    text: String,
+}
+
+async fn note_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let id = run_id(&id)?;
+    let input: NoteBody = json_body(&body)?;
+    let delivered = match add_note(&state, id, &input.text).await {
+        Ok(outcome) => outcome == NoteOutcome::Delivered,
+        Err(NoteError::Refused(reason)) => return Err(ApiError::bad_request(reason)),
+        Err(NoteError::Db(e)) => return Err(e.into()),
+    };
+    Ok(Json(json!({ "ok": true, "delivered": delivered })).into_response())
 }
 
 async fn get_config_route(State(state): State<AppState>) -> ApiResult<Json<FactoryConfig>> {
@@ -192,29 +231,17 @@ async fn answer_route(
         Answer {
             choice: input.choice,
             text: input.answer,
+            via: AnswerVia::FactoryPage,
         },
     )
     .await
     .map_err(|e| match e {
         AnswerError::NotFound => ApiError::not_found(),
         AnswerError::Closed => ApiError::conflict("that request was already answered"),
+        AnswerError::Paused => ApiError::conflict(PAUSED_REFUSAL),
+        AnswerError::NeedsChoice(labels) => ApiError::bad_request(choose_one_of_text(&labels)),
         AnswerError::Invalid(message) => ApiError::bad_request(message),
         AnswerError::Db(e) => e.into(),
     })?;
-    Ok(Json(match answered {
-        Answered::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
-        Answered::Approved => json!({ "ok": true, "approved": true }),
-        Answered::Restarted => json!({ "ok": true, "restarted": true }),
-        Answered::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
-        Answered::Failed => json!({ "ok": true, "failed": true }),
-        Answered::Shipped => json!({ "ok": true, "shipped": true }),
-        Answered::Ended => json!({ "ok": true, "ended": true }),
-        Answered::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
-        Answered::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
-        Answered::RequeueRefused { reason } => {
-            json!({ "ok": true, "ended": true, "requeueRefused": reason })
-        }
-        Answered::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
-    })
-    .into_response())
+    Ok(Json(answered.to_json()).into_response())
 }

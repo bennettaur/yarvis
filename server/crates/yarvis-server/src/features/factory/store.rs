@@ -97,6 +97,12 @@ pub struct FactoryRun {
     /// The PR head the run ships: the one its last review read, or the one
     /// the user chose to ship after the PR changed.
     pub shipped_head_sha: Option<String>,
+    /// When the user paused the run. While set, the engine starts nothing new
+    /// for it ([`set_paused`]).
+    pub paused_at: Option<Timestamp>,
+    /// How far the run's sessions have read the user's notes (`notes.rs`).
+    #[serde(skip)]
+    pub notes_read_through: Option<Timestamp>,
     #[serde(skip)]
     pub shipped_base_ref: Option<String>,
     #[serde(skip)]
@@ -182,6 +188,8 @@ impl FactoryRun {
             ship_stage: None,
             ship_stage_changed_at: None,
             shipped_head_sha: None,
+            paused_at: None,
+            notes_read_through: None,
             shipped_base_ref: None,
             pr_checked_at: None,
             criteria_reviews: Vec::new(),
@@ -334,7 +342,23 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     .fetch_all(db)
     .await?;
     live.extend(finished);
-    let ids: Vec<Uuid> = live.iter().map(|r| r.id).collect();
+    fill_children(db, &mut live).await?;
+    Ok(live)
+}
+
+/// One run with its steps and reviews, as the run page shows it.
+pub async fn get_run_detail(db: &PgPool, id: Uuid) -> sqlx::Result<Option<FactoryRun>> {
+    let Some(run) = get_run(db, id).await? else {
+        return Ok(None);
+    };
+    let mut runs = [run];
+    fill_children(db, &mut runs).await?;
+    let [run] = runs;
+    Ok(Some(run))
+}
+
+async fn fill_children(db: &PgPool, runs: &mut [FactoryRun]) -> sqlx::Result<()> {
+    let ids: Vec<Uuid> = runs.iter().map(|r| r.id).collect();
     let mut steps: HashMap<Uuid, Vec<FactoryStep>> = HashMap::new();
     let mut reviews: HashMap<Uuid, Vec<CriteriaReview>> = HashMap::new();
     let mut pr_reviews: HashMap<Uuid, Vec<PrReview>> = HashMap::new();
@@ -347,12 +371,12 @@ pub async fn list_runs(db: &PgPool, finished_limit: i64) -> sqlx::Result<Vec<Fac
     for step in steps_for_runs(db, &ids).await? {
         steps.entry(step.run_id).or_default().push(step);
     }
-    for run in &mut live {
+    for run in runs.iter_mut() {
         run.steps = steps.remove(&run.id).unwrap_or_default();
         run.criteria_reviews = reviews.remove(&run.id).unwrap_or_default();
         run.pr_reviews = pr_reviews.remove(&run.id).unwrap_or_default();
     }
-    Ok(live)
+    Ok(())
 }
 
 pub async fn list_events(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<FactoryEvent>> {
@@ -437,7 +461,10 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         return Ok(None);
     }
     let queued: Vec<(Uuid, Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT id, line_id, line_config FROM factory_runs WHERE status = 'queued'
+        // A paused run is passed over, so it holds up neither its line nor
+        // the queue.
+        "SELECT id, line_id, line_config FROM factory_runs
+         WHERE status = 'queued' AND paused_at IS NULL
          ORDER BY priority DESC, position, id",
     )
     .fetch_all(&mut *tx)
@@ -448,13 +475,13 @@ pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Opti
         if in_flight >= i64::from(cap) {
             continue;
         }
-        // Guarded on status: a cancel doesn't take the claim lock, so the run
-        // may have been cancelled since it was read.
+        // Guarded on status and pause: neither cancel nor pause takes the claim
+        // lock, so the run may have been cancelled or paused since it was read.
         let claimed = sqlx::query(
             "UPDATE factory_runs
              SET status = 'building', stage = 'refine', stage_changed_at = now(),
                  started_at = now(), updated_at = now()
-             WHERE id = $1 AND status = 'queued'",
+             WHERE id = $1 AND status = 'queued' AND paused_at IS NULL",
         )
         .bind(id)
         .execute(&mut *tx)
@@ -639,7 +666,7 @@ pub async fn claim_build_start(db: &PgPool) -> sqlx::Result<Option<FactoryRun>> 
         "UPDATE factory_runs SET stage = 'build', stage_changed_at = now(), updated_at = now()
          WHERE id = (
             SELECT id FROM factory_runs
-            WHERE status = 'building' AND stage = 'build_queued'
+            WHERE status = 'building' AND stage = 'build_queued' AND paused_at IS NULL
             ORDER BY stage_changed_at, id
             LIMIT 1 FOR UPDATE SKIP LOCKED)
          RETURNING id",
@@ -995,6 +1022,8 @@ pub struct BuildProgress {
     /// The run has an open request, such as the one for a vague ticket that
     /// holds a run between refine steps.
     pub open_request: bool,
+    /// The user paused the run.
+    pub paused: bool,
 }
 
 impl BuildProgress {
@@ -1027,7 +1056,8 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
                 s.status AS step_status,
                 COALESCE(s.unreported_turns, 0) AS unreported_turns,
                 EXISTS (SELECT 1 FROM factory_requests q
-                        WHERE q.run_id = f.id AND q.status = 'open') AS open_request
+                        WHERE q.run_id = f.id AND q.status = 'open') AS open_request,
+                f.paused_at IS NOT NULL AS paused
          FROM factory_runs f
          CROSS JOIN LATERAL (
             SELECT CASE WHEN f.stage IN ('refine', 'criteria_review') THEN f.planning_workspace_id
@@ -1051,4 +1081,48 @@ pub async fn building_progress(db: &PgPool) -> sqlx::Result<Vec<BuildProgress>> 
     )
     .fetch_all(db)
     .await
+}
+
+/// Pauses or resumes a queued or building run. Resuming gives a running step
+/// a fresh clock, as an answer does, so the pause doesn't count toward its
+/// time limit. False when the run is unknown, finished or shipping, or
+/// already paused or running as asked.
+pub async fn set_paused(db: &PgPool, id: Uuid, paused: bool) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    if lock_run(&mut tx, id).await?.is_none() {
+        return Ok(false);
+    }
+    let changed = sqlx::query(
+        "UPDATE factory_runs
+         SET paused_at = CASE WHEN $2 THEN now() END, updated_at = now()
+         WHERE id = $1 AND status IN ('queued', 'building')
+           AND (paused_at IS NULL) = $2",
+    )
+    .bind(id)
+    .bind(paused)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if !changed {
+        return Ok(false);
+    }
+    if !paused {
+        sqlx::query(
+            "UPDATE factory_steps SET running_since = now(), updated_at = now()
+             WHERE run_id = $1 AND status = 'running'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    record_event(
+        &mut *tx,
+        id,
+        if paused { "paused" } else { "resumed" },
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }

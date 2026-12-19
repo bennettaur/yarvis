@@ -39,13 +39,15 @@ use yarvis_db::Timestamp;
 pub use self::checker::{CheckerAnswer, Evidence, Problem, ProblemKind, ReviewVerdict};
 use self::checker::{answer_schema, checker_prompt, fenced_problems};
 use super::engine::tick_soon;
-use super::protocol::{checker_send_back_message, send_to_session};
+use super::notes::send_step_message;
+use super::protocol::checker_send_back_message;
 use super::refine::{GateReason, RefineSettings, fail_from_request, gate_or_build};
 use super::report::ticket;
 use super::requests::{
-    AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest, NewRunRequest,
-    REFINE_AGAIN_OPTION, REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
-    SEND_BACK_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
+    AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FactoryRequest,
+    NewRunRequest, REFINE_AGAIN_OPTION, REVIEW_AGAIN_OPTION, RequestKind, RequestOption,
+    RequestPurpose, SEND_BACK_OPTION, answer_pool, choose_one_of, insert_run_request,
+    record_answer, ring_for,
 };
 use super::review_run::{
     ALLOWED_TOOLS, ATTEMPTS_PER_ROUND, Attempt, DISALLOWED_TOOLS, EndedStep, Review,
@@ -170,7 +172,12 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
         return Ok(Due::Nothing);
     };
-    if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {
+    // A paused run waits with its result unsettled: settling could start the
+    // planner again or let the criteria through.
+    if run.status != "building"
+        || run.stage() != Some(Stage::CriteriaReview)
+        || run.paused_at.is_some()
+    {
         return Ok(Due::Nothing);
     }
     let Some(step_id) = live_review_step(&mut tx, Review::Criteria, run_id).await? else {
@@ -456,7 +463,7 @@ async fn settle_answer(
         start_step(&mut tx, run.id, StepKind::Refine, planning).await?;
         tx.commit().await?;
         let message = checker_send_back_message(&fenced_problems(&answer.problems));
-        let delivered = send_to_session(state, planning, &message).await;
+        let delivered = send_step_message(state, run.id, planning, &message).await;
         let detail = if delivered {
             "delivered"
         } else {
@@ -583,11 +590,12 @@ pub(super) async fn answer_review_failed(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     match choice {
-        Some(REVIEW_AGAIN_OPTION) => review_again(state, request, text).await,
-        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(REVIEW_AGAIN_OPTION) => review_again(state, request, text, via).await,
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, via, FAILED_BY_USER).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -596,6 +604,7 @@ async fn review_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
@@ -607,7 +616,7 @@ async fn review_again(
             "the planning workspace is gone, so the checker can't run; fail the run instead".into(),
         ));
     };
-    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     if run.status != "building" || run.stage() != Some(Stage::CriteriaReview) {

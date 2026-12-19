@@ -38,7 +38,7 @@ use super::queue::{QueueError, QueueTicket, queue_ticket};
 use super::refine::stop_run_sessions;
 use super::report::ticket;
 use super::requests::{
-    ACCEPT_CLOSE_OPTION, AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
+    ACCEPT_CLOSE_OPTION, AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER,
     FactoryRequest, KEEP_WAITING_OPTION, LEAVE_PR_OPTION, NewRunRequest, QUEUE_AGAIN_OPTION,
     REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose, SHIP_AS_IS_OPTION,
     STOP_RUN_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
@@ -748,29 +748,30 @@ pub(super) async fn answer_ship(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let purpose = RequestPurpose::parse(&request.purpose);
     let (how, drop_stream) = match (purpose, choice) {
         (Some(RequestPurpose::ShipStalled), Some(KEEP_WAITING_OPTION)) => {
-            return keep_waiting(state, request, text).await;
+            return keep_waiting(state, request, text, via).await;
         }
         (Some(RequestPurpose::PrClosed), Some(QUEUE_AGAIN_OPTION)) => {
-            return queue_again(state, request, text).await;
+            return queue_again(state, request, text, via).await;
         }
         (Some(RequestPurpose::PrHeadChanged), Some(SHIP_AS_IS_OPTION)) => {
-            return ship_new_head(state, request, text).await;
+            return ship_new_head(state, request, text, via).await;
         }
         (Some(RequestPurpose::PrHeadChanged), Some(REVIEW_AGAIN_OPTION)) => {
-            return review_new_head(state, request, text).await;
+            return review_new_head(state, request, text, via).await;
         }
         (Some(RequestPurpose::ShipStalled), Some(STOP_RUN_OPTION)) => (ShipEnd::HandedOff, true),
         (Some(RequestPurpose::PrClosed), Some(ACCEPT_CLOSE_OPTION)) => (ShipEnd::Closed, true),
         (Some(RequestPurpose::StreamDropped), Some(LEAVE_PR_OPTION)) => (ShipEnd::HandedOff, false),
         (Some(RequestPurpose::StreamDropped), Some(FAIL_OPTION)) => (ShipEnd::Failed, false),
-        _ => return Err(AnswerError::Invalid(choose_one_of(request))),
+        _ => return Err(choose_one_of(request)),
     };
     let choice = choice.unwrap_or_default();
-    let run = end_from_answer(state, request, text, choice, how).await?;
+    let run = end_from_answer(state, request, text, via, choice, how).await?;
     after_ending(state, &run, drop_stream).await;
     Ok(match how {
         ShipEnd::Failed => Answered::Failed,
@@ -785,6 +786,7 @@ async fn end_from_answer(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
     choice: &str,
     how: ShipEnd,
 ) -> Result<FactoryRun, AnswerError> {
@@ -793,7 +795,7 @@ async fn end_from_answer(
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(choice)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
     let error = (how == ShipEnd::Failed).then_some(FAILED_BY_USER);
@@ -826,13 +828,14 @@ async fn ship_new_head(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(SHIP_AS_IS_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(SHIP_AS_IS_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     if run.status != "pr_open" {
@@ -872,6 +875,7 @@ async fn review_new_head(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
@@ -883,7 +887,7 @@ async fn review_new_head(
             "the build workspace is gone, so the PR can't be reviewed".into(),
         ));
     };
-    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(REVIEW_AGAIN_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     let moved = sqlx::query(
@@ -910,13 +914,14 @@ async fn keep_waiting(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
     let run = lock_and_get_run(&mut tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(&mut tx, request.id, text, Some(KEEP_WAITING_OPTION)).await? {
+    if !record_answer(&mut tx, request.id, text, Some(KEEP_WAITING_OPTION), via).await? {
         return Err(AnswerError::Closed);
     }
     if run.status != "pr_open" {
@@ -943,9 +948,18 @@ async fn queue_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
-    let ended = end_from_answer(state, request, text, QUEUE_AGAIN_OPTION, ShipEnd::Closed).await?;
+    let ended = end_from_answer(
+        state,
+        request,
+        text,
+        via,
+        QUEUE_AGAIN_OPTION,
+        ShipEnd::Closed,
+    )
+    .await?;
     after_ending(state, &ended, true).await;
     let Some(line) = ended.line() else {
         return Ok(Answered::RequeueRefused {

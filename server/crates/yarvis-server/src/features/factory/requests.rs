@@ -11,8 +11,9 @@ use yarvis_db::Timestamp;
 
 use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
+use super::notes::send_step_message;
 use super::pr_review::answer_pr_review;
-use super::protocol::{resume_message, send_to_session};
+use super::protocol::resume_message;
 use super::refine::{answer_gate, answer_vague, stop_run_sessions};
 use super::ship::answer_ship;
 use super::steps::{
@@ -353,6 +354,17 @@ pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
     .await
 }
 
+/// Every request a run made, answered and cancelled ones included, oldest
+/// first.
+pub async fn run_requests(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<FactoryRequest>> {
+    sqlx::query_as(select_request!(
+        "WHERE q.run_id = $1 ORDER BY q.created_at, q.id"
+    ))
+    .bind(run_id)
+    .fetch_all(db)
+    .await
+}
+
 /// The open request holding up a step, if any.
 pub async fn open_request_for_step(
     db: &PgPool,
@@ -471,22 +483,36 @@ pub async fn cancel_open_requests(
 }
 
 /// Records the user's answer on an open request. False when it was already
-/// answered or cancelled.
+/// answered or cancelled. Refused while the run is paused, so an answer
+/// can't start work the user asked to hold. Callers hold the run lock, which
+/// pausing takes too.
 pub(super) async fn record_answer(
     conn: &mut PgConnection,
     id: Uuid,
     answer: Option<&str>,
     choice: Option<&str>,
-) -> sqlx::Result<bool> {
+    via: AnswerVia,
+) -> Result<bool, AnswerError> {
+    let paused: Option<bool> = sqlx::query_scalar(
+        "SELECT f.paused_at IS NOT NULL FROM factory_requests q
+         JOIN factory_runs f ON f.id = q.run_id WHERE q.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if paused == Some(true) {
+        return Err(AnswerError::Paused);
+    }
     let rows = sqlx::query(
         "UPDATE factory_requests
          SET status = 'answered', answer = $2, choice = $3,
-             answered_by = 'user', answered_via = 'factory-page', answered_at = now()
+             answered_by = 'user', answered_via = $4, answered_at = now()
          WHERE id = $1 AND status = 'open'",
     )
     .bind(id)
     .bind(answer)
     .bind(choice)
+    .bind(via.as_str())
     .execute(conn)
     .await?
     .rows_affected();
@@ -569,6 +595,10 @@ pub enum AnswerError {
     NotFound,
     /// Already answered or cancelled.
     Closed,
+    /// The run is paused; resuming it lets the answer through.
+    Paused,
+    /// The answer has to pick one of these option labels.
+    NeedsChoice(Vec<String>),
     Invalid(String),
     Db(sqlx::Error),
 }
@@ -608,10 +638,55 @@ pub enum Answered {
     HandedOff,
 }
 
+impl Answered {
+    /// What answering did, as the answer route and the assistant's tool
+    /// report it.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+            Self::Approved => json!({ "ok": true, "approved": true }),
+            Self::Restarted => json!({ "ok": true, "restarted": true }),
+            Self::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
+            Self::Failed => json!({ "ok": true, "failed": true }),
+            Self::Shipped => json!({ "ok": true, "shipped": true }),
+            Self::Ended => json!({ "ok": true, "ended": true }),
+            Self::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
+            Self::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
+            Self::RequeueRefused { reason } => {
+                json!({ "ok": true, "ended": true, "requeueRefused": reason })
+            }
+            Self::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
+        }
+    }
+}
+
+/// The refusal for an answer to a paused run.
+pub const PAUSED_REFUSAL: &str = "This run is paused. Resume it to answer, or cancel the run.";
+
+/// Where the user gave an answer, recorded on the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerVia {
+    FactoryPage,
+    /// Through the chat assistant's `factory_answer`, after the user
+    /// confirmed it.
+    Chat,
+}
+
+impl AnswerVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FactoryPage => "factory-page",
+            Self::Chat => "chat",
+        }
+    }
+}
+
 /// The user's answer to a request: an option label, free text, or both.
 pub struct Answer {
     pub choice: Option<String>,
     pub text: Option<String>,
+    pub via: AnswerVia,
 }
 
 /// The database pool for an answer handler, as an answer error.
@@ -623,14 +698,15 @@ pub(super) fn answer_pool(state: &AppState) -> Result<&PgPool, AnswerError> {
 }
 
 /// The refusal for an answer that picked no option where one is needed.
-pub(super) fn choose_one_of(request: &FactoryRequest) -> String {
-    let labels: Vec<String> = request
-        .options
-        .0
-        .iter()
-        .map(|o| format!("\"{}\"", o.label))
-        .collect();
-    format!("choose {}", labels.join(" or "))
+pub(super) fn choose_one_of(request: &FactoryRequest) -> AnswerError {
+    AnswerError::NeedsChoice(request.options.0.iter().map(|o| o.label.clone()).collect())
+}
+
+/// [`AnswerError::NeedsChoice`] as the page shows it. The labels go to the
+/// assistant fenced instead, since a session can write them.
+pub fn choose_one_of_text(labels: &[String]) -> String {
+    let quoted: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
+    format!("choose {}", quoted.join(" or "))
 }
 
 /// Records the user's answer and unblocks what the request held up.
@@ -671,20 +747,20 @@ pub async fn answer_request(
     let escalation = request.kind == RequestKind::Escalation;
     match request.purpose() {
         Some(RequestPurpose::Gate) if request.kind == RequestKind::Gate => {
-            return answer_gate(state, &request, choice, text).await;
+            return answer_gate(state, &request, choice, text, answer.via).await;
         }
         Some(RequestPurpose::VagueRefine) if escalation => {
-            return answer_vague(state, &request, choice, text).await;
+            return answer_vague(state, &request, choice, text, answer.via).await;
         }
         Some(RequestPurpose::ReviewFailed)
             if escalation && request.body_source() == BodySource::App =>
         {
-            return answer_review_failed(state, &request, choice, text).await;
+            return answer_review_failed(state, &request, choice, text, answer.via).await;
         }
         Some(RequestPurpose::PrReviewUnresolved | RequestPurpose::PrReviewFailed)
             if escalation && request.body_source() == BodySource::App =>
         {
-            return answer_pr_review(state, &request, choice, text).await;
+            return answer_pr_review(state, &request, choice, text, answer.via).await;
         }
         Some(
             RequestPurpose::ShipStalled
@@ -692,7 +768,7 @@ pub async fn answer_request(
             | RequestPurpose::StreamDropped
             | RequestPurpose::PrHeadChanged,
         ) if escalation && request.body_source() == BodySource::App => {
-            return answer_ship(state, &request, choice, text).await;
+            return answer_ship(state, &request, choice, text, answer.via).await;
         }
         _ => {}
     }
@@ -703,7 +779,7 @@ pub async fn answer_request(
         ));
     }
     if !question && choice.is_none() {
-        return Err(AnswerError::Invalid(choose_one_of(&request)));
+        return Err(choose_one_of(&request));
     }
 
     let mut tx = db.begin().await?;
@@ -712,7 +788,7 @@ pub async fn answer_request(
         Some(step_id) => lock_step(&mut tx, step_id).await?,
         None => None,
     };
-    if !record_answer(&mut tx, id, text, choice).await? {
+    if !record_answer(&mut tx, id, text, choice, answer.via).await? {
         return Err(AnswerError::Closed);
     }
 
@@ -739,7 +815,7 @@ pub async fn answer_request(
             reset_unreported_turns(&mut tx, step_id).await?;
             true
         }
-        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id).await?,
+        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id, true).await?,
         _ => false,
     };
     tx.commit().await?;
@@ -755,7 +831,7 @@ pub async fn answer_request(
     {
         Some((workspace_id, work)) => {
             let message = resume_message(question, work, choice, text);
-            let delivered = send_to_session(state, workspace_id, &message).await;
+            let delivered = send_step_message(state, request.run_id, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
             } else {

@@ -50,11 +50,12 @@ pub use self::reviewer::{CriterionResult, Finding, FindingKind, PrVerdict, Revie
 use self::reviewer::{DiffNote, EXPORT_DIR, answer_schema, fenced_findings, reviewer_prompt};
 use self::snapshot::forge_head;
 use super::engine::tick_soon;
-use super::protocol::{pr_fix_message, send_to_session, user_fix_message};
+use super::notes::send_step_message;
+use super::protocol::{pr_fix_message, user_fix_message};
 use super::refine::fail_from_request;
 use super::report::ticket;
 use super::requests::{
-    AnswerError, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FIX_AGAIN_OPTION,
+    AnswerError, AnswerVia, Answered, BodySource, FAIL_OPTION, FAILED_BY_USER, FIX_AGAIN_OPTION,
     FactoryRequest, NewRunRequest, REVIEW_AGAIN_OPTION, RequestKind, RequestOption, RequestPurpose,
     SHIP_AS_IS_OPTION, answer_pool, choose_one_of, insert_run_request, record_answer, ring_for,
 };
@@ -308,7 +309,9 @@ async fn settle_latest_attempt(state: &AppState, run_id: Uuid) -> sqlx::Result<D
     let Some(run) = lock_and_get_run(&mut tx, run_id).await? else {
         return Ok(Due::Nothing);
     };
-    if run.status != "building" || run.stage() != Some(Stage::PrReview) {
+    // A paused run waits with its result unsettled: settling could start a
+    // fix round or hand the PR to a ship stream.
+    if run.status != "building" || run.stage() != Some(Stage::PrReview) || run.paused_at.is_some() {
         return Ok(Due::Nothing);
     }
     let Some(workspace) = run.workspace_id else {
@@ -694,7 +697,7 @@ async fn settle_answer(
         tx.commit().await?;
         let pr_number = run.pr_number.unwrap_or_default();
         let message = pr_fix_message(pr_number, &fenced_findings(&answer.findings));
-        let delivered = send_to_session(state, ctx.workspace, &message).await;
+        let delivered = send_step_message(state, run.id, ctx.workspace, &message).await;
         let detail = if delivered {
             "delivered"
         } else {
@@ -884,14 +887,15 @@ pub(super) async fn answer_pr_review(
     request: &FactoryRequest,
     choice: Option<&str>,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let unresolved = request.purpose == RequestPurpose::PrReviewUnresolved.as_str();
     match choice {
-        Some(FAIL_OPTION) => fail_from_request(state, request, text, FAILED_BY_USER).await,
-        Some(REVIEW_AGAIN_OPTION) if !unresolved => review_again(state, request, text).await,
-        Some(FIX_AGAIN_OPTION) if unresolved => fix_again(state, request, text).await,
-        Some(SHIP_AS_IS_OPTION) if unresolved => ship_as_is(state, request, text).await,
-        _ => Err(AnswerError::Invalid(choose_one_of(request))),
+        Some(FAIL_OPTION) => fail_from_request(state, request, text, via, FAILED_BY_USER).await,
+        Some(REVIEW_AGAIN_OPTION) if !unresolved => review_again(state, request, text, via).await,
+        Some(FIX_AGAIN_OPTION) if unresolved => fix_again(state, request, text, via).await,
+        Some(SHIP_AS_IS_OPTION) if unresolved => ship_as_is(state, request, text, via).await,
+        _ => Err(choose_one_of(request)),
     }
 }
 
@@ -901,12 +905,13 @@ async fn take_answer(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
     choice: &str,
 ) -> Result<FactoryRun, AnswerError> {
     let run = lock_and_get_run(tx, request.run_id)
         .await?
         .ok_or(AnswerError::NotFound)?;
-    if !record_answer(tx, request.id, text, Some(choice)).await? {
+    if !record_answer(tx, request.id, text, Some(choice), via).await? {
         return Err(AnswerError::Closed);
     }
     if run.status != "building" || run.stage() != Some(Stage::PrReview) {
@@ -920,10 +925,11 @@ async fn review_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, REVIEW_AGAIN_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, REVIEW_AGAIN_OPTION).await?;
     let Some(workspace) = run.workspace_id else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so the PR can't be reviewed; fail the run instead".into(),
@@ -941,6 +947,7 @@ async fn fix_again(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let Some(answer) = text else {
         return Err(AnswerError::Invalid(
@@ -949,7 +956,7 @@ async fn fix_again(
     };
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, FIX_AGAIN_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, FIX_AGAIN_OPTION).await?;
     let (Some(workspace), Some(pr_number)) = (run.workspace_id, run.pr_number) else {
         return Err(AnswerError::Invalid(
             "the build workspace is gone, so nothing can fix the PR; fail the run instead".into(),
@@ -961,7 +968,13 @@ async fn fix_again(
     start_step(&mut tx, run.id, StepKind::Build, workspace).await?;
     tx.commit().await?;
     clear_request_bells(db, &[request.id]).await;
-    let delivered = send_to_session(state, workspace, &user_fix_message(pr_number, answer)).await;
+    let delivered = send_step_message(
+        state,
+        run.id,
+        workspace,
+        &user_fix_message(pr_number, answer),
+    )
+    .await;
     tick_soon(state);
     Ok(Answered::Resumed { delivered })
 }
@@ -971,10 +984,11 @@ async fn ship_as_is(
     state: &AppState,
     request: &FactoryRequest,
     text: Option<&str>,
+    via: AnswerVia,
 ) -> Result<Answered, AnswerError> {
     let db = answer_pool(state)?;
     let mut tx = db.begin().await?;
-    let run = take_answer(&mut tx, request, text, SHIP_AS_IS_OPTION).await?;
+    let run = take_answer(&mut tx, request, text, via, SHIP_AS_IS_OPTION).await?;
     if !pass_pr_review_in(&mut tx, run.id).await? {
         return Err(AnswerError::Closed);
     }
