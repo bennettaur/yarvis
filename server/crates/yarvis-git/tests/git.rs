@@ -1901,11 +1901,11 @@ async fn merges_the_base_without_running_hooks() {
         &t.clone,
         &["update-ref", "refs/remotes/origin/main", "HEAD"],
     );
-    t.commit("local.txt");
     let marker = plant_hook(&t.clone, "post-merge");
 
-    // The hook exits 1, which would also fail the merge's commit hooks had
-    // they run.
+    // A fast-forward, so the merge makes no commit: that would need an
+    // identity and, with the developer's config, a signature. Git still runs
+    // post-merge after one.
     assert_eq!(
         merge_base_into_worktree(default_git_runner(), &t.own, "main")
             .await
