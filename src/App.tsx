@@ -12,6 +12,7 @@ import CalendarView from "./components/calendar/CalendarView";
 import ClipboardPalette from "./components/clipboard/ClipboardPalette";
 import Dashboard from "./components/Dashboard";
 import FloatingApprovals from "./components/FloatingApprovals";
+import FactoryPanel from "./components/factory/FactoryPanel";
 import AgentFieldPanel from "./components/field/AgentFieldPanel";
 import HeadsDownPanel from "./components/headsDown/HeadsDownPanel";
 import HeadsDownQuestionDialog from "./components/headsDown/HeadsDownQuestionDialog";
@@ -496,6 +497,11 @@ export default function App() {
             {tab === "jobs" && <ScheduledJobsPanel />}
             {tab === "sessions" && <SessionsPanel />}
             {tab === "heads-down" && <HeadsDownPanel />}
+            {tab === "factory" && (
+              <FactoryPanel
+                onOpenWorkspace={(workspaceId) => navigateTo({ type: "workspace", workspaceId })}
+              />
+            )}
             {tab === "voice" && <VoicePanel />}
             {tab === "dashboard" && <Dashboard />}
             {tab === "settings" && (

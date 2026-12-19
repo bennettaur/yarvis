@@ -23,6 +23,7 @@ pub mod core;
 pub mod custom_providers;
 pub mod digest;
 pub mod events;
+pub mod factory;
 pub mod fencing;
 pub mod github;
 pub mod google;
@@ -101,6 +102,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/azure-boards", azure_boards::router())
         .nest("/chat", chat::router())
         .nest("/decision-playground", agents::decision_playground_router())
+        .nest("/factory", factory::router())
         .nest("/github", github::router())
         .nest("/github-auth", github::auth_router())
         .nest("/heads-down", heads_down::routes::router())
