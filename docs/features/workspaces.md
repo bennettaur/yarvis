@@ -773,9 +773,12 @@ next build in that workspace makes them again.
 
 Nothing else is ever deleted, and nothing is deleted on its own. The cleanup
 finds each folder again itself rather than taking a path from the page,
-never follows a symlink, and skips a workspace whose folder isn't inside the
-workspaces folder or that is no longer archived or merged by the time you
-click.
+skips a folder that is (or leads through) a symlink when it checks just
+before deleting, leaves the shared Cargo folder below alone, and skips a
+workspace whose folder isn't inside the workspaces folder or that is no
+longer archived or merged by the time you click. A workspace whose PRs have
+merged may still have an agent running; if it builds again, it rebuilds what
+was removed.
 
 ### A shared Cargo build folder
 
@@ -788,7 +791,11 @@ off by default, because sharing has costs: two workspaces building at once
 wait on each other's lock, and a binary at a fixed path such as
 `target/debug/yarvis-server` is overwritten by whichever workspace built last.
 A harness that sets its own `CARGO_TARGET_DIR` keeps it, and the Terminal tab
-is left alone. The scan shows the shared folder's size but never cleans it;
+is left alone. Yarvis doesn't add the folder to a workspace agent's Claude
+Code sandbox, since a folder every workspace writes lets one workspace's build
+leave artifacts another reuses. An agent whose sandbox limits writes to its
+workspace folder can't build into a folder outside it, so either put the path
+in your sandbox's `allowWrite` yourself or leave the setting off. The scan shows the shared folder's size but never cleans it;
 run `cargo clean` with `CARGO_TARGET_DIR` set to it when you want it gone.
 
 ## Working across workspaces with the assistant

@@ -65,13 +65,13 @@ pub async fn serve_with(setup: Setup) -> Server {
         state.pty.session_access().clone(),
         PtyOptions {
             shell: options.shell.clone().or_else(|| Some("/bin/sh".into())),
-            free_space_check: setup.free_space_check,
             ..options
         },
     );
     state
         .pty
         .set_server_ssh_agent(yarvis_server::ssh_agent::socket_path(&state));
+    state.pty.set_free_space_check(setup.free_space_check);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = app(state.clone());

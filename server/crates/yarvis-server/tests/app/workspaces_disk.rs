@@ -106,6 +106,91 @@ async fn cleanup_removes_only_the_build_folders_of_archived_workspaces() {
     assert_eq!(outcome["skipped"][0]["workspaceId"], active.to_string());
 }
 
+/// Adds a repo to the workspace with a cached PR in `state` (or none).
+async fn add_repo(api: &Api, workspace: Uuid, name: &str, pr_state: Option<&str>) {
+    let repo: Uuid = sqlx::query_scalar(
+        "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+         VALUES ($1, 'o', $1, $2, $3) RETURNING id",
+    )
+    .bind(name)
+    .bind(format!("https://github.com/o/{name}.git"))
+    .bind(format!("/tmp/primary-{name}"))
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    let branch = format!("yarvis/{name}");
+    let workspace_repo: Uuid = sqlx::query_scalar(
+        "INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path, status)
+         VALUES ($1, $2, $3, 'main', $4, 'ready') RETURNING id",
+    )
+    .bind(workspace)
+    .bind(repo)
+    .bind(&branch)
+    .bind(format!("/tmp/{name}"))
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    if let Some(state) = pr_state {
+        sqlx::query(
+            "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_state, head_branch)
+             VALUES ($1, 7, $2, $3)",
+        )
+        .bind(workspace_repo)
+        .bind(state)
+        .bind(&branch)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_workspace_is_cleanable_once_every_repo_has_merged() {
+    let api = Api::new().await;
+    let (merged, merged_target) = seed_workspace(&api, "landed", "active").await;
+    add_repo(&api, merged, "landed-a", Some("merged")).await;
+    let (half, half_target) = seed_workspace(&api, "half", "active").await;
+    add_repo(&api, half, "half-a", Some("merged")).await;
+    add_repo(&api, half, "half-b", None).await;
+
+    let (_, scan) = api.get("/api/workspaces/disk/build-folders").await;
+    assert_eq!(folder_for(&scan, merged)["cleanReason"], "merged");
+    assert_eq!(folder_for(&scan, half)["cleanReason"], Value::Null);
+
+    let (status, outcome) = api
+        .call(
+            "POST",
+            "/api/workspaces/disk/build-folders/clean",
+            Some(json!({"workspaceIds": [merged, half]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert!(!merged_target.exists());
+    assert!(
+        half_target.exists(),
+        "a repo without a merged PR lost its build"
+    );
+}
+
+#[tokio::test]
+async fn cleanup_leaves_the_shared_cargo_folder_even_inside_a_workspace() {
+    let api = Api::new().await;
+    let (archived, target) = seed_workspace(&api, "shared", "archived").await;
+    api.state
+        .settings
+        .set_shared_cargo_target_dir(Some(target.to_string_lossy().into_owned()))
+        .unwrap();
+    let (status, outcome) = api
+        .call(
+            "POST",
+            "/api/workspaces/disk/build-folders/clean",
+            Some(json!({"workspaceIds": [archived]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{outcome}");
+    assert!(target.exists());
+}
+
 #[tokio::test]
 async fn cleanup_never_follows_a_workspace_folder_outside_the_workspaces_root() {
     let api = Api::new().await;

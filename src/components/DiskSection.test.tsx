@@ -195,7 +195,7 @@ describe("DiskSection", () => {
 
     click(host, "Clean 1 build folder");
     await waitFor(
-      () => host.textContent?.includes("Removed 1 build folders") ?? false,
+      () => host.textContent?.includes("Removed 1 build folder,") ?? false,
       "the cleanup",
     );
     expect(cleaned).toEqual([["w-done"]]);

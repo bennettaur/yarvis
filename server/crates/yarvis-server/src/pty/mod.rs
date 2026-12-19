@@ -21,7 +21,7 @@ pub mod ws;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -136,10 +136,6 @@ pub struct PtyOptions {
     /// The pause between an agent send's text and its Enter. See
     /// [`INSTRUCTION_SUBMIT_DELAY`].
     pub submit_delay: Duration,
-    /// Whether a new agent session waits for free disk space (see
-    /// [`crate::disk`]). Tests turn it off: a runner's disk says nothing about
-    /// the code under test.
-    pub free_space_check: bool,
 }
 
 impl Default for PtyOptions {
@@ -151,7 +147,6 @@ impl Default for PtyOptions {
             client_queue: CLIENT_QUEUE,
             send_timeout: Duration::from_secs(10),
             submit_delay: INSTRUCTION_SUBMIT_DELAY,
-            free_space_check: true,
         }
     }
 }
@@ -173,6 +168,8 @@ struct Inner {
     session: SessionAccess,
     options: PtyOptions,
     next_client: AtomicU64,
+    /// See [`PtyManager::set_free_space_check`].
+    free_space_check: AtomicBool,
 }
 
 /// The harness a live agent session runs, so its tab is titled after it.
@@ -277,12 +274,20 @@ impl PtyManager {
                 session,
                 options,
                 next_client: AtomicU64::new(0),
+                free_space_check: AtomicBool::new(true),
             }),
         }
     }
 
     pub fn secrets(&self) -> &SecretBlob {
         &self.inner.secrets
+    }
+
+    /// Whether a new agent session waits for free disk space (see
+    /// [`crate::disk`]). On unless turned off; tests turn it off, since a
+    /// runner's disk says nothing about the code under test.
+    pub fn set_free_space_check(&self, on: bool) {
+        self.inner.free_space_check.store(on, Ordering::Relaxed);
     }
 
     pub fn options(&self) -> &PtyOptions {
@@ -318,7 +323,7 @@ impl PtyManager {
     /// launch, so space freed (or a threshold changed) applies to the next one.
     fn check_free_space(&self, cwd: &str) -> Result<(), String> {
         let thresholds = disk::Thresholds::from_settings(&self.inner.settings.snapshot());
-        if !self.inner.options.free_space_check || thresholds.critical_bytes == 0 {
+        if !self.inner.free_space_check.load(Ordering::Relaxed) || thresholds.critical_bytes == 0 {
             return Ok(());
         }
         let volumes = disk::volumes_of(&[PathBuf::from(cwd), std::env::temp_dir()]);

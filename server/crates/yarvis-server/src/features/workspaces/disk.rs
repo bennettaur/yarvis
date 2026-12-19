@@ -10,6 +10,7 @@
 //! archived or whose every repo's PR has merged. Whatever is deleted is a
 //! cache the next build recreates.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use super::service::{self, WorkspaceStatus, WorkspaceSummary};
@@ -103,18 +104,19 @@ enum CleanReason {
 /// Why a workspace's build folders may be cleaned, or `None` while it may
 /// still need them. Merged means every repo has a PR and every one of those
 /// (the repo's main PR, see `prs.rs`) has merged.
-fn clean_reason<'a>(
+fn clean_reason(
     status: WorkspaceStatus,
     repo_count: usize,
-    pr_states: impl ExactSizeIterator<Item = Option<&'a str>>,
+    pr_states: &[Option<&str>],
 ) -> Option<CleanReason> {
     match status {
         WorkspaceStatus::Archived => Some(CleanReason::Archived),
         WorkspaceStatus::Active | WorkspaceStatus::Error => {
-            let merged = repo_count > 0 && pr_states.len() == repo_count && {
-                let mut states = pr_states;
-                states.all(|s| s == Some("merged"))
-            };
+            // A repo with no PR yet has work nobody merged, so every repo
+            // needs one.
+            let merged = repo_count > 0
+                && pr_states.len() == repo_count
+                && pr_states.iter().all(|s| *s == Some("merged"));
             merged.then_some(CleanReason::Merged)
         }
         // Mid-change: provisioning or teardown owns the folder right now.
@@ -123,11 +125,12 @@ fn clean_reason<'a>(
 }
 
 fn summary_clean_reason(workspace: &WorkspaceSummary) -> Option<CleanReason> {
-    clean_reason(
-        workspace.status,
-        workspace.repo_names.len(),
-        workspace.prs.iter().map(|pr| pr.pr_state.as_deref()),
-    )
+    let states: Vec<Option<&str>> = workspace
+        .prs
+        .iter()
+        .map(|pr| pr.pr_state.as_deref())
+        .collect();
+    clean_reason(workspace.status, workspace.repo_names.len(), &states)
 }
 
 /// A build folder found in a workspace, with its size.
@@ -144,9 +147,10 @@ struct BuildFolder {
     bytes: u64,
 }
 
+/// A folder and the bytes it holds.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SharedFolder {
+struct SizedFolder {
     path: PathBuf,
     bytes: u64,
 }
@@ -158,7 +162,7 @@ struct BuildFolderScan {
     folders: Vec<BuildFolder>,
     /// `sharedCargoTargetDir`'s size, when it is set and exists. Never
     /// cleaned from here: every workspace builds into it.
-    shared_cargo_target: Option<SharedFolder>,
+    shared_cargo_target: Option<SizedFolder>,
 }
 
 /// The workspace's folder, when it exists and lies inside the workspaces
@@ -210,7 +214,6 @@ fn find_build_folders(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, BuildKin
 /// Bytes allocated under `path`, symlinks not followed. Unreadable entries
 /// count as nothing rather than failing the scan.
 fn allocated_bytes(path: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -265,7 +268,7 @@ fn scan(
     let shared_cargo_target = shared
         .map(PathBuf::from)
         .filter(|p| is_real_dir(p))
-        .map(|path| SharedFolder {
+        .map(|path| SizedFolder {
             bytes: allocated_bytes(&path),
             path,
         });
@@ -295,13 +298,27 @@ struct CleanBody {
     workspace_ids: Vec<Uuid>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Skipped {
+    workspace_id: Uuid,
+    reason: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CleanError {
+    path: PathBuf,
+    message: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CleanOutcome {
-    removed: Vec<SharedFolder>,
+    removed: Vec<SizedFolder>,
     /// Workspaces asked for that weren't cleaned, and why.
-    skipped: Vec<Value>,
-    errors: Vec<Value>,
+    skipped: Vec<Skipped>,
+    errors: Vec<CleanError>,
     freed_bytes: u64,
 }
 
@@ -312,41 +329,54 @@ fn clean_build_folders(
     workspaces_root: &Path,
     workspaces: &[WorkspaceSummary],
     asked: &[Uuid],
+    shared_cargo_target: Option<&Path>,
 ) -> CleanOutcome {
+    // Every workspace builds into it, so it is never one workspace's to clean,
+    // even when the user put it inside one.
+    let shared = shared_cargo_target.and_then(|p| std::fs::canonicalize(p).ok());
     let mut outcome = CleanOutcome::default();
     for id in asked {
         let Some(workspace) = workspaces.iter().find(|w| w.id == *id) else {
-            outcome
-                .skipped
-                .push(json!({"workspaceId": id, "reason": "no such workspace"}));
+            outcome.skipped.push(Skipped {
+                workspace_id: *id,
+                reason: "no such workspace",
+            });
             continue;
         };
         if summary_clean_reason(workspace).is_none() {
-            outcome.skipped.push(json!({
-                "workspaceId": id,
-                "reason": "not archived, and not every PR has merged",
-            }));
+            outcome.skipped.push(Skipped {
+                workspace_id: *id,
+                reason: "not archived, and not every PR has merged",
+            });
             continue;
         }
         for folder in scan_workspace(workspaces_root, workspace) {
-            // Checked again just before removing: the walk and the delete are
-            // apart, and a folder swapped for a symlink in between must not be
-            // followed.
-            if !is_real_dir(&folder.path) {
+            if shared
+                .as_deref()
+                .is_some_and(|s| s.starts_with(&folder.path) || folder.path.starts_with(s))
+            {
+                continue;
+            }
+            // Checked again just before removing, since the walk and the
+            // delete are apart: the scan's paths are canonical, so one that no
+            // longer resolves to itself had a folder on its way swapped for a
+            // symlink, and the leaf must still be a real directory.
+            let unchanged = std::fs::canonicalize(&folder.path).is_ok_and(|p| p == folder.path);
+            if !unchanged || !is_real_dir(&folder.path) {
                 continue;
             }
             match std::fs::remove_dir_all(&folder.path) {
                 Ok(()) => {
                     outcome.freed_bytes = outcome.freed_bytes.saturating_add(folder.bytes);
-                    outcome.removed.push(SharedFolder {
+                    outcome.removed.push(SizedFolder {
                         path: folder.path,
                         bytes: folder.bytes,
                     });
                 }
-                Err(e) => outcome.errors.push(json!({
-                    "path": folder.path,
-                    "message": e.to_string(),
-                })),
+                Err(e) => outcome.errors.push(CleanError {
+                    path: folder.path,
+                    message: e.to_string(),
+                }),
             }
         }
     }
@@ -361,8 +391,13 @@ async fn clean(
         .await
         .map_err(ApiError::from)?;
     let root = state.workspaces.root().to_path_buf();
+    let shared = state
+        .settings
+        .snapshot()
+        .shared_cargo_target_dir
+        .map(PathBuf::from);
     let outcome = tokio::task::spawn_blocking(move || {
-        clean_build_folders(&root, &workspaces, &body.workspace_ids)
+        clean_build_folders(&root, &workspaces, &body.workspace_ids, shared.as_deref())
     })
     .await
     .map_err(ApiError::internal)?;
@@ -404,18 +439,22 @@ fn disk_watchdog_job() -> JobDefinition {
                     .map_or(Level::Ok, |c| c.level);
                 let db = ctx.state.db.pool().map_err(|e| e.to_string())?;
                 let tightest = disk::tightest(&status.volumes);
-                match (status.level, tightest) {
-                    (Level::Ok, _) if previous != Level::Ok => {
-                        resolve_raised_attention(db, LOW_SPACE_KEY, AttentionSource::System)
-                            .await
-                            .map_err(|e| e.to_string())?;
+                // Acts only on a change of level: a run at the same level
+                // leaves the item as the user last saw (or dismissed) it. A
+                // move between warning and critical rewrites the pending item,
+                // whose text says whether sessions are paused.
+                if status.level != previous {
+                    match tightest {
+                        Some(volume) if status.level != Level::Ok => {
+                            let item = low_space_item(status.level, volume, status.thresholds);
+                            raise_attention(db, item).await.map_err(|e| e.to_string())?;
+                        }
+                        _ => {
+                            resolve_raised_attention(db, LOW_SPACE_KEY, AttentionSource::System)
+                                .await
+                                .map_err(|e| e.to_string())?;
+                        }
                     }
-                    (level, Some(volume)) if level > previous => {
-                        raise_attention(db, low_space_item(level, volume, status.thresholds))
-                            .await
-                            .map_err(|e| e.to_string())?;
-                    }
-                    _ => {}
                 }
                 Ok(JobResult {
                     detail: tightest.map(|v| {
@@ -463,7 +502,7 @@ mod tests {
     #[test]
     fn archived_workspaces_are_always_cleanable() {
         assert_eq!(
-            clean_reason(WorkspaceStatus::Archived, 1, [None].into_iter()),
+            clean_reason(WorkspaceStatus::Archived, 1, &[None]),
             Some(CleanReason::Archived)
         );
     }
@@ -471,7 +510,7 @@ mod tests {
     #[test]
     fn an_active_workspace_is_cleanable_only_once_every_repo_merged() {
         let reason = |repos, states: Vec<Option<&'static str>>| {
-            clean_reason(WorkspaceStatus::Active, repos, states.into_iter())
+            clean_reason(WorkspaceStatus::Active, repos, &states)
         };
         assert_eq!(reason(1, vec![Some("merged")]), Some(CleanReason::Merged));
         assert_eq!(
@@ -488,7 +527,7 @@ mod tests {
     #[test]
     fn a_workspace_mid_change_is_never_cleanable() {
         for status in [WorkspaceStatus::Creating, WorkspaceStatus::Archiving] {
-            assert_eq!(clean_reason(status, 1, [Some("merged")].into_iter()), None);
+            assert_eq!(clean_reason(status, 1, &[Some("merged")]), None);
         }
     }
 
