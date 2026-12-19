@@ -793,8 +793,14 @@ async fn openai_responses_generate_parses_a_litellm_translated_tool_call() {
         ]
     );
     assert_eq!(response.finish_reason, FinishReason::ToolCalls);
-    assert_eq!(response.usage.input_tokens, 20);
-    assert_eq!(response.usage.output_tokens, 9);
+    assert_eq!(
+        response.usage,
+        Usage {
+            input_tokens: 20,
+            output_tokens: 9,
+            ..Usage::default()
+        }
+    );
 }
 
 #[tokio::test]
@@ -904,24 +910,22 @@ async fn openai_responses_streams_a_json_answer_through_the_full_event_sequence(
     let body = server.request(0).json();
     assert_eq!(body["stream"], true);
     assert_eq!(body["text"]["format"]["type"], "json_schema");
-    let text: String = events
-        .iter()
-        .filter_map(|e| match e {
-            ModelEvent::TextDelta(piece) => Some(piece.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(text, answer);
+    // Only the deltas carry text: the done events repeat it whole.
     assert_eq!(
-        events.last(),
-        Some(&ModelEvent::Finish {
-            finish_reason: FinishReason::Stop,
-            usage: Usage {
-                input_tokens: 8,
-                output_tokens: 5,
-                ..Usage::default()
+        events,
+        vec![
+            ModelEvent::TextDelta(r#"{"ci"#.into()),
+            ModelEvent::TextDelta(r#"ty":"Par"#.into()),
+            ModelEvent::TextDelta(r#"is"}"#.into()),
+            ModelEvent::Finish {
+                finish_reason: FinishReason::Stop,
+                usage: Usage {
+                    input_tokens: 8,
+                    output_tokens: 5,
+                    ..Usage::default()
+                },
             },
-        })
+        ]
     );
 }
 
