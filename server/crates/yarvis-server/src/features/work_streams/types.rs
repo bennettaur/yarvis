@@ -268,6 +268,19 @@ pub struct WorkStreamShip {
     /// The last check of the repo's reviewBeforeMerge playbook step, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_gate: Option<ShipReviewGate>,
+    /// The user's go-ahead to ship the PR as it stood when they marked it.
+    /// Only the user's own route sets it, never a tool, and it counts only
+    /// while the PR's head is still the commit they marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_to_ship: Option<SafeToShip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeToShip {
+    /// The PR's head commit when the user marked it, read from GitHub.
+    pub head_sha: String,
+    pub at: String,
 }
 
 // Every item met, or the user said to merge anyway. An unmet check isn't

@@ -381,6 +381,8 @@ fn present_ship(ship: &WorkStreamShip, nonce: &str) -> Value {
         "stage": ship.stage,
         "stages": stages,
         "monitorUntil": ship.monitor_until,
+        // App-written from the user's own mark, so it isn't fenced.
+        "safeToShip": ship.safe_to_ship.as_ref().map(|s| json!({ "headSha": s.head_sha })),
         "log": ship.log.iter().map(|e| json!({
             "at": e.at,
             "stage": e.stage,
