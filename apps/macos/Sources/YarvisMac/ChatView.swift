@@ -6,64 +6,119 @@ import YarvisClient
 /// thread and an optional artifact pane.
 struct ChatView: View {
     @Bindable var chat: ChatModel
+    @State private var shortcuts = ChatShortcuts()
 
     var body: some View {
-        HStack(spacing: 0) {
+        HSplitView {
             if chat.historyOpen {
-                ChatHistory(chat: chat).frame(width: 256)
-                Divider()
+                ChatHistory(chat: chat).frame(minWidth: 180, idealWidth: 256, maxWidth: 480)
             }
-            HSplitView {
-                VStack(spacing: 0) {
-                    ChatTabStrip(chat: chat)
-                    Divider()
-                    if let thread = chat.activeThread {
-                        ChatPanel(thread: thread, chat: chat).id(thread.id)
-                    } else {
-                        Spacer()
-                    }
+            VStack(spacing: 0) {
+                ChatTabStrip(chat: chat)
+                Divider()
+                if let thread = chat.activeThread {
+                    ChatPanel(thread: thread, chat: chat).id(thread.id)
+                } else {
+                    Spacer()
                 }
-                .frame(minWidth: 420)
-                if let pane = chat.artifact {
-                    ChatArtifactPane(pane: pane, chat: chat)
-                }
+            }
+            .frame(minWidth: 420)
+            if let pane = chat.artifact {
+                ChatArtifactPane(pane: pane, chat: chat)
             }
         }
         .environment(\.chatLinkRouter, ChatLinkRouter { chat.follow($0) })
         .environment(\.workspaceNames, chat.workspaceNames)
+        .background(WindowReader { shortcuts.window = $0 })
         .onAppear {
             chat.becameVisible()
             chat.mcp.startPolling()
+            shortcuts.install(chat)
         }
-        .onDisappear { chat.mcp.stopPolling() }
+        .onDisappear {
+            chat.mcp.stopPolling()
+            shortcuts.remove()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             chat.becameVisible()
         }
     }
 }
 
-/// Every chat, newest first. Ones open in a tab read brighter, and the
-/// front tab's is highlighted.
+/// The Chat page's keys, live only while the page is on screen and only in
+/// its own window: Cmd-T new tab, Cmd-W close tab, Ctrl-Tab and
+/// Ctrl-Shift-Tab to switch tabs, Cmd-L to jump to the composer.
+@MainActor
+private final class ChatShortcuts {
+    weak var window: NSWindow?
+    private var monitor: Any?
+
+    func install(_ chat: ChatModel) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak chat] event in
+            MainActor.assumeIsolated {
+                guard let self, let chat else { return false }
+                return self.handle(event, chat)
+            } ? nil : event
+        }
+    }
+
+    func remove() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// True when the key was one of the page's.
+    private func handle(_ event: NSEvent, _ chat: ChatModel) -> Bool {
+        // A sheet or a menu in front of the window gets its keys.
+        guard let window, event.window === window, window.attachedSheet == nil else { return false }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let tabKey: UInt16 = 48
+        if event.keyCode == tabKey, mods == .control || mods == [.control, .shift] {
+            chat.cycleTab(by: mods.contains(.shift) ? -1 : 1)
+            return true
+        }
+        guard mods == .command else { return false }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "t": chat.newTab()
+        case "w": chat.close(chat.tabs.activeId)
+        case "l": chat.focusComposer()
+        default: return false
+        }
+        return true
+    }
+}
+
+/// Every chat, newest first, with a search over their titles. Ones open in
+/// a tab read brighter, and the front tab's is highlighted.
 private struct ChatHistory: View {
     @Bindable var chat: ChatModel
+    @State private var query = ""
 
     var body: some View {
+        let shown = filterChatSessions(chat.sessions, query: query)
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Chats").font(.headline)
                 Spacer()
                 Button { chat.historyOpen = false } label: { Image(systemName: "sidebar.left") }
-                    .buttonStyle(.borderless).help("Hide chats")
+                    .buttonStyle(.borderless).help("Hide chat history")
             }
             .padding(10)
+            TextField("Search chats", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal, 10).padding(.bottom, 6)
             if let error = chat.sessionsError {
                 Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(.horizontal, 10)
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    ForEach(chat.sessions) { row($0) }
+                    ForEach(shown) { row($0) }
                 }
                 .padding(.horizontal, 6)
+                if shown.isEmpty, !chat.sessions.isEmpty {
+                    Text("No chats match.").font(.callout).foregroundStyle(.secondary).padding(10)
+                }
             }
         }
     }
@@ -71,10 +126,10 @@ private struct ChatHistory: View {
     private func row(_ s: ChatSession) -> some View {
         let title = s.title ?? "Untitled chat"
         let active = chat.activeThread?.sessionId == s.id
-        let open = chat.isOpen(sessionId: s.id)
+        let openTab = chat.tabId(showing: s.id)
         return Button { chat.openSession(s.id) } label: {
             Text(title).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(active || open ? .primary : .secondary)
+                .foregroundStyle(active || openTab != nil ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(active ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 5))
@@ -82,8 +137,19 @@ private struct ChatHistory: View {
         }
         .buttonStyle(.plain)
         .help(title)
+        .contextMenu {
+            Button("Open") { chat.openSession(s.id) }
+            if let openTab {
+                Button("Close Tab") { chat.close(openTab) }
+            }
+            Divider()
+            Button("Copy Title") { copyToPasteboard(title) }
+        }
     }
 }
+
+/// Dragged tabs travel as this prefix and the tab's id.
+private let chatTabDragPrefix = "yarvis-chat-tab:"
 
 private struct ChatTabStrip: View {
     @Bindable var chat: ChatModel
@@ -92,38 +158,79 @@ private struct ChatTabStrip: View {
         HStack(spacing: 4) {
             if !chat.historyOpen {
                 Button { chat.historyOpen = true } label: { Image(systemName: "sidebar.left") }
-                    .buttonStyle(.borderless).help("Show chats")
+                    .buttonStyle(.borderless).help("Show chat history")
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    ForEach(chat.tabs.tabs) { tab($0) }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(chat.tabs.tabs) { ChatTabButton(chat: chat, tab: $0).id($0.id) }
+                    }
+                }
+                .onAppear { proxy.scrollTo(chat.tabs.activeId) }
+                .onChange(of: chat.tabs.activeId) { _, id in
+                    withAnimation { proxy.scrollTo(id) }
                 }
             }
             Button { chat.newTab() } label: { Image(systemName: "plus") }
-                .buttonStyle(.borderless).help("New chat")
+                .buttonStyle(.borderless).help("New chat (⌘T)")
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
     }
+}
 
-    private func tab(_ tab: ChatTabsState.Tab) -> some View {
+/// One tab: a button that brings it to the front, its close button, a menu
+/// with Close and Close Others, and dragging to reorder.
+private struct ChatTabButton: View {
+    let chat: ChatModel
+    let tab: ChatTabsState.Tab
+    @State private var hovering = false
+    @State private var width: CGFloat = 0
+
+    var body: some View {
         let label = chat.label(tab)
         let thread = chat.thread(tab.id)
         let active = chat.tabs.activeId == tab.id
-        return HStack(spacing: 5) {
-            if thread?.awaitingApproval == true {
-                Circle().fill(.orange).frame(width: 7, height: 7).help("\(label) — needs your approval")
-            } else if thread?.busy == true {
-                BusyDot()
+        let waiting = thread?.awaitingApproval == true
+        HStack(spacing: 2) {
+            Button { chat.select(tab.id) } label: {
+                HStack(spacing: 5) {
+                    if waiting {
+                        Circle().fill(.orange).frame(width: 7, height: 7)
+                    } else if thread?.busy == true {
+                        BusyDot()
+                    }
+                    Text(label).lineLimit(1).frame(maxWidth: 160, alignment: .leading)
+                }
+                .padding(.leading, 8).padding(.vertical, 4)
+                .contentShape(Rectangle())
             }
-            Text(label).lineLimit(1).frame(maxWidth: 160, alignment: .leading)
+            .buttonStyle(.plain)
+            .help(waiting ? "\(label) — needs your approval" : label)
+            .accessibilityAddTraits(active ? .isSelected : [])
             Button { chat.close(tab.id) } label: { Image(systemName: "xmark").font(.caption2) }
-                .buttonStyle(.borderless).help("Close tab")
+                .buttonStyle(.borderless)
+                .opacity(active || hovering ? 1 : 0.3)
+                .help("Close tab (⌘W)")
+                .accessibilityLabel("Close \(label)")
+                .padding(.trailing, 6)
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(active ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 6))
-        .contentShape(Rectangle())
-        .onTapGesture { chat.select(tab.id) }
-        .help(label)
+        .background(active ? Color.accentColor.opacity(0.15) : (hovering ? Color.secondary.opacity(0.1) : .clear),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .background(GeometryReader { geo in Color.clear.onAppear { width = geo.size.width } })
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Close") { chat.close(tab.id) }
+            Button("Close Others") { chat.closeOthers(tab.id) }
+                .disabled(chat.tabs.tabs.count < 2)
+        }
+        .draggable(chatTabDragPrefix + tab.id)
+        .dropDestination(for: String.self) { items, location in
+            guard let dragged = items.first, dragged.hasPrefix(chatTabDragPrefix) else { return false }
+            let id = String(dragged.dropFirst(chatTabDragPrefix.count))
+            guard id != tab.id else { return false }
+            chat.move(id, onto: tab.id, after: location.x > width / 2)
+            return true
+        }
     }
 }
 
@@ -171,32 +278,44 @@ struct ChatPanel: View {
     }
 }
 
-/// The messages, sticking to the newest until the user scrolls up.
+/// The messages, sticking to the newest until the user scrolls away from it
+/// by any means (wheel, trackpad, scroller or keyboard).
 private struct ChatConversation: View {
     let thread: ChatThread
     @State private var pinned = true
-    @State private var hovering = false
-    @State private var wheelMonitor: Any?
 
     var body: some View {
+        let shown = thread.messages.filter { $0.role == "user" || $0.role == "assistant" }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    ForEach(thread.messages.filter { $0.role == "user" || $0.role == "assistant" }) {
+                    ForEach(shown) {
                         MessageRow(message: $0, thread: thread)
                     }
                     if thread.showsLive { liveTurn }
                     Color.clear.frame(height: 1).id("end")
-                        .onAppear { pinned = true }
                 }
                 .padding(16)
+                .background(ScrollEndWatcher { pinned = $0 })
             }
-            .onHover { hovering = $0 }
-            .onAppear {
-                proxy.scrollTo("end", anchor: .bottom)
-                installWheelMonitor()
+            .overlay {
+                if shown.isEmpty && !thread.showsLive {
+                    if thread.loading {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Loading…").foregroundStyle(.secondary)
+                        }
+                    } else if thread.error == nil {
+                        VStack(spacing: 8) {
+                            Image(systemName: "bubble.left.and.bubble.right").font(.title2)
+                            Text("Start a conversation. Set a provider key in Settings if the picker shows \"(no key)\".")
+                                .multilineTextAlignment(.center)
+                        }
+                        .foregroundStyle(.secondary).padding(32)
+                    }
+                }
             }
-            .onDisappear { removeWheelMonitor() }
+            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             .onChange(of: thread.live) { if pinned { proxy.scrollTo("end", anchor: .bottom) } }
             .onChange(of: thread.messages) { if pinned { proxy.scrollTo("end", anchor: .bottom) } }
             .overlay(alignment: .bottomTrailing) {
@@ -233,24 +352,56 @@ private struct ChatConversation: View {
         }
     }
 
-    /// Scrolling up with the wheel over the conversation releases the pin.
-    /// Growth from streaming moves the end out of view too, so only the
-    /// user's own scroll counts.
-    private func installWheelMonitor() {
-        guard wheelMonitor == nil else { return }
-        let hover = $hovering
-        let pin = $pinned
-        wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            MainActor.assumeIsolated {
-                if hover.wrappedValue, event.scrollingDeltaY > 0 { pin.wrappedValue = false }
+}
+
+/// Reports whether the enclosing scroll view sits at its bottom each time
+/// its scroll position moves. Only a scroll moves the position, never
+/// content growing below it, so streaming can't unpin the view and an
+/// item appearing can't re-pin it.
+private struct ScrollEndWatcher: NSViewRepresentable {
+    let atBottom: (Bool) -> Void
+
+    @MainActor final class Coordinator {
+        var atBottom: (Bool) -> Void
+        weak var observed: NSClipView?
+        /// Only touched on the main actor, and by `deinit` once nothing else holds the coordinator.
+        nonisolated(unsafe) var token: NSObjectProtocol?
+
+        init(_ atBottom: @escaping (Bool) -> Void) { self.atBottom = atBottom }
+
+        deinit { token.map(NotificationCenter.default.removeObserver) }
+
+        func attach(to view: NSView) {
+            guard let scroll = view.enclosingScrollView, observed !== scroll.contentView else { return }
+            token.map(NotificationCenter.default.removeObserver)
+            let clip = scroll.contentView
+            observed = clip
+            clip.postsBoundsChangedNotifications = true
+            token = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+            ) { [weak self, weak clip] _ in
+                MainActor.assumeIsolated {
+                    guard let clip, let doc = clip.documentView else { return }
+                    // Close enough to count as the end, so a pixel of rounding doesn't unpin.
+                    let slack: CGFloat = 24
+                    let distance = doc.frame.height - clip.bounds.maxY
+                    self?.atBottom(distance <= slack)
+                }
             }
-            return event
         }
     }
 
-    private func removeWheelMonitor() {
-        if let wheelMonitor { NSEvent.removeMonitor(wheelMonitor) }
-        wheelMonitor = nil
+    func makeCoordinator() -> Coordinator { Coordinator(atBottom) }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { [weak view] in if let view { context.coordinator.attach(to: view) } }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.atBottom = atBottom
+        DispatchQueue.main.async { [weak view] in if let view { context.coordinator.attach(to: view) } }
     }
 }
 
@@ -364,6 +515,16 @@ private struct ChatComposer: View {
                 Toggle("Thinking", isOn: $chat.reasoningOn).toggleStyle(.checkbox).font(.caption)
                     .help("Ask the model to show its reasoning, when it can")
                 ModelPicker(thread: thread, providers: chat.providers)
+                if modelTakesEffort(chat.providers, provider: thread.provider, model: thread.model) {
+                    Picker("Effort", selection: $chat.effort) {
+                        Text("Default effort").tag(ReasoningEffort?.none)
+                        ForEach(ReasoningEffort.allCases, id: \.self) {
+                            Text("\($0.label) effort").tag(Optional($0))
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize().font(.caption)
+                    .help(ReasoningEffort.hint)
+                }
                 if let error = chat.providersError {
                     Label("Couldn't load models", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.red).help(error)
@@ -382,6 +543,7 @@ private struct ChatComposer: View {
         }
         .padding(12)
         .onAppear { focused = true }
+        .onChange(of: chat.composerFocusRequest) { focused = true }
     }
 }
 

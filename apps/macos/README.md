@@ -113,20 +113,28 @@ archived) are shared.
 Native:
 
 - **Chat.** Threads open in tabs, and each tab runs its own turn, so a reply
-  keeps streaming while you work in another. The Chats sidebar collapses.
+  keeps streaming while you work in another. On the Chat page Cmd-T opens a
+  tab, Cmd-W closes one, Ctrl-Tab / Ctrl-Shift-Tab switch, and Cmd-L focuses
+  the composer. Tabs drag to reorder and have Close and Close Others in
+  their menu. The Chats sidebar collapses, resizes, searches titles, and has
+  Open, Close Tab and Copy Title in each row's menu. A thread shows a
+  loading state while it opens and the web's hint when it's empty.
   Return sends and Shift-Return adds a line; a message sent during a reply
   is queued, and the queue waits after a turn fails or is stopped. Stop
-  (Cmd-.) ends the turn, and a model picker sits by the composer. Thinking
+  (Cmd-.) ends the turn, and a model picker sits by the composer, with an
+  effort picker for a model tagged `reasoning`. Thinking
   sends `reasoning` and shows the model's reasoning for the live turn. Tool
-  calls are cards folded under a summary line. A sent message can be edited
-  and resent, and a failed turn retried. The approval bar answers with A
+  calls are cards folded under a summary line. Every message has Copy, and
+  a sent message can be edited and resent (buttons, or the message's
+  menu); a failed turn can be retried. The thread follows a reply until you
+  scroll away by any means, and follows again once you're back at the end. The approval bar answers with A
   and D, and offers Always allow for MCP tools. Replies render as markdown
   with lists, tables and quotes; http(s) links open in the browser, and
   `yarvis://` links and workspace ids open the place they name. Artifacts
   open in a side pane (Excalidraw ones in the web UI). In an untrusted
   artifact, `yarvis://` links stay inert; web links still open in the
   browser. An MCP bar offers sign-in or reconnect for
-  servers that aren't usable.
+  servers that aren't usable, and says so with Retry when it couldn't check.
 - **Omni.** Describe a layout in the Builder and press Build; the canvas
   fills in as the model streams, and follow-ups edit it. The Builder
   shares the Chat tab's model pick, collapses to a rail, and has Clear.

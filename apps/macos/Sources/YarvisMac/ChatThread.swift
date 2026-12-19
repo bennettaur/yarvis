@@ -20,6 +20,8 @@ final class ChatThread: Identifiable {
 
     private(set) var sessionId: String?
     private(set) var messages: [ChatMessage] = []
+    /// True while a saved thread's messages are being read.
+    private(set) var loading = false
     /// The turn on screen: streaming, or failed with its tool activity kept.
     private(set) var live = LiveTurn()
     /// The live reply parsed for display, kept current by `flush`.
@@ -90,6 +92,8 @@ final class ChatThread: Identifiable {
     private func loadMessages(_ id: String) async {
         let load = UUID()
         loadId = load
+        loading = true
+        defer { if loadId == load { loading = false } }
         do {
             let loaded = try await client.chatMessages(sessionId: id)
             guard loadId == load, sessionId == id else { return }
@@ -177,9 +181,10 @@ final class ChatThread: Identifiable {
         let id = UUID()
         turnId = id
         let reasoningOn = chat?.reasoningOn ?? false
+        let effort = modelTakesEffort(chat?.providers ?? [], provider: provider, model: model) ? chat?.effort : nil
         turn = Task {
             await runTurn(id: id, text: text, provider: provider, model: model, reasoning: reasoningOn,
-                          rewindTo: rewindTo, resend: resend)
+                          effort: effort, rewindTo: rewindTo, resend: resend)
         }
         return true
     }
@@ -189,7 +194,7 @@ final class ChatThread: Identifiable {
     }
 
     private func runTurn(id: UUID, text: String, provider: String, model: String, reasoning: Bool,
-                         rewindTo: String?, resend: Bool) async {
+                         effort: ReasoningEffort?, rewindTo: String?, resend: Bool) async {
         defer { if turnId == id { turn = nil } }
         resetLive()
         showsLive = true
@@ -206,7 +211,8 @@ final class ChatThread: Identifiable {
             guard let sessionId else { return }
             messages = messagesForTurn(messages, text: text, sessionId: sessionId, rewindTo: rewindTo, resend: resend)
             let stream = try client.sendChat(ChatTurn(sessionId: sessionId, message: text, provider: provider,
-                                                      model: model, reasoning: reasoning, rewindTo: rewindTo))
+                                                      model: model, reasoning: reasoning, effort: effort,
+                                                      rewindTo: rewindTo))
             for try await event in stream where turnId == id {
                 applyStreamed(event)
             }
