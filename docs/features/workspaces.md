@@ -1072,6 +1072,10 @@ points at, if anything.
   item marks it read. An item raised by something already on screen never
   sends an OS notification. Nothing clears itself while the window is in the
   background. Questions are the exception; see below.
+- **Notifications lead back.** Clicking an item's OS notification brings
+  Yarvis forward and opens the item, as clicking its row in the bell would.
+  If it was answered or dismissed in the meantime, the click still takes you
+  to where it came from.
 - **Marked where it happened.** A workspace with something pending is marked in
   the workspace list, and its tab is marked in the tab strip.
 - **Questions are answered in place.** When a session asks you something
