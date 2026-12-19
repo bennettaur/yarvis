@@ -132,7 +132,7 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
             VerificationClaim(claim: "Expires", source: "ABC-1", status: "missing", evidence: "No TTL.", path: "c.ts", line: 2),
         ], gaps: [])
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
-        #expect(md.contains("### Must read\n\n- `db.ts:3-9`: Migrations What it does: Adds the cache table.\n  - Looks off (line 5): Drops a column"))
+        #expect(md.contains("### Must read\n\n- `db.ts:3-9`: Migrations\n  - What it does: Adds the cache table.\n  - Looks off (line 5): Drops a column"))
         #expect(md.contains("- **Logo** (outlier, low risk)\n  > Swaps it\n  > Files: `logo.svg`\n  > Question for the author: Why here?"))
         #expect(md.contains("In no theme: `x.md`"))
         #expect(md.contains("- **[missing] Expires** (from ABC-1) (`c.ts:2`)\n  > No TTL."))

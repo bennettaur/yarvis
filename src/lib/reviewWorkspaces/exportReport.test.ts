@@ -537,7 +537,7 @@ describe("verificationReportMarkdown", () => {
     };
     const md = verificationReportMarkdown(input({ report: full }));
     expect(md).toContain(
-      "- `src/upload.ts`: Does the loop stop after three tries? What it does: Retries a failed upload. Why: A failing upload would retry forever.",
+      "- `src/upload.ts`: Does the loop stop after three tries? Why: A failing upload would retry forever.\n  - What it does: Retries a failed upload.",
     );
     expect(md).toContain(
       "- **Retry uploads** (core, high risk)\n  > Retries a failed upload.\n  > Risk: A retry loop with no cap hangs the client.\n  > Proof it's handled:\n  > - Gives up after three (`src/upload.test.ts:20`)\n  > Not covered: Add a test for a timeout.",

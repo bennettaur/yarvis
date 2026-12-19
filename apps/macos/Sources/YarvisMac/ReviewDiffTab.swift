@@ -204,8 +204,8 @@ private struct ReviewChangedFileDiff: View {
     }
 }
 
-/// Why the verification report wants this file read, and what its checks
-/// found in it, each a click from its line. Model-written, so plain text.
+/// What this file's change does, why the verification report wants it read,
+/// and what its checks found in it, each a click from its line. Model-written, so plain text.
 private struct ReviewReportNotes: View {
     let purpose: String?
     let reason: String?

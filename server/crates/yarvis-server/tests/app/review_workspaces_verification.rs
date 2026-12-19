@@ -1095,7 +1095,8 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
         done["report"]["mustRead"],
         json!([{
             "path": "src/a.ts",
-            "purpose": "Changes a.", "reason": "the change",
+            "purpose": "Changes a.",
+            "reason": "the change",
             "why": "",
             "flags": [{ "note": "b is never read; check it is used", "line": 2 }],
         }])

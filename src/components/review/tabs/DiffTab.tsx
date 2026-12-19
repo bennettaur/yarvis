@@ -321,9 +321,9 @@ function ChangedFileDiff({
 }
 
 /**
- * Why the verification report wants this file read, and what its checks
- * found in it, each a click from its line. The same lines are highlighted in
- * the diff.
+ * What this file's change does, why the verification report wants it read, and
+ * what its checks found in it, each a click from its line. The same lines are
+ * highlighted in the diff.
  */
 function ReportNotes({
   purpose,

@@ -190,7 +190,7 @@ private func summarySection(_ report: VerificationReport) -> String? {
             let flags = (m.flags ?? []).map { f in
                 "\n  - Looks off\(f.line.flatMap { $0 != 0 ? " (line \($0))" : nil } ?? ""): \(line(f.note))"
             }
-            let purpose = m.purpose.flatMap { $0.isEmpty ? nil : " What it does: \(line($0))" } ?? ""
+            let purpose = m.purpose.flatMap { $0.isEmpty ? nil : "\n  - What it does: \(line($0))" } ?? ""
             return "- \(code(m.path + rangeSuffix(m.lines))): \(line(m.reason))\(purpose)\(flags.joined())"
         }
         parts.append("### Must read\n\n\(list.joined(separator: "\n"))")
