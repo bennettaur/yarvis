@@ -6,19 +6,30 @@ import type { IssueRepo, IssueSummary } from "../../lib/issues/types";
  * Create-issue dialog for GitHub: pick one of the repos configured to pull
  * issues, enter a title and optional description. Returns the created issue to
  * the caller so it can open or refresh it.
+ *
+ * An error report opens it prefilled (`initialTitle`, `initialBody`) with a
+ * `notice` above the fields, so the user reads what will be filed first.
  */
 export default function GithubCreateIssueModal({
   repos,
   onClose,
   onCreated,
+  heading = "New GitHub issue",
+  initialTitle = "",
+  initialBody = "",
+  notice,
 }: {
   repos: IssueRepo[];
   onClose: () => void;
   onCreated: (issue: IssueSummary) => void;
+  heading?: string;
+  initialTitle?: string;
+  initialBody?: string;
+  notice?: React.ReactNode;
 }) {
   const [repoId, setRepoId] = useState(repos[0]?.id ?? "");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [title, setTitle] = useState(initialTitle);
+  const [body, setBody] = useState(initialBody);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +59,7 @@ export default function GithubCreateIssueModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6">
       <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900">
         <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3">
-          <h3 className="text-sm font-medium text-zinc-100">New GitHub issue</h3>
+          <h3 className="text-sm font-medium text-zinc-100">{heading}</h3>
           <button
             type="button"
             onClick={onClose}
@@ -60,6 +71,7 @@ export default function GithubCreateIssueModal({
         </div>
 
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+          {notice && <div className="text-xs text-zinc-400">{notice}</div>}
           {error && <p className="text-xs text-red-400">{error}</p>}
           <label className="block text-xs text-zinc-400">
             Repository
@@ -90,7 +102,7 @@ export default function GithubCreateIssueModal({
               value={body}
               onChange={(e) => setBody(e.target.value)}
               placeholder="Optional description (Markdown)"
-              rows={8}
+              rows={initialBody ? 14 : 8}
               className={`mt-1 ${inputClass}`}
             />
           </label>

@@ -53,6 +53,9 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "settings", label: "Settings", icon: "settings", pinBottom: true },
 ];
 
+/** Where `App` keeps the open tab, which the crash screen reads to name the page. */
+export const ACTIVE_TAB_KEY = "yarvis.activeTab";
+
 export function tabLabel(tab: Tab): string {
   return NAV_ITEMS.find((i) => i.id === tab)?.label ?? tab;
 }

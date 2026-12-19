@@ -28,7 +28,7 @@ import ScheduledJobsPanel from "./components/ScheduledJobsPanel";
 import SessionsPanel from "./components/SessionsPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import AppShell from "./components/shell/AppShell";
-import { type Tab, tabLabel } from "./components/shell/nav";
+import { ACTIVE_TAB_KEY, type Tab, tabLabel } from "./components/shell/nav";
 import {
   attentionSurfaceOf,
   TERMINAL_SURFACE_KEY,
@@ -69,14 +69,14 @@ import { getWip, type WipItem } from "./lib/wip";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem("yarvis.activeTab") as Tab | null;
+    const saved = localStorage.getItem(ACTIVE_TAB_KEY) as Tab | null;
     return saved ?? "chat";
   });
   // Drives the nav badge; AlarmTakeover owns the full-screen overlay itself.
   const ringingAlarms = useRingingAlarms();
 
   useEffect(() => {
-    localStorage.setItem("yarvis.activeTab", tab);
+    localStorage.setItem(ACTIVE_TAB_KEY, tab);
   }, [tab]);
   const [omniChatOpen, setOmniChatOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);

@@ -7,7 +7,7 @@ import YarvisClient
 @MainActor @Observable
 final class ChatModel {
     unowned let app: AppModel
-    private let client: YarvisClient
+    let client: YarvisClient
 
     var sessions: [ChatSession] = []
     var sessionsError: String?
