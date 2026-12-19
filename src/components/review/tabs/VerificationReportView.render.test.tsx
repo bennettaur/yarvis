@@ -126,6 +126,7 @@ describe("VerificationReportView", () => {
         {
           path: "src/cache.ts",
           reason: "Does a write evict the cached profile?",
+          purpose: "Caches profile reads.",
           why: "Users would see their old profile after editing it.",
           lines: { start: 9, end: 10 },
         },
@@ -162,6 +163,7 @@ describe("VerificationReportView", () => {
       );
       try {
         const text = textOf(host.innerHTML);
+        expect(text).toContain("What it does: Caches profile reads.");
         expect(text).toContain("Answer while reading: Does a write evict the cached profile?");
         expect(text).toContain(
           "Why it matters: Users would see their old profile after editing it.",

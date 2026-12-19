@@ -37,6 +37,11 @@ pub struct MergeReview {
     pub prs: Vec<Value>,
     /// Why the feedback couldn't be checked, when it couldn't.
     pub unchecked: Option<String>,
+    /// The text the call would type into a workspace's session, when it types
+    /// any. Shown because an instruction that only mentions merging is held
+    /// like one that merges.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 fn nav(target: &AttentionNavTarget) -> Value {
