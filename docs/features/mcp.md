@@ -298,6 +298,31 @@ workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
 
+### Tracking the checked-out branch
+
+A workspace session that can use `add_worktree` also gets
+`track_current_branch`. It is for when the agent creates and checks out a new
+branch in a repo's own worktree, such as one stacked on the branch the
+workspace started on. It makes the workspace track that branch, so Yarvis
+shows its PR, diff and sync. See
+[Workspaces](workspaces.md#tracking-a-new-branch).
+
+| Argument | What it is |
+| --- | --- |
+| `repo` | The repo's folder in the workspace, or its name |
+
+The branch comes from git, never from the agent. It answers with
+`previousBranch`, `branch`, `changed` (false when nothing needed to change) and
+`unlinkedPrs`, the PRs from the previous branch it unlinked. It refuses a
+detached HEAD, the repo's base or default branch, a branch that isn't in the
+local clone, and a branch another active workspace uses. The agent is held to
+more than the button: the new branch has to be stacked on the one the
+workspace tracks (it contains that branch's commits), and it can't be a branch
+any workspace has used, archived ones included, or one of this workspace's
+added worktrees. A PR the user unlinked stays unlinked. Like `add_worktree`,
+it needs one of the workspace's own terminals, because it widens the sandbox
+to the new branch.
+
 ### Linking a pull request
 
 A workspace session also gets `link_pull_request`, for telling Yarvis about a

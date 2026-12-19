@@ -527,6 +527,24 @@ private let fileJSON = #"{"path":"a.ts","content":"one","unreadable":null,"hash"
         #expect(body?["workspaceId"] == .string("w"))
     }
 
+    @Test func trackingTheCheckedOutBranchPostsToItsRoute() async throws {
+        let (c, id) = client(200, #"{"branch":"stacked","changed":true}"#)
+        try await c.trackCurrentBranch(id: "w", repo: "wr")
+        let reqs = StubProtocol.recorded(id).map(\.0)
+        #expect(reqs.map(\.httpMethod) == ["POST"])
+        #expect(reqs.map { $0.url?.path } == ["/api/sidecar/api/workspaces/w/repos/wr/track-branch"])
+    }
+
+    @Test func branchDriftNamesOnlyAnotherCheckedOutBranch() {
+        let on = { (branch: String?) in
+            SyncStatus(ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: branch)
+        }
+        #expect(branchDrift(on("stacked"), tracked: "topic") == "stacked")
+        #expect(branchDrift(on("topic"), tracked: "topic") == nil)
+        #expect(branchDrift(on(nil), tracked: "topic") == nil)
+        #expect(branchDrift(nil, tracked: "topic") == nil)
+    }
+
     @Test func unlinkCallsNameWhatTheyUnlink() async throws {
         let (c, id) = client(200, #"{"ok":true}"#)
         try await c.unlinkWorkspacePr(id: "w", repo: "wr", number: 12)
