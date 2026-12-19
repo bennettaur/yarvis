@@ -297,9 +297,14 @@ struct CreateIssueBody {
     body: String,
 }
 
+/// Where the app's "Report this error" files its reports (`ERROR_REPORT_REPO`
+/// in `src/lib/errorReport.ts`). The create route takes it even when the user
+/// doesn't pull its issues, since most users never will.
+pub(crate) const ERROR_REPORT_REPO: (&str, &str) = ("bennettaur", "yarvis");
+
 /// Opens an issue in a repo configured to pull issues (the set the create
-/// dialog offers), so this route can't open issues in any repo the token can
-/// write to.
+/// dialog offers) or in `ERROR_REPORT_REPO`, so this route can't open issues
+/// in any repo the token can write to.
 async fn create_route(
     State(state): State<AppState>,
     Path((p, owner, repo)): Path<(String, String, String)>,
@@ -313,10 +318,12 @@ async fn create_route(
     if len16(&input.body) > MAX_BODY {
         return Err(Failure::bad_request("body is too long"));
     }
+    let reporting_an_error = (owner.as_str(), repo.as_str()) == ERROR_REPORT_REPO;
     let configured = list_issue_repos(&db).await?;
-    if !configured
-        .iter()
-        .any(|r| r.owner == owner && r.repo == repo)
+    if !reporting_an_error
+        && !configured
+            .iter()
+            .any(|r| r.owner == owner && r.repo == repo)
     {
         return Err(Failure::bad_request(format!(
             "repo {owner}/{repo} is not set to pull issues"

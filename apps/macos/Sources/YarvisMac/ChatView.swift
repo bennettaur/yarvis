@@ -143,6 +143,7 @@ private struct BusyDot: View {
 struct ChatPanel: View {
     @Bindable var thread: ChatThread
     let chat: ChatModel
+    @State private var reporting: TurnFailure?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -162,11 +163,16 @@ struct ChatPanel: View {
             }
             if let error = thread.error {
                 ErrorNotice(error: error, canRetry: !thread.busy && thread.messages.contains { $0.role == "user" },
-                            retry: { thread.retry() }, dismiss: { thread.error = nil })
+                            retry: { thread.retry() }, report: { reporting = error }, dismiss: { thread.error = nil })
             }
             McpConnectionBar(model: chat.mcp)
             QueuedMessages(thread: thread)
             ChatComposer(thread: thread, chat: chat)
+        }
+        .sheet(isPresented: Binding(get: { reporting != nil }, set: { if !$0 { reporting = nil } })) {
+            if let reporting {
+                ReportErrorSheet(client: chat.client, view: "Chat", failure: reporting)
+            }
         }
     }
 }
@@ -259,6 +265,7 @@ private struct ErrorNotice: View {
     let error: TurnFailure
     let canRetry: Bool
     let retry: () -> Void
+    let report: () -> Void
     let dismiss: () -> Void
     @State private var showDetail = false
 
@@ -272,6 +279,7 @@ private struct ErrorNotice: View {
                     Button(showDetail ? "Hide details" : "Details") { showDetail.toggle() }
                 }
                 if canRetry { Button("Retry", action: retry) }
+                Button("Report this error", action: report)
                 Button(action: dismiss) { Image(systemName: "xmark") }.help("Dismiss")
             }
             .buttonStyle(.borderless)

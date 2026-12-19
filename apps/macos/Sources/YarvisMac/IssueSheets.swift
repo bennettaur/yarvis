@@ -49,6 +49,82 @@ struct GithubCreateIssueSheet: View {
     }
 }
 
+/// "Report this error": the create-issue sheet on Yarvis's repo, prefilled
+/// with the failure, the app version, the OS and the server's recent log, all
+/// redacted. Nothing is filed until the user presses Create.
+struct ReportErrorSheet: View {
+    let client: YarvisClient
+    let view: String
+    let failure: TurnFailure
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var bodyText = ""
+    @State private var prepared = false
+    @State private var busy = false
+    @State private var filed: IssueSummary?
+    @State private var error: String?
+
+    var body: some View {
+        SheetFrame(title: "Report this error", error: error) {
+            Text("This files a public issue on \(ErrorReport.owner)/\(ErrorReport.repo) with your GitHub account. Tokens, keys, email addresses and your user name were removed, but read the text before you create it.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let filed {
+                Text("Reported as \(filed.displayId)").font(.callout)
+            } else if prepared {
+                TextField("Title", text: $title, prompt: Text("Short title"))
+                LabeledEditor(label: "Description", placeholder: "Optional description (Markdown)", text: $bodyText)
+                    .frame(minHeight: 260)
+            } else {
+                ProgressView("Preparing report…")
+            }
+        } buttons: {
+            if filed != nil {
+                Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+            } else {
+                Button("Cancel") { dismiss() }
+                Button(busy ? "Creating…" : "Create") { create() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || !prepared || title.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .task { await prepare() }
+    }
+
+    private func prepare() async {
+        var lines: [String] = []
+        var logError: String?
+        do {
+            lines = try await client.logs(minLevel: "info").entries.suffix(ErrorReport.logLines).map(\.formatted)
+        } catch {
+            logError = error.localizedDescription
+        }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let report = ErrorReport.build(view: view, message: failure.message, detail: failure.detail,
+                                       appVersion: "\(version) (Mac app)",
+                                       os: "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)",
+                                       logLines: lines, logError: logError)
+        title = report.title
+        bodyText = report.body
+        prepared = true
+    }
+
+    private func create() {
+        busy = true
+        error = nil
+        Task {
+            do {
+                filed = try await client.createIssue(
+                    owner: ErrorReport.owner, repo: ErrorReport.repo,
+                    title: title.trimmingCharacters(in: .whitespaces),
+                    body: bodyText.trimmingCharacters(in: .whitespacesAndNewlines))
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
 /// New JIRA issue: a project and issue type (sub-tasks left out, since they
 /// can't stand alone), a summary and an optional description.
 struct JiraCreateIssueSheet: View {

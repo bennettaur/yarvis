@@ -31,8 +31,11 @@ Native:
 - Sign-in and sign-out, the code prompt for `reauth_required`, the
   events socket and the vault unlock screen.
 - Chat: tabs with concurrent turns, queued messages, reasoning, tool
-  cards, edit and resend, the approval bar, artifacts and the MCP
-  connection bar.
+  cards, edit and resend, the approval bar, artifacts, the MCP
+  connection bar and **Report this error** on a failed turn
+  (`ErrorReport.swift` builds the same redacted report as the web's
+  `errorReport.ts`, from `GET /api/logs`, and files it with the create-issue
+  route).
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
   spec patches are split, patched and prompted as `@json-render/core`
   does (`OmniSpec.swift`), except that an array index more than one past
