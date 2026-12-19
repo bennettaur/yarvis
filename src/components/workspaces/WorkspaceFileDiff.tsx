@@ -61,13 +61,15 @@ export default function WorkspaceFileDiff({
     }
   }, [workspaceId, repoId, path, worktree]);
 
+  const showPreview = canPreview && preview;
+
   useEffect(() => {
-    if (preview) void loadFile();
-  }, [preview, loadFile]);
+    if (showPreview) void loadFile();
+  }, [showPreview, loadFile]);
 
   const refresh = () => {
     void load();
-    if (preview) void loadFile();
+    if (showPreview) void loadFile();
   };
 
   useEffect(() => {
@@ -105,7 +107,7 @@ export default function WorkspaceFileDiff({
       </div>
       {review.error && <p className="shrink-0 px-3 py-1 text-xs text-red-400">{review.error}</p>}
       <div className="min-h-0 flex-1">
-        {preview ? (
+        {showPreview ? (
           <PreviewBody file={file} error={fileError} />
         ) : error ? (
           <p className="p-3 text-xs text-red-400">{error}</p>

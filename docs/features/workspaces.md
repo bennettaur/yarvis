@@ -575,7 +575,7 @@ Hovering a row shows a ✎ that opens the file in the editor instead.
 
 A markdown file's diff has **Diff** and **Preview** in its header. **Preview**
 renders the worktree's current copy, re-read by **Refresh**. Raw HTML isn't
-rendered, and images show as their address rather than being loaded.
+rendered, and images aren't loaded.
 
 A diff from **Changed** takes review comments, the way a PR review does:
 

@@ -250,9 +250,13 @@ private struct PrsFileDiff: View {
 
     private func loadPreview() async {
         guard showPreview else { return }
+        // A new head's text replaces the old one's, so the old render doesn't stand in meanwhile.
+        previewText = nil
+        previewError = nil
         do {
-            previewText = try await detail.client.prFileContent(detail.ref, path: file.filename, sha: headSha)
-            previewError = nil
+            let text = try await detail.client.prFileContent(detail.ref, path: file.filename, sha: headSha)
+            guard !Task.isCancelled else { return }
+            previewText = text
         } catch {
             if !Task.isCancelled { previewError = error.localizedDescription }
         }

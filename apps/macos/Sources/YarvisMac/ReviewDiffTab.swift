@@ -53,6 +53,7 @@ private struct ReviewChangedFileDiff: View {
     private var hasBase: Bool { file.status != "added" }
     private var hasHead: Bool { file.status != "deleted" }
     private var canPreview: Bool { hasHead && !file.binary && isMarkdownPath(path) }
+    private var showPreview: Bool { canPreview && preview }
     private var report: VerificationReport? { context.pr.checklist.value?.report }
     private var mustRead: VerificationMustRead? { report?.mustRead?.first { $0.path == path } }
 
@@ -123,7 +124,7 @@ private struct ReviewChangedFileDiff: View {
             }
             Spacer(minLength: 8)
             if canPreview { DiffPreviewPicker(preview: $preview) }
-            if !(canPreview && preview) { Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox) }
+            if !showPreview { Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox) }
             if hasHead {
                 Button("Open file") { context.openTab(.file(prId: pr.prId, path: path)) }
                     .buttonStyle(.link)
@@ -150,7 +151,7 @@ private struct ReviewChangedFileDiff: View {
             ReviewCodeNote(text: "Binary file — no text diff to show.")
         } else if base?.tooLarge == true || head?.tooLarge == true {
             ReviewCodeNote(text: "This file is too large to show here (\(file.additions) additions, \(file.deletions) deletions).")
-        } else if canPreview && preview, let head {
+        } else if showPreview, let head {
             MarkdownPreview(content: head.content)
         } else if let document, document.new.lines.isEmpty && (document.old?.lines.isEmpty ?? true) {
             ReviewCodeNote(text: "This file is empty.")
