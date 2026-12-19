@@ -127,16 +127,23 @@ Native:
   approvals, then the web's Overview, Routines, History and Settings
   tabs, and the merge pop-ups. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
-  connects, so the lists are read again on each connect. Every routine
+  connects, so the lists are read again on each connect. A drop keeps
+  the live pass; the read after the reconnect drops it once the pass
+  list shows it finished or the run is gone (`HeadsDownLive.reconcile`).
+  Reconnects back off from 1 to 30 seconds (`Backoff`). Every routine
   route (`GET`, `POST /routines`, `POST /routines/reload`,
   `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
   the whole list, which replaces the one shown. A routine's status
   label (`routineStatus`), cadence and the summary line follow
   `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
   switch in the heads-down settings, not a file write, and the settings
-  form doesn't send those switches. The review stream and the newer
-  settings (always on, night shift, the pass limit, ship watching) are
-  still web only.
+  form doesn't send those switches. The form does send night shift
+  and the pass limit as `null` to clear them, and `alwaysOn` only
+  when it differs from the config the form opened with, since Stop
+  turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
+  web's `HeadsDownSettings.tsx`). The header's `passesToday` and
+  `maxPassesPerDay` come from the state. The Overview's review stream
+  reads `/api/review-prep/stream` with the lists.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
