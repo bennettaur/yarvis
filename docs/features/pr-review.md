@@ -82,6 +82,10 @@ as two. If the branch lookup fails or is slow, the list loads without nesting.
 - **Whole file** shows the complete file with its changes still highlighted,
   plus a strip down the edge marking where the changes fall. The full text is
   fetched only when you ask for it.
+- A markdown file (`.md` or `.markdown`) has **Diff** and **Preview** in its
+  header. **Preview** renders the file as it is at the PR's head, fetched when
+  you pick it. Raw HTML in the file isn't rendered, and images show as their
+  address rather than being loaded. A removed file has no preview.
 - Two copy buttons sit beside each filename: the repo-relative path, and the
   provider's link to the file at the commit the PR points at. They are always
   in the diff header, and appear in the file list when you hover a row. See

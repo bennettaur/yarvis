@@ -227,6 +227,13 @@ extension YarvisClient {
         return try await get(PrFile.self, Self.prPath(ref, "/file" + Self.prsQuery([("path", file.filename)])))
     }
 
+    /// A file's full text at a commit, which a markdown file's preview renders.
+    public func prFileContent(_ ref: PrRef, path: String, sha: String) async throws -> String {
+        struct Content: Decodable { let content: String }
+        return try await get(Content.self, Self.prPath(ref, "/content" + Self.prsQuery([("path", path), ("ref", sha)])))
+            .content
+    }
+
     /// The last review wherever it was made, and how far `head` is past it.
     public func providerReviewMark(_ ref: PrRef, head: String?) async throws -> ProviderReviewMark {
         var items = ref.queryItems

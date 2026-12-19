@@ -168,6 +168,15 @@ struct PrsFileDiffs: View {
 private struct PrsFileDiff: View {
     let detail: PrsDetailModel
     let file: PrFile
+    @State private var preview = false
+    @State private var previewText: String?
+    @State private var previewError: String?
+
+    private var headSha: String { detail.files.value?.headSha ?? detail.detail.value?.headSha ?? "" }
+    /// A removed file has no new version to render, and without a head commit
+    /// there is nothing to read the file at.
+    private var canPreview: Bool { isMarkdownPath(file.filename) && file.status != "removed" && !headSha.isEmpty }
+    private var showPreview: Bool { canPreview && preview }
 
     var body: some View {
         let path = file.filename
@@ -177,9 +186,10 @@ private struct PrsFileDiff: View {
             header(open: open, isViewed: isViewed)
             if open {
                 Divider()
-                diffBody
+                if showPreview { previewBody } else { diffBody }
             }
         }
+        .task(id: showPreview ? headSha : nil) { await loadPreview() }
         .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.25)))
         .opacity(isViewed ? 0.75 : 1)
@@ -187,7 +197,6 @@ private struct PrsFileDiff: View {
 
     private func header(open: Bool, isViewed: Bool) -> some View {
         let path = file.filename
-        let headSha = detail.files.value?.headSha ?? detail.detail.value?.headSha ?? ""
         return HStack(spacing: 8) {
             Button {
                 detail.setOpen(path, !open)
@@ -213,6 +222,7 @@ private struct PrsFileDiff: View {
                 Text(file.status).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if open && canPreview { DiffPreviewPicker(preview: $preview) }
             Button {
                 detail.toggleViewed(path)
             } label: {
@@ -225,6 +235,27 @@ private struct PrsFileDiff: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
+    }
+
+    @ViewBuilder
+    private var previewBody: some View {
+        if let previewError {
+            Text("Could not load this file: \(previewError)").font(.caption).foregroundStyle(.red).padding(10)
+        } else if let previewText {
+            MarkdownPreview(content: previewText, scrolls: false)
+        } else {
+            ProgressView("Loading file…").controlSize(.small).padding(10)
+        }
+    }
+
+    private func loadPreview() async {
+        guard showPreview else { return }
+        do {
+            previewText = try await detail.client.prFileContent(detail.ref, path: file.filename, sha: headSha)
+            previewError = nil
+        } catch {
+            if !Task.isCancelled { previewError = error.localizedDescription }
+        }
     }
 
     @ViewBuilder
