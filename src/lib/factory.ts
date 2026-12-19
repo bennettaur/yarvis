@@ -17,6 +17,10 @@ export interface FactoryRun {
   sourceNumber: number;
   sourceTitle: string;
   sourceUrl: string;
+  /** The line it was queued on; null only for runs queued before lines. */
+  lineId: string | null;
+  /** The line's name when the run was queued, kept after a rename or delete. */
+  lineName: string | null;
   status: FactoryRunStatus;
   priority: number;
   position: number;
@@ -38,20 +42,20 @@ export interface FactoryEvent {
   createdAt: string;
 }
 
+/** How many build at once is each line's own rule, in Settings. */
 export interface FactoryConfig {
-  maxInFlight: number;
   paused: boolean;
   /** A build with no linked PR after this long fails. */
   buildTimeoutMinutes: number;
 }
 
-/** The server's `MAX_IN_FLIGHT`: the most builds it runs at once. */
-export const MAX_IN_FLIGHT = 8;
-
 export const FACTORY_CACHE_KEYS = {
   runs: "factory:runs",
   config: "factory:config",
   repos: "factory:repos",
+  /** The core settings, for the lines and the warning threshold. Settings'
+   *  Factory lines section invalidates it on save. */
+  settings: "factory:settings",
 };
 
 async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -70,6 +74,7 @@ export async function listFactoryRuns(): Promise<FactoryRun[]> {
 }
 
 export async function enqueueFactoryRun(input: {
+  lineId: string;
   repoId: string;
   number: number;
   priority?: number;

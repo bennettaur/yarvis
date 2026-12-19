@@ -51,10 +51,16 @@ Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
 
 ### Repo playbooks
 
-Each repo can carry a prompt for each step of shipping a PR, from CI to
-production, one text area each under **Settings → Repositories →
-Playbooks**:
+Each repo can carry prompts for working in it and for each step of shipping
+a PR, from CI to production, one text area each under **Settings →
+Repositories → Playbooks**:
 
+- **Build and test**: how to build, lint and run tests locally beyond the
+  setup script, and which commands are slow or flaky. The
+  [factory](factory.md) puts it in every builder's brief for the repo.
+- **Tooling**: the tools to use in the repo and what each is for, such as
+  CLIs, internal dashboards and MCP servers by name. The factory's briefs
+  carry it too.
 - **CI**: how to handle failing or flaky checks.
 - **Pick a reviewer**: who should review a PR, and how to choose.
 - **Review feedback**: how to handle review comments and change requests.

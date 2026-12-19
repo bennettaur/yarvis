@@ -5,8 +5,18 @@ import type { ReportSection } from "./reviewWorkspaces/verification";
 // Mirrors the server's MAX_PLAYBOOK_CHARS, PLAYBOOK_KEYS and RepoPlaybooks.
 export const PLAYBOOK_MAX_CHARS = 4000;
 
-/** The prompts a repo can carry for shipping a PR, in the order Settings shows them. */
+/** The prompts a repo can carry for working in it and shipping a PR, in the order Settings shows them. */
 export const PLAYBOOK_FIELDS = [
+  {
+    key: "buildAndTest",
+    label: "Build and test",
+    hint: "How to build, lint and run tests locally beyond the setup script, and which commands are slow or flaky.",
+  },
+  {
+    key: "tooling",
+    label: "Tooling",
+    hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
+  },
   {
     key: "ci",
     label: "CI",

@@ -1,9 +1,17 @@
 //! The factory's rows: runs and their events.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use sqlx::PgPool;
+use sqlx::types::Json;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
+
+use crate::factory_lines::{
+    FactoryLine, InFlight, InFlightMode, MAX_FACTORY_IN_FLIGHT, MAX_LINE_IN_FLIGHT,
+    WARN_MAX_IN_FLIGHT,
+};
 
 /// A run, with its repo's name for display.
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
@@ -21,6 +29,15 @@ pub struct FactoryRun {
     #[serde(skip)]
     pub source_body: String,
     pub source_url: String,
+    /// The line it was queued on. `None` only for runs queued before lines.
+    pub line_id: Option<String>,
+    /// The line as it was when the run was queued, which the build follows.
+    /// Read with [`FactoryRun::line`].
+    #[serde(skip)]
+    pub line_config: Option<serde_json::Value>,
+    /// The snapshot's name, so a run still shows its line after the line is
+    /// renamed or deleted.
+    pub line_name: Option<String>,
     /// A run moves forward only: `queued` to `building`, then `pr_open` or
     /// `failed`. `cancelled` can come from either of the first two.
     pub status: String,
@@ -36,6 +53,14 @@ pub struct FactoryRun {
     pub updated_at: Timestamp,
 }
 
+impl FactoryRun {
+    /// The line snapshot, or `None` for a run queued before lines or one whose
+    /// snapshot no longer parses.
+    pub fn line(&self) -> Option<FactoryLine> {
+        serde_json::from_value(self.line_config.clone()?).ok()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FactoryEvent {
@@ -49,7 +74,8 @@ pub struct FactoryEvent {
 macro_rules! select_run {
     ($rest:literal) => {
         concat!(
-            "SELECT f.*, r.owner AS repo_owner, r.repo AS repo_name
+            "SELECT f.*, r.owner AS repo_owner, r.repo AS repo_name,
+                    f.line_config->>'name' AS line_name
              FROM factory_runs f JOIN repos r ON r.id = f.repo_id ",
             $rest
         )
@@ -65,6 +91,7 @@ pub struct NewRun<'a> {
     pub source_body: &'a str,
     pub source_url: &'a str,
     pub priority: i32,
+    pub line: &'a FactoryLine,
 }
 
 /// Queues a ticket at the back of the queue. `None` when the ticket already
@@ -73,8 +100,8 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO factory_runs
             (repo_id, source_kind, source_number, source_title, source_body,
-             source_url, priority, position)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
+             source_url, priority, line_id, line_config, position)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM factory_runs))
          ON CONFLICT (repo_id, source_kind, source_number)
             WHERE status IN ('queued', 'building')
@@ -88,6 +115,8 @@ pub async fn enqueue(db: &PgPool, run: &NewRun<'_>) -> sqlx::Result<Option<Facto
     .bind(run.source_body)
     .bind(run.source_url)
     .bind(run.priority)
+    .bind(&run.line.id)
+    .bind(Json(run.line))
     .fetch_optional(db)
     .await?;
     let Some(id) = id else {
@@ -150,38 +179,91 @@ pub async fn record_event(
 /// them can't both see a free slot and start a build each past the limit.
 const CLAIM_LOCK_KEY: i64 = 0x0066_6163_746f_7279; // "factory" in ASCII
 
-/// Takes the front of the queue and marks it building, or `None` when the
-/// queue is empty or `limit` runs are already building.
-pub async fn claim_next(db: &PgPool, limit: i64) -> sqlx::Result<Option<FactoryRun>> {
+/// A run queued before lines existed is held to one building at a time, the
+/// factory's limit before lines.
+const PRE_LINES_RULE: InFlight = InFlight {
+    limit: 1,
+    mode: InFlightMode::Hold,
+};
+
+/// How many runs of a queued run's line may build at once. The rule comes
+/// from, in order: the line as saved now, so raising a limit frees the queue
+/// behind it; the run's snapshot, for a line since deleted; and
+/// [`PRE_LINES_RULE`] for a run queued before lines. `hold` allows the line's
+/// limit and `warn` allows [`WARN_MAX_IN_FLIGHT`]. The limit is clamped here
+/// because a hand-edited settings.json never passed `validate_shape`.
+fn admission_cap(
+    lines: &[FactoryLine],
+    line_id: Option<&str>,
+    snapshot: Option<&serde_json::Value>,
+) -> u32 {
+    let rule = match line_id {
+        None => PRE_LINES_RULE,
+        Some(line_id) => match lines.iter().find(|l| l.id == line_id) {
+            Some(line) => line.in_flight,
+            None => snapshot
+                .and_then(|s| serde_json::from_value::<FactoryLine>(s.clone()).ok())
+                .map_or(PRE_LINES_RULE, |line| line.in_flight),
+        },
+    };
+    match rule.mode {
+        InFlightMode::Hold => rule.limit.clamp(1, MAX_LINE_IN_FLIGHT),
+        InFlightMode::Warn => WARN_MAX_IN_FLIGHT,
+    }
+}
+
+/// Takes the first queued run its line admits and marks it building, or
+/// `None` when nothing queued may start. Runs are considered highest
+/// priority first, then by position, across every line; a run whose line is
+/// full ([`admission_cap`]) is passed over for the next. Nothing starts while
+/// [`MAX_FACTORY_IN_FLIGHT`] runs are building.
+pub async fn claim_next(db: &PgPool, lines: &[FactoryLine]) -> sqlx::Result<Option<FactoryRun>> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(CLAIM_LOCK_KEY)
         .execute(&mut *tx)
         .await?;
-    let building: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM factory_runs WHERE status = 'building'")
-            .fetch_one(&mut *tx)
-            .await?;
-    if building >= limit {
+    // Keyed by line id; `None` counts runs queued before lines existed.
+    let building: HashMap<Option<String>, i64> = sqlx::query_as::<_, (Option<String>, i64)>(
+        "SELECT line_id, COUNT(*) FROM factory_runs WHERE status = 'building' GROUP BY line_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    if building.values().sum::<i64>() >= i64::from(MAX_FACTORY_IN_FLIGHT) {
         return Ok(None);
     }
-    let id: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE factory_runs
-         SET status = 'building', started_at = now(), updated_at = now()
-         WHERE id = (
-            SELECT id FROM factory_runs WHERE status = 'queued'
-            ORDER BY priority DESC, position, id
-            LIMIT 1
-         )
-         RETURNING id",
+    let queued: Vec<(Uuid, Option<String>, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT id, line_id, line_config FROM factory_runs WHERE status = 'queued'
+         ORDER BY priority DESC, position, id",
     )
-    .fetch_optional(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    tx.commit().await?;
-    match id {
-        Some(id) => get_run(db, id).await,
-        None => Ok(None),
+    for (id, line_id, snapshot) in queued {
+        let cap = admission_cap(lines, line_id.as_deref(), snapshot.as_ref());
+        let in_flight = building.get(&line_id).copied().unwrap_or(0);
+        if in_flight >= i64::from(cap) {
+            continue;
+        }
+        // Guarded on status: a cancel doesn't take the claim lock, so the run
+        // may have been cancelled since it was read.
+        let claimed = sqlx::query(
+            "UPDATE factory_runs
+             SET status = 'building', started_at = now(), updated_at = now()
+             WHERE id = $1 AND status = 'queued'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        if claimed {
+            tx.commit().await?;
+            return get_run(db, id).await;
+        }
     }
+    Ok(None)
 }
 
 /// Records the workspace a building run got. False when the run was
