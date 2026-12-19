@@ -35,7 +35,7 @@ Native:
 
 - Sign-in and sign-out, the code prompt for `reauth_required`, the
   events socket and the vault unlock screen.
-- Chat: tabs with concurrent turns, queued messages, reasoning, tool
+- Chat: tabs with concurrent turns, queued messages, reasoning, effort, tool
   cards, edit and resend, the approval bar, artifacts and the MCP
   connection bar.
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
@@ -275,7 +275,9 @@ a second sign-in and a second row on the devices page.
 **Chat and attention.** These are feature routes under `/api/sidecar/api`.
 A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `tool_result`, `tool_approval_request`, `error`, `done`), read through
-`URLSession.bytes`; cancelling the request stops the turn. The attention
+`URLSession.bytes`; cancelling the request stops the turn. The body
+carries `reasoning` and `effort` only when set, and `effort` only for a
+model the catalogue tags `reasoning` (`modelTakesEffort`). The attention
 stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
 
