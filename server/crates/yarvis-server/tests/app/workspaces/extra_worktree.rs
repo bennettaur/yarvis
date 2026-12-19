@@ -187,6 +187,7 @@ impl Fixture {
                         .collect(),
                 })
                 .collect(),
+            denied_tools: Vec::new(),
         });
     }
 

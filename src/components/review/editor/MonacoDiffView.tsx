@@ -191,7 +191,7 @@ function DiffEditor({
       const at = where.get(zone.id);
       if (!at) return [];
       const editor = at.editor === "LEFT" ? diff.getOriginalEditor() : diff.getModifiedEditor();
-      return [{ zone, editor, afterLine: at.afterLine }];
+      return [{ zone, editor, afterLine: at.afterLine, ordinal: at.ordinal }];
     });
   }, [diff, zones, sideBySide, changes]);
   const portals = useZonePortals(placed);

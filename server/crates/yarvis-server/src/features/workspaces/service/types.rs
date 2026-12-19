@@ -115,6 +115,11 @@ pub struct Workspace {
     pub pending_brief: Option<String>,
     /// The harness the brief's session runs; `None` is the default.
     pub pending_harness: Option<String>,
+    /// Claude Code tools this workspace's sessions start without, written
+    /// into its settings as `permissions.deny`. Server-side only.
+    #[serde(skip)]
+    #[sqlx(default)]
+    pub denied_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]

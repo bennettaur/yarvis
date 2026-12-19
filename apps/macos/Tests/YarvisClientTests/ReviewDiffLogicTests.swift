@@ -22,6 +22,9 @@ private func lines(_ s: String) -> [String] { s.map(String.init) }
         #expect(splitFileLines("") == [])
         #expect(splitFileLines("a\nb\n") == ["a", "b"])
         #expect(splitFileLines("a\r\nb") == ["a", "b"])
+        #expect(splitFileLines("a\r\nb\r\n") == ["a", "b"])
+        #expect(splitFileLines("a\r\n\r\n") == ["a", ""])
+        #expect(splitFileLines("\r\n") == [""])
         #expect(splitFileLines("a\n\n") == ["a", ""])
     }
 

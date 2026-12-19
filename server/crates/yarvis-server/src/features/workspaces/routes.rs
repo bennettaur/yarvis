@@ -457,6 +457,7 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             task_id,
             brief,
             harness: body.harness,
+            denied_tools: Vec::new(),
         },
     )
     .await

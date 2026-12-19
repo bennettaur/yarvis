@@ -73,12 +73,11 @@ export default function TerminalPanel({
   useImperativeHandle(panelRef, () => ({
     focus: () => termRef.current?.focus(),
   }));
-  // Latest focus callback without re-running the attach effect; the effect only
-  // depends on the session id.
+  // Latest focus callback without re-running the attach effect.
   const onFocusRef = useRef(onFocusRequested);
   onFocusRef.current = onFocusRequested;
   // cwd/initialCommand only apply at first spawn; refs let the attach effect read
-  // them without re-running when they change — the session is keyed by id alone.
+  // them without re-running when they change.
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
   const initialCommandRef = useRef(initialCommand);
@@ -86,8 +85,9 @@ export default function TerminalPanel({
   const [exited, setExited] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Bumped by the restart control to tear down and re-attach a fresh session.
-  const [_generation, setGeneration] = useState(0);
+  const [generation, setGeneration] = useState(0);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `generation` is unread, but a bump must re-run the effect so Restart attaches again
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -268,7 +268,7 @@ export default function TerminalPanel({
       // The PTY session is intentionally left running so it survives unmount;
       // it is ended only by the restart control or app exit.
     };
-  }, [id]);
+  }, [id, generation]);
 
   const restart = () => {
     void killPty(id).finally(() => {

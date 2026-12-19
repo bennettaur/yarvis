@@ -356,18 +356,38 @@ the session to check rather than obey.
 
 The agent terminal of a [factory](factory.md#steps-and-reports) step that is
 running or waiting on you also gets `factory_get_context`,
-`factory_complete_step` and `factory_ask_human`. The step comes from the
-terminal's session token, so no other session can report for it. While the
-step waits on you, the tools stay listed but refuse calls until the session
-works again or you answer.
+`factory_complete_step` and `factory_ask_human`. Two kinds of session use
+them: a run's planner, refining the ticket in its planning workspace, and its
+builder. The step comes from the terminal's session token, so no other
+session can report for it. While the step waits on you, the tools stay listed
+but refuse calls until the session works again or you answer.
 
-While the step is running or waiting, that terminal doesn't get `remember`,
-`take_note`, `forget`, `ask_user`, `wait_for_answer` or the offload tools.
-The Yarvis agent reads memory and every workspace, and a builder acts on a
-ticket someone else may have written. On a public repo, or
-one whose visibility Yarvis couldn't read when the run was queued, it doesn't
-get `recall` or `list_memories` either, since anyone can write the ticket it
-acts on. It gets them all back once the step ends.
+`factory_complete_step` takes an `outcome` (`done`, `waiting_for_human`,
+`blocked` or `failed`), a `summary`, and with `done` a `data` object whose
+shape depends on the step:
+
+| Step | `data` |
+| --- | --- |
+| Refine (the planner) | `verdict`: `complete`, `gaps`, `vague` or `too_big`; `criteria`: up to 20 acceptance criteria, each one line of at most 500 characters, required unless the verdict is `vague`; `notes`: optional, at most 2000 characters, required for `vague` |
+| Build | `prNumber`: optional, the pull request it opened. In a fix round, after the PR reviewer sent findings back, the report has to be on the run's own PR: naming another one, or reporting while the run's PR is closed or unlinked, is refused |
+
+A refine step can't report `done` while its question is unanswered.
+`factory_ask_human` takes a `question` and up to three `options`. An option
+can't use one of the factory's own labels (`Approve`, `Send back`, `Fail the
+run`, `Continue the build`, `Answer and refine again`, `Review again`, `Fix
+again`, `Ship it as is`, `Keep waiting`, `Stop the run`, `Accept the close`,
+`Queue it again`, `Leave the PR to me`), so a button with one of those labels
+is always the app's.
+
+While the run is in flight, building or shipping its PR, that terminal
+doesn't get `remember`,
+`take_note`, `forget`, `ask_user`, `wait_for_answer` or the offload tools
+(the Yarvis agent reads memory and every workspace), even between steps:
+a planner keeps its session while its criteria are reviewed and while they
+wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
+when the run was queued, it doesn't get `recall` or `list_memories` either,
+since anyone can write the ticket it acts on. It gets them all back once the
+run ends.
 
 ### Linking a pull request
 

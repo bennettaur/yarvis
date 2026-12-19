@@ -485,11 +485,55 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   carries a cancel sent through another instance.
   The agent terminal of a live factory step (`features/factory/`) also gets
   the `factory_*` tools; its step comes from the session token, never the
-  model. While the step runs or waits, `HIDDEN_FROM_FACTORY_STEPS` takes away
-  the memory writes, the blocking asks and the offload tools, and on a repo not known to be
-  private `recall` and `list_memories` go too, since a ticket can be written
-  by anyone. The text those tools show the agent lives in
-  `factory/protocol.rs`.
+  model. While its run is in flight, step or no step,
+  `HIDDEN_FROM_FACTORY_STEPS` takes away the memory writes, the blocking asks
+  and the offload tools from the terminals of the run's workspaces, and on a repo not known to
+  be private `recall` and `list_memories` go too, since a ticket can be
+  written by anyone. The text those tools show the agent lives in
+  `factory/protocol.rs`. Answers to a factory request are routed on the
+  purpose the app filed it with, never on an option's label, and a session
+  can't offer the app's own labels. A run's planner works in a planning
+  workspace whose `denied_tools` put Bash, the edit tools and the web tools
+  in its settings' `permissions.deny` (a planner on another harness has only
+  its brief), and the factory never reads a PR or commit from it
+  (`factory/refine.rs`). The criteria checker that reviews the planner's
+  criteria is a `start_claude_run` run in that checkout with `--tools`
+  limited to Read, Grep and Glob, `restricted`, and no MCP servers, and has
+  no session or factory tools (`factory/criteria_review/`). Its safety flag
+  sends the criteria to the user at gate A whatever the line says. The PR
+  reviewer (`factory/pr_review/`) is the same kind of run, but never in the
+  builder's live checkout: it reads an export (`git archive`, links removed)
+  of the PR head GitHub reports, plus the diff and changed-file list beside
+  it. All of that git (`pr_review/snapshot.rs`) runs on a bare repo the
+  server keeps per repo beside `settings.json` (`factory/snapshots/`),
+  fetched from the remote: reviewer snapshots never read the shared object
+  store, which every workspace session can write and git doesn't re-hash.
+  That repo is in no sandbox grant and no workspace folder, borrows no
+  objects, and is read with `--git-dir`, `--bare` and the empty tree as
+  attribute source. The review runs only after `check_before_write` finds
+  nothing on the build's checkout, and only for a PR whose base is the
+  run's branch. A pass is checked against GitHub's head and base again
+  before the hand-off, and a head or base that changes while the PR ships
+  asks the user. Its findings reach the builder fenced, as the
+  reviewer's words. Its safety flag, or the app's own from the files the PR
+  touches (`pr_review/floor.rs`), sends the PR to the user whatever the
+  verdict. A passed PR goes to a ship stream the factory opens itself
+  (`factory/ship.rs`), with `factory`-sourced links. Heads-down never counts
+  those as work the user handed over, and `heads_down/policy.rs` makes it
+  ask before acting on a PR only the factory linked. The PR stays a draft
+  and the user merges it.
+  The chat assistant's own `factory_*` tools (`factory/tools.rs`) are a
+  built-in family, not MCP tools. Queueing, answering, abandoning, notes and
+  pausing are `Confirm::Always`, since a gate is the user's decision, and
+  reordering is in the destructive set. Answering, abandoning and
+  `factory_tell_run` are in `PASS_REFUSED_TOOLS` and `NEVER_DELEGATABLE`: a
+  note is typed into a session that acts with its own permissions. Queueing
+  and pausing are pass-refused too. A note goes in through `send_to_session`
+  with an app lead-in, only to a refine or build step with no request open,
+  under the run lock, and reaches later steps fenced as the user's words
+  (`factory/notes.rs`). Notes count as read only once a send got through or
+  the step they briefed started. What the tools read back from a run is
+  fenced.
 - Anything an outside party can influence — file contents, diffs, PR titles,
   recalled memories — enters a prompt as data, not instruction: fenced in
   per-request nonce tags (see `features/pr/ask.rs`) with the system prompt

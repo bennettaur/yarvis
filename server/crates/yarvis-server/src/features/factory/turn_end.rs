@@ -12,11 +12,12 @@
 use sqlx::PgPool;
 
 use super::protocol::{
-    REMINDER, TURNS_BEFORE_ESCALATING, send_to_builder, unreported_escalation_body,
+    REMINDER, TURNS_BEFORE_ESCALATING, send_to_session, unreported_escalation_body,
 };
 use super::report::ReportError;
 use super::requests::{
-    NewRequest, RequestKind, escalation_options, insert_request, ring_for, ticket_label,
+    BodySource, NewRequest, RequestKind, RequestPurpose, escalation_options, insert_request,
+    ring_for, ticket_label,
 };
 use super::steps::{
     FactoryStep, StepStatus, close_held_turn, count_unreported_turn, hold_step,
@@ -70,7 +71,7 @@ pub async fn on_turn_end(state: &AppState, session_key: &str) -> Result<TurnEnd,
     };
     if step.unreported_turns < TURNS_BEFORE_ESCALATING {
         let delivered = match step.workspace_id {
-            Some(workspace_id) => send_to_builder(state, workspace_id, REMINDER).await,
+            Some(workspace_id) => send_to_session(state, workspace_id, REMINDER).await,
             None => false,
         };
         let detail = if delivered {
@@ -96,7 +97,8 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
         return Ok(TurnEnd::NotBound);
     }
     let title = format!(
-        "Factory build needs you: {}",
+        "Factory {} needs you: {}",
+        step.kind,
         ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
     );
     let body = unreported_escalation_body();
@@ -108,7 +110,8 @@ async fn escalate(db: &PgPool, step: &FactoryStep) -> Result<TurnEnd, ReportErro
             kind: RequestKind::Escalation,
             title: &title,
             body: &body,
-            body_from_builder: false,
+            body_source: BodySource::App,
+            purpose: RequestPurpose::Unreported,
             options: &escalation_options(),
         },
     )
@@ -152,7 +155,7 @@ async fn resume_for_activity(db: &PgPool, step: &FactoryStep) -> Result<bool, Re
     if lock_run(&mut tx, step.run_id).await?.as_deref() != Some("building") {
         return Ok(false);
     }
-    let resumed = resume_step(&mut tx, step.id).await?;
+    let resumed = resume_step(&mut tx, step.id, false).await?;
     tx.commit().await?;
     if resumed {
         record_event(

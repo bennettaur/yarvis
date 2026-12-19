@@ -25,6 +25,18 @@ pub const WARN_MAX_IN_FLIGHT: u32 = MAX_LINE_IN_FLIGHT;
 /// The most builds running at once across every line, to protect the machine.
 pub const MAX_FACTORY_IN_FLIGHT: u32 = 16;
 
+/// The most question rounds a line lets refine ask. Each one waits on the
+/// user, so a line that needs more is better refined by hand.
+pub const MAX_QUESTION_ROUNDS: u32 = 10;
+
+/// The most rounds the criteria checker may send criteria back to the
+/// planner before the user decides. Each round is a checker run and a refine.
+pub const MAX_CRITERIA_REVIEW_ROUNDS: u32 = 5;
+
+/// The most times the PR reviewer may send a PR back to the builder before
+/// the user decides. Each round is a builder turn and a review run.
+pub const MAX_FIX_ROUNDS: u32 = 5;
+
 const MAX_ID_CHARS: usize = 40;
 const MAX_NAME_CHARS: usize = 80;
 
@@ -70,6 +82,58 @@ pub enum InFlightMode {
     Warn,
 }
 
+/// What happens when refine finds a ticket too vague to build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnVague {
+    /// The run fails with the planner's reason.
+    #[default]
+    Stop,
+    /// The run waits for the user to fill the gap.
+    Ask,
+}
+
+/// Run gate A: whether the user approves the criteria before the build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    /// The build starts once the criteria are written and reviewed.
+    #[default]
+    Auto,
+    /// The run waits for the user to approve the criteria.
+    Ask,
+}
+
+/// Whether the criteria checker reviews refine's criteria.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CriteriaReviewMode {
+    #[default]
+    On,
+    Skip,
+}
+
+/// Questions refine may ask when a line doesn't say.
+pub const DEFAULT_MAX_QUESTION_ROUNDS: u32 = 3;
+/// Times the criteria checker may send the criteria back when a line doesn't
+/// say.
+pub const DEFAULT_CRITERIA_REVIEW_ROUNDS: u32 = 2;
+/// Times the PR reviewer may send the PR back for a fix when a line doesn't
+/// say.
+pub const DEFAULT_FIX_ROUNDS: u32 = 2;
+
+fn default_max_question_rounds() -> u32 {
+    DEFAULT_MAX_QUESTION_ROUNDS
+}
+
+fn default_criteria_review_rounds() -> u32 {
+    DEFAULT_CRITERIA_REVIEW_ROUNDS
+}
+
+fn default_fix_rounds() -> u32 {
+    DEFAULT_FIX_ROUNDS
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InFlight {
@@ -92,6 +156,25 @@ pub struct FactoryLine {
     pub harness: String,
     pub merge: LineMerge,
     pub in_flight: InFlight,
+    /// How many questions refine may ask the user before it has to write
+    /// criteria from what it has. The fields below default, so lines saved
+    /// before refine existed still parse.
+    #[serde(default = "default_max_question_rounds")]
+    pub max_question_rounds: u32,
+    #[serde(default)]
+    pub on_vague: OnVague,
+    #[serde(default, rename = "gateA")]
+    pub gate_a: GateMode,
+    #[serde(default)]
+    pub criteria_review: CriteriaReviewMode,
+    /// How many times the checker may send the criteria back to the planner.
+    /// Past that, the user decides at gate A whatever `gate_a` says.
+    #[serde(default = "default_criteria_review_rounds")]
+    pub criteria_review_rounds: u32,
+    /// How many times the PR reviewer may send the PR back to the builder.
+    /// Past that, the user decides. 0 sends the first fix verdict to them.
+    #[serde(default = "default_fix_rounds")]
+    pub fix_rounds: u32,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -169,6 +252,25 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
                 line.id
             ));
         }
+        if line.max_question_rounds > MAX_QUESTION_ROUNDS {
+            return Err(format!(
+                "line \"{}\": refine may ask at most {MAX_QUESTION_ROUNDS} question rounds",
+                line.id
+            ));
+        }
+        if !(1..=MAX_CRITERIA_REVIEW_ROUNDS).contains(&line.criteria_review_rounds) {
+            return Err(format!(
+                "line \"{}\": the criteria checker's rounds must be between 1 and \
+                 {MAX_CRITERIA_REVIEW_ROUNDS}",
+                line.id
+            ));
+        }
+        if line.fix_rounds > MAX_FIX_ROUNDS {
+            return Err(format!(
+                "line \"{}\": the PR reviewer may send a PR back at most {MAX_FIX_ROUNDS} times",
+                line.id
+            ));
+        }
         if !(1..=MAX_LINE_IN_FLIGHT).contains(&line.in_flight.limit) {
             return Err(format!(
                 "line \"{}\": the in-flight limit must be between 1 and {MAX_LINE_IN_FLIGHT}",
@@ -218,6 +320,22 @@ mod tests {
             ("merge must be", Box::new(|l| l.merge = LineMerge::Auto)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 9)),
             ("between 1 and 8", Box::new(|l| l.in_flight.limit = 0)),
+            (
+                "at most 10 question rounds",
+                Box::new(|l| l.max_question_rounds = 11),
+            ),
+            (
+                "rounds must be between 1 and 5",
+                Box::new(|l| l.criteria_review_rounds = 0),
+            ),
+            (
+                "rounds must be between 1 and 5",
+                Box::new(|l| l.criteria_review_rounds = 6),
+            ),
+            (
+                "send a PR back at most 5 times",
+                Box::new(|l| l.fix_rounds = 6),
+            ),
         ];
         for (message, edit) in cases {
             let mut bad = line();
@@ -225,6 +343,24 @@ mod tests {
             let error = validate_shape(&mut [bad]).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn a_line_saved_before_refine_gets_the_refine_defaults() {
+        let line = line();
+        assert_eq!(line.max_question_rounds, 3);
+        assert_eq!(line.on_vague, OnVague::Stop);
+        assert_eq!(line.gate_a, GateMode::Auto);
+        assert_eq!(line.criteria_review, CriteriaReviewMode::On);
+        assert_eq!(line.criteria_review_rounds, 2);
+        let saved = serde_json::to_value(&line).unwrap();
+        assert_eq!(saved["criteriaReview"], "on");
+        assert_eq!(saved["criteriaReviewRounds"], 2);
+        assert_eq!(line.fix_rounds, 2);
+        assert_eq!(saved["fixRounds"], 2);
+        assert_eq!(saved["gateA"], "auto");
+        assert_eq!(saved["onVague"], "stop");
+        assert_eq!(saved["maxQuestionRounds"], 3);
     }
 
     #[test]

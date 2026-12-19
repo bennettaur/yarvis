@@ -145,6 +145,7 @@ fn entry_from_branch(branch: &GhStackBranch, owner: &str, repo: &str) -> StackEn
         url: pr.url.unwrap_or_default(),
         base_ref: String::new(),
         head_ref: branch.name.clone().unwrap_or_default(),
+        head_sha: String::new(),
         state: state_or_default,
         merged: branch.is_merged.unwrap_or(false) || state == "merged",
         draft: false,
@@ -538,6 +539,8 @@ pub struct StackMerge<'a> {
     pub up_to: i64,
     /// The plan the user was shown: the layers the confirm button counted.
     pub expected: &'a [i64],
+    /// Each layer's head commit as the user saw it, by PR number.
+    pub expected_heads: &'a HashMap<i64, String>,
     pub method: Option<MergeMethod>,
     pub worktree: Option<&'a Path>,
 }
@@ -608,28 +611,74 @@ pub async fn merge_workspace_repo_stack_with(
             describe_findings(&findings)
         )));
     }
+    // The plan pins which PRs merge, not what is in them: a push to a layer
+    // between the click and the call would merge commits nobody looked at.
+    check_layer_heads(gh, &context.worktree_path, &plan, merge.expected_heads).await?;
     Ok(merge_stack(gh, &context.worktree_path, merge.up_to, merge.method).await?)
 }
 
+const HEAD_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Refuses unless every layer in `plan` still has the head commit the user
+/// saw, read from GitHub through `gh` right before the merge.
+async fn check_layer_heads(
+    gh: &dyn GitRunner,
+    worktree: &Path,
+    plan: &[i64],
+    expected: &HashMap<i64, String>,
+) -> WorkspaceResult<()> {
+    for number in plan {
+        let Some(seen) = expected.get(number).filter(|sha| !sha.is_empty()) else {
+            return Err(WorkspaceError::invalid(format!(
+                "#{number}'s head commit wasn't sent; reload the stack and try again"
+            )));
+        };
+        let options = GitRunOptions {
+            cwd: Some(worktree.to_path_buf()),
+            timeout: Some(HEAD_CHECK_TIMEOUT),
+            stdin: None,
+        };
+        let args = [
+            "pr",
+            "view",
+            &number.to_string(),
+            "--json",
+            "headRefOid",
+            "--jq",
+            ".headRefOid",
+        ]
+        .map(String::from)
+        .to_vec();
+        let read = gh
+            .run(args, options)
+            .await
+            .map_err(|e| WorkspaceError::invalid(format!("couldn't read #{number}'s head: {e}")))?;
+        if read.exit_code != 0 {
+            return Err(WorkspaceError::invalid(format!(
+                "couldn't read #{number}'s head: {}",
+                redact_secrets(read.stderr.trim())
+            )));
+        }
+        if read.stdout.trim() != seen.as_str() {
+            return Err(WorkspaceError::invalid(format!(
+                "#{number} has new commits since you looked; reload the stack before merging"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Merges the stack up to and including `up_to`, refusing unless a fresh read
-/// gives the same plan as `expected`, the layers the user confirmed.
+/// gives the same plan as `expected`, the layers the user confirmed, and
+/// every one of them still has the head commit the user saw.
 /// Answers `{ merged, output }`.
 pub async fn merge_workspace_repo_stack(
     state: &AppState,
     workspace_id: Uuid,
     workspace_repo_id: Uuid,
-    up_to: i64,
-    expected: &[i64],
-    method: Option<MergeMethod>,
-    worktree: Option<&Path>,
+    merge: StackMerge<'_>,
 ) -> WorkspaceResult<Value> {
     let gh = gh_runner(state).await;
-    let merge = StackMerge {
-        up_to,
-        expected,
-        method,
-        worktree,
-    };
     let result = merge_workspace_repo_stack_with(
         state,
         workspace_id,
@@ -670,6 +719,7 @@ mod tests {
             url: format!("https://github.com/o/r/pull/{number}"),
             base_ref: String::new(),
             head_ref: head_ref.into(),
+            head_sha: format!("{number:040}"),
             state: "open".into(),
             merged: false,
             draft: false,

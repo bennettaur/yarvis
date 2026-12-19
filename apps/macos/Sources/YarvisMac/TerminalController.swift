@@ -24,11 +24,17 @@ final class TerminalController: NSObject, TerminalViewDelegate {
     /// Long enough that a window drag sends one resize, not dozens.
     private static let resizeDebounce = Duration.milliseconds(80)
 
+    /// Typed once the shell first prints, then cleared.
+    private var initialCommand: String?
+
     /// `cwd` is where the shell starts if this attach spawns one.
-    init(app: AppModel, client: YarvisClient, sessionId: String, cwd: String? = nil) {
+    /// `initialCommand` runs once the shell is up; pass it only for an
+    /// attach known to spawn the shell, so a reattach doesn't run it again.
+    init(app: AppModel, client: YarvisClient, sessionId: String, cwd: String? = nil, initialCommand: String? = nil) {
         self.app = app
         self.client = client
         self.sessionId = sessionId
+        self.initialCommand = initialCommand
         view = TerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         TerminalAppearance.shared.attach(view)
         let terminal = view.terminalDimensions
@@ -80,6 +86,10 @@ final class TerminalController: NSObject, TerminalViewDelegate {
             let snapshot = snapshotNext
             snapshotNext = false
             await feed(bytes, snapshot: snapshot)
+            if let command = initialCommand {
+                initialCommand = nil
+                sendRaw("\(command)\r")
+            }
         case .exit(let code):
             view.feed(text: "\r\n[process exited\(code.map { " with code \($0)" } ?? "")]\r\n")
         case .error(let message):

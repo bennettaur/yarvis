@@ -10,22 +10,25 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::engine::{tell_user_pr_is_ready, tick_soon};
+use super::engine::tick_soon;
 use super::protocol::{
-    BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_WAITING, NO_LINKED_PR,
-    NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE, QUESTION_ALREADY_OPEN,
-    STEP_WAITING, pr_not_linked,
+    BUILD_TASK, NEXT_AFTER_ASK, NEXT_AFTER_BLOCKED, NEXT_AFTER_BUILD, NEXT_AFTER_WAITING,
+    NO_LINKED_PR, NO_LONGER_LIVE, NO_OPEN_QUESTION, OPEN_QUESTION_BLOCKS_DONE,
+    QUESTION_ALREADY_OPEN, REFINE_TASK, STEP_WAITING, pr_not_linked, question_rounds_used,
+    wrong_pr_for_fix,
 };
+use super::refine::{question_rounds_allowed, question_rounds_asked, report_refine_done};
 use super::requests::{
-    MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, check_options,
-    escalation_options, insert_request, open_request_for_step, ring_for, ticket_label,
+    BodySource, MAX_REQUEST_BODY_CHARS, NewRequest, RequestKind, RequestOption, RequestPurpose,
+    check_options, escalation_options, insert_request, open_request_for_step, ring_for,
+    ticket_label,
 };
 use super::steps::{
-    BoundStep, MAX_SUMMARY_CHARS, Report, StepKind, StepOutcome, StepStatus, lock_run, lock_step,
-    record_report,
+    BoundStep, MAX_SUMMARY_CHARS, RefineData, Report, StepKind, StepOutcome, StepStatus, lock_run,
+    lock_step, record_report,
 };
 use super::store::{
-    FactoryRun, clear_request_bells, fail_run_in, finish_with_pr_in, get_run, record_event,
+    FactoryRun, clear_request_bells, fail_run_in, finish_build_in, get_run, record_event,
 };
 use crate::AppState;
 use crate::features::issues::service::TicketTextFence;
@@ -64,7 +67,7 @@ async fn run_of(db: &PgPool, step: BoundStep) -> Result<FactoryRun, ReportError>
 
 /// Takes the run's lock, then the step's, and checks both are still where a
 /// session's call can change them.
-async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Result<(), ReportError> {
+pub(super) async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Result<(), ReportError> {
     if lock_run(conn, step.run_id).await?.as_deref() != Some("building") {
         return Err(caller(NO_LONGER_LIVE));
     }
@@ -75,8 +78,27 @@ async fn lock_live(conn: &mut PgConnection, step: BoundStep) -> Result<(), Repor
     }
 }
 
-fn ticket(run: &FactoryRun) -> String {
+pub(super) fn ticket(run: &FactoryRun) -> String {
     ticket_label(&run.repo_owner, &run.repo_name, run.source_number)
+}
+
+/// Whose words a step's session writes, for labelling them.
+fn session_source(kind: StepKind) -> BodySource {
+    match kind {
+        StepKind::Refine => BodySource::Planner,
+        StepKind::CriteriaReview | StepKind::PrReview => BodySource::App,
+        StepKind::Build => BodySource::Builder,
+    }
+}
+
+/// The session's role, as run errors name it.
+fn session_role(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Refine => "planner",
+        StepKind::CriteriaReview => "criteria checker",
+        StepKind::PrReview => "PR reviewer",
+        StepKind::Build => "builder",
+    }
 }
 
 /// `factory_get_context`: the run, this step's task, and anything waiting on
@@ -86,8 +108,34 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
     require_running(step)?;
     let run = run_of(db, step).await?;
     let open = open_request_for_step(db, step.id).await?;
-    let linked = linked_prs(db, step.id).await?;
+    // The factory never reads a PR from the planning workspace, so a refine
+    // step isn't shown any.
+    let linked = match step.kind {
+        StepKind::Build => linked_prs(db, step.id).await?,
+        StepKind::Refine | StepKind::CriteriaReview | StepKind::PrReview => Vec::new(),
+    };
     let fence = TicketTextFence::new();
+    let mut step_json = json!({
+        "id": step.id,
+        "kind": step.kind.as_str(),
+        "status": step.status,
+        "task": task(step.kind),
+    });
+    match step.kind {
+        StepKind::Refine => {
+            let asked = question_rounds_asked(db, run.id).await?;
+            let left = question_rounds_allowed(&run).saturating_sub(asked);
+            step_json["questionRoundsLeft"] = json!(left);
+        }
+        // Never bound to a terminal, so no session asks for its context.
+        StepKind::CriteriaReview | StepKind::PrReview => {}
+        StepKind::Build => {
+            // The planner wrote these from the ticket, so they are fenced too.
+            let criteria: Vec<String> =
+                run.criteria().iter().map(|c| fence.fence_text(c)).collect();
+            step_json["acceptanceCriteria"] = json!(criteria);
+        }
+    }
     Ok(json!({
         "run": {
             "id": run.id,
@@ -101,12 +149,7 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
                 "body": fence.fence_text(&run.source_body),
             },
         },
-        "step": {
-            "id": step.id,
-            "kind": step.kind.as_str(),
-            "status": step.status,
-            "task": task(step.kind),
-        },
+        "step": step_json,
         "linkedPullRequests": linked
             .iter()
             .map(|pr| json!({ "number": pr.number, "url": pr.url, "state": pr.state }))
@@ -117,7 +160,8 @@ pub async fn step_context(db: &PgPool, step: BoundStep) -> Result<Value, ReportE
 
 fn task(kind: StepKind) -> &'static str {
     match kind {
-        StepKind::Build => BUILD_TASK,
+        StepKind::Refine | StepKind::CriteriaReview => REFINE_TASK,
+        StepKind::Build | StepKind::PrReview => BUILD_TASK,
     }
 }
 
@@ -197,6 +241,10 @@ pub async fn complete_step(
         data: &data,
     };
     let reply = match input.outcome {
+        StepOutcome::Done if step.kind == StepKind::Refine => {
+            let refined = RefineData::parse(&data).map_err(caller)?;
+            report_refine_done(state, step, &run, &report, &refined).await?
+        }
         StepOutcome::Done => report_done(state, step, &run, &report).await?,
         StepOutcome::Failed => report_failed(state, step, &run, &report).await?,
         StepOutcome::WaitingForHuman => report_waiting(db, step, &report).await?,
@@ -227,33 +275,55 @@ async fn report_done(
     }
     let linked = linked_prs(db, step.id).await?;
     let wanted = report.data.get("prNumber").and_then(Value::as_i64);
+    let pr = match run.pr_number {
+        Some(run_pr) => fix_round_pr(&linked, run_pr, wanted)?,
+        None => first_build_pr(&linked, wanted)?,
+    };
+    if !record_report(&mut tx, report).await? {
+        return Err(caller(NO_LONGER_LIVE));
+    }
+    let Some(cancelled) =
+        finish_build_in(&mut tx, run.id, pr.number, pr.url.as_deref(), None).await?
+    else {
+        return Err(caller(NO_LONGER_LIVE));
+    };
+    tx.commit().await?;
+    clear_request_bells(db, &cancelled).await;
+    tick_soon(state);
+    Ok(json!({ "status": "done", "prNumber": pr.number, "next": NEXT_AFTER_BUILD }))
+}
+
+/// A fix round reports on the PR the run already has, which must still be
+/// open and linked.
+fn fix_round_pr(
+    linked: &[LinkedPr],
+    run_pr: i32,
+    wanted: Option<i64>,
+) -> Result<&LinkedPr, ReportError> {
+    if wanted.is_some_and(|n| n != i64::from(run_pr)) {
+        return Err(caller(wrong_pr_for_fix(run_pr)));
+    }
+    linked
+        .iter()
+        .find(|pr| pr.usable && pr.number == run_pr)
+        .ok_or_else(|| caller(wrong_pr_for_fix(run_pr)))
+}
+
+/// The first build reports the PR it opened: the one it names, or the
+/// lowest open one linked.
+fn first_build_pr(linked: &[LinkedPr], wanted: Option<i64>) -> Result<&LinkedPr, ReportError> {
     let pr = match wanted {
         Some(n) => linked
             .iter()
             .find(|pr| pr.usable && i64::from(pr.number) == n),
         None => linked.iter().find(|pr| pr.usable),
     };
-    let Some(pr) = pr else {
-        return Err(caller(match wanted {
+    pr.ok_or_else(|| {
+        caller(match wanted {
             Some(n) => pr_not_linked(n),
             None => NO_LINKED_PR.into(),
-        }));
-    };
-    if !record_report(&mut tx, report).await? {
-        return Err(caller(NO_LONGER_LIVE));
-    }
-    let Some(cancelled) =
-        finish_with_pr_in(&mut tx, run.id, pr.number, pr.url.as_deref(), None).await?
-    else {
-        return Err(caller(NO_LONGER_LIVE));
-    };
-    tx.commit().await?;
-    clear_request_bells(db, &cancelled).await;
-    if let Err(e) = tell_user_pr_is_ready(db, run, pr.number).await {
-        tracing::warn!("[factory] couldn't raise the PR-ready bell: {e}");
-    }
-    tick_soon(state);
-    Ok(json!({ "status": "done", "prNumber": pr.number }))
+        })
+    })
 }
 
 async fn report_failed(
@@ -268,9 +338,8 @@ async fn report_failed(
     if !record_report(&mut tx, report).await? {
         return Err(caller(NO_LONGER_LIVE));
     }
-    let Some(cancelled) =
-        fail_run_in(&mut tx, run.id, "the builder reported that it failed").await?
-    else {
+    let error = format!("the {} reported that it failed", session_role(step.kind));
+    let Some(cancelled) = fail_run_in(&mut tx, run.id, &error).await? else {
         return Err(caller(NO_LONGER_LIVE));
     };
     tx.commit().await?;
@@ -294,8 +363,8 @@ async fn report_waiting(
     Ok(json!({ "status": "waiting", "next": NEXT_AFTER_WAITING }))
 }
 
-/// Holds the step and asks the user whether the builder should carry on. The
-/// body is the builder's summary, labelled as its words.
+/// Holds the step and asks the user whether the session should carry on. The
+/// body is the session's summary, labelled as its words.
 async fn report_blocked(
     db: &PgPool,
     step: BoundStep,
@@ -307,7 +376,7 @@ async fn report_blocked(
     if !record_report(&mut tx, report).await? {
         return Err(caller(NO_LONGER_LIVE));
     }
-    let title = format!("Factory build blocked: {}", ticket(run));
+    let title = format!("Factory {} blocked: {}", step.kind.as_str(), ticket(run));
     let request = insert_request(
         &mut tx,
         &NewRequest {
@@ -316,7 +385,8 @@ async fn report_blocked(
             kind: RequestKind::Escalation,
             title: &title,
             body: report.summary,
-            body_from_builder: true,
+            body_source: session_source(step.kind),
+            purpose: RequestPurpose::Blocked,
             options: &escalation_options(),
         },
     )
@@ -354,6 +424,14 @@ pub async fn ask_human(
     // Under the run and step locks, so a run ending now either sees this
     // request and cancels it or runs after and finds the step gone.
     lock_live(&mut tx, step).await?;
+    // Counted under the run lock, so two refine steps can't both take the
+    // last round.
+    if step.kind == StepKind::Refine {
+        let allowed = question_rounds_allowed(&run);
+        if question_rounds_asked(&mut *tx, run.id).await? >= allowed {
+            return Err(caller(question_rounds_used(allowed)));
+        }
+    }
     let id = insert_request(
         &mut tx,
         &NewRequest {
@@ -362,7 +440,8 @@ pub async fn ask_human(
             kind: RequestKind::Question,
             title: &title,
             body: question,
-            body_from_builder: true,
+            body_source: session_source(step.kind),
+            purpose: RequestPurpose::Question,
             options: &input.options,
         },
     )

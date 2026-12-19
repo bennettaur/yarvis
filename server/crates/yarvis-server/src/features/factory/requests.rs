@@ -9,10 +9,15 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
+use super::criteria_review::answer_review_failed;
 use super::engine::tick_soon;
-use super::protocol::{resume_message, send_to_builder};
+use super::notes::send_step_message;
+use super::pr_review::answer_pr_review;
+use super::protocol::resume_message;
+use super::refine::{answer_gate, answer_vague, stop_run_sessions};
+use super::ship::answer_ship;
 use super::steps::{
-    StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
+    StepKind, StepStatus, get_step, lock_run, lock_step, reset_unreported_turns, resume_step,
 };
 use super::store::{clear_request_bells, fail_run_in, record_event};
 use crate::AppState;
@@ -21,7 +26,6 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
-use crate::features::workspaces::claude_session::stop_claude_session;
 
 /// Longest question a session may write.
 pub const MAX_REQUEST_BODY_CHARS: usize = 4000;
@@ -35,12 +39,168 @@ pub const MAX_ANSWER_CHARS: usize = 4000;
 /// second ends the run as failed.
 pub const CONTINUE_OPTION: &str = "Continue the build";
 pub const FAIL_OPTION: &str = "Fail the run";
+/// Gate A's options, beside [`FAIL_OPTION`].
+pub const APPROVE_OPTION: &str = "Approve";
+pub const SEND_BACK_OPTION: &str = "Send back";
+/// The first option on the escalation for a ticket too vague to refine.
+pub const REFINE_AGAIN_OPTION: &str = "Answer and refine again";
+/// The first option on the escalation after the criteria checker failed
+/// twice.
+pub const REVIEW_AGAIN_OPTION: &str = "Review again";
+/// The options when the PR reviewer still wants fixes at the line's cap, or
+/// flagged the PR for a person, beside [`FAIL_OPTION`].
+pub const FIX_AGAIN_OPTION: &str = "Fix again";
+pub const SHIP_AS_IS_OPTION: &str = "Ship it as is";
+/// The options when the ship stream stopped moving.
+pub const KEEP_WAITING_OPTION: &str = "Keep waiting";
+pub const STOP_RUN_OPTION: &str = "Stop the run";
+/// The options when the PR closed without merging.
+pub const ACCEPT_CLOSE_OPTION: &str = "Accept the close";
+pub const QUEUE_AGAIN_OPTION: &str = "Queue it again";
+/// The first option when the ship stream was dropped with the PR still open.
+pub const LEAVE_PR_OPTION: &str = "Leave the PR to me";
+
+/// Labels only the app's own requests offer. A session can't offer them, so
+/// a button with one of these labels is always the app's.
+const RESERVED_OPTIONS: [&str; 13] = [
+    CONTINUE_OPTION,
+    FAIL_OPTION,
+    APPROVE_OPTION,
+    SEND_BACK_OPTION,
+    REFINE_AGAIN_OPTION,
+    REVIEW_AGAIN_OPTION,
+    FIX_AGAIN_OPTION,
+    SHIP_AS_IS_OPTION,
+    KEEP_WAITING_OPTION,
+    STOP_RUN_OPTION,
+    ACCEPT_CLOSE_OPTION,
+    QUEUE_AGAIN_OPTION,
+    LEAVE_PR_OPTION,
+];
+
+/// What a request is for. Set by the app when it files the request, so an
+/// answer is routed on this, never on the label of the option picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestPurpose {
+    /// A session's question.
+    Question,
+    /// A session's blocked report.
+    Blocked,
+    /// The app's escalation after a session ended turns without reporting.
+    Unreported,
+    /// Run gate A.
+    Gate,
+    /// The escalation for a ticket too vague to refine.
+    VagueRefine,
+    /// The escalation after the criteria checker failed twice.
+    ReviewFailed,
+    /// The PR reviewer still wants fixes after the line's fix rounds, or
+    /// flagged the PR for a person.
+    PrReviewUnresolved,
+    /// The escalation after the PR reviewer failed twice.
+    PrReviewFailed,
+    /// The ship stream's stage hasn't moved for too long.
+    ShipStalled,
+    /// The PR closed without merging.
+    PrClosed,
+    /// The ship stream was dropped with the PR still open.
+    StreamDropped,
+    /// The PR's head moved past the one the run ships.
+    PrHeadChanged,
+}
+
+impl RequestPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Question => "question",
+            Self::Blocked => "blocked",
+            Self::Unreported => "unreported",
+            Self::Gate => "gate",
+            Self::VagueRefine => "vague_refine",
+            Self::ReviewFailed => "review_failed",
+            Self::PrReviewUnresolved => "pr_review_unresolved",
+            Self::PrReviewFailed => "pr_review_failed",
+            Self::ShipStalled => "ship_stalled",
+            Self::PrClosed => "pr_closed",
+            Self::StreamDropped => "stream_dropped",
+            Self::PrHeadChanged => "pr_head_changed",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        Some(match raw {
+            "question" => Self::Question,
+            "blocked" => Self::Blocked,
+            "unreported" => Self::Unreported,
+            "gate" => Self::Gate,
+            "vague_refine" => Self::VagueRefine,
+            "review_failed" => Self::ReviewFailed,
+            "pr_review_unresolved" => Self::PrReviewUnresolved,
+            "pr_review_failed" => Self::PrReviewFailed,
+            "ship_stalled" => Self::ShipStalled,
+            "pr_closed" => Self::PrClosed,
+            "stream_dropped" => Self::StreamDropped,
+            "pr_head_changed" => Self::PrHeadChanged,
+            _ => return None,
+        })
+    }
+
+    /// Who wrote a request's `checker_notes`, as the bell and the page name
+    /// them. `None` for a purpose whose requests never carry notes.
+    pub fn notes_speaker(self) -> Option<&'static str> {
+        match self {
+            Self::Gate | Self::VagueRefine | Self::ReviewFailed => Some("The criteria checker"),
+            Self::PrReviewUnresolved | Self::PrReviewFailed => Some("The PR reviewer"),
+            Self::Question
+            | Self::Blocked
+            | Self::Unreported
+            | Self::ShipStalled
+            | Self::PrClosed
+            | Self::StreamDropped
+            | Self::PrHeadChanged => None,
+        }
+    }
+}
 
 /// The run's error when the user fails it from an escalation.
 pub const FAILED_BY_USER: &str = "Failed by the user from an escalation";
 
-const BODY_FROM_BUILDER: &str = "builder";
-const BODY_FROM_APP: &str = "app";
+/// Whose words a request's body is. The title is always the app's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodySource {
+    App,
+    /// A build step's session.
+    Builder,
+    /// A refine step's session, or the criteria and notes it wrote.
+    Planner,
+}
+
+impl BodySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Builder => "builder",
+            Self::Planner => "planner",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        match raw {
+            "builder" => Self::Builder,
+            "planner" => Self::Planner,
+            _ => Self::App,
+        }
+    }
+
+    /// Who the bell names as the body's writer. `None` for the app's own text.
+    fn speaker(self) -> Option<&'static str> {
+        match self {
+            Self::App => None,
+            Self::Builder => Some("The builder"),
+            Self::Planner => Some("The planner"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
@@ -48,6 +208,8 @@ const BODY_FROM_APP: &str = "app";
 pub enum RequestKind {
     Question,
     Escalation,
+    /// A run gate: the user approves the run's plan before it goes on.
+    Gate,
 }
 
 /// One of a request's answer buttons.
@@ -71,9 +233,16 @@ pub struct FactoryRequest {
     /// Written by the app.
     pub title: String,
     /// The builder's words when `body_source` is `builder` (a question, or a
-    /// blocked report's summary); the app's when it is `app`.
+    /// blocked report's summary), the planner's when it is `planner` (its
+    /// question, or the criteria at a gate), and the app's when it is `app`.
     pub body: Option<String>,
     pub body_source: String,
+    /// What the request is for ([`RequestPurpose`]).
+    pub purpose: String,
+    /// A reviewer's words beside the app's body: the criteria checker's on a
+    /// gate it opened, the PR reviewer's on an unresolved review. Shown
+    /// labelled as the reviewer's own ([`RequestPurpose::notes_speaker`]).
+    pub checker_notes: Option<String>,
     pub options: Json<Vec<RequestOption>>,
     pub answer: Option<String>,
     pub choice: Option<String>,
@@ -89,8 +258,12 @@ pub struct FactoryRequest {
 }
 
 impl FactoryRequest {
-    fn body_from_builder(&self) -> bool {
-        self.body_source == BODY_FROM_BUILDER
+    fn body_source(&self) -> BodySource {
+        BodySource::parse(&self.body_source)
+    }
+
+    fn purpose(&self) -> Option<RequestPurpose> {
+        RequestPurpose::parse(&self.purpose)
     }
 }
 
@@ -131,7 +304,8 @@ pub fn escalation_options() -> Vec<RequestOption> {
 }
 
 /// Checks the options a builder offered with its question. Labels show on
-/// buttons and come back in the resume message, so they are one short line.
+/// buttons and come back in the resume message, so they are one short line,
+/// and never one of the app's own labels.
 pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
     if options.len() > MAX_OPTIONS {
         return Err(format!("at most {MAX_OPTIONS} options"));
@@ -152,6 +326,14 @@ pub fn check_options(options: &[RequestOption]) -> Result<(), String> {
         if options[..i].iter().any(|o| o.label.trim() == label) {
             return Err("option labels must differ".into());
         }
+        if RESERVED_OPTIONS
+            .iter()
+            .any(|reserved| reserved.eq_ignore_ascii_case(label))
+        {
+            return Err(format!(
+                "\"{label}\" is one of the factory's own options; label yours differently"
+            ));
+        }
     }
     Ok(())
 }
@@ -168,6 +350,17 @@ pub async fn open_requests(db: &PgPool) -> sqlx::Result<Vec<FactoryRequest>> {
     sqlx::query_as(select_request!(
         "WHERE q.status = 'open' ORDER BY q.created_at, q.id"
     ))
+    .fetch_all(db)
+    .await
+}
+
+/// Every request a run made, answered and cancelled ones included, oldest
+/// first.
+pub async fn run_requests(db: &PgPool, run_id: Uuid) -> sqlx::Result<Vec<FactoryRequest>> {
+    sqlx::query_as(select_request!(
+        "WHERE q.run_id = $1 ORDER BY q.created_at, q.id"
+    ))
+    .bind(run_id)
     .fetch_all(db)
     .await
 }
@@ -191,8 +384,8 @@ pub struct NewRequest<'a> {
     pub kind: RequestKind,
     pub title: &'a str,
     pub body: &'a str,
-    /// The body is the builder's words, not the app's.
-    pub body_from_builder: bool,
+    pub body_source: BodySource,
+    pub purpose: RequestPurpose,
     pub options: &'a [RequestOption],
 }
 
@@ -202,15 +395,11 @@ pub async fn insert_request(
     conn: &mut PgConnection,
     input: &NewRequest<'_>,
 ) -> sqlx::Result<Option<Uuid>> {
-    let source = if input.body_from_builder {
-        BODY_FROM_BUILDER
-    } else {
-        BODY_FROM_APP
-    };
+    let source = input.body_source.as_str();
     sqlx::query_scalar(
         "INSERT INTO factory_requests
-            (run_id, step_id, kind, title, body, body_source, options)
-         SELECT $1, $2, $3, $4, $5, $6, $7
+            (run_id, step_id, kind, title, body, body_source, options, purpose)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8
          WHERE EXISTS (SELECT 1 FROM factory_steps
                        WHERE id = $2 AND status IN ('running', 'waiting'))
          ON CONFLICT (step_id) WHERE status = 'open' DO NOTHING
@@ -223,6 +412,57 @@ pub async fn insert_request(
     .bind(input.body)
     .bind(source)
     .bind(Json(input.options))
+    .bind(input.purpose.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
+/// A request held between steps, when the run has no live step: a run gate,
+/// or the escalation for a ticket too vague to refine.
+pub struct NewRunRequest<'a> {
+    pub run_id: Uuid,
+    /// The finished step it is about, for the record.
+    pub step_id: Option<Uuid>,
+    pub kind: RequestKind,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub body_source: BodySource,
+    pub purpose: RequestPurpose,
+    /// A reviewer's words, either the criteria checker's or the PR reviewer's.
+    pub checker_notes: Option<&'a str>,
+    pub options: &'a [RequestOption],
+}
+
+/// Files a request on a building or shipping run that has no live step. The
+/// caller holds the run lock. `None` when the run already has an open
+/// request.
+pub async fn insert_run_request(
+    conn: &mut PgConnection,
+    input: &NewRunRequest<'_>,
+) -> sqlx::Result<Option<Uuid>> {
+    // The step is only recorded, so a finished one doesn't trip the one open
+    // request per step index; the guard below holds one per run instead.
+    sqlx::query_scalar(
+        "INSERT INTO factory_requests
+            (run_id, step_id, kind, title, body, body_source, options, purpose, checker_notes)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9
+         WHERE EXISTS (SELECT 1 FROM factory_runs
+                       WHERE id = $1 AND status IN ('building', 'pr_open'))
+           AND NOT EXISTS (SELECT 1 FROM factory_requests
+                           WHERE run_id = $1 AND status = 'open')
+           AND NOT EXISTS (SELECT 1 FROM factory_steps
+                           WHERE run_id = $1 AND status IN ('running', 'waiting'))
+         RETURNING id",
+    )
+    .bind(input.run_id)
+    .bind(input.step_id)
+    .bind(input.kind)
+    .bind(input.title)
+    .bind(input.body)
+    .bind(input.body_source.as_str())
+    .bind(Json(input.options))
+    .bind(input.purpose.as_str())
+    .bind(input.checker_notes)
     .fetch_optional(conn)
     .await
 }
@@ -243,38 +483,63 @@ pub async fn cancel_open_requests(
 }
 
 /// Records the user's answer on an open request. False when it was already
-/// answered or cancelled.
-async fn record_answer(
+/// answered or cancelled. Refused while the run is paused, so an answer
+/// can't start work the user asked to hold. Callers hold the run lock, which
+/// pausing takes too.
+pub(super) async fn record_answer(
     conn: &mut PgConnection,
     id: Uuid,
     answer: Option<&str>,
     choice: Option<&str>,
-) -> sqlx::Result<bool> {
+    via: AnswerVia,
+) -> Result<bool, AnswerError> {
+    let paused: Option<bool> = sqlx::query_scalar(
+        "SELECT f.paused_at IS NOT NULL FROM factory_requests q
+         JOIN factory_runs f ON f.id = q.run_id WHERE q.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if paused == Some(true) {
+        return Err(AnswerError::Paused);
+    }
     let rows = sqlx::query(
         "UPDATE factory_requests
          SET status = 'answered', answer = $2, choice = $3,
-             answered_by = 'user', answered_via = 'factory-page', answered_at = now()
+             answered_by = 'user', answered_via = $4, answered_at = now()
          WHERE id = $1 AND status = 'open'",
     )
     .bind(id)
     .bind(answer)
     .bind(choice)
+    .bind(via.as_str())
     .execute(conn)
     .await?
     .rows_affected();
     Ok(rows == 1)
 }
 
-/// The bell item's body: the builder's words labelled as theirs.
+/// The bell item's body: a session's words labelled as theirs.
 fn bell_body(request: &FactoryRequest) -> Option<String> {
     let body = request.body.as_deref()?;
-    Some(if !request.body_from_builder() {
-        body.to_string()
-    } else if request.kind == RequestKind::Question {
-        format!("The builder asks: {body}")
-    } else {
-        format!("The builder says: {body}")
-    })
+    let mut text = match request.body_source().speaker() {
+        None => body.to_string(),
+        Some(speaker) if request.kind == RequestKind::Question => {
+            format!("{speaker} asks: {body}")
+        }
+        Some(speaker) if request.kind == RequestKind::Gate => {
+            format!("{speaker} wrote: {body}")
+        }
+        Some(speaker) => format!("{speaker} says: {body}"),
+    };
+    if let Some(notes) = request.checker_notes.as_deref() {
+        let speaker = request
+            .purpose()
+            .and_then(RequestPurpose::notes_speaker)
+            .unwrap_or("The reviewer");
+        text.push_str(&format!("\n\n{speaker} says: {notes}"));
+    }
+    Some(text)
 }
 
 async fn raise_request_bell(db: &PgPool, request: &FactoryRequest) -> sqlx::Result<()> {
@@ -330,6 +595,10 @@ pub enum AnswerError {
     NotFound,
     /// Already answered or cancelled.
     Closed,
+    /// The run is paused; resuming it lets the answer through.
+    Paused,
+    /// The answer has to pick one of these option labels.
+    NeedsChoice(Vec<String>),
     Invalid(String),
     Db(sqlx::Error),
 }
@@ -343,17 +612,101 @@ impl From<sqlx::Error> for AnswerError {
 /// What answering did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answered {
-    /// The builder was given the answer. False when its session couldn't be
-    /// reached; the step runs again anyway and the time limit covers it.
+    /// The session was given the answer. False when it couldn't be reached;
+    /// the step runs again anyway and the time limit covers it.
     Resumed { delivered: bool },
+    /// The criteria checker runs again after failing twice.
+    Restarted,
+    /// The user approved the run's criteria at a gate; the build starts.
+    Approved,
     /// The user failed the run.
     Failed,
+    /// The PR goes to its ship stream.
+    Shipped,
+    /// The run ended as the user chose, without failing.
+    Ended,
+    /// The user chose to keep waiting on a stalled ship stream.
+    KeptWaiting,
+    /// The run ended and its ticket was queued again as a new run.
+    Requeued { run_id: Uuid },
+    /// The run ended as closed, but the queue refused the ticket, for this
+    /// reason in the app's words.
+    RequeueRefused { reason: String },
+    /// The PR goes back to the PR reviewer.
+    ReviewingAgain,
+    /// The user took the PR over; the run ended as handed off.
+    HandedOff,
+}
+
+impl Answered {
+    /// What answering did, as the answer route and the assistant's tool
+    /// report it.
+    pub fn to_json(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            Self::Resumed { delivered } => json!({ "ok": true, "delivered": delivered }),
+            Self::Approved => json!({ "ok": true, "approved": true }),
+            Self::Restarted => json!({ "ok": true, "restarted": true }),
+            Self::ReviewingAgain => json!({ "ok": true, "reviewingAgain": true }),
+            Self::Failed => json!({ "ok": true, "failed": true }),
+            Self::Shipped => json!({ "ok": true, "shipped": true }),
+            Self::Ended => json!({ "ok": true, "ended": true }),
+            Self::KeptWaiting => json!({ "ok": true, "keptWaiting": true }),
+            Self::Requeued { run_id } => json!({ "ok": true, "requeuedRunId": run_id }),
+            Self::RequeueRefused { reason } => {
+                json!({ "ok": true, "ended": true, "requeueRefused": reason })
+            }
+            Self::HandedOff => json!({ "ok": true, "ended": true, "handedOff": true }),
+        }
+    }
+}
+
+/// The refusal for an answer to a paused run.
+pub const PAUSED_REFUSAL: &str = "This run is paused. Resume it to answer, or cancel the run.";
+
+/// Where the user gave an answer, recorded on the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnswerVia {
+    FactoryPage,
+    /// Through the chat assistant's `factory_answer`, after the user
+    /// confirmed it.
+    Chat,
+}
+
+impl AnswerVia {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FactoryPage => "factory-page",
+            Self::Chat => "chat",
+        }
+    }
 }
 
 /// The user's answer to a request: an option label, free text, or both.
 pub struct Answer {
     pub choice: Option<String>,
     pub text: Option<String>,
+    pub via: AnswerVia,
+}
+
+/// The database pool for an answer handler, as an answer error.
+pub(super) fn answer_pool(state: &AppState) -> Result<&PgPool, AnswerError> {
+    state
+        .db
+        .pool()
+        .map_err(|e| AnswerError::Invalid(e.to_string()))
+}
+
+/// The refusal for an answer that picked no option where one is needed.
+pub(super) fn choose_one_of(request: &FactoryRequest) -> AnswerError {
+    AnswerError::NeedsChoice(request.options.0.iter().map(|o| o.label.clone()).collect())
+}
+
+/// [`AnswerError::NeedsChoice`] as the page shows it. The labels go to the
+/// assistant fenced instead, since a session can write them.
+pub fn choose_one_of_text(labels: &[String]) -> String {
+    let quoted: Vec<String> = labels.iter().map(|l| format!("\"{l}\"")).collect();
+    format!("choose {}", quoted.join(" or "))
 }
 
 /// Records the user's answer and unblocks what the request held up.
@@ -388,6 +741,37 @@ pub async fn answer_request(
             "\"{choice}\" isn't one of this request's options"
         )));
     }
+    // Requests held between steps start the next step rather than resuming
+    // a live one. Routed on what the app filed them as, never on the label
+    // picked, which a session could otherwise have written.
+    let escalation = request.kind == RequestKind::Escalation;
+    match request.purpose() {
+        Some(RequestPurpose::Gate) if request.kind == RequestKind::Gate => {
+            return answer_gate(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::VagueRefine) if escalation => {
+            return answer_vague(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::ReviewFailed)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return answer_review_failed(state, &request, choice, text, answer.via).await;
+        }
+        Some(RequestPurpose::PrReviewUnresolved | RequestPurpose::PrReviewFailed)
+            if escalation && request.body_source() == BodySource::App =>
+        {
+            return answer_pr_review(state, &request, choice, text, answer.via).await;
+        }
+        Some(
+            RequestPurpose::ShipStalled
+            | RequestPurpose::PrClosed
+            | RequestPurpose::StreamDropped
+            | RequestPurpose::PrHeadChanged,
+        ) if escalation && request.body_source() == BodySource::App => {
+            return answer_ship(state, &request, choice, text, answer.via).await;
+        }
+        _ => {}
+    }
     let question = request.kind == RequestKind::Question;
     if question && choice.is_none() && text.is_none() {
         return Err(AnswerError::Invalid(
@@ -395,9 +779,7 @@ pub async fn answer_request(
         ));
     }
     if !question && choice.is_none() {
-        return Err(AnswerError::Invalid(format!(
-            "choose \"{CONTINUE_OPTION}\" or \"{FAIL_OPTION}\""
-        )));
+        return Err(choose_one_of(&request));
     }
 
     let mut tx = db.begin().await?;
@@ -406,7 +788,7 @@ pub async fn answer_request(
         Some(step_id) => lock_step(&mut tx, step_id).await?,
         None => None,
     };
-    if !record_answer(&mut tx, id, text, choice).await? {
+    if !record_answer(&mut tx, id, text, choice, answer.via).await? {
         return Err(AnswerError::Closed);
     }
 
@@ -419,13 +801,8 @@ pub async fn answer_request(
         bells.push(id);
         clear_request_bells(db, &bells).await;
         // Ended like Cancel, so the session doesn't carry on.
-        let workspace = super::store::get_run(db, request.run_id)
-            .await?
-            .and_then(|run| run.workspace_id);
-        if let Some(workspace_id) = workspace
-            && let Err(e) = stop_claude_session(state, workspace_id).await
-        {
-            tracing::warn!("[factory] couldn't stop the failed build's session: {e}");
+        if let Some(run) = super::store::get_run(db, request.run_id).await? {
+            stop_run_sessions(state, run.id, [run.workspace_id, run.planning_workspace_id]).await;
         }
         tick_soon(state);
         return Ok(Answered::Failed);
@@ -438,20 +815,23 @@ pub async fn answer_request(
             reset_unreported_turns(&mut tx, step_id).await?;
             true
         }
-        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id).await?,
+        (Some(step_id), Some(StepStatus::Waiting)) => resume_step(&mut tx, step_id, true).await?,
         _ => false,
     };
     tx.commit().await?;
     clear_request_bells(db, &[id]).await;
 
-    let workspace_id = match request.step_id {
-        Some(step_id) if live => get_step(db, step_id).await?.and_then(|s| s.workspace_id),
+    let step = match request.step_id {
+        Some(step_id) if live => get_step(db, step_id).await?,
         _ => None,
     };
-    let delivered = match workspace_id {
-        Some(workspace_id) => {
-            let message = resume_message(question, choice, text);
-            let delivered = send_to_builder(state, workspace_id, &message).await;
+    let delivered = match step
+        .as_ref()
+        .and_then(|s| Some((s.workspace_id?, StepKind::parse(&s.kind)?)))
+    {
+        Some((workspace_id, work)) => {
+            let message = resume_message(question, work, choice, text);
+            let delivered = send_step_message(state, request.run_id, workspace_id, &message).await;
             let detail = if delivered {
                 "delivered"
             } else {
