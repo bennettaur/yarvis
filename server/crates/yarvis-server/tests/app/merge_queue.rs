@@ -1,6 +1,9 @@
 //! The ready-to-merge queue's routes, against a fake GitHub that answers each
 //! GraphQL operation by what it asks for.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -41,8 +44,15 @@ fn pr(number: i64, base: &str, head: &str, sha: &str, extra: Value) -> Value {
 }
 
 /// #1 is ready, #2 is a draft, #3 is stacked on #1, and #4 has an unsigned
-/// commit on a main that requires signatures.
-fn queue_github(fake: &Fake, merge_state: &'static str) {
+/// commit, which holds it back where main requires signatures. GitHub's
+/// verdict is `merge_state` until something merges, then `after_merge`.
+fn queue_github_with(
+    fake: &Fake,
+    merge_state: &'static str,
+    after_merge: &'static str,
+    signed_main: bool,
+) {
+    let merged = Arc::new(AtomicBool::new(false));
     fake.answer(move |seen: &Seen| {
         let query = seen.body["query"].as_str().unwrap_or("");
         let vars = &seen.body["variables"];
@@ -56,6 +66,11 @@ fn queue_github(fake: &Fake, merge_state: &'static str) {
                 pr(1, "main", "feat-1", HEAD_1, json!({})),
             ]}})
         } else if query.contains("rules(") {
+            let rules = if signed_main {
+                json!([{ "type": "REQUIRED_SIGNATURES", "parameters": null }])
+            } else {
+                json!([])
+            };
             let mut data = json!({});
             for i in 0.. {
                 let Some(branch) = vars[format!("b{i}")].as_str() else {
@@ -68,12 +83,17 @@ fn queue_github(fake: &Fake, merge_state: &'static str) {
                 };
                 data[format!("b{i}")] = json!({ "ref": {
                     "branchProtectionRule": null,
-                    "rules": { "nodes": [{ "type": "REQUIRED_SIGNATURES", "parameters": null }] },
+                    "rules": { "nodes": rules.clone() },
                     "associatedPullRequests": { "nodes": open }
                 }});
             }
             data
         } else if query.contains("mergeStateStatus") {
+            let status = if merged.load(Ordering::SeqCst) {
+                after_merge
+            } else {
+                merge_state
+            };
             let mut data = json!({});
             for i in 0.. {
                 let Some(number) = vars[format!("n{i}")].as_i64() else {
@@ -81,10 +101,13 @@ fn queue_github(fake: &Fake, merge_state: &'static str) {
                 };
                 let sha = if number == 1 { HEAD_1 } else { HEAD_4 };
                 data[format!("m{i}")] = json!({ "pullRequest": {
-                    "mergeStateStatus": merge_state, "headRefOid": sha
+                    "mergeStateStatus": status, "headRefOid": sha
                 }});
             }
             data
+        } else if query.contains("mergePullRequest") {
+            merged.store(true, Ordering::SeqCst);
+            json!({})
         } else if query.contains("pullRequest(number:$number){ id }") {
             json!({ "repository": { "pullRequest": { "id": "PR_node" } } })
         } else {
@@ -92,6 +115,10 @@ fn queue_github(fake: &Fake, merge_state: &'static str) {
         };
         json_reply(200, &json!({ "data": data }))
     });
+}
+
+fn queue_github(fake: &Fake, merge_state: &'static str) {
+    queue_github_with(fake, merge_state, merge_state, true);
 }
 
 fn merges(fake: &Fake) -> Vec<Value> {
@@ -219,6 +246,92 @@ async fn rejects_an_empty_merge_list_and_a_short_sha_with_400() {
             "POST",
             "/api/github/merge-queue/merge",
             Some(json!({ "prs": [{ "owner": "o", "repo": "r", "number": 1, "headSha": "abc" }] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+async fn merge_all(api: &crate::common::features::Api, prs: Value) -> Value {
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(json!({ "prs": prs })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+#[tokio::test]
+async fn merges_every_ready_pr_in_the_order_given() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "CLEAN", false);
+    let body = merge_all(
+        &api,
+        json!([
+            { "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 },
+            { "owner": "o", "repo": "r", "number": 4, "headSha": HEAD_4 },
+        ]),
+    )
+    .await;
+    assert_eq!(body["stopped"], Value::Null);
+    let heads: Vec<Value> = merges(&fake).iter().map(|v| v["head"].clone()).collect();
+    assert_eq!(heads, vec![json!(HEAD_1), json!(HEAD_4)]);
+}
+
+// Landing #1 moves main, so #4 is behind it now. An admin's merge would go
+// through anyway, so the run has to ask GitHub again rather than trust the
+// verdict it started with.
+#[tokio::test]
+async fn asks_github_again_after_each_merge_and_stops_at_a_pr_now_behind() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github_with(&fake, "CLEAN", "BEHIND", false);
+    let body = merge_all(
+        &api,
+        json!([
+            { "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 },
+            { "owner": "o", "repo": "r", "number": 4, "headSha": HEAD_4 },
+        ]),
+    )
+    .await;
+    assert_eq!(
+        body["merged"],
+        json!([{ "owner": "o", "repo": "r", "number": 1 }])
+    );
+    assert_eq!(body["stopped"]["number"], json!(4));
+    assert_eq!(
+        body["stopped"]["reason"],
+        json!("Behind main; update the branch")
+    );
+    assert_eq!(merges(&fake).len(), 1);
+}
+
+#[tokio::test]
+async fn refuses_a_pr_that_isnt_one_of_the_users_open_prs() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    queue_github(&fake, "CLEAN");
+    let body = merge_all(
+        &api,
+        json!([{ "owner": "someone", "repo": "else", "number": 1, "headSha": HEAD_1 }]),
+    )
+    .await;
+    assert_eq!(
+        body["stopped"]["reason"],
+        json!("It's no longer one of your open pull requests")
+    );
+    assert!(merges(&fake).is_empty());
+}
+
+#[tokio::test]
+async fn rejects_a_pr_named_twice_with_400() {
+    let (api, _) = setup(Some("ghp_test")).await;
+    let pr = json!({ "owner": "o", "repo": "r", "number": 1, "headSha": HEAD_1 });
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/github/merge-queue/merge",
+            Some(json!({ "prs": [pr.clone(), pr] })),
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

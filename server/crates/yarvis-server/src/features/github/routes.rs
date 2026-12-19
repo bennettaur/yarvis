@@ -9,13 +9,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use yarvis_forge::github::{ClientError, GithubClient, ReviewEvent, review_external_id};
 use yarvis_forge::types::pr::{DiffSide, MergeMethod, NewComment, PrRef};
 
 use super::config::{GithubPrConfig, get_github_pr_config, save_github_pr_config};
+use super::merge_queue::QueueEntry;
 use super::reviewing::{ReviewingError, get_reviewing_list};
 use super::service::{self, StarInput};
 use crate::AppState;
@@ -610,8 +611,8 @@ async fn merge_queue(State(state): State<AppState>, method: Method, uri: Uri) ->
     logged(&method, &uri, result)
 }
 
-/// The most PRs one "Merge all" may name: as many as the queue lists.
-const MAX_QUEUE_MERGES: usize = 50;
+/// The most PRs one "Merge all" may name.
+const MAX_QUEUE_MERGES: usize = super::merge_queue::QUEUE_LIMIT as usize;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -635,26 +636,72 @@ fn queue_merge_body(body: &Bytes) -> Result<Vec<(Pr, String)>, ApiError> {
             "expected 1 to {MAX_QUEUE_MERGES} pull requests"
         )));
     }
-    parsed
-        .prs
-        .into_iter()
-        .map(|p| {
-            if !FULL_SHA.is_match(&p.head_sha) {
-                return Err(ApiError::bad_request("expected a commit sha"));
-            }
-            Ok((
-                Pr::parse(p.owner, p.repo, &p.number.to_string())?,
-                p.head_sha,
-            ))
-        })
-        .collect()
+    let mut prs: Vec<(Pr, String)> = Vec::with_capacity(parsed.prs.len());
+    for p in parsed.prs {
+        if !FULL_SHA.is_match(&p.head_sha) {
+            return Err(ApiError::bad_request("expected a commit sha"));
+        }
+        // Through `Pr::parse` for its owner and repo checks.
+        let pr = Pr::parse(p.owner, p.repo, &p.number.to_string())?;
+        if prs
+            .iter()
+            .any(|(q, _)| q.owner == pr.owner && q.repo == pr.repo && q.number == pr.number)
+        {
+            return Err(ApiError::bad_request("a pull request is named twice"));
+        }
+        prs.push((pr, p.head_sha));
+    }
+    Ok(prs)
+}
+
+#[derive(Serialize)]
+struct QueuedRef {
+    owner: String,
+    repo: String,
+    number: i64,
+}
+
+#[derive(Serialize)]
+struct StoppedMerge {
+    #[serde(flatten)]
+    pr: QueuedRef,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct QueueMergeResult {
+    merged: Vec<QueuedRef>,
+    stopped: Option<StoppedMerge>,
+}
+
+/// Why `entry` may not merge at `head_sha` as the queue judged it, else the
+/// method to merge it with.
+fn queued_merge_method(entry: Option<&QueueEntry>, head_sha: &str) -> Result<MergeMethod, String> {
+    let Some(entry) = entry else {
+        return Err("It's no longer one of your open pull requests".into());
+    };
+    if entry.head_sha != head_sha {
+        return Err("It was pushed to since the queue loaded".into());
+    }
+    match entry.merge_method {
+        Some(method) if entry.ready => Ok(method),
+        // Not ready, which a missing merge method also makes it.
+        _ => Err(entry
+            .blockers
+            .iter()
+            .map(|b| b.label.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
 }
 
 /// Merges the named PRs one at a time, in the order given, and stops at the
 /// first that can't merge. Each is judged afresh first, so a PR that stopped
 /// being ready since the page loaded — or was pushed to — isn't merged on the
 /// strength of what the page showed: GitHub lets an admin merge past its rules,
-/// so its refusal alone isn't enough. Answers what merged and where it stopped.
+/// so its refusal alone isn't enough. After the first merge, GitHub is asked
+/// again about each next PR, since landing one can leave the next behind its
+/// base. Answers what merged and where it stopped.
 async fn merge_queue_merge(
     State(state): State<AppState>,
     method: Method,
@@ -666,50 +713,45 @@ async fn merge_queue_merge(
         let gh = client(&state).await?;
         let db = db(&state)?;
         let queue = super::merge_queue::load(&gh).await?;
-        let mut merged = Vec::new();
+        let mut result = QueueMergeResult {
+            merged: Vec::new(),
+            stopped: None,
+        };
         for (pr, head_sha) in requested {
             let entry = queue.entries.iter().find(|e| {
                 e.summary.owner == pr.owner
                     && e.summary.repo == pr.repo
                     && e.summary.number == pr.number
             });
-            let refusal = match entry {
-                None => Some("It's no longer one of your open pull requests".to_string()),
-                Some(e) if e.head_sha != head_sha => {
-                    Some("It was pushed to since the queue loaded".to_string())
-                }
-                Some(e) if !e.ready => Some(
-                    e.blockers
-                        .iter()
-                        .map(|b| b.label.as_str())
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                ),
-                Some(_) => None,
-            };
-            let outcome = match (refusal, entry.and_then(|e| e.merge_method)) {
-                (Some(reason), _) => Err(reason),
-                (None, None) => Err("The repo allows no merge method Yarvis can use".into()),
-                (None, Some(strategy)) => merge_and_record(&gh, &db, &pr, strategy, &head_sha)
+            let mut outcome = queued_merge_method(entry, &head_sha);
+            if let (Ok(_), Some(entry), false) = (&outcome, entry, result.merged.is_empty())
+                && let Some(blocker) = super::merge_queue::recheck(&gh, entry).await
+            {
+                outcome = Err(blocker.label);
+            }
+            let outcome = match outcome {
+                Ok(strategy) => merge_and_record(&gh, &db, &pr, strategy, &head_sha)
                     .await
                     .map_err(|e| match e {
                         ClientError::Github(e) => e.explanation,
                         other => other.to_string(),
                     }),
+                Err(reason) => Err(reason),
             };
-            let key = json!({ "owner": pr.owner, "repo": pr.repo, "number": pr.number });
+            let key = QueuedRef {
+                owner: pr.owner,
+                repo: pr.repo,
+                number: pr.number,
+            };
             match outcome {
-                Ok(()) => merged.push(key),
+                Ok(()) => result.merged.push(key),
                 Err(reason) => {
-                    let mut stopped = key;
-                    stopped["reason"] = json!(reason);
-                    return Ok(
-                        Json(json!({ "merged": merged, "stopped": stopped })).into_response()
-                    );
+                    result.stopped = Some(StoppedMerge { pr: key, reason });
+                    break;
                 }
             }
         }
-        Ok(Json(json!({ "merged": merged, "stopped": null })).into_response())
+        Ok(Json(result).into_response())
     }
     .await;
     logged(&method, &uri, result)
