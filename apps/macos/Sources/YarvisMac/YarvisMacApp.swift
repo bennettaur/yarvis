@@ -156,6 +156,7 @@ struct MainView: View {
     /// UI's rail, over who and where this device is signed in.
     private var sidebarFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let client = app.client { KeepAwakeToggle(client: client) }
             pinnedButton(.dashboard) { app.section = .dashboard }
             pinnedButton(.settings) { app.openSettings() }
             VStack(alignment: .leading, spacing: 2) {

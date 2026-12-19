@@ -33,6 +33,7 @@ mod issues;
 mod jira;
 mod jobs;
 mod jobs_bodies;
+mod keep_awake;
 mod lib_helpers;
 mod llm;
 mod logs;

@@ -105,6 +105,9 @@ struct HeadsDownView: View {
             }
             .frame(maxWidth: 720, alignment: .leading)
             .task { await model.loadSettings() }
+            KeepAwakeSection(client: model.client)
+                .frame(maxWidth: 720, alignment: .leading)
+                .padding(.top, 8)
         }
     }
 }
