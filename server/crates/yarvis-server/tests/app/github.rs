@@ -287,6 +287,105 @@ async fn pins_auto_merge_to_the_reviewed_head() {
     );
 }
 
+// --- github close route ---
+
+/// The GraphQL operation names the fake saw, in order.
+fn graphql_ops(fake: &Fake) -> Vec<String> {
+    fake.seen()
+        .iter()
+        .map(|seen| {
+            let query = seen.body["query"].as_str().unwrap_or_default();
+            ["pullRequest(number", "addComment", "closePullRequest"]
+                .into_iter()
+                .find(|op| query.contains(op))
+                .unwrap_or("other")
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn closes_a_pr_after_posting_its_comment() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }));
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("{PR}/close"),
+            Some(json!({ "comment": "Superseded by #2" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        graphql_ops(&fake),
+        ["pullRequest(number", "addComment", "closePullRequest"]
+    );
+    let seen = fake.seen();
+    assert_eq!(
+        seen[1].body["variables"],
+        json!({ "id": "PR_node", "body": "Superseded by #2" })
+    );
+    assert_eq!(seen[2].body["variables"], json!({ "id": "PR_node" }));
+}
+
+#[tokio::test]
+async fn closes_a_pr_without_a_comment_when_none_is_given() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }));
+    for body in [None, Some(json!({ "comment": "   " }))] {
+        let (status, _) = api.call("POST", &format!("{PR}/close"), body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(
+        graphql_ops(&fake),
+        [
+            "pullRequest(number",
+            "closePullRequest",
+            "pullRequest(number",
+            "closePullRequest"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_pr_open_when_github_refuses_the_comment() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.answer(|seen| {
+        let query = seen.body["query"].as_str().unwrap_or_default();
+        if query.contains("addComment") {
+            json_reply(200, &json!({ "errors": [{ "message": "locked" }] }))
+        } else {
+            json_reply(
+                200,
+                &json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }),
+            )
+        }
+    });
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("{PR}/close"),
+            Some(json!({ "comment": "Closing" })),
+        )
+        .await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(!graphql_ops(&fake).contains(&"closePullRequest".to_string()));
+}
+
+#[tokio::test]
+async fn refuses_a_close_comment_over_the_body_limit() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("{PR}/close"),
+            Some(json!({ "comment": "x".repeat(65_537) })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(fake.seen().is_empty());
+}
+
 // --- github files route ---
 
 #[tokio::test]

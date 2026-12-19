@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { act, createElement, useState } from "react";
 import type { MergeMethod, PrDetail, PrRef, PrSummary } from "../../lib/pr/types";
 import { resetPrApi, stubPrApi } from "../../test/prApi";
-import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../test/render";
+import { mountForInteraction, renderToHtml, textOf, typeInto, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import PrFloatingHeader from "./PrFloatingHeader";
 
@@ -378,4 +378,58 @@ describe("PrFloatingHeader viewer's review", () => {
     unmount();
   });
 });
+describe("PrFloatingHeader close", () => {
+  const closes: (string | undefined)[] = [];
+  // In beforeAll: an earlier suite's resetPrApi would clear a stub set while the file loads.
+  beforeAll(() =>
+    stubPrApi({
+      closePr: async (_ref: PrRef, comment?: string) => {
+        closes.push(comment);
+        return { ok: true };
+      },
+    }),
+  );
+  afterAll(resetPrApi);
+
+  const mount = (pr: PrSummary, d: PrDetail) =>
+    mountForInteraction(
+      createElement(PrFloatingHeader, {
+        pr,
+        detail: d,
+        onBack: () => {},
+        starred: false,
+        onToggleStar: async () => {},
+      }),
+    );
+  const buttons = (host: HTMLElement, label: string) =>
+    [...host.querySelectorAll("button")].filter((b) => b.textContent === label);
+
+  it("closes only after the comment box is confirmed, sending the comment", async () => {
+    closes.length = 0;
+    const { host, unmount } = await mount(summary(), detail());
+    await act(async () => buttons(host, "Close")[0]?.click());
+    expect(closes).toEqual([]);
+    const box = host.querySelector('textarea[aria-label="Close pull request comment"]');
+    typeInto(box as HTMLTextAreaElement, "Superseded by #2");
+    await act(async () => buttons(host, "Close pull request")[0]?.click());
+    await waitFor(() => closes.length === 1, "the close request");
+    expect(closes).toEqual(["Superseded by #2"]);
+    unmount();
+  });
+
+  it("offers no Close on a merged PR or an Azure PR", async () => {
+    expect(textOf(await render(detail({ state: "MERGED" })))).not.toMatch(/\bClose\b/);
+    const azure = await renderToHtml(
+      createElement(PrFloatingHeader, {
+        pr: summary({ ref: { provider: "azure", org: "o", project: "p", repo: "r", prId: 1 } }),
+        detail: detail({ mergeMethods: [] }),
+        onBack: () => {},
+        starred: false,
+        onToggleStar: async () => {},
+      }),
+    );
+    expect(textOf(azure)).not.toMatch(/\bClose\b/);
+  });
+});
+
 afterAll(resetSidecarApi);

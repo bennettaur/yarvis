@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   applyReviewAction,
+  closePr,
   disableAutoMerge,
   enableAutoMerge,
   mergePr,
@@ -215,6 +216,14 @@ const MERGE_METHOD_LABEL: Record<MergeMethod, string> = {
 /** Why a header button is greyed out: the only reason is another action in flight. */
 const BUSY_TITLE = "Another action on this PR is still in progress";
 
+/**
+ * Whether the header offers "Close". GitHub only, like merge, and only while
+ * the PR is still open.
+ */
+export function canClosePr(prRef: PrRef, status: PrUiStatus): boolean {
+  return prRef.provider === "github" && status !== "merged" && status !== "closed";
+}
+
 /** Which merge controls the header should offer for the current PR. */
 export interface MergeControls {
   /** Merge now (PR is mergeable and checks are green). */
@@ -345,6 +354,8 @@ export function usePrActions(
   // review in flight don't clobber each other's spinner.
   const [mergeMenu, setMergeMenu] = useState<null | "merge" | "auto_merge">(null);
   const [mergePending, setMergePending] = useState(false);
+  const [closeOpen, setCloseOpen] = useState(false);
+  const [closePending, setClosePending] = useState(false);
   // The verdict just submitted, keyed by PR, so the buttons reflect it while
   // the refetched detail is on its way. `PrActionButtons` drops it once that
   // detail lands, so a later re-request or dismissal still shows.
@@ -408,6 +419,20 @@ export function usePrActions(
     }
   };
 
+  const runClose = async (comment: string) => {
+    setClosePending(true);
+    setError(null);
+    try {
+      await closePr(prRef, comment);
+      invalidatePr(prRef);
+      setCloseOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setClosePending(false);
+    }
+  };
+
   return {
     open,
     setOpen,
@@ -419,10 +444,14 @@ export function usePrActions(
     mergePending,
     submittedReview: submittedReview?.prKey === refKey(prRef) ? submittedReview.state : undefined,
     clearSubmittedReview,
-    busy: pending !== null || mergePending,
+    closeOpen,
+    setCloseOpen,
+    closePending,
+    busy: pending !== null || mergePending || closePending,
     run,
     runMerge,
     runDisableAutoMerge,
+    runClose,
   };
 }
 
@@ -550,6 +579,31 @@ export function PrActionButtons({
         >
           {mergePending ? "…" : "Cancel auto-merge"}
         </button>
+      )}
+      {canClosePr(prRef, status) && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => state.setCloseOpen(!state.closeOpen)}
+            disabled={busy}
+            title={busy ? BUSY_TITLE : "Close this PR without merging, with an optional comment"}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-50"
+          >
+            {state.closePending ? "…" : "Close"}
+          </button>
+          {state.closeOpen && (
+            <div className="absolute right-0 top-full z-20 mt-1">
+              <CommentPrompt
+                label="Close pull request"
+                placeholder="Optional comment explaining why…"
+                required={false}
+                pending={state.closePending}
+                onConfirm={(comment) => void state.runClose(comment)}
+                onCancel={() => state.setCloseOpen(false)}
+              />
+            </div>
+          )}
+        </div>
       )}
       <button
         type="button"

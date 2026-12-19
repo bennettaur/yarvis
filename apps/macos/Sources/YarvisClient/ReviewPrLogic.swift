@@ -153,6 +153,12 @@ public func mergeControlsFor(_ detail: PrDetail?, status: PrUiStatus) -> MergeCo
     return MergeControls(merge: merge, enableAuto: !merge && detail.canEnableAutoMerge)
 }
 
+/// "Close" is GitHub only, like merge, and only while the PR is still open.
+public func canClosePr(_ ref: PrRef, status: PrUiStatus) -> Bool {
+    guard case .github = ref else { return false }
+    return status != .merged && status != .closed
+}
+
 extension MergeMethod {
     public var menuLabel: String {
         switch self {

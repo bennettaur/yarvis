@@ -21,6 +21,7 @@ import {
 } from "./azure";
 import {
   ghAddStar,
+  ghClosePr,
   ghDisableAutoMerge,
   ghEnableAutoMerge,
   ghFileContent,
@@ -203,4 +204,12 @@ export function enableAutoMerge(
 export function disableAutoMerge(ref: PrRef): Promise<{ ok: boolean }> {
   requireGithub(ref);
   return ghDisableAutoMerge(ref);
+}
+
+/** Closes the PR without merging. GitHub-only, like merge; a blank comment posts nothing. */
+export function closePr(ref: PrRef, comment?: string): Promise<{ ok: boolean }> {
+  if (ref.provider !== "github") {
+    throw new Error("closing is only supported for GitHub pull requests");
+  }
+  return ghClosePr(ref, comment);
 }

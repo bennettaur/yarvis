@@ -121,6 +121,14 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(mergeControlsFor(nil, status: .readyToMerge) == MergeControls())
     }
 
+    @Test func closeIsOfferedOnlyOnAnOpenGithubPr() {
+        #expect(canClosePr(gh("o", "r", 1), status: .awaitingReview))
+        #expect(canClosePr(gh("o", "r", 1), status: .draft))
+        #expect(!canClosePr(gh("o", "r", 1), status: .merged))
+        #expect(!canClosePr(gh("o", "r", 1), status: .closed))
+        #expect(!canClosePr(.azure(org: "o", project: "p", repo: "r", prId: 1), status: .awaitingReview))
+    }
+
     @Test func conflictState() {
         #expect(prConflictState(detail(hasConflicts: true)) == .conflicts)
         #expect(prConflictState(detail(state: "MERGED", hasConflicts: true)) == .none)

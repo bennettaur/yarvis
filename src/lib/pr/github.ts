@@ -152,6 +152,9 @@ export const ghEnableAutoMerge = (ref: PrRef, method: MergeMethod, headSha: stri
 export const ghDisableAutoMerge = (ref: PrRef) =>
   send<{ ok: boolean }>(`${refApiPath(ref)}/auto-merge`, "DELETE");
 
+export const ghClosePr = (ref: PrRef, comment?: string) =>
+  send<{ ok: boolean }>(`${refApiPath(ref)}/close`, "POST", { comment });
+
 export const ghFilters = () => get<GhFilter[]>("/api/github/filters");
 export const ghCreateFilter = (name: string, query: string) =>
   send<GhFilter>("/api/github/filters", "POST", { name, query });
