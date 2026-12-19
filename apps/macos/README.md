@@ -282,25 +282,30 @@ Native:
   project, with each one's transcript, and its saved plans. Read-only.
 - **Heads down.** Start a run with a focus and an optional stop time,
   then pause, resume, stop, change the stop time or clear old work. The
-  header names the model passes run on. Needs you lists the pass's
+  header says when it looks next (or that today's pass limit is reached),
+  counts today's passes against the limit, and names the model passes
+  run on. Needs you lists the pass's
   questions (answer from the options or in your own words) and approvals
   (approve, deny, or always allow an MCP tool in heads-down mode), above
   four tabs, as on the web:
   - Overview: what was approved on its own, the work streams (pause,
     done, drop), the live pass and the latest three passes (Show N
-    earlier passes opens History), and messages to the agent.
+    earlier passes opens History), messages to the agent, and the review
+    stream: the PRs review prep holds a slot for, with their state and
+    risk, and the backlog behind them.
   - Routines: what the next pass runs and why the rest wait, each
     routine's cadence, status, tools, settings and instructions, Turn
     on / Turn off, Add routine, Delete file for your own, and Reload
     files.
   - History: every pass, with its transcript.
-  - Settings: the heads-down settings.
+  - Settings: the heads-down settings, always on, night shift, the
+    daily pass limit and ship watching included. Always on is sent only
+    when you change it, so saving after Stop doesn't turn it back on.
 
-  A held merge, a merge it made, and a heads-down question from the
-  bell pop up as a sheet over whatever page is open. Not yet here: the
-  web's review stream on Overview, the passes-today line, and the
-  newer settings (always on, night shift, pass limit, ship watching),
-  which the web UI keeps.
+  The live pass reconnects on its own, backing off up to 30 seconds,
+  and keeps what it showed across a drop unless the pass finished
+  meanwhile. A held merge, a merge it made, and a heads-down question
+  from the bell pop up as a sheet over whatever page is open.
 - **Voice.** The web's Voice page. Local speech server: Start, Stop, the
   port, Use for voice, the models with Download, and the server output,
   read again every 2 seconds while it starts or a model downloads. Voices:

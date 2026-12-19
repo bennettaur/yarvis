@@ -25,6 +25,11 @@ private var utc: Calendar {
         """#))
         #expect(state.run?.stopAt == "2026-11-24T17:00:00.000Z")
         #expect(state.openQuestionCount == 2)
+        // A server from before the daily limit leaves both out.
+        #expect(state.passesToday == 0 && state.maxPassesPerDay == nil)
+        let limited = try JSONDecoder().decode(HeadsDownState.self, from: json(
+            #"{"run":null,"openQuestionCount":0,"passesToday":7,"maxPassesPerDay":40}"#))
+        #expect(limited.passesToday == 7 && limited.maxPassesPerDay == 40)
 
         let passes = try JSONDecoder().decode([HeadsDownPass].self, from: json(#"""
         [{"id":"p","runId":"r","chatSessionId":null,"startedAt":"x","finishedAt":"y","notes":"did it",
@@ -75,13 +80,69 @@ private var utc: Calendar {
     }
 
     @Test func theConfigBodySendsNullsRatherThanLeavingThemOut() {
-        let body = HeadsDownConfig(workingHours: nil, provider: nil, model: nil, guidance: nil).body
+        let config = HeadsDownConfig(workingHours: nil, provider: nil, model: nil, guidance: nil)
+        let body = config.body(saved: config)
         #expect(body["workingHours"] == .null)
         #expect(body["provider"] == .null)
         // The routine switches are the server's to keep; the form never sends them.
         #expect(body["routines"] == nil)
         #expect(body["guidance"] == .null)
         #expect(body["maxRoutinesPerPass"] == .number(2))
+        // Null clears night shift and the pass limit; left out would keep them.
+        #expect(body["nightShift"] == .null)
+        #expect(body["maxPassesPerDay"] == .null)
+    }
+
+    @Test func theNewerSettingsRoundTrip() throws {
+        let saved = try JSONDecoder().decode(HeadsDownConfig.self, from: json(#"""
+        {"minSleepMinutes":5,"maxSleepMinutes":120,"idleSleepMinutes":60,"workingHours":null,
+         "userAwayAfterMinutes":120,"passTimeoutMinutes":20,"provider":null,"model":null,"guidance":null,
+         "maxRoutinesPerPass":2,"shipMonitorWindowMinutes":0,"shipCheckEveryMinutes":30,"alwaysOn":true,
+         "nightShift":{"start":"22:30","end":"06:00"},"nightShiftMinSleepMinutes":90,"maxPassesPerDay":40,
+         "routines":{"x":false}}
+        """#))
+        #expect(saved.alwaysOn && saved.nightShift == NightShift(start: "22:30", end: "06:00"))
+        #expect(saved.maxPassesPerDay == 40 && saved.shipMonitorWindowMinutes == 0)
+        let body = saved.body(saved: saved)
+        #expect(body["nightShift"] == .object(["start": .string("22:30"), "end": .string("06:00")]))
+        #expect(body["nightShiftMinSleepMinutes"] == .number(90))
+        #expect(body["maxPassesPerDay"] == .number(40))
+        #expect(body["shipMonitorWindowMinutes"] == .number(0))
+        #expect(body["shipCheckEveryMinutes"] == .number(30))
+    }
+
+    @Test func aServerFromBeforeTheNewerSettingsStillDecodes() throws {
+        let config = try JSONDecoder().decode(HeadsDownConfig.self, from: json(#"""
+        {"minSleepMinutes":5,"maxSleepMinutes":120,"idleSleepMinutes":60,"workingHours":null,
+         "userAwayAfterMinutes":120,"passTimeoutMinutes":20,"maxRoutinesPerPass":2}
+        """#))
+        #expect(config == HeadsDownConfig(workingHours: nil))
+    }
+
+    @Test func alwaysOnIsSentOnlyWhenTheFormChangedIt() {
+        // Stop turned always-on off on the server while the form still held it on:
+        // saving another setting must not turn it back on.
+        let opened = HeadsDownConfig(alwaysOn: true)
+        var draft = opened
+        draft.minSleepMinutes = 10
+        #expect(draft.body(saved: opened)["alwaysOn"] == nil)
+        draft.alwaysOn = false
+        #expect(draft.body(saved: opened)["alwaysOn"] == .bool(false))
+        #expect(HeadsDownConfig(alwaysOn: true).body(saved: HeadsDownConfig())["alwaysOn"] == .bool(true))
+    }
+
+    @Test func reviewStreamDecodesAndLabelsItsSlots() throws {
+        let stream = try JSONDecoder().decode(ReviewStream.self, from: json(#"""
+        {"maxReady":2,"slots":[{"pr":"o/r#1","state":"needs-go-ahead","risk":"high"},
+                               {"pr":"o/r#2","state":"queued","risk":null},
+                               {"pr":"o/r#3","state":"ready","risk":"low"}],
+         "backlog":[{"pr":"o/r#4","backloggedAt":"2026-11-24T09:00:00Z"},{"pr":"o/r#5","backloggedAt":null}]}
+        """#))
+        #expect(stream.summary == "3 of 2 prepared (a stack started past the limit) · 2 in the backlog")
+        #expect(stream.slots.map(\.stateLabel) == ["needs your go-ahead", "waiting for a check slot", "ready for review"])
+        #expect(stream.slots.map(\.riskLabel) == ["High risk", nil, "Low risk"])
+        #expect(!stream.isEmpty && ReviewStream(maxReady: 2).isEmpty)
+        #expect(ReviewStream(maxReady: 2).summary == "0 of 2 prepared · 0 in the backlog")
     }
 }
 
@@ -122,6 +183,27 @@ private var utc: Calendar {
         let ping = live.apply(.ping)
         #expect(changed && !ping)
     }
+
+    @Test func aReconnectKeepsAPassStillRunningAndDropsOneThatFinished() {
+        let run = HeadsDownRun(id: "r", startedAt: "x")
+        var live = HeadsDownLive()
+        _ = live.apply(.passStarted(passId: "p"))
+        _ = live.apply(.passEvent(passId: "p", event: .delta("so far")))
+        let running = HeadsDownPass(id: "p", runId: "r", startedAt: "x")
+        live.reconcile(state: .init(run: run), passes: [running])
+        #expect(live.pass?.text == "so far")
+        // A failed read says nothing either way.
+        live.reconcile(state: nil, passes: nil)
+        #expect(live.pass != nil)
+        var finished = running
+        finished.finishedAt = "y"
+        live.reconcile(state: .init(run: run), passes: [finished])
+        #expect(live.pass == nil)
+
+        _ = live.apply(.passStarted(passId: "q"))
+        live.reconcile(state: .init(run: nil), passes: [])
+        #expect(live.pass == nil)
+    }
 }
 
 @Suite struct HeadsDownRunTests {
@@ -140,6 +222,21 @@ private var utc: Calendar {
         let last = HeadsDownPass(id: "p", runId: "r", startedAt: "x")
         #expect(NextPass(state: .init(run: stopping, lastPass: last), run: stopping, working: false) == .noneBeforeStop)
         #expect(NextPass(state: .init(run: run), run: run, working: false) == .starting)
+    }
+
+    @Test func theDailyLimitShowsInTheHeader() {
+        let next = "2026-11-24T10:00:00.000Z"
+        let capped = HeadsDownState(run: run, nextPassAt: next, passesToday: 40, maxPassesPerDay: 40)
+        #expect(NextPass(state: capped, run: run, working: false) == .limitReached)
+        #expect(NextPass(state: capped, run: run, working: false).text { _ in "" }
+            == "Reached today's pass limit. It starts again after midnight.")
+        // A pass already running finishes; one under the limit sleeps as usual.
+        #expect(NextPass(state: capped, run: run, working: true) == .working)
+        let under = HeadsDownState(run: run, nextPassAt: next, passesToday: 39, maxPassesPerDay: 40)
+        #expect(NextPass(state: under, run: run, working: false) == .sleepingUntil(parseISODate(next)!))
+        #expect(capped.passesTodayLine == "Passes today: 40 of 40")
+        #expect(HeadsDownState(run: run, passesToday: 3).passesTodayLine == "Passes today: 3")
+        #expect(!HeadsDownState(run: run, passesToday: 3).dailyLimitReached)
     }
 
     @Test func theMarkWorksUntilANextPassIsScheduled() {
@@ -409,6 +506,12 @@ private var utc: Calendar {
         StubProtocol.recorded(id).map { ($0.0.httpMethod, $0.0.url?.path, bodyJSON($0.1)) }
     }
 
+    @Test func theReviewStreamIsReviewPreps() async throws {
+        let (c, id) = client(200, #"{"maxReady":3,"slots":[],"backlog":[]}"#)
+        #expect(try await c.reviewStream() == ReviewStream(maxReady: 3))
+        #expect(recorded(id).map(\.path) == ["/api/sidecar/api/review-prep/stream"])
+    }
+
     @Test func runControlsGoThroughTheServer() async throws {
         let (c, id) = client()
         try await c.startHeadsDown(focus: "ship", stopAt: nil)
@@ -630,7 +733,7 @@ private var utc: Calendar {
         try await c.clearHeadsDown()
         try await c.setHeadsDownStopAt(nil)
         _ = try await c.headsDownConfig()
-        try await c.saveHeadsDownConfig(HeadsDownConfig())
+        try await c.saveHeadsDownConfig(HeadsDownConfig(), saved: HeadsDownConfig())
         _ = try await c.headsDownAllowedTools()
         try await c.setHeadsDownToolAllowed("t", allowed: true)
         _ = try await c.headsDownRoutines()
