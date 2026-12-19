@@ -621,6 +621,11 @@ mod endpoint {
             )
             .await;
         assert_eq!(reply.text(), "No question with that id.");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_purpose_over_a_sentence_long() {
+        let mcp = Mcp::new().await;
         let too_long = mcp
             .call(
                 "recall",

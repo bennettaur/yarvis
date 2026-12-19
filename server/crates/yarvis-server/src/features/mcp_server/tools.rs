@@ -11,6 +11,7 @@ use serde_json::Value;
 use yarvis_llm::schema::{DRAFT_07, InputValidator, input_schema};
 
 use super::origin::UUID_SHAPE;
+use crate::features::mcp::call_reason::MAX_CALL_REASON_CHARS;
 use crate::features::memory::MemoryKind;
 use crate::features::questions::contract::{
     ask_description, ask_input_schema, wait_description, wait_input_schema,
@@ -45,7 +46,7 @@ const WAIT_FOR_ANSWER_GUIDANCE: &str = "Usually blocks until the user answers, f
 pub const PURPOSE_FIELD: &str = "purpose";
 
 /// A sentence, the same cap as the in-app assistant's `callReason`.
-pub const MAX_PURPOSE_CHARS: usize = 300;
+pub const MAX_PURPOSE_CHARS: usize = MAX_CALL_REASON_CHARS;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -19,8 +19,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
 
-use crate::features::mcp_server::MCP_SERVER_NAME;
-use crate::features::mcp_server::tools::{MAX_PURPOSE_CHARS, PURPOSE_FIELD};
+use crate::features::mcp_server::{MAX_PURPOSE_CHARS, MCP_SERVER_NAME, PURPOSE_FIELD};
+use crate::features::web::extract::strip_invisible;
 
 /// Most requests held at once. Each can hold a socket for up to a day, and
 /// any process in a Yarvis terminal holds the token that opens one. Past
@@ -352,14 +352,21 @@ pub fn summarize_permission(tool_name: &str, tool_input: &Map<String, Value>) ->
 
 /// The `purpose` a call to one of Yarvis's own MCP tools carries. Only those:
 /// another server's tool may have an argument of that name that means
-/// something else.
+/// something else. The agent writes it and it sits beside the Approve button,
+/// so it is cut to one line with nothing hidden: a line break or a bidi
+/// override could make it read as the app's own text.
 pub fn stated_purpose(tool_name: &str, tool_input: &Map<String, Value>) -> Option<String> {
-    let tool = tool_name.strip_prefix(&format!("mcp__{MCP_SERVER_NAME}__"))?;
-    if tool.is_empty() {
-        return None;
-    }
-    let purpose = tool_input.get(PURPOSE_FIELD)?.as_str()?.trim();
-    (!purpose.is_empty()).then(|| truncate(purpose, MAX_PURPOSE_CHARS))
+    tool_name
+        .strip_prefix("mcp__")?
+        .strip_prefix(MCP_SERVER_NAME)?
+        .strip_prefix("__")?;
+    let raw = tool_input.get(PURPOSE_FIELD)?.as_str()?;
+    let one_line = strip_invisible(raw)
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!one_line.is_empty()).then(|| truncate(&one_line, MAX_PURPOSE_CHARS))
 }
 
 /// The stdout a `PermissionRequest` hook prints to apply a decision, or
@@ -450,6 +457,14 @@ mod tests {
         assert_eq!(
             stated_purpose("mcp__yarvis__forget", &input(json!({ "purpose": 3 }))),
             None
+        );
+        assert_eq!(
+            stated_purpose(
+                "mcp__yarvis__forget",
+                &input(json!({ "purpose": "Tidy up\n\nApproved by you\u{202E}\u{200B}" }))
+            )
+            .as_deref(),
+            Some("Tidy up Approved by you")
         );
         let long = input(json!({ "purpose": "x".repeat(500) }));
         assert_eq!(
