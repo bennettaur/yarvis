@@ -344,8 +344,10 @@ private struct PrChecksView: View {
     var body: some View {
         ScrollView {
             summary.frame(maxWidth: .infinity, alignment: .leading)
-            if let pr = repo.pr, let number = pr.prNumber, pr.prUrl != nil {
-                let ref = linkedPrRef(url: pr.prUrl, owner: repo.repo.owner, repo: repo.repo.repo, number: number)
+            // Needs the link as well as the number, as the web's checks view does.
+            if let pr = repo.pr, let number = pr.prNumber, let url = pr.prUrl {
+                let ref = linkedPrRef(url: url, owner: repo.repo.owner, repo: repo.repo.repo, number: number)
+                // A fresh view per PR, so a hand-off step never carries over to another PR.
                 WorkspaceFailingChecks(model: model, ref: ref)
                     .id(ref.key)
                     .padding(.top, 8)
@@ -392,19 +394,20 @@ private struct PrChecksView: View {
 
 /// Every check on the PR, the failing ones pulled to the top with a button
 /// that hands them to the workspace's coding agent. Read from the provider,
-/// not the poller's counts, so each check can be named and opened. Typing
-/// into a busy agent, and sending a second time, are confirmed first, as for
-/// conflicts. Keyed on the PR by its host.
+/// not the poller's counts, so each check can be named and opened. Named
+/// after the web's `WorkspaceFailingChecks`, which it mirrors.
 private struct WorkspaceFailingChecks: View {
     let model: WorkspaceDetailModel
     let ref: PrRef
 
+    /// Typing into a busy agent, and sending a second time, are confirmed
+    /// first, as for conflicts.
     private enum Step: Equatable {
         case idle, pending
-        case confirm(reason: String)
+        case needsConfirm(reason: String)
         case done(AgentHandOff)
         /// Asking whether to send again, so a stray second click doesn't.
-        case again(AgentHandOff)
+        case confirmAgain(AgentHandOff)
         case error(String)
     }
 
@@ -412,6 +415,8 @@ private struct WorkspaceFailingChecks: View {
     @State private var loadError: String?
     @State private var refreshing = false
     @State private var step = Step.idle
+    /// Only the newest read may write back, as Refresh can overlap the first load.
+    @State private var latestLoad = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -466,7 +471,7 @@ private struct WorkspaceFailingChecks: View {
         VStack(alignment: .leading, spacing: 4) {
             switch step {
             case .idle, .pending, .error:
-                Button(step == .pending ? "Handing off…" : "Fix with Claude") { run(confirm: false) }
+                Button(step == .pending ? "Handing off…" : "Fix with Claude") { handOff(confirm: false) }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .controlSize(.small)
@@ -475,24 +480,25 @@ private struct WorkspaceFailingChecks: View {
                 if case .error(let message) = step {
                     Text(message).foregroundStyle(.red)
                 }
-            case .confirm(let reason):
+            case .needsConfirm(let reason):
                 Text("\(reason) Send anyway?").foregroundStyle(.orange)
                 HStack {
-                    Button("Send anyway") { run(confirm: true) }
+                    Button("Send anyway") { handOff(confirm: true) }
                     Button("Cancel") { step = .idle }
                 }
                 .controlSize(.small)
-            case .done(let handOff):
-                Text(fixChecksDoneMessage(handOff)).foregroundStyle(.green)
-                Button("Send again") { step = .again(handOff) }
+            case .done(let delivered):
+                Text(fixChecksDoneMessage(delivered)).foregroundStyle(.green)
+                Button("Send again") { step = .confirmAgain(delivered) }
                     .controlSize(.small)
                     .help("Hand the failing checks to the agent again")
-            case .again(let handOff):
-                Text(fixChecksDoneMessage(handOff)).foregroundStyle(.green)
+            case .confirmAgain(let delivered):
+                Text(fixChecksDoneMessage(delivered)).foregroundStyle(.green)
                 Text("Send the instructions again?").foregroundStyle(.orange)
                 HStack {
-                    Button("Yes, send again") { run(confirm: false) }
-                    Button("Cancel") { step = .done(handOff) }
+                    // Unconfirmed, as on the web: a busy agent still gets its own "Send anyway?".
+                    Button("Yes, send again") { handOff(confirm: false) }
+                    Button("Cancel") { step = .done(delivered) }
                 }
                 .controlSize(.small)
             }
@@ -501,28 +507,33 @@ private struct WorkspaceFailingChecks: View {
     }
 
     private func load() async {
+        latestLoad += 1
+        let seq = latestLoad
         refreshing = true
-        defer { refreshing = false }
+        defer { if seq == latestLoad { refreshing = false } }
         do {
-            detail = try await model.client.prDetail(ref)
+            let fresh = try await model.client.prDetail(ref)
+            guard seq == latestLoad else { return }
+            detail = fresh
             loadError = nil
         } catch {
             // A failed refresh keeps the checks on screen.
-            if detail == nil { loadError = error.localizedDescription }
+            if seq == latestLoad, detail == nil { loadError = error.localizedDescription }
         }
     }
 
-    private func run(confirm: Bool) {
+    private func handOff(confirm: Bool) {
         step = .pending
         Task {
             do {
-                let handOff = try await model.client.fixPrChecks(ref, confirm: confirm)
-                if handOff.needsConfirm {
-                    step = .confirm(reason: handOff.reason ?? "")
+                let result = try await model.client.fixPrChecks(ref, confirm: confirm)
+                if result.needsConfirm {
+                    step = .needsConfirm(reason: result.reason ?? "")
                     return
                 }
-                step = .done(handOff)
-                if handOff.outcome == "created" { model.app.openWorkspace(id: handOff.workspaceId) }
+                step = .done(result)
+                // Not after the user has left this workspace for another.
+                if result.outcome == "created", !model.stopped { model.app.openWorkspace(id: result.workspaceId) }
             } catch {
                 step = .error(error.localizedDescription)
             }
@@ -542,17 +553,17 @@ private struct WorkspaceStackView: View {
     let repo: WorkspaceRepoDetail
     let worktree: String?
 
-    @State private var data: WorkspaceStack?
+    @State private var loaded: WorkspaceStack?
     @State private var error: String?
     /// Nil leaves `gh` on the repo's last-used method.
     @State private var method: MergeMethod?
-    // The merge is irreversible and takes layers the button alone doesn't
-    // show, so it needs a second press with the count spelled out.
+    /// The merge is irreversible and takes layers the button alone doesn't
+    /// show, so it needs a second press with the count spelled out.
     @State private var confirming = false
     @State private var merging = false
     @State private var mergeOutput: String?
     /// Only the newest read may write back, as Refresh can be pressed twice.
-    @State private var latest = 0
+    @State private var latestLoad = 0
 
     private var branch: String? {
         guard let worktree else { return repo.branch }
@@ -561,8 +572,8 @@ private struct WorkspaceStackView: View {
 
     var body: some View {
         Group {
-            if let data {
-                content(data)
+            if let loaded {
+                content(loaded)
             } else if let error {
                 Text(error).font(.caption).foregroundStyle(.red)
             } else {
@@ -572,8 +583,8 @@ private struct WorkspaceStackView: View {
         .task { await load() }
     }
 
-    @ViewBuilder private func content(_ data: WorkspaceStack) -> some View {
-        if let stack = data.stack, !stack.entries.isEmpty {
+    @ViewBuilder private func content(_ read: WorkspaceStack) -> some View {
+        if let stack = read.stack, !stack.entries.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if let error { Text("Couldn't refresh: \(error)").foregroundStyle(.red) }
@@ -584,7 +595,7 @@ private struct WorkspaceStackView: View {
                         Button("Refresh") { Task { await load() } }.controlSize(.small)
                     }
                     StackLayers(model: model, repo: repo, stack: stack, branch: branch)
-                    if let reason = data.prStackError {
+                    if let reason = read.prStackError {
                         Text("Checks and reviews are unavailable (\(reason)), so each layer shows only what gh stack knows.")
                             .foregroundStyle(.tertiary)
                     }
@@ -593,10 +604,10 @@ private struct WorkspaceStackView: View {
                         Text("\(stale) branch\(stale == 1 ? " needs" : "es need") restacking — run gh stack rebase in this workspace.")
                             .foregroundStyle(.orange)
                     }
-                    if let reason = data.ghStackError {
+                    if let reason = read.ghStackError {
                         Text("Derived from branch names; gh stack is unavailable here (\(reason)), so the stack can't be merged from yarvis.")
                             .foregroundStyle(.tertiary)
-                    } else if let target = currentStackLayer(stack) {
+                    } else if let target = stackMergeTarget(read) {
                         mergeControls(stack, target: target)
                     }
                     if let mergeOutput {
@@ -614,8 +625,8 @@ private struct WorkspaceStackView: View {
         } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("No stack for \(branch ?? "this detached HEAD").")
-                if let reason = data.ghStackError { Text("gh stack: \(reason)").foregroundStyle(.tertiary) }
-                if let reason = data.prStackError { Text("GitHub: \(reason)").foregroundStyle(.tertiary) }
+                if let reason = read.ghStackError { Text("gh stack: \(reason)").foregroundStyle(.tertiary) }
+                if let reason = read.prStackError { Text("GitHub: \(reason)").foregroundStyle(.tertiary) }
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -652,15 +663,15 @@ private struct WorkspaceStackView: View {
     }
 
     private func load() async {
-        latest += 1
-        let seq = latest
+        latestLoad += 1
+        let seq = latestLoad
         error = nil
         do {
             let fresh = try await model.client.workspaceRepoStack(id: model.id, repo: repo.id, worktree: worktree)
-            if seq == latest { data = fresh }
+            if seq == latestLoad { loaded = fresh }
         } catch {
             // What is on screen stays: a failed refresh says so without taking the stack away.
-            if seq == latest { self.error = error.localizedDescription }
+            if seq == latestLoad { self.error = error.localizedDescription }
         }
     }
 
@@ -678,7 +689,7 @@ private struct WorkspaceStackView: View {
                     try await client.mergeWorkspaceRepoStack(id: id, repo: repoId, upTo: target.number, expect: plan,
                                                              method: method, worktree: worktree)
                 }
-                mergeOutput = result.output.isEmpty ? (result.merged ? "Merged." : "Nothing was merged.") : result.output
+                mergeOutput = stackMergeMessage(result)
                 await load()
             } catch {
                 mergeOutput = error.localizedDescription
@@ -696,6 +707,8 @@ private struct StackLayers: View {
     let stack: PrStack
     let branch: String?
     @State private var openError: String?
+    /// Set while a layer opens, so a second click can't create a second review workspace.
+    @State private var opening = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -745,7 +758,7 @@ private struct StackLayers: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!entry.hasPullRequest)
+            .disabled(!entry.hasPullRequest || opening)
             .help(entry.hasPullRequest ? "Review #\(entry.number) in yarvis" : "This branch has no PR yet")
             if let wt = layerWorktree {
                 Button("View") { model.sideSelection = SideSelection(workspaceRepoId: repo.id,
@@ -765,9 +778,11 @@ private struct StackLayers: View {
     }
 
     private func open(_ entry: StackEntry) {
-        guard let review = model.app.review else { return }
+        guard let review = model.app.review, !opening else { return }
         openError = nil
+        opening = true
         Task {
+            defer { opening = false }
             do { try await review.openPr(entry.ref) } catch { openError = error.localizedDescription }
         }
     }

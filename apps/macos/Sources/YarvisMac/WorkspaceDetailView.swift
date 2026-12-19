@@ -541,7 +541,7 @@ private struct WorkspaceMainTabs: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, 8).padding(.vertical, 4)
                 if let controller = model.runs[repo] {
-                    TerminalHost(controller: controller).id(repo)
+                    TerminalHost(controller: controller).id(ObjectIdentifier(controller))
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

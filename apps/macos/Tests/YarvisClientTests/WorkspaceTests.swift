@@ -708,6 +708,17 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
 }
 
 @Suite struct WorkspaceChecksTests {
+    // The same table as the web's `fixChecks.ts` and the server's `check_outcome`.
+    @Test(arguments: ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"])
+    func everyFailedConclusionFails(_ conclusion: String) {
+        #expect(isFailingCheck(PrCheck(name: "c", status: "COMPLETED", conclusion: conclusion, url: nil)))
+    }
+
+    @Test(arguments: ["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "STALE", ""])
+    func otherConclusionsDoNot(_ conclusion: String) {
+        #expect(!isFailingCheck(PrCheck(name: "c", status: "COMPLETED", conclusion: conclusion, url: nil)))
+    }
+
     @Test func onlyFinishedFailuresCountAsFailing() throws {
         let d = try prDetail(checks: #"""
         [{"name":"lint","status":"COMPLETED","conclusion":"failure","url":"https://ci/1"},
@@ -772,6 +783,26 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         #expect(stackMergePlan(stack, upTo: 0) == [])
     }
 
+    @Test func aBranchWithNoPrBelowTheTargetIsLeftOutOfThePlan() {
+        let stack = PrStack(trunk: "main", entries: [layer(1, merged: true), layer(0), layer(3, current: true)],
+                            stackNumber: nil, truncated: false)
+        #expect(stackMergePlan(stack, upTo: 3) == [3])
+    }
+
+    @Test func aStackDerivedWithoutGhStackOffersNoMerge() {
+        let stack = PrStack(trunk: "main", entries: [layer(1), layer(2, current: true)], stackNumber: nil,
+                            truncated: false)
+        #expect(stackMergeTarget(WorkspaceStack(stack: stack))?.number == 2)
+        #expect(stackMergeTarget(WorkspaceStack(stack: stack, ghStackError: "not installed")) == nil)
+        #expect(stackMergeTarget(WorkspaceStack(stack: nil)) == nil)
+    }
+
+    @Test func theMergeMessagePrefersGhsOwnOutput() {
+        #expect(stackMergeMessage(StackMergeResult(merged: true, output: "merged #2, #3")) == "merged #2, #3")
+        #expect(stackMergeMessage(StackMergeResult(merged: true, output: "")) == "Merged.")
+        #expect(stackMergeMessage(StackMergeResult(merged: false, output: "")) == "Nothing was merged.")
+    }
+
     @Test func aMergedOrPrlessCurrentLayerOffersNoMerge() {
         let merged = PrStack(trunk: "main", entries: [layer(1, merged: true, current: true)], stackNumber: nil,
                              truncated: false)
@@ -807,6 +838,16 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
             "upTo": .number(3), "expect": .array([.number(2), .number(3)]), "method": .string("SQUASH"),
         ]))
     }
+
+    @Test func aNilMethodLeavesGhOnItsLastUsedOneAndTheWorktreeTravels() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"merged":false,"output":""}"#)) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        _ = try await c.mergeWorkspaceRepoStack(id: "w", repo: "wr1", upTo: 3, expect: [3], method: nil,
+                                                worktree: "/w/other")
+        #expect(bodyJSON(StubProtocol.recorded(id).first?.1) == .object([
+            "upTo": .number(3), "expect": .array([.number(3)]), "worktree": .string("/w/other"),
+        ]))
+    }
 }
 
 @Suite struct WorkspaceRunTests {
@@ -822,5 +863,11 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         #expect(runScript(blank) == nil)
         #expect(runScript(repoDetail("wr2")) == nil)
         #expect(runSessionId("wr1") == "ws-run:wr1")
+    }
+
+    @Test func theScriptIsTypedOnlyIntoAShellKnownToBeNew() {
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: false) == "bun run dev")
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: true) == nil)
+        #expect(runInitialCommand(script: "bun run dev", sessionExists: nil) == nil)
     }
 }
