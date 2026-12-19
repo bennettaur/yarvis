@@ -17,5 +17,5 @@ dependencies = [
     # Pinned, not merely floated: setuptools 81 removed pkg_resources, which
     # webrtcvad imports at module load. mlx-audio[server] pins this too, but
     # stating it here keeps the resolution honest if that pin ever moves.
-    "setuptools<81",
+    "setuptools<85",
 ]
