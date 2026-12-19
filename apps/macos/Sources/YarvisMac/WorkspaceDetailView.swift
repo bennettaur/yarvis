@@ -221,6 +221,9 @@ private struct RepoPrStatus: View {
                         Chip(text: chip.text, color: chip.isPull ? .orange : .secondary)
                     }
                 }
+                if let sync = model.sync[repo.id] {
+                    SyncActionsControl(model: model, repo: repo, sync: sync)
+                }
                 LinkPrControl(model: model, workspaceRepoId: repo.id)
                 if let error = model.prErrors[repo.id] {
                     Text(error).font(.caption).foregroundStyle(.red)
@@ -276,6 +279,55 @@ private struct PrRow: View {
                 .buttonStyle(.borderless).controlSize(.small)
         }
         .opacity(state.lowercased() == "closed" ? 0.6 : 1)
+    }
+}
+
+/// Pull, merge-base and push buttons for whichever directions have work, and
+/// what the last one did.
+private struct SyncActionsControl: View {
+    let model: WorkspaceDetailModel
+    let repo: WorkspaceRepoDetail
+    let sync: SyncStatus
+    @State private var busy: WorkspaceRepoAction?
+    @State private var note: SyncActionNote?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(syncActions(sync, branch: repo.branch, base: repo.baseBranch ?? "base"), id: \.label) { item in
+                Button(busy == item.action ? busyLabel(item.action) : item.label) { run(item.action) }
+                    .controlSize(.small)
+                    .disabled(busy != nil)
+                    .help(item.help)
+            }
+            if let note {
+                Text(note.text).font(.caption).foregroundStyle(color(note.tone))
+            }
+        }
+    }
+
+    private func busyLabel(_ action: WorkspaceRepoAction) -> String {
+        switch action {
+        case .pull: "Pulling…"
+        case .mergeBase: "Merging…"
+        case .push: "Pushing…"
+        }
+    }
+
+    private func color(_ tone: SyncActionNote.Tone) -> Color {
+        switch tone {
+        case .ok: .secondary
+        case .warning: .orange
+        case .error: .red
+        }
+    }
+
+    private func run(_ action: WorkspaceRepoAction) {
+        busy = action
+        note = nil
+        Task {
+            defer { busy = nil }
+            note = await model.runRepoAction(repo: repo.id, action)
+        }
     }
 }
 

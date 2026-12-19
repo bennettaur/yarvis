@@ -37,7 +37,8 @@ pub use repos::{
     list_repo_branches, list_repos, update_repo,
 };
 pub use sync::{
-    RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync, WorkspaceSyncResult,
+    RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,
+    WorkspaceSyncResult, merge_base_into_workspace_repo, pull_workspace_repo, push_workspace_repo,
     sync_workspace_with_base, workspace_repo_sync,
 };
 pub use types::*;

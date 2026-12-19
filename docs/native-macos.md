@@ -49,7 +49,8 @@ Native:
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
-  with review comments, and the editor.
+  with review comments, the editor, and each repo's Pull, Merge base and
+  Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`).
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening
