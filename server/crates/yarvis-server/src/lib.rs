@@ -124,6 +124,7 @@ pub struct AppState {
     pub heads_down: features::heads_down::State,
     pub artifacts: features::artifacts::ArtifactsHub,
     pub mcp_server: features::mcp_server::State,
+    pub offload: features::offload::State,
     pub telegram: features::telegram::State,
     /// The GitHub, Azure and Boards caches and HTTP clients.
     pub forge: features::github::State,
@@ -214,6 +215,7 @@ impl AppState {
             heads_down: Default::default(),
             artifacts: Default::default(),
             mcp_server: Default::default(),
+            offload: Default::default(),
             telegram: Default::default(),
             forge: features::github::State::new(endpoints.github.clone()),
             memory: Default::default(),

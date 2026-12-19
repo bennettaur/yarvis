@@ -324,7 +324,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 11;
+    const BUILTIN_COUNT: usize = 12;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -349,6 +349,7 @@ mod the_catalogue {
                 "activity-consolidator",
                 "complexity-router",
                 "merge-reviewer",
+                "offload-agent",
                 "planner",
                 "project-manager",
                 "review-scout",
@@ -733,7 +734,7 @@ mod choosing_a_specialist {
 
     #[tokio::test]
     async fn returns_everything_for_an_empty_query_rather_than_nothing() {
-        assert_eq!(search("").await.len(), 9);
+        assert_eq!(search("").await.len(), 10);
     }
 
     // A decision specialist can't run a task, so delegation never offers one.
