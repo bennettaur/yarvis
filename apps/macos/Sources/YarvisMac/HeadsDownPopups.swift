@@ -116,32 +116,39 @@ private struct HeadsDownMergeAlertSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("HEADS DOWN IS MERGING A PR").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                        Text(merge.label).font(.title3.weight(.semibold))
-                        if let title = merge.title {
-                            (Text("PR title: ").foregroundColor(.secondary) + Text(title)).font(.callout)
+            FittedScrollView(maxHeight: sheetBodyMaxHeight()) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("HEADS DOWN IS MERGING A PR").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                            Text(merge.label).font(.title3.weight(.semibold))
+                            if let title = merge.title {
+                                (Text("PR title: ").foregroundColor(.secondary) + Text(title)).font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        Spacer()
+                        HeadsDownRiskBadge(risk: merge.risk)
                     }
-                    Spacer()
-                    HeadsDownRiskBadge(risk: merge.risk)
+                    Text(merge.why).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if remaining > 0 {
+                        Text("\(remaining) more merge\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Text(merge.why).textSelection(.enabled)
-                if remaining > 0 {
-                    Text("\(remaining) more merge\(remaining > 1 ? "s" : "") to look at.").font(.caption).foregroundStyle(.secondary)
-                }
+                .padding(20)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(20)
             Divider()
             HStack {
                 Spacer()
-                Button(openLabel) { model.openMerge(item) }
-                // Return answers only once armed: the alert pops up over whatever
-                // the user is typing in.
-                Button("Got it") { model.dismissMerge(item) }
-                    .keyboardShortcut(armed ? .defaultAction : nil)
+                // Clicks and Return answer only once armed: the alert pops up
+                // over whatever the user is clicking or typing in.
+                Group {
+                    Button(openLabel) { model.openMerge(item) }
+                    Button("Got it") { model.dismissMerge(item) }
+                        .keyboardShortcut(armed ? .defaultAction : nil)
+                }
+                .disabled(!armed)
             }
             .padding()
         }
