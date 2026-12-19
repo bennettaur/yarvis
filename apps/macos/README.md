@@ -182,7 +182,7 @@ Native:
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
   show stars and, on GitHub, a CI badge. A PR opens in place: status,
-  review and merge actions, the PR's workspace, Open in review
+  review, merge and close actions, the PR's workspace, Open in review
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
@@ -197,8 +197,9 @@ Native:
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all
   files, commits, stack layers to add), a PR bar (approve, request
-  changes, merge and auto-merge, start or open the PR's workspace,
-  update the checkout, remove a PR, conflict and new-commits banners)
+  changes, merge and auto-merge, close with an optional comment, start
+  or open the PR's workspace, update the checkout, remove a PR,
+  conflict and new-commits banners)
   and one or two tab groups you can drag tabs between.
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
