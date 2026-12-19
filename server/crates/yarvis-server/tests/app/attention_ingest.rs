@@ -805,6 +805,7 @@ mod ingest {
         assert_eq!(all[0]["toolName"], "Bash");
         assert_eq!(all[0]["toolInput"], hook_input()["tool_input"]);
         assert_eq!(all[0]["workspaceName"], "Fix the API");
+        assert_eq!(all[0]["purpose"], Value::Null);
 
         until_item_raised(&api).await;
         let items = pending_items(&api).await;
@@ -822,6 +823,26 @@ mod ingest {
             json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } } })
         );
         assert!(pending_items(&api).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn shows_the_purpose_a_call_to_a_yarvis_tool_gives() {
+        let api = Api::new().await;
+        seed_workspace(&api, "WS").await;
+        let asked = ask(
+            &api,
+            json!({
+                "session_id": "s1",
+                "cwd": "/nonexistent/for/test",
+                "tool_name": "mcp__yarvis__link_pull_request",
+                "tool_input": { "repo": "yarvis", "number": 12, "purpose": "Show the new PR in Yarvis" },
+            }),
+        )
+        .await;
+        let waiting = waiting_requests(&api).await;
+        assert_eq!(waiting[0]["purpose"], "Show the new PR in Yarvis");
+        decide(&api, &asked.id, json!({ "behavior": "deny" })).await;
+        asked.response.await.unwrap();
     }
 
     #[tokio::test]

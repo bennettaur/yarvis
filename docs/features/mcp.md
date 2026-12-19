@@ -198,6 +198,14 @@ A session that Yarvis launched in a workspace gets three more tools. See
 [Workspace review comments](#workspace-review-comments) and
 [Adding a worktree](#adding-a-worktree).
 
+Every tool except `ask_user` and `wait_for_answer` (a question already says
+why it is asked) takes an optional `purpose`: one sentence, up to 300
+characters, on why the session is making the call. When Claude Code asks your
+permission to run one of these tools, the permission window shows it as
+"Claude says it's for: …", on one line with any hidden characters removed. The
+server also logs it at debug level beside the tool's name. It is the session's own claim, not something you asked for. A client
+that leaves it out works as before.
+
 Confirming or correcting a memory is in-app only for now, so a coding session
 can see that a memory has expired but can't re-validate it. It can tell you, or
 `remember` what it found. Checking and recording how you answered a question

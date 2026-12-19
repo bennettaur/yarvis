@@ -9,6 +9,7 @@ pub mod state;
 pub mod tools;
 
 pub use state::State;
+pub use tools::{MAX_PURPOSE_CHARS, PURPOSE_FIELD};
 
 use std::sync::Arc;
 
