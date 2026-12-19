@@ -3,6 +3,7 @@ import { createElement } from "react";
 import {
   type OpenReviewRequest,
   type OpenWorkspaceRequest,
+  onOpenPlace,
   onOpenReview,
   onOpenWorkspace,
 } from "../../lib/nav";
@@ -48,8 +49,12 @@ const REVIEWS = [
   },
 ];
 
+/** While set, the workspace list doesn't answer until it resolves. */
+let workspacesGate: Promise<void> | null = null;
+
 stubSidecarApi({
   sidecarFetch: async (path: string) => {
+    if (path.startsWith("/api/workspaces") && workspacesGate) await workspacesGate;
     const body = path.startsWith("/api/review-workspaces")
       ? REVIEWS
       : path.startsWith("/api/workspaces")
@@ -140,6 +145,38 @@ describe("QuickSwitcher", () => {
     await waitFor(() => current() !== first, "the selection to move");
     pressKey(input, "ArrowUp");
     await waitFor(() => current() === first, "the selection to move back");
+  });
+
+  it("doesn't let Enter go somewhere else while the previous place is still loading", async () => {
+    visitPlace({ kind: "workspace", id: "w1" });
+    visitPlace(null);
+    let release = () => {};
+    workspacesGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const opened: OpenWorkspaceRequest[] = [];
+    const stopWorkspace = onOpenWorkspace((r) => opened.push(r));
+    const stopPlace = onOpenPlace(() => opened.push({ id: "place" }));
+    try {
+      const mounted = await mountForInteraction(
+        createElement(QuickSwitcher, { open: true, onClose: () => {} }),
+      );
+      unmount = mounted.unmount;
+      const input = mounted.host.querySelector("input") as HTMLInputElement;
+      await waitFor(() => mounted.host.textContent?.includes("Loading…") ?? false, "loading");
+      pressKey(input, "Enter");
+      expect(opened).toEqual([]);
+
+      release();
+      await waitFor(() => rowTitles(mounted.host)[0] === "Auth token refresh", "the lists");
+      pressKey(input, "Enter");
+      await waitFor(() => opened.length === 1, "the workspace to open");
+      expect(opened[0]).toEqual({ id: "w1" });
+    } finally {
+      workspacesGate = null;
+      stopWorkspace();
+      stopPlace();
+    }
   });
 
   it("says so when nothing matches", async () => {

@@ -97,20 +97,20 @@ export function tabItems(): SwitchItem[] {
  */
 export function matchScore(item: SwitchItem, tokens: string[]): number | null {
   const title = item.title.toLowerCase();
-  const rest = [item.subtitle, ...item.keywords].join(" ").toLowerCase();
+  const otherText = [item.subtitle, ...item.keywords].join(" ").toLowerCase();
   let score = 0;
   for (const token of tokens) {
     if (title.startsWith(token)) score += 4;
     else if (title.split(/[\s\-_/#:.]+/).some((word) => word.startsWith(token))) score += 3;
     else if (title.includes(token)) score += 2;
-    else if (rest.includes(token)) score += 1;
+    else if (otherText.includes(token)) score += 1;
     else return null;
   }
   return score;
 }
 
-const placeKey = (place: RecentPlace) =>
-  place.kind === "workspace" ? `workspace:${place.id}` : `review:${place.id}`;
+/** Matches the keys `workspaceItems` and `reviewItems` give their rows. */
+const placeKey = (place: RecentPlace) => `${place.kind}:${place.id}`;
 
 /**
  * The rows for `query`, best first. Places visited recently win ties, and with
@@ -139,7 +139,8 @@ export function rankSwitchItems(
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
   const scored = items.flatMap((item, index) => {
     if (tokens.length === 0) {
-      return item.label === "PR" ? [] : [{ item, index, score: 0 }];
+      const isReviewPr = item.target.kind === "review" && item.target.prId !== undefined;
+      return isReviewPr ? [] : [{ item, index, score: 0 }];
     }
     const score = matchScore(item, tokens);
     return score === null ? [] : [{ item, index, score }];

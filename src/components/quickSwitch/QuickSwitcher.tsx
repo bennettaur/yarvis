@@ -27,7 +27,7 @@ export default function QuickSwitcher({ open, onClose }: { open: boolean; onClos
   return <QuickSwitcherPanel onClose={onClose} />;
 }
 
-function go(target: SwitchTarget): void {
+function openTarget(target: SwitchTarget): void {
   switch (target.kind) {
     case "workspace":
       requestOpenWorkspace({ id: target.id });
@@ -67,12 +67,14 @@ function QuickSwitcherPanel({ onClose }: { onClose: () => void }) {
     ],
     [workspacesRes.data, reviewsRes.data],
   );
+  const loading = workspacesRes.loading || reviewsRes.loading;
+  // With nothing typed, Enter means "back to the previous place", which can be
+  // in a list still loading. Showing the rest early would send Enter elsewhere.
   const rows = useMemo(
-    () => rankSwitchItems(items, query, recent, onScreen),
-    [items, query, recent, onScreen],
+    () => (loading && !query.trim() ? [] : rankSwitchItems(items, query, recent, onScreen)),
+    [loading, items, query, recent, onScreen],
   );
   const activeIndex = rows.length === 0 ? 0 : Math.min(selected, rows.length - 1);
-  const loading = workspacesRes.loading || reviewsRes.loading;
   const error = workspacesRes.error ?? reviewsRes.error;
 
   useEffect(() => {
@@ -98,7 +100,7 @@ function QuickSwitcherPanel({ onClose }: { onClose: () => void }) {
 
   const choose = (item: SwitchItem) => {
     onClose();
-    go(item.target);
+    openTarget(item.target);
   };
 
   const onSearchKeyDown = (e: React.KeyboardEvent) => {
