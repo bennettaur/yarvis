@@ -140,6 +140,8 @@ final class PrsDetailModel: PrProviderSource {
 
     /// The file the list last asked the diffs to scroll to.
     private(set) var jumpRequest: JumpRequest?
+    /// The nonce of the jump the diffs last scrolled to.
+    var landedJump: Int?
     /// The file the list last picked, highlighted there.
     private(set) var selectedFile: String?
     /// Files whose diff is open. Nil until both the files and the viewed set

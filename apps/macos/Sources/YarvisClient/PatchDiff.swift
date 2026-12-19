@@ -59,6 +59,11 @@ private func rebuiltDiff(_ lines: [DiffLine], head: [String], layout: DiffLayout
     var run = ChangeRun(layout: layout)
     var nextNew = 1
 
+    // Walking in step: the next old line is `old.count + 1` and the next new
+    // line `nextNew`. A patch line must land exactly there once the gap
+    // before it is copied, or the head isn't the file the patch was made from.
+
+    /// Copies the head's next line as unchanged; false past the head's end.
     func copyUnchanged() -> Bool {
         guard nextNew <= head.count else { return false }
         run.flush(into: &pairs)
@@ -68,9 +73,15 @@ private func rebuiltDiff(_ lines: [DiffLine], head: [String], layout: DiffLayout
         return true
     }
 
+    /// Whether unchanged code the patch leaves out still comes before `line`.
+    func gapBefore(_ line: DiffLine) -> Bool {
+        if let o = line.oldLine, old.count + 1 < o { return true }
+        if let n = line.newLine, nextNew < n { return true }
+        return false
+    }
+
     for line in lines {
-        // Unchanged code the patch leaves out comes before this line.
-        while (line.oldLine.map { old.count + 1 < $0 } ?? false) || (line.newLine.map { nextNew < $0 } ?? false) {
+        while gapBefore(line) {
             guard copyUnchanged() else { return nil }
         }
         let text = patchText(line)
@@ -90,11 +101,11 @@ private func rebuiltDiff(_ lines: [DiffLine], head: [String], layout: DiffLayout
             guard let n = line.newLine, n == nextNew, n <= head.count, head[n - 1] == text else { return nil }
             run.ins.append(n)
             nextNew = n + 1
-        case .hunk, .meta:
+        case .hunk, .meta: // Filtered out by patchDiff.
             continue
         }
     }
-    while nextNew <= head.count { _ = copyUnchanged() }
+    while copyUnchanged() {}
     run.flush(into: &pairs)
     return PatchDiff(old: old, new: head, pairs: pairs, complete: true)
 }
@@ -104,6 +115,7 @@ private func sparseDiff(_ lines: [DiffLine], layout: DiffLayout) -> PatchDiff {
     var old: [String] = []
     var new: [String] = []
     func put(_ text: String, at n: Int, in out: inout [String]) {
+        guard n >= 1 else { return }
         if out.count < n { out += Array(repeating: "", count: n - out.count) }
         out[n - 1] = text
     }
@@ -126,7 +138,7 @@ private func sparseDiff(_ lines: [DiffLine], layout: DiffLayout) -> PatchDiff {
             guard let n = line.newLine else { continue }
             put(text, at: n, in: &new)
             run.ins.append(n)
-        case .hunk, .meta:
+        case .hunk, .meta: // Filtered out by patchDiff.
             continue
         }
     }

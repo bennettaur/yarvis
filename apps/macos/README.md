@@ -190,9 +190,10 @@ Native:
   Unified or Split (kept across launches), syntax colours, wrapped
   lines, unchanged code folded behind Show 20 more or Show all, and
   Whole file per file. A click on a line number, or the + beside it,
-  comments there (shift-click for a range); Cmd-F or a file's magnifying glass finds in
-  that file. A file with no text diff links to the provider. The
-  provider, list and open PR come back after a relaunch.
+  comments there (shift-click for a range); Cmd-F or a file's
+  magnifying glass finds in that file. A file with no text diff links
+  to the provider. The provider, list and open PR come back after a
+  relaunch.
   - Not as on the web: no "?" questions about lines, and no guided
     review or flow diagram. Those are in a review workspace (Open in
     review workspace).

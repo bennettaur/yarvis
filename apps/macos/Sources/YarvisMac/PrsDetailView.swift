@@ -199,7 +199,7 @@ private struct PrsDetailBody: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .task(id: detail.jumpRequest) { await landPrFileJump(detail.jumpRequest, proxy: proxy) }
+            .task(id: detail.jumpRequest) { await landPrFileJump(detail, proxy: proxy) }
         }
     }
 

@@ -80,7 +80,7 @@ struct ReviewCodeView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = CodeScrollView()
         scroll.passesScroll = fitsContent
-        scroll.hasVerticalScroller = true
+        scroll.hasVerticalScroller = !fitsContent
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
         scroll.drawsBackground = true
@@ -232,6 +232,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         let documentChanged = previous?.document.id != next.document.id
         if documentChanged {
             reveals = [:]
+            pageReveal = nil
             selection = nil
             caret = nil
             texts = [:]
@@ -381,6 +382,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
 
     private func widthChanged() {
         layoutLanes(force: false)
+        revealInPage()
     }
 
     private func layoutLanes(force: Bool) {
@@ -613,14 +615,25 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
         guard let row = rows.firstIndex(of: .pair(i)) else { return }
         let rect = table.rect(ofRow: row)
         if view?.fitsContent == true {
-            // The page around this view does the scrolling.
-            table.scrollToVisible(rect.insetBy(dx: 0, dy: -120))
+            pageReveal = i
+            revealInPage()
             return
         }
         let visible = scroll.contentView.bounds.height
         let y = max(0, min(rect.midY - visible / 2, table.bounds.height - visible))
         scroll.contentView.scroll(to: NSPoint(x: 0, y: y))
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    /// Scrolls the page around a view that fits its content, once the view
+    /// has grown to hold the row: an opened fold's rows reach its height a
+    /// turn later, and before then the row lies outside it.
+    private func revealInPage() {
+        guard let i = pageReveal, let table, let scroll, let row = rows.firstIndex(of: .pair(i)) else { return }
+        let rect = table.rect(ofRow: row)
+        guard rect.maxY <= scroll.contentView.bounds.height + 0.5 else { return }
+        pageReveal = nil
+        table.scrollToVisible(rect.insetBy(dx: 0, dy: -120))
     }
 
     // MARK: Actions
@@ -662,9 +675,15 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     var canAct: Bool { view?.onLineAction != nil }
-    var canAsk: Bool { canAct && view?.canAsk != false }
+    /// Whether a line on `side` offers "?". A unified diff's removed line
+    /// doesn't: answers are kept against the new file.
+    func canAsk(on side: DiffSide) -> Bool {
+        canAct && view?.canAsk != false && !(document?.mode == .unified && side == .left)
+    }
 
     private var reportedHeight: CGFloat?
+    /// The pair to bring into view once a view that fits its content is tall enough.
+    private var pageReveal: Int?
 
     /// Tells a view that fits its content how tall the rows now are.
     func contentHeightChanged() {
@@ -789,13 +808,16 @@ final class CodeTableView: NSTableView {
         guard row >= 0 else { return nil }
         guard let lane = coordinator.lanes.first(where: { point.x >= $0.x && point.x < $0.x + $0.width })
             ?? coordinator.lanes.first else { return nil }
+        let side = coordinator.side(row: row, lane: lane)
         let spot: Spot
         if point.x < lane.actionsX { spot = .number }
         else if point.x < lane.actionsX + CodeMetrics.actionWidth {
-            spot = point.x < lane.actionsX + CodeMetrics.actionWidth / 2 || !coordinator.canAsk ? .comment : .ask
+            // Without "?" the whole action area comments.
+            let onAsk = point.x >= lane.actionsX + CodeMetrics.actionWidth / 2 && coordinator.canAsk(on: side)
+            spot = onAsk ? .ask : .comment
         } else if point.x >= lane.textX { spot = .text }
         else { spot = .other }
-        return (row, coordinator.side(row: row, lane: lane), spot)
+        return (row, side, spot)
     }
 
     private func textOffset(_ point: NSPoint, row: Int, side: DiffSide, line: Int) -> Int? {
@@ -886,7 +908,9 @@ final class CodeTableView: NSTableView {
         autoscroll(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let row = row(at: point)
-        guard let line = coordinator.line(row: row, side: side) else { return }
+        // Only rows showing the drag's side: in a unified diff a context row shows the new side.
+        guard coordinator.actionSides(row: row).contains(side),
+              let line = coordinator.line(row: row, side: side) else { return }
         selection.head = line
         coordinator.selection = selection
     }
@@ -919,7 +943,7 @@ final class CodeTableView: NSTableView {
             let comment = item("Comment on \(lines)…", #selector(commentFromMenu(_:)))
             comment.representedObject = [at.side.rawValue, line] as [Any]
             menu.addItem(comment)
-            if coordinator.canAsk {
+            if coordinator.canAsk(on: at.side) {
                 let ask = item("Ask About \(lines)…", #selector(askFromMenu(_:)))
                 ask.representedObject = [at.side.rawValue, line] as [Any]
                 menu.addItem(ask)
@@ -1096,7 +1120,7 @@ final class CodeRowView: NSView {
 
             if let hover = coordinator.hover, hover.row == row, hover.side == side, coordinator.canAct {
                 drawAction("+", at: lane.actionsX + 2, tint: .controlAccentColor)
-                if coordinator.canAsk {
+                if coordinator.canAsk(on: side) {
                     drawAction("?", at: lane.actionsX + CodeMetrics.actionWidth / 2 + 1, tint: .systemPurple)
                 }
             }

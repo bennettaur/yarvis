@@ -74,6 +74,67 @@ private let head = (numbered(10, changing: [5: "line five"]).enumerated().filter
         let diff = patchDiff("@@ -1,2 +1,2 @@\n a\r\n-b\r\n+c\r", head: "a\r\nc\r\n", layout: .unified)
         #expect(diff.complete)
         #expect(diff.old == ["a", "b"])
+        #expect(diff.new == ["a", "c"])
+    }
+
+    @Test func aPureInsertAndAPureDeleteKeepBothFilesInStep() {
+        // Two lines added after line 2, and old lines 5–6 removed.
+        let patch = "@@ -2,0 +3,2 @@\n+x\n+y\n@@ -5,2 +6,0 @@\n-e\n-f"
+        let head = "a\nb\nx\ny\nc\nd\ng\n"
+        let diff = patchDiff(patch, head: head, layout: .unified)
+        #expect(diff.complete)
+        #expect(diff.old == ["a", "b", "c", "d", "e", "f", "g"])
+        #expect(diff.pairs.compactMap(\.old) == Array(1...7))
+        #expect(diff.pairs.compactMap(\.new) == Array(1...7))
+        #expect(diff.pairs.filter(\.changed).compactMap(\.old) == [5, 6])
+    }
+
+    @Test func changesOnTheFirstAndLastLines() {
+        let patch = "@@ -1,2 +1,2 @@\n-a\n+A\n b\n@@ -3 +3 @@\n-c\n+C"
+        let diff = patchDiff(patch, head: "A\nb\nC\n", layout: .unified)
+        #expect(diff.complete)
+        #expect(diff.old == ["a", "b", "c"])
+        #expect(diff.pairs.first == DiffPair(old: 1, new: nil, changed: true))
+        #expect(diff.pairs.last == DiffPair(old: nil, new: 3, changed: true))
+    }
+
+    @Test func aSplitRunOfUnequalLengthsLeavesTheShortSideEmpty() {
+        let diff = patchDiff("@@ -1,3 +1,1 @@\n-a\n-b\n-c\n+z", head: "z\n", layout: .split)
+        #expect(diff.pairs == [
+            DiffPair(old: 1, new: 1, changed: true), DiffPair(old: 2, new: nil, changed: true),
+            DiffPair(old: 3, new: nil, changed: true),
+        ])
+    }
+
+    @Test func aFileEmptiedByThePRHasNoExtraLine() {
+        let diff = patchDiff("@@ -1,2 +0,0 @@\n-a\n-b", head: "", layout: .unified)
+        #expect(diff.complete)
+        #expect(diff.old == ["a", "b"])
+        #expect(diff.new.isEmpty)
+        #expect(diff.pairs.count == 2)
+    }
+
+    @Test func aDeletedFileWithoutAHeadIsItsOldLines() {
+        let diff = patchDiff("@@ -1,2 +0,0 @@\n-a\n-b", head: nil, layout: .unified)
+        #expect(diff.old == ["a", "b"])
+        #expect(diff.new.isEmpty)
+        #expect(diff.pairs.allSatisfy { $0.new == nil })
+    }
+
+    @Test func eachMismatchWithTheHeadFallsBack() {
+        let patch = "@@ -2,2 +2,2 @@\n b\n-c\n+C"
+        // Line 2 changed, the added line differs, and the head is too short.
+        for head in ["a\nX\nC\n", "a\nb\nD\n", "a\n"] {
+            #expect(!patchDiff(patch, head: head, layout: .unified).complete, "head: \(head)")
+        }
+        #expect(patchDiff(patch, head: "a\nb\nC\nmore\n", layout: .unified).complete)
+    }
+
+    @Test func noHunksIsTheWholeHeadUnchanged() {
+        let diff = patchDiff("", head: "a\nb\n", layout: .unified)
+        #expect(diff.complete)
+        #expect(diff.pairs == [DiffPair(old: 1, new: 1, changed: false), DiffPair(old: 2, new: 2, changed: false)])
+        #expect(patchDiff("", head: nil, layout: .unified).pairs.isEmpty)
     }
 
     @Test func aMissingFinalNewlineNoteIsNotALine() {

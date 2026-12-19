@@ -165,6 +165,7 @@ struct PrsFileDiffs: View {
                 .controlSize(.small)
             }
             .background {
+                // Invisible: it only holds the Cmd-F shortcut.
                 Button("Find") { detail.openFind() }
                     .keyboardShortcut("f", modifiers: .command)
                     .opacity(0)
@@ -184,12 +185,17 @@ struct PrsFileDiffs: View {
 
 /// Lands a jump from the file list on the file's diff. Files open and
 /// measure their code as they come into view, which moves the target, so
-/// the scroll is asked for again until the page has settled.
+/// the scroll is asked for again until the page has settled. A jump lands
+/// once, so coming back to the page doesn't scroll to it again.
 @MainActor
-func landPrFileJump(_ request: PrsDetailModel.JumpRequest?, proxy: ScrollViewProxy) async {
-    guard let request else { return }
-    for delay in [0, 50, 150, 300, 600, 1_000] as [UInt64] {
-        if delay > 0 { try? await Task.sleep(nanoseconds: delay * 1_000_000) }
+func landPrFileJump(_ detail: PrsDetailModel, proxy: ScrollViewProxy) async {
+    guard let request = detail.jumpRequest, detail.landedJump != request.nonce else { return }
+    detail.landedJump = request.nonce
+    // About a second in all: long enough for nearby files to measure, short
+    // enough not to fight the reader scrolling on.
+    let pausesMs: [UInt64] = [0, 50, 150, 300, 500]
+    for pause in pausesMs {
+        if pause > 0 { try? await Task.sleep(nanoseconds: pause * 1_000_000) }
         guard !Task.isCancelled else { return }
         withAnimation(nil) { proxy.scrollTo(prFileAnchor(request.path), anchor: .top) }
     }
@@ -215,6 +221,7 @@ private struct PrsFileDiff: View {
         }
         .background(.quaternary.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.secondary.opacity(0.25)))
+        // The code view draws a square background; this keeps the card's corners round.
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .opacity(isViewed ? 0.75 : 1)
     }
@@ -255,7 +262,7 @@ private struct PrsFileDiff: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Find in file (⌘F)")
-                if file.status != "added" && file.status != "removed" {
+                if file.canShowWholeFile {
                     Toggle("Whole file", isOn: Binding(
                         get: { whole },
                         set: { if $0 { detail.wholeFiles.insert(path) } else { detail.wholeFiles.remove(path) } }))
@@ -313,7 +320,7 @@ private struct PrsFileCode: View {
     let headSha: String
 
     @State private var document: ReviewCodeDocument?
-    @State private var complete = false
+    @State private var hasWholeFile = false
     @State private var height: CGFloat?
 
     private var path: String { file.filename }
@@ -326,7 +333,7 @@ private struct PrsFileCode: View {
             if let notice = store.notices[path] {
                 Text(notice).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
             }
-            if whole, document != nil, !complete {
+            if whole, document != nil, !hasWholeFile {
                 Text("The whole file couldn't be read, so only the changes show.")
                     .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
             }
@@ -379,39 +386,50 @@ private struct PrsFileCode: View {
     /// Shows the patch straight away, then the whole-file version once the head's text is in.
     private func load() async {
         let split = detail.splitDiff
-        let key = "pr:\(detail.ref.key):\(headSha.isEmpty ? String(patch.hashValue) : headSha):\(path)"
-        let (patch, path) = (patch, path)
-        let sparse = await prDocument(key: key, patch: patch, head: nil, path: path, split: split)
+        // The patch is in the key: on Azure the head can be read from the
+        // detail while the patch was read at another commit.
+        let key = "pr:\(detail.ref.key):\(headSha):\(patch.hashValue):\(path)"
+        // Plain values, for the cache's closures that run off the main actor.
+        let (patch, path, client, ref, sha) = (patch, path, detail.client, detail.ref, headSha)
+        let patchOnly = await prDocument(key: key, patch: patch, head: nil, path: path, split: split)
         if Task.isCancelled { return }
-        document = sparse.document
-        complete = false
-        guard file.status != "removed", !headSha.isEmpty else { return }
-        let (client, ref, sha) = (detail.client, detail.ref, headSha)
+        document = patchOnly.document
+        hasWholeFile = false
+        guard file.hasHeadVersion, !headSha.isEmpty else { return }
         guard let head: String = try? await ReviewCodeCache.shared.value("prfile:\(key)", {
             try await client.prFileContent(ref, path: path, sha: sha)
         }) else { return }
-        let full = await prDocument(key: key, patch: patch, head: head, path: path, split: split)
-        guard !Task.isCancelled, full.complete else { return }
-        document = full.document
-        complete = true
+        let whole = await prDocument(key: key, patch: patch, head: head, path: path, split: split)
+        guard !Task.isCancelled, whole.complete else { return }
+        document = whole.document
+        hasWholeFile = true
     }
 }
 
+extension PrFile {
+    /// False for a deleted file, which has no text at the PR's head.
+    var hasHeadVersion: Bool { status != "removed" }
+    /// Whether "Whole file" can show more than the patch already does.
+    var canShowWholeFile: Bool { status != "added" && status != "removed" }
+}
+
 /// A PR file's code view document, built off the main thread and cached.
+/// `complete` is false when `head` was nil or didn't match the patch.
 @MainActor
 private func prDocument(key: String, patch: String, head: String?, path: String,
                         split: Bool) async -> (document: ReviewCodeDocument, complete: Bool) {
-    let id = "\(key):\(head == nil ? "patch" : "whole"):\(split)"
+    let wholeId = "\(key):whole:\(split)"
+    let id = head == nil ? "\(key):patch:\(split)" : wholeId
     let document = await ReviewCodeCache.shared.document(id) {
         let diff = patchDiff(patch, head: head, layout: split ? .split : .unified)
         let language = languageForPath(path)
         let tag = diff.complete ? "whole" : "patch"
+        // Named for what was built, which is the patch alone when the head didn't match.
         return ReviewCodeDocument(
-            id: id, mode: split ? .split : .unified,
+            id: "\(key):\(tag):\(split)", mode: split ? .split : .unified,
             old: CodeLines(key: "\(key):old:\(tag)", lines: diff.old, language: language),
             new: CodeLines(key: "\(key):new:\(tag)", lines: diff.new, language: language),
             pairs: diff.pairs)
     }
-    // A head that didn't match the patch builds the patch-only version under the whole-file id.
-    return (document, document.new.key.hasSuffix(":whole"))
+    return (document, document.id == wholeId)
 }
