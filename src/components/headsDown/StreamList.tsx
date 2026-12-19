@@ -144,7 +144,7 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
 
   const paused = stream.pausedAt !== null;
 
-  const act = async (write: () => Promise<unknown>) => {
+  const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
@@ -156,7 +156,7 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
       setBusy(false);
     }
   };
-  const applyPatch = (patch: WorkStreamPatch) => act(() => updateWorkStream(stream.id, patch));
+  const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
   const shipping =
     stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
   const safeToShip = stream.ship?.safeToShip;
@@ -234,7 +234,7 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void act(() => unmarkSafeToShip(stream.id))}
+                onClick={() => void runWrite(() => unmarkSafeToShip(stream.id))}
                 aria-label={`Unmark ${stream.title} safe to ship`}
                 className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
               >
@@ -245,8 +245,8 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
             <button
               type="button"
               disabled={busy}
-              onClick={() => void act(() => markSafeToShip(stream.id))}
-              title="Heads-down mode merges and deploys the PR's current commit without asking you. A push ends it; reverts still ask."
+              onClick={() => void runWrite(() => markSafeToShip(stream.id))}
+              title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               Mark safe to ship

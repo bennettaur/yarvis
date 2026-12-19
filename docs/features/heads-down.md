@@ -648,11 +648,12 @@ commit without asking you:
   stage without the **Review before merge** check.
 - At the merge stage, merging that PR, through an MCP merge tool or by
   telling its workspace's session, runs without asking.
-- Telling the PR's workspace's session what to do runs without asking at any
-  stage, deploys included, and so does everything after the merge. That is
-  the workspace the PR was opened from, or one you linked to the stream in a
-  chat, while it has no other PR of its own, and only for instructions that
-  name no other PR.
+- From the merge stage on, telling the PR's workspace's session what to do
+  runs without asking: merging at the merge stage, then deploying and the
+  rest after it. That is the workspace the PR was opened from, while it has
+  no other PR of its own, and only for instructions that name no other PR
+  and don't ask the session to commit or push, since that would ship a
+  commit you didn't mark. Before the merge stage, the usual rules apply.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.

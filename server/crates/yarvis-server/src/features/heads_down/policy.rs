@@ -45,9 +45,7 @@ use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalR
 use crate::features::pr::resolve_conflicts::SendInstruction;
 use crate::features::web::extract::{StrippedText, strip_invisible};
 use crate::features::work_streams::service::{OPEN_STREAM_STATUSES, canonical_pr_url, ref_key_of};
-use crate::features::work_streams::ship::{
-    AFTER_MERGE_STAGES, PrStateCheck, ShipUpdateError, replace_ship,
-};
+use crate::features::work_streams::ship::{AFTER_MERGE_STAGES, PrStateCheck, drop_safe_to_ship};
 use crate::features::work_streams::types::{
     PrProvider, ShipStage, TicketProvider, WorkStreamLinkRef, WorkStreamShip,
 };
@@ -335,7 +333,7 @@ pub async fn decide_call(
     // Marking the PR safe to ship was the user's go-ahead for what shipping
     // it takes, deploys included. A revert still asks, and so does a merge
     // outside working hours or one held for open review feedback.
-    if opts.safe_to_ship && !opts.merge_held && !merge_off_hours && !reverts(tool, args) {
+    if opts.safe_to_ship && !opts.merge_held && !merge_off_hours && !is_revert_call(tool, args) {
         return Ok(CallDecision::Run);
     }
     let needs_user = opts.merge_held || merge_off_hours || reverts_or_deploys(tool, args);
@@ -654,7 +652,7 @@ fn is_revert_text(readable_text: &str) -> bool {
 /// telling a workspace's session to revert or roll back. The part of
 /// [`reverts_or_deploys`] that waits for the user even on a PR they marked
 /// safe to ship.
-fn reverts(tool: &str, args: &Value) -> bool {
+fn is_revert_call(tool: &str, args: &Value) -> bool {
     match session_text(tool, args) {
         Some(told) => told.is_some_and(|told| is_revert_text(&readable(&told))),
         None => is_revert_tool(tool),
@@ -713,8 +711,9 @@ async fn ships_merged_work(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<bool
     .await
 }
 
-/// The PRs a workspace opened from its own branch. A PR linked to it from
-/// elsewhere doesn't count: an agent can link one.
+/// The PRs a workspace opened from its own branch, the ones whose head branch
+/// is the workspace's. A PR linked to it from elsewhere doesn't count, since
+/// an agent can link one.
 async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String>> {
     let urls: Vec<Option<String>> = sqlx::query_scalar(
         "SELECT workspace_repo_pr.pr_url FROM workspace_repo_pr
@@ -732,14 +731,25 @@ async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String
         .collect())
 }
 
-/// Whether a call ships a PR the user marked safe to ship, on an open ship
-/// stream they haven't paused: a merge of that PR once the stream is at its
-/// merge stage, or anything told to the session of the PR's workspace (one
-/// with no other PR of its own) that names no other PR, a merge only at the
-/// merge stage. The PR's head is read
-/// live and has to be the commit the user marked, so a push since ends it;
-/// when it can't be read, the call isn't one. What still asks the user is
-/// up to [`decide_call`].
+/// Asks a session to change the PR's code, which would ship a commit the user
+/// never marked.
+static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
+});
+
+/// Whether a call ships a PR the user marked safe to ship. All of these hold:
+///
+/// - The PR's ship stream is open, not paused and not done.
+/// - The call is an MCP merge of that PR while the stream is at its merge
+///   stage, or an instruction to the session of the workspace that opened
+///   the PR from its own branch, and has no other PR of its own. An
+///   instruction counts only from the merge stage on, may merge only at the
+///   merge stage and deploy only after the merge, names no other PR, and
+///   doesn't ask for a commit or push.
+/// - The PR's head, read live, is still the commit the user marked. A push
+///   since clears the mark; a head that can't be read leaves the call out.
+///
+/// What still asks the user is up to [`decide_call`].
 pub async fn is_safe_to_ship_call(
     db: &PgPool,
     check_pr: &PrStateCheck,
@@ -757,8 +767,8 @@ pub async fn is_safe_to_ship_call(
     }
     let streams: Vec<(Uuid, Json<WorkStreamShip>)> = sqlx::query_as(
         "SELECT id, ship FROM work_streams
-         WHERE ship->'safeToShip' IS NOT NULL AND status::text = ANY($1)
-           AND paused_at IS NULL",
+         WHERE ship->'safeToShip' IS NOT NULL AND ship->>'stage' <> 'done'
+           AND status::text = ANY($1) AND paused_at IS NULL",
     )
     .bind(open_statuses())
     .fetch_all(db)
@@ -767,8 +777,10 @@ pub async fn is_safe_to_ship_call(
         return Ok(false);
     }
     let merges = is_merge_call(tool, args);
-    // Empty for a call that types nothing.
-    let refs = pr_refs_in(&session_text(tool, args).flatten().unwrap_or_default());
+    let deploys = reverts_or_deploys(tool, args);
+    let told = session_text(tool, args).flatten().unwrap_or_default();
+    let changes_code = CHANGES_CODE.is_match(&readable(&told));
+    let refs = pr_refs_in(&told);
     let own_prs = match workspace_id {
         Some(id) => own_pr_urls(db, id).await?,
         None => Vec::new(),
@@ -777,26 +789,32 @@ pub async fn is_safe_to_ship_call(
         let Some(marked) = &ship.safe_to_ship else {
             continue;
         };
-        if merges && ship.stage != ShipStage::Merge {
-            continue;
-        }
+        let after_merge = AFTER_MERGE_STAGES.contains(&ship.stage);
         let is_this_pr = |repo: &str, number: i64| {
             repo.eq_ignore_ascii_case(&ship.repo) && number == ship.number
         };
-        let for_this_pr = match (&merge_target, workspace_id) {
-            (Some(target), _) => is_this_pr(&target.repo, target.number),
-            (None, Some(workspace_id)) => {
-                let url = canonical_pr_url(&ship.url);
-                // A session with another PR of its own could merge or deploy
-                // that one too, so this has to be the only one.
-                let only_this_pr = refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
-                    && refs.bare_numbers.iter().all(|n| *n == ship.number)
-                    && own_prs.iter().all(|own| *own == url);
-                only_this_pr
-                    && (own_prs.contains(&url)
-                        || is_chat_linked(db, stream_id, &workspace_key(workspace_id)).await?)
+        let for_this_pr = match merge_target {
+            Some(ref target) => {
+                ship.stage == ShipStage::Merge && is_this_pr(&target.repo, target.number)
             }
-            (None, None) => false,
+            None => {
+                let url = canonical_pr_url(&ship.url);
+                let stage_allows = if merges {
+                    ship.stage == ShipStage::Merge
+                } else if deploys {
+                    after_merge
+                } else {
+                    ship.stage == ShipStage::Merge || after_merge
+                };
+                // A session with another PR of its own could merge or deploy
+                // that one too, so this one has to be its only one.
+                stage_allows
+                    && !changes_code
+                    && own_prs.contains(&url)
+                    && own_prs.iter().all(|own| *own == url)
+                    && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
+                    && refs.bare_numbers.iter().all(|n| *n == ship.number)
+            }
         };
         if !for_this_pr {
             continue;
@@ -804,9 +822,8 @@ pub async fn is_safe_to_ship_call(
         match check_pr(ship.repo.clone(), ship.number).await {
             Ok(pr) if pr.head_sha == marked.head_sha => return Ok(true),
             Ok(_) => {
-                // A push since the user marked it: their go-ahead was for
-                // the commit they saw, so it no longer stands.
-                if let Err(e) = forget_safe_to_ship(db, stream_id, &ship).await {
+                // Not fatal: the head check already left the call out.
+                if let Err(e) = drop_safe_to_ship(db, stream_id, &ship).await {
                     tracing::warn!("[heads-down] clearing a stale safe-to-ship mark failed: {e}");
                 }
             }
@@ -820,30 +837,6 @@ pub async fn is_safe_to_ship_call(
         }
     }
     Ok(false)
-}
-
-async fn forget_safe_to_ship(
-    db: &PgPool,
-    stream_id: Uuid,
-    ship: &WorkStreamShip,
-) -> Result<(), ShipUpdateError> {
-    let cleared = WorkStreamShip {
-        safe_to_ship: None,
-        ..ship.clone()
-    };
-    replace_ship(db, stream_id, ship, cleared).await.map(|_| ())
-}
-
-async fn is_chat_linked(db: &PgPool, stream_id: Uuid, ref_key: &str) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM work_stream_links
-             WHERE stream_id = $1 AND ref_key = $2 AND created_by = 'chat')",
-    )
-    .bind(stream_id)
-    .bind(ref_key)
-    .fetch_one(db)
-    .await
 }
 
 /// A call that merges a PR, through an MCP tool or by telling a workspace's session to.
