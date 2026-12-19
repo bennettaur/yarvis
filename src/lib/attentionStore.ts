@@ -39,7 +39,8 @@ let primed = false;
 // diffing snapshots.
 const arrivalListeners = new Set<(item: AttentionItem) => void>();
 
-const notificationClickListeners = new Set<(item: AttentionItem, pending: boolean) => void>();
+// Listeners for clicks on the OS notifications items raised.
+const notificationClickListeners = new Set<(item: AttentionItem, stillPending: boolean) => void>();
 
 function emit(): void {
   for (const listener of listeners) listener();
@@ -65,7 +66,7 @@ export function onAttentionArrived(listener: (item: AttentionItem) => void): () 
  * function.
  */
 export function onAttentionNotificationClicked(
-  listener: (item: AttentionItem, pending: boolean) => void,
+  listener: (item: AttentionItem, stillPending: boolean) => void,
 ): () => void {
   notificationClickListeners.add(listener);
   return () => {
@@ -73,9 +74,16 @@ export function onAttentionNotificationClicked(
   };
 }
 
-function notificationClicked(arrived: AttentionItem): void {
+function emitNotificationClicked(arrived: AttentionItem): void {
   const current = snapshot.find((i) => i.id === arrived.id);
-  for (const listener of notificationClickListeners) listener(current ?? arrived, Boolean(current));
+  for (const listener of notificationClickListeners) {
+    // Caught here so one failing listener can't skip the rest.
+    try {
+      listener(current ?? arrived, current !== undefined);
+    } catch (e) {
+      console.error("[attention] notification click listener failed:", e);
+    }
+  }
 }
 
 const bySeqDesc = (a: AttentionItem, b: AttentionItem) => b.seq - a.seq;
@@ -144,7 +152,9 @@ function applyItem(item: AttentionItem): void {
   emit();
   if (!added || !primed) return;
   if (!isInView(getViewedScope(), item)) {
-    void notify(item.title, item.body ?? "Wants your attention", () => notificationClicked(item));
+    void notify(item.title, item.body ?? "Wants your attention", () =>
+      emitNotificationClicked(item),
+    );
   }
   for (const listener of arrivalListeners) {
     // Caught here so one failing listener can't skip the rest or drop the stream.

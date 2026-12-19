@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { actAsDesktopApp } from "../test/desktopApp";
 import {
   performNotificationAction,
@@ -82,7 +82,7 @@ describe("notify in a browser tab", () => {
     FakeNotification.permission = "granted";
     (globalThis as { Notification: unknown }).Notification = FakeNotification;
   });
-  afterAll(() => {
+  afterEach(() => {
     (globalThis as { Notification: unknown }).Notification = realNotification;
     window.focus = realFocus;
   });

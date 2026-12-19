@@ -14,16 +14,17 @@ import { inTauri } from "./server";
 const clickHandlers = new Map<number, () => void>();
 const MAX_CLICK_HANDLERS = 50;
 
-let listening: Promise<unknown> | undefined;
+let clickListener: Promise<unknown> | undefined;
 
 /**
  * Starts listening for clicks on the desktop app's notifications. The plugin
- * only reports a click on a notification shown while a listener existed, so
- * this has to resolve before the first one is sent. The Rust side brings the
- * window forward on any click (`src-tauri/src/lib.rs`); this side routes it.
+ * only reports a click on a notification shown while some listener existed.
+ * The Rust handler that brings the window forward (`src-tauri/src/lib.rs`)
+ * already counts, but waiting for this one too keeps routing from depending on
+ * it.
  */
 function listenForClicks(): Promise<unknown> {
-  listening ??= onAction((event) => {
+  clickListener ??= onAction((event) => {
     if (event.actionId !== "tap") return;
     const id = event.notification?.id;
     if (id === undefined) return;
@@ -32,10 +33,10 @@ function listenForClicks(): Promise<unknown> {
     onClick?.();
   }).catch((e) => {
     // Try again with the next notification; this one still shows, just inert.
-    listening = undefined;
+    clickListener = undefined;
     console.warn("[notify] couldn't listen for notification clicks:", e);
   });
-  return listening;
+  return clickListener;
 }
 
 function rememberClick(id: number, onClick: () => void): void {
@@ -73,7 +74,8 @@ function notifyInBrowser(title: string, body: string, onClick?: () => void) {
 }
 
 /**
- * Shows an OS notification, requesting permission on first use. Clicking it
+ * Shows an OS notification, asking for permission on first use in the desktop
+ * app (a browser tab asks on the first click instead). Clicking it
  * brings Yarvis forward and then runs `onClick`, which should take the user to
  * whatever the notification is about. Best-effort: any failure (e.g.
  * permission denied) is swallowed so callers don't have to guard.
