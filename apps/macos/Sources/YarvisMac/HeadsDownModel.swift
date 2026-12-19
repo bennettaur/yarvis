@@ -150,7 +150,8 @@ final class HeadsDownModel {
     /// again on each connect since the stream doesn't replay what it missed.
     /// A drop keeps the live pass up; the read after the reconnect drops it if
     /// it finished meanwhile. Reconnects back off from 1 to 30 seconds, and
-    /// start again from 1 once the stream has delivered something.
+    /// start again from 1 after a connection that stayed up a while, so a
+    /// server that sends one event and closes doesn't get a reconnect a second.
     func follow() async {
         following = true
         defer {
@@ -164,9 +165,9 @@ final class HeadsDownModel {
             if !firstConnect { reconcileLive = true }
             firstConnect = false
             reload()
+            let connectedAt = ContinuousClock.now
             do {
                 for try await event in try client.headsDownStream() {
-                    backoff.reset()
                     let changed = live.apply(event)
                     setLive(live.pass)
                     if changed { reload() }
@@ -176,6 +177,7 @@ final class HeadsDownModel {
             } catch {
                 // Dropped: reconnect below.
             }
+            if ContinuousClock.now - connectedAt >= .seconds(30) { backoff.reset() }
             do { try await Task.sleep(for: backoff.take()) } catch { return }
         }
     }

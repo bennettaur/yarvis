@@ -147,14 +147,14 @@ extension YarvisClient {
         try await send("PATCH", Self.sidecar("/api/work-streams/\(encodePathSegment(id))"), body: .object(body))
     }
 
-    // MARK: Live
-
-    /// Live updates for the page. Forward only: after it drops, read the lists again.
     /// Review prep's PRs, shown on the Overview.
     public func reviewStream() async throws -> ReviewStream {
         try await get(ReviewStream.self, Self.sidecar("/api/review-prep/stream"))
     }
 
+    // MARK: Live
+
+    /// Live updates for the page. Forward only: after it drops, read the lists again.
     public func headsDownStream() throws -> AsyncThrowingStream<HeadsDownStreamEvent, Error> {
         decodedEventStream(try request("GET", Self.headsDownPath("/stream")), HeadsDownStreamEvent.decode)
     }

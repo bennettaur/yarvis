@@ -195,6 +195,9 @@ private var utc: Calendar {
         // A failed read says nothing either way.
         live.reconcile(state: nil, passes: nil)
         #expect(live.pass != nil)
+        // Nor does a list that doesn't have it.
+        live.reconcile(state: .init(run: run), passes: [])
+        #expect(live.pass != nil)
         var finished = running
         finished.finishedAt = "y"
         live.reconcile(state: .init(run: run), passes: [finished])
@@ -232,6 +235,9 @@ private var utc: Calendar {
             == "Reached today's pass limit. It starts again after midnight.")
         // A pass already running finishes; one under the limit sleeps as usual.
         #expect(NextPass(state: capped, run: run, working: true) == .working)
+        var paused = run
+        paused.pausedAt = "x"
+        #expect(NextPass(state: capped, run: paused, working: false) == .paused)
         let under = HeadsDownState(run: run, nextPassAt: next, passesToday: 39, maxPassesPerDay: 40)
         #expect(NextPass(state: under, run: run, working: false) == .sleepingUntil(parseISODate(next)!))
         #expect(capped.passesTodayLine == "Passes today: 40 of 40")
@@ -768,7 +774,7 @@ private var utc: Calendar {
         let fixtures = fixtures
         let (session, _) = StubProtocol.session { req, _ in
             let path = req.url?.path ?? ""
-            if path.hasSuffix("/work-streams") || path.hasSuffix("/auto-approvals") {
+            if path.hasSuffix("/work-streams") || path.hasSuffix("/auto-approvals") || path.hasSuffix("/review-prep/stream") {
                 return (500, json(#"{"error":"down"}"#))
             }
             if path.hasSuffix("/routines") { return (503, json(#"{"error":"no db"}"#)) }
@@ -777,8 +783,8 @@ private var utc: Calendar {
         let load = await HeadsDownLoad.read(YarvisClient(baseURL: base, token: "tok", session: session))
         #expect(load.state != nil && load.questions == [] && load.passes == [] && load.messages == [])
         #expect(load.streams == nil && load.failure == "down")
-        // A failed auto-approvals read isn't a page error.
-        #expect(load.autoApprovals == nil)
+        // A failed auto-approvals or review stream read isn't a page error.
+        #expect(load.autoApprovals == nil && load.reviewStream == nil)
         #expect(load.routines == nil && load.routinesFailure == "no db")
     }
 }

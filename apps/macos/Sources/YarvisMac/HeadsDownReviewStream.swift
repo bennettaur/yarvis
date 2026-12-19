@@ -14,7 +14,7 @@ struct HeadsDownReviewStream: View {
                 HStack(spacing: 8) {
                     Text(slot.pr).font(.caption.monospaced()).textSelection(.enabled)
                     Text(slot.stateLabel).foregroundStyle(.secondary)
-                    if let risk = slot.riskLabel { ReviewRiskBadge(risk: slot.risk ?? "", label: risk) }
+                    if let label = slot.riskLabel { ReviewRiskBadge(risk: slot.risk, label: label) }
                 }
                 .font(.caption)
             }
@@ -43,7 +43,7 @@ struct HeadsDownReviewStream: View {
 
 /// A verification report's risk level, in words as well as colour.
 private struct ReviewRiskBadge: View {
-    let risk: String
+    let risk: String?
     let label: String
 
     private var tint: Color {

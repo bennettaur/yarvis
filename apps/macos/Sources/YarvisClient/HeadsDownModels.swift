@@ -275,7 +275,7 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
     // before them still decodes.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let d = HeadsDownConfig()
+        let defaults = HeadsDownConfig()
         minSleepMinutes = try c.decode(Int.self, forKey: .minSleepMinutes)
         maxSleepMinutes = try c.decode(Int.self, forKey: .maxSleepMinutes)
         idleSleepMinutes = try c.decode(Int.self, forKey: .idleSleepMinutes)
@@ -287,12 +287,13 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
         guidance = try c.decodeIfPresent(String.self, forKey: .guidance)
         maxRoutinesPerPass = try c.decode(Int.self, forKey: .maxRoutinesPerPass)
         shipMonitorWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .shipMonitorWindowMinutes)
-            ?? d.shipMonitorWindowMinutes
-        shipCheckEveryMinutes = try c.decodeIfPresent(Int.self, forKey: .shipCheckEveryMinutes) ?? d.shipCheckEveryMinutes
-        alwaysOn = try c.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? false
+            ?? defaults.shipMonitorWindowMinutes
+        shipCheckEveryMinutes = try c.decodeIfPresent(Int.self, forKey: .shipCheckEveryMinutes)
+            ?? defaults.shipCheckEveryMinutes
+        alwaysOn = try c.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? defaults.alwaysOn
         nightShift = try c.decodeIfPresent(NightShift.self, forKey: .nightShift)
         nightShiftMinSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .nightShiftMinSleepMinutes)
-            ?? d.nightShiftMinSleepMinutes
+            ?? defaults.nightShiftMinSleepMinutes
         maxPassesPerDay = try c.decodeIfPresent(Int.self, forKey: .maxPassesPerDay)
     }
 
