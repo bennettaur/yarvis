@@ -476,21 +476,26 @@ function DraftEditor({
           Your own instructions for working in this repo and shipping a PR from it. Agents read them
           as written here and never from the repo itself.
         </p>
-        {PLAYBOOK_FIELDS.map((f) => (
-          <label key={f.key} className="mb-3 block text-xs text-zinc-400">
-            <span className="block uppercase tracking-wide">{f.label}</span>
-            <span className="mb-1 block text-zinc-500">{f.hint}</span>
-            <textarea
-              value={draft.playbooks[f.key]}
-              maxLength={PLAYBOOK_MAX_CHARS}
-              rows={3}
-              onChange={(e) =>
-                setDraft((d) => ({ ...d, playbooks: { ...d.playbooks, [f.key]: e.target.value } }))
-              }
-              className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
-            />
-          </label>
-        ))}
+        {PLAYBOOK_FIELDS.filter((f) => draft.containerBuilds || !("containerOnly" in f)).map(
+          (f) => (
+            <label key={f.key} className="mb-3 block text-xs text-zinc-400">
+              <span className="block uppercase tracking-wide">{f.label}</span>
+              <span className="mb-1 block text-zinc-500">{f.hint}</span>
+              <textarea
+                value={draft.playbooks[f.key]}
+                maxLength={PLAYBOOK_MAX_CHARS}
+                rows={3}
+                onChange={(e) =>
+                  setDraft((d) => ({
+                    ...d,
+                    playbooks: { ...d.playbooks, [f.key]: e.target.value },
+                  }))
+                }
+                className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500"
+              />
+            </label>
+          ),
+        )}
       </div>
 
       <VerificationChecks

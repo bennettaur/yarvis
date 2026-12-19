@@ -19,6 +19,12 @@ export const PLAYBOOK_FIELDS = [
     hint: "Tools to use here and what each is for: CLIs, internal dashboards, MCP servers by name.",
   },
   {
+    key: "containerSetup",
+    label: "Container setup",
+    hint: "A shell script run as root, with the network on, when this repo's container image is built: system packages, toolchain versions, services its tests need. Package install scripts run only if this script runs them. Don't put secrets here: what it installs stays in an image every builder for this repo runs.",
+    containerOnly: true,
+  },
+  {
     key: "ci",
     label: "CI",
     hint: "How to handle failing or flaky checks.",

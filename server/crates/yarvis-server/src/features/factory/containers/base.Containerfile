@@ -1,0 +1,43 @@
+# The base image every container builder runs from. Yarvis builds it with
+# `container build` and tags it by a hash of this file and its build
+# arguments, so any change here builds a new image. Versions are pinned;
+# Debian's packages still come from its mirrors at build time.
+# debian:bookworm-slim, the multi-arch index as of 2026-11-24.
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+ARG CLAUDE_CODE_VERSION
+ARG RUSTUP_VERSION=1.29.3
+ARG RUSTUP_INIT_SHA256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+ARG BUN_VERSION=1.4.5
+ARG UV_VERSION=0.13.15
+LABEL yarvis.factory="1" yarvis.image="base"
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git pkg-config libssl-dev \
+        nodejs npm python3 python3-venv ripgrep unzip xz-utils \
+    && rm -rf /var/lib/apt/lists/*
+
+# Claude Code at the host's version, so the builder in the container
+# behaves like the one on the Mac.
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+    && npm cache clean --force
+
+RUN useradd --create-home --shell /bin/bash builder
+# Debian's /etc/profile resets PATH, so a login shell would lose the
+# builder's toolchains without this.
+RUN printf '%s\n' 'export PATH="/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH"' \
+        > /etc/profile.d/yarvis-path.sh
+USER builder
+ENV PATH=/home/builder/.cargo/bin:/home/builder/.bun/bin:/home/builder/.local/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+    && chmod +x /tmp/rustup-init \
+    && /tmp/rustup-init -y --profile minimal --component rustfmt,clippy \
+    && rm /tmp/rustup-init
+RUN curl -fsSL https://bun.sh/install | bash -s "bun-v${BUN_VERSION}"
+RUN curl -LsSf "https://astral.sh/uv/${UV_VERSION}/install.sh" | sh
+
+WORKDIR /work
