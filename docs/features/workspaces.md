@@ -453,6 +453,12 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+A workspace with a linked pull request shows its number after the name, such as
+`#123`, both in the list and in the open workspace's header. With several, a PR
+on the workspace's own branch comes first, then an open one, then a merged one.
+Within a repo the newest wins a tie. Between repos the first repo by name does.
+The number stays after the workspace is archived.
+
 Each row shows the workspace's status and a badge for each pull request linked
 to it. A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on

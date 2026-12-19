@@ -27,17 +27,19 @@ pub fn is_on_branch(pr: &impl LinkedPr, branch: &str) -> bool {
 pub const PR_ON_OWN_BRANCH_SQL: &str =
     "coalesce(workspace_repo_pr.head_branch = workspace_repos.branch, false)";
 
-/// Open before merged before closed; newest (highest number) first within each.
-fn by_relevance(a: &impl LinkedPr, b: &impl LinkedPr) -> Ordering {
-    fn rank(state: Option<&str>) -> u8 {
-        match state {
-            Some("merged") => 1,
-            Some("closed") => 2,
-            _ => 0,
-        }
+/// Open before merged before closed.
+fn state_rank(state: Option<&str>) -> u8 {
+    match state {
+        Some("merged") => 1,
+        Some("closed") => 2,
+        _ => 0,
     }
-    rank(a.pr_state())
-        .cmp(&rank(b.pr_state()))
+}
+
+/// By state; newest (highest number) first within each.
+fn by_relevance(a: &impl LinkedPr, b: &impl LinkedPr) -> Ordering {
+    state_rank(a.pr_state())
+        .cmp(&state_rank(b.pr_state()))
         .then(b.pr_number().cmp(&a.pr_number()))
 }
 
@@ -55,6 +57,20 @@ pub fn order_prs<T: LinkedPr>(prs: impl IntoIterator<Item = T>, branch: &str) ->
 /// The repo's main PR, or `None` when it has none.
 pub fn main_pr<T: LinkedPr>(prs: impl IntoIterator<Item = T>, branch: &str) -> Option<T> {
     order_prs(prs, branch).into_iter().next()
+}
+
+/// The PR number a workspace's title shows, given each repo's main PR with that
+/// repo's branch and name: own branch first, then by state. A tie goes to the
+/// first repo name, since numbers from different repos don't compare.
+pub fn title_pr_number<'a, T: LinkedPr>(
+    mains: impl IntoIterator<Item = (T, &'a str, &'a str)>,
+) -> Option<i32> {
+    mains
+        .into_iter()
+        .min_by_key(|(pr, branch, repo)| {
+            (!is_on_branch(pr, branch), state_rank(pr.pr_state()), *repo)
+        })
+        .map(|(pr, ..)| pr.pr_number())
 }
 
 /// The main PR among those on `branch` only, or `None`.
@@ -205,5 +221,35 @@ mod tests {
             &pr_on(1, "open", Some("someone:topic"), false),
             "topic"
         ));
+    }
+
+    #[test]
+    fn title_pr_number_prefers_an_own_branch_pr_then_an_open_one_across_repos() {
+        let stacked = pr_on(1, "open", Some("stack-2"), false);
+        let merged = pr(2, "merged");
+        let open = pr(3, "open");
+        assert_eq!(
+            title_pr_number([
+                (&stacked, "topic", "a"),
+                (&merged, "topic", "b"),
+                (&open, "topic", "c"),
+            ]),
+            Some(3)
+        );
+        assert_eq!(
+            title_pr_number([(&stacked, "topic", "a"), (&merged, "topic", "b")]),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn title_pr_number_gives_a_tie_to_the_first_repo_name_whatever_the_numbers_or_order() {
+        let gadget = pr(900, "open");
+        let widget = pr(4, "open");
+        assert_eq!(
+            title_pr_number([(&widget, "topic", "widget"), (&gadget, "topic", "gadget")]),
+            Some(900)
+        );
+        assert_eq!(title_pr_number(Vec::<(&Pr, &str, &str)>::new()), None);
     }
 }

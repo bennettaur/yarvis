@@ -26,7 +26,7 @@ use crate::features::issues::service::{
     list_links_for_workspace, sanitize_issue_text, upsert_link,
 };
 use crate::features::tasks::Task;
-use crate::features::workspaces::prs::order_prs;
+use crate::features::workspaces::prs::{order_prs, title_pr_number};
 
 #[derive(Debug, Clone, Default)]
 pub struct CreateWorkspaceInput {
@@ -355,19 +355,28 @@ pub async fn list_workspaces(
 
     let mut names: HashMap<Uuid, Vec<String>> = HashMap::new();
     let mut prs: HashMap<Uuid, Vec<WorkspaceSummaryPr>> = HashMap::new();
+    // Each repo's main PR with the repo's branch and name, for the title's number.
+    let mut mains: HashMap<Uuid, Vec<(WorkspaceRepoPr, &str, &str)>> = HashMap::new();
     for m in &memberships {
         names
             .entry(m.workspace_id)
             .or_default()
             .push(m.name.clone());
+        let repo_prs = order_prs(prs_by_repo.remove(&m.id).unwrap_or_default(), &m.branch);
+        if let Some(main) = repo_prs.first() {
+            mains.entry(m.workspace_id).or_default().push((
+                main.clone(),
+                m.branch.as_str(),
+                m.name.as_str(),
+            ));
+        }
         // A torn-down worktree stops being polled, so its cache is frozen: an
         // archived workspace must not keep showing a live PR badge.
         if m.repo_status == WorkspaceRepoStatus::Removed {
             continue;
         }
         let list = prs.entry(m.workspace_id).or_default();
-        let repo_prs = prs_by_repo.remove(&m.id).unwrap_or_default();
-        for p in order_prs(repo_prs, &m.branch) {
+        for p in repo_prs {
             list.push(WorkspaceSummaryPr {
                 repo_name: m.name.clone(),
                 pr_number: p.pr_number,
@@ -395,6 +404,7 @@ pub async fn list_workspaces(
         .map(|w| WorkspaceSummary {
             repo_names: names.remove(&w.id).unwrap_or_default(),
             prs: prs.remove(&w.id).unwrap_or_default(),
+            main_pr_number: mains.remove(&w.id).and_then(title_pr_number),
             last_active_at: last_active.get(&w.id).copied(),
             id: w.id,
             name: w.name,
@@ -519,8 +529,15 @@ pub async fn get_workspace(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Workspa
         });
     }
 
+    let main_pr_number = title_pr_number(
+        details
+            .iter()
+            .filter_map(|d| Some((d.pr.as_ref()?, d.branch.as_str(), d.repo.name.as_str()))),
+    );
+
     Ok(Some(WorkspaceDetail {
         workspace,
+        main_pr_number,
         repos: details,
         tasks,
         issues,

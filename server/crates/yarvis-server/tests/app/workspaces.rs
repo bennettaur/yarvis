@@ -534,6 +534,49 @@ async fn lists_a_badge_for_every_pr_a_repo_has_own_branch_first_and_none_for_an_
         .map(|p| p["prNumber"].as_i64().unwrap())
         .collect();
     assert_eq!(numbers, vec![5, 9]);
+    assert_eq!(list[0]["mainPrNumber"], 5);
+    let (_, detail) = api.get(&format!("/api/workspaces/{}", id(&ws))).await;
+    assert_eq!(detail["mainPrNumber"], 5);
+}
+
+#[tokio::test]
+async fn titles_a_multi_repo_workspace_with_the_open_pr_and_keeps_it_once_the_worktrees_are_gone() {
+    let (api, _root) = api().await;
+    let widget = widget(&api).await;
+    let gadget = add_repo(&api, "git@github.com:acme/gadget.git").await;
+    let ws = create_workspace(
+        &api,
+        json!({ "name": "two prs", "repoIds": [widget["id"], gadget["id"]] }),
+    )
+    .await;
+    // `gadget` sorts first, so only the state can put `widget`'s PR ahead.
+    for (folder, number, state) in [("gadget", 3, "merged"), ("widget", 8, "open")] {
+        sqlx::query(
+            "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_state, head_branch)
+             SELECT id, $2, $3, branch FROM workspace_repos
+             WHERE workspace_id = $1 AND worktree_path LIKE '%/' || $4",
+        )
+        .bind(id(&ws))
+        .bind(number)
+        .bind(state)
+        .bind(folder)
+        .execute(api.db())
+        .await
+        .unwrap();
+    }
+
+    let (_, list) = api.get("/api/workspaces").await;
+    assert_eq!(list[0]["mainPrNumber"], 8);
+    let (_, detail) = api.get(&format!("/api/workspaces/{}", id(&ws))).await;
+    assert_eq!(detail["mainPrNumber"], 8);
+
+    sqlx::query("UPDATE workspace_repos SET status = 'removed'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    let (_, list) = api.get("/api/workspaces").await;
+    assert_eq!(list[0]["prs"], json!([]));
+    assert_eq!(list[0]["mainPrNumber"], 8);
 }
 
 #[tokio::test]

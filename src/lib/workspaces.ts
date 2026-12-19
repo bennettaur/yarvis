@@ -79,6 +79,8 @@ export interface WorkspaceRepoDetail {
 
 export interface WorkspaceDetail extends Workspace {
   repos: WorkspaceRepoDetail[];
+  /** The PR number the title shows. */
+  mainPrNumber?: number | null;
   tasks: Task[];
   /** GitHub/JIRA issues linked to this workspace. */
   issues: IssueLink[];
@@ -89,6 +91,8 @@ export interface WorkspaceSummary extends Workspace {
   repoNames: string[];
   /** One entry per repo that has a PR; empty until the poller finds one. */
   prs: WorkspaceSummaryPr[];
+  /** The PR number the title shows; kept once archived. */
+  mainPrNumber?: number | null;
   /** Last time it was opened or its agent wrote to its transcript, else its creation; null when archived. */
   lastActiveAt: string | null;
 }

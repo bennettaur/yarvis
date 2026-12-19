@@ -18,6 +18,7 @@ const EXISTING = {
   updatedAt: "2026-06-01T09:00:00.000Z",
   archivedAt: null,
   repoNames: ["web"],
+  mainPrNumber: 12,
   prs: [
     {
       repoName: "web",
@@ -218,6 +219,12 @@ describe("WorkspacesPanel", () => {
     const html = await renderToHtml(<WorkspacesPanel />);
 
     expect(html).toContain("web #12 checks failing");
+  });
+
+  it("shows the main PR's number after the workspace's name on the list row", async () => {
+    const html = await renderToHtml(<WorkspacesPanel />);
+
+    expect(html).toContain(">#12</span>");
   });
 
   it("marks a workspace idle for a week or more, and dims its name", async () => {
