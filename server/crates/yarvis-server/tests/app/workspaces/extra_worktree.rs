@@ -871,6 +871,84 @@ mod track_current_branch {
     }
 
     #[tokio::test]
+    async fn lets_only_the_user_track_a_branch_that_isnt_stacked_on_the_tracked_one() {
+        let f = with_real_clone().await;
+        commit(&f.worktree, "mine.ts");
+        git(&f.worktree, &["checkout", "-q", "-b", "elsewhere", "main"]);
+        commit(&f.worktree, "elsewhere.ts");
+
+        let refusal = f.track().await.unwrap_err().to_string();
+        assert!(refusal.contains("isn't stacked on"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+
+        let tracked = track_current_branch(&f.api.state, f.workspace_id, TrackRepo::Id(f.wr_id))
+            .await
+            .unwrap();
+        assert_eq!(tracked.branch, "elsewhere");
+    }
+
+    #[tokio::test]
+    async fn refuses_the_agent_a_branch_an_archived_workspace_kept() {
+        let f = with_real_clone().await;
+        let other = f.other_workspace("old").await;
+        sqlx::query("UPDATE workspaces SET status = 'archived' WHERE id = $1")
+            .bind(other.id)
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE workspace_repos SET branch = 'kept' WHERE workspace_id = $1")
+            .bind(other.id)
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        git(&f.worktree, &["checkout", "-q", "-b", "kept"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("a workspace already uses"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_pr_the_user_unlinked_so_it_stays_unlinked() {
+        let f = with_real_clone().await;
+        f.link(1, &f.branch).await;
+        sqlx::query("UPDATE workspace_repo_pr SET dismissed = true WHERE pr_number = 1")
+            .execute(f.api.db())
+            .await
+            .unwrap();
+        git(&f.worktree, &["checkout", "-q", "-b", "stacked"]);
+
+        let tracked = f.track().await.unwrap();
+
+        assert!(tracked.unlinked_prs.is_empty());
+        assert_eq!(f.linked().await, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_reserved_name() {
+        let f = with_real_clone().await;
+        git(&f.worktree, &["checkout", "-q", "-b", "origin/sneaky"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("can't be tracked"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_branch_that_isnt_in_the_clone() {
+        let f = with_real_clone().await;
+        // An unborn branch, as a session writing HEAD itself could leave it.
+        git(&f.worktree, &["symbolic-ref", "HEAD", "refs/heads/ghost"]);
+
+        let refusal = f.track().await.unwrap_err().to_string();
+
+        assert!(refusal.contains("not a local branch"), "{refusal}");
+        assert_eq!(f.detail().await.repos[0].branch, f.branch);
+    }
+
+    #[tokio::test]
     async fn refuses_a_branch_another_active_workspace_tracks() {
         let f = with_real_clone().await;
         let other = f.other_workspace("other").await;

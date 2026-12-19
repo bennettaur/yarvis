@@ -548,14 +548,16 @@ you started from, the status line shows **On `<branch>`, tracking
 - makes the workspace track the checked-out branch, so PR tracking, push/pull
   counts and archive follow it;
 - unlinks the PRs from the previous branch, which were linked for being on
-  it. Linking one by number brings it back;
+  it. Linking one by number brings it back. A PR you unlinked yourself stays
+  unlinked;
 - lets the agent's sandbox commit and push to the new branch;
 - searches for PRs again.
 
 It refuses a detached HEAD, the repo's base or default branch, a branch that
 isn't in the local clone, and a branch another active workspace uses. The
 agent can do the same with the MCP tool `track_current_branch`
-([MCP](mcp.md#tracking-the-checked-out-branch)).
+([MCP](mcp.md#tracking-the-checked-out-branch)), but only onto a branch
+stacked on the one the workspace tracks.
 
 ## The right column
 

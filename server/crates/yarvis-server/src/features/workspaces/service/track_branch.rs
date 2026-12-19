@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
-use yarvis_git::{GitRunner, list_local_branches};
+use yarvis_git::{GitRunOptions, GitRunner, list_local_branches};
 
 use super::extra::branches_in_use;
 use super::remote::assert_safe_branch_name;
@@ -18,15 +18,16 @@ use super::{
 };
 use crate::AppState;
 use crate::features::workspaces::extra_worktree::{branch_collision, is_reserved_branch_name};
-use crate::features::workspaces::poller::detect_workspace_prs;
+use crate::features::workspaces::poller::{PrLinkError, detect_workspace_prs};
 use crate::features::workspaces::sandbox_paths::is_safe_branch;
 use crate::features::workspaces::worktrees::checked_out_branch;
 
-/// Which of the workspace's repos to retrack.
+/// Which of the workspace's repos to retrack, and who is asking.
 pub enum TrackRepo<'a> {
-    /// The workspace repo's id, from the UI.
+    /// The workspace repo's id, from the user in the UI.
     Id(Uuid),
-    /// The repo's folder in the workspace, or its name, from an agent.
+    /// The repo's folder in the workspace, or its name, from the workspace's
+    /// agent. Held to the stricter rules in `assert_agent_may_track`.
     Named(&'a str),
 }
 
@@ -77,10 +78,10 @@ fn refuse<T>(message: impl Into<String>) -> Result<T, TrackBranchError> {
 /// the workspace's branches are searched for PRs again.
 ///
 /// The branch name comes from git, never the caller. A session can write its
-/// worktree's admin folder and so point HEAD at any ref, so the same branches
-/// `add_worktree` refuses are refused here: another active workspace's, the
-/// repo's default or this repo's base branch, and anything the sandbox grant
-/// can't express as a path. The new branch must also exist in the clone.
+/// worktree's admin folder and so point HEAD at any ref, so this refuses
+/// another active workspace's branch, the repo's default or this repo's base
+/// branch, anything the sandbox grant can't express as a path, and a branch
+/// that isn't in the clone. An agent is also held to `assert_agent_may_track`.
 pub async fn track_current_branch(
     state: &AppState,
     workspace_id: Uuid,
@@ -90,6 +91,7 @@ pub async fn track_current_branch(
     let Some(detail) = get_workspace(db, workspace_id).await? else {
         return refuse("workspace not found");
     };
+    let by_agent = matches!(which, TrackRepo::Named(_));
     let found = match which {
         TrackRepo::Id(id) => detail.repos.iter().find(|r| r.id == id),
         TrackRepo::Named(name) => find_ready_repo(&detail, name),
@@ -150,6 +152,9 @@ pub async fn track_current_branch(
             return Ok(result);
         }
         assert_trackable(db, git, clone, wr, &result.branch).await?;
+        if by_agent {
+            assert_agent_may_track(db, git, clone, wr, &result.branch).await?;
+        }
         let Some(unlinked) = retrack_row(db, wr.id, &wr.branch, &result.branch).await? else {
             return refuse("the tracked branch changed meanwhile; try again");
         };
@@ -166,7 +171,11 @@ pub async fn track_current_branch(
         Ok(_) => None,
         Err(e) => {
             tracing::warn!("[workspaces] PR search after retracking failed: {e}");
-            Some(e.to_string())
+            // A database error can carry SQL; a provider's message is already redacted.
+            Some(match e {
+                PrLinkError::Db(_) => "the PR search failed; see the server log".to_string(),
+                other => other.to_string(),
+            })
         }
     };
     Ok(TrackBranchResult {
@@ -212,6 +221,58 @@ async fn assert_trackable(
     Ok(())
 }
 
+/// The agent's extra limits, since its session can point HEAD at any local
+/// branch. `add_worktree` never hands an agent an existing local branch, so
+/// this only lets it take on one stacked on the branch it already tracks,
+/// which a branch it cut on top of that is, and never a branch any workspace
+/// row has named, archived ones included (an archived workspace keeps a
+/// branch that hasn't landed), nor one of this workspace's added worktrees.
+async fn assert_agent_may_track(
+    db: &PgPool,
+    git: &dyn GitRunner,
+    clone: &Path,
+    wr: &WorkspaceRepoDetail,
+    branch: &str,
+) -> Result<(), TrackBranchError> {
+    let named: Vec<String> = sqlx::query_scalar(
+        "SELECT branch FROM workspace_repos WHERE repo_id = $1 AND id <> $2
+         UNION ALL
+         SELECT e.branch FROM workspace_extra_worktrees e
+         JOIN workspace_repos wr ON wr.id = e.workspace_repo_id
+         WHERE wr.repo_id = $1",
+    )
+    .bind(wr.repo_id)
+    .bind(wr.id)
+    .fetch_all(db)
+    .await?;
+    if let Some(collision) = branch_collision(branch, named.iter()) {
+        return refuse(format!(
+            "{branch} collides with {collision}, which a workspace already uses"
+        ));
+    }
+    let args = [
+        "merge-base",
+        "--is-ancestor",
+        &format!("refs/heads/{}", wr.branch),
+        &format!("refs/heads/{branch}"),
+    ];
+    let stacked = git
+        .run(
+            args.iter().map(|a| a.to_string()).collect(),
+            GitRunOptions::in_dir(clone),
+        )
+        .await?
+        .exit_code
+        == 0;
+    if !stacked {
+        return refuse(format!(
+            "{branch} isn't stacked on {}, the branch this workspace tracks; ask the user to track it from the workspace page",
+            wr.branch
+        ));
+    }
+    Ok(())
+}
+
 /// Moves the row to `branch` and unlinks the PRs from `previous`, in one
 /// transaction. Returns the unlinked PR numbers, or `None` when the row no
 /// longer tracks `previous`.
@@ -220,7 +281,8 @@ async fn assert_trackable(
 /// they go with it; leaving them would keep showing that branch's PR as the
 /// workspace's. Their rows are deleted rather than dismissed: a dismissal is
 /// the user saying "not this one", and the agent or the user may still link
-/// one again by number. `existing_branch` is set because the branch is no
+/// one again by number. A row the user already dismissed stays, so neither a
+/// later link by the agent nor a search brings that PR back. `existing_branch` is set because the branch is no
 /// longer one provisioning cut, so provisioning again checks it out as is.
 /// The search time is cleared so the repo reads "not looked" until the search
 /// for the new branch runs.
@@ -245,7 +307,8 @@ async fn retrack_row(
         return Ok(None);
     }
     let unlinked: Vec<i32> = sqlx::query_scalar(
-        "DELETE FROM workspace_repo_pr WHERE workspace_repo_id = $1 AND head_branch = $2
+        "DELETE FROM workspace_repo_pr
+         WHERE workspace_repo_id = $1 AND head_branch = $2 AND NOT dismissed
          RETURNING pr_number",
     )
     .bind(workspace_repo_id)

@@ -315,7 +315,11 @@ The branch comes from git, never from the agent. It answers with
 `previousBranch`, `branch`, `changed` (false when nothing needed to change) and
 `unlinkedPrs`, the PRs from the previous branch it unlinked. It refuses a
 detached HEAD, the repo's base or default branch, a branch that isn't in the
-local clone, and a branch another active workspace uses. Like `add_worktree`,
+local clone, and a branch another active workspace uses. The agent is held to
+more than the button: the new branch has to be stacked on the one the
+workspace tracks (it contains that branch's commits), and it can't be a branch
+any workspace has used, archived ones included, or one of this workspace's
+added worktrees. A PR the user unlinked stays unlinked. Like `add_worktree`,
 it needs one of the workspace's own terminals, because it widens the sandbox
 to the new branch.
 

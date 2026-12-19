@@ -181,13 +181,36 @@ describe("WorkspacePrStatus", () => {
     replies = {
       "/sync": {
         status: 200,
-        body: { ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: "topic" },
+        body: { ahead: 2, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: "topic" },
       },
     };
     const host = await mountStatus();
 
-    await waitFor(() => sent.some((r) => r.path.endsWith("/sync")), "the sync read");
+    // The push chip shows the sync reply has been applied.
+    await waitFor(() => host.textContent?.includes("↑ 2 to push") ?? false, "the sync chips");
     expect(host.querySelector("[data-testid=branch-drift]")).toBeNull();
+  });
+
+  it("shows why tracking was refused and lets the user try again", async () => {
+    replies = {
+      "/sync": {
+        status: 200,
+        body: { ahead: 0, behind: 0, baseBehind: 0, hasRemote: true, checkedOutBranch: "shared" },
+      },
+      "/track-branch": {
+        status: 400,
+        body: { error: "shared collides with shared, which another workspace uses" },
+      },
+    };
+    const host = await mountStatus();
+
+    await waitFor(() => button(host, "Track current branch") !== undefined, "the drift note");
+    button(host, "Track current branch")?.click();
+
+    await waitFor(() => host.querySelector("[role=alert]") !== null, "the refusal");
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("another workspace uses");
+    expect(changed).toBe(0);
+    expect(button(host, "Track current branch")?.disabled).toBe(false);
   });
 
   it("says when the branches were searched and had no PR", async () => {

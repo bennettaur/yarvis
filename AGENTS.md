@@ -475,7 +475,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   branch git reports checked out in the repo's own worktree, never a name the
   caller gives, refuses the base, default and other workspaces' branches
   (`track_branch.rs`), and unlinks the previous branch's PRs, which is the one
-  way an agent removes a linked PR. Bodies
+  way an agent removes a linked PR (one the user unlinked stays). From an
+  agent it also takes only a branch stacked on the tracked one that no
+  workspace row, archived or not, has named (`assert_agent_may_track`), since
+  `add_worktree` never hands an agent an existing local branch. Bodies
   with `source = 'user'` go out unfenced, the one exception to the rule below,
   because the user wrote them. Any other source (a verification finding the
   user chose to add) is fenced there and kept out of the event log; a new
