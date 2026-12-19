@@ -42,19 +42,45 @@ public func describeSecurityEvent(_ event: TelegramSecurityEvent) -> (title: Str
 /// `useTelegramSecurityAlerts`. The first poll only sets the cursor, so
 /// opening the app doesn't replay history. The cursor is the event sequence,
 /// not a time, so two events in the same millisecond both alert.
+///
+/// The sequence is per server process and starts again when the server
+/// restarts, so after a failed poll (the server may have restarted) the next
+/// one reads from the start and alerts only on events newer than the newest
+/// already seen. The web keeps its cursor, so it misses alerts after a
+/// restart until the new sequence passes the old one.
 public struct TelegramAlertCursor: Sendable, Equatable {
     public private(set) var lastSeq: Int64 = 0
+    /// Epoch milliseconds of the newest event seen, or of the first poll.
+    private var lastTs: Int64 = 0
     private var primed = false
+    private var resyncing = false
 
     public init() {}
 
+    /// What the next poll asks for.
+    public var since: Int64 { resyncing ? 0 : lastSeq }
+
+    /// A poll failed: the server may have restarted with a fresh sequence.
+    public mutating func lostServer() {
+        if primed { resyncing = true }
+    }
+
     /// Moves past `events` and returns the ones to alert on.
-    public mutating func take(_ events: [TelegramSecurityEvent]) -> [TelegramSecurityEvent] {
-        lastSeq = events.reduce(lastSeq) { max($0, $1.seq) }
-        guard primed else {
+    public mutating func take(_ events: [TelegramSecurityEvent], nowMs: Int64) -> [TelegramSecurityEvent] {
+        let fresh: [TelegramSecurityEvent]
+        if !primed {
             primed = true
-            return []
+            lastTs = nowMs
+            fresh = []
+        } else if resyncing {
+            fresh = events.filter { $0.ts > lastTs }
+        } else {
+            fresh = events
         }
-        return events.filter { describeSecurityEvent($0) != nil }
+        let newestSeq = events.map(\.seq).max()
+        lastSeq = resyncing ? (newestSeq ?? 0) : max(lastSeq, newestSeq ?? 0)
+        lastTs = max(lastTs, events.map(\.ts).max() ?? lastTs)
+        resyncing = false
+        return fresh.filter { describeSecurityEvent($0) != nil }
     }
 }

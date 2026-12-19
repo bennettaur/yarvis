@@ -388,8 +388,10 @@ Native:
   form), dismiss an item or a whole group, or open it. Opening goes to the chat thread,
   workspace or terminal pane it names, a PR, an issue, or the web UI. New
   items and approvals post a macOS notification from the wrapped app, one
-  thread per workspace. Clicking one opens its item (an approval's has
-  Approve and Deny), a notification is taken back once its item is answered
+  thread per workspace. Clicking one opens its item, waiting for the list
+  when the click launched the app; an approval's has Approve (which needs
+  the Mac unlocked) and Deny, which answer only while it's still pending.
+  Sign-out takes them all back; a notification is taken back once its item is answered
   anywhere, and a reconnect doesn't repeat one. Telegram unlocks, failed
   codes and lockouts post one too, as on the web.
 - **Answer sheet.** As on the web, it scrolls when a question is long, walks

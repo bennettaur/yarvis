@@ -123,8 +123,10 @@ public struct AttentionInbox: Equatable, Sendable {
     public private(set) var items: [AttentionItem] = []
     public private(set) var approvals: [Approval] = []
     private var seen = Set<String>()
-    private var itemsLoaded = false
-    private var approvalsLoaded = false
+    /// False until the first list arrives, so a notification click from a
+    /// cold launch can wait for it.
+    public private(set) var itemsLoaded = false
+    public private(set) var approvalsLoaded = false
 
     public init() {}
 

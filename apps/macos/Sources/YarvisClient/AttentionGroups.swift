@@ -194,6 +194,56 @@ public func attentionNotificationThread(_ item: AttentionItem) -> String? {
     item.workspaceId.map { "workspace:\($0)" } ?? item.sessionKey.map { "session:\($0)" }
 }
 
+/// A click on one of the app's notifications, or on one of its buttons.
+public struct NotificationTap: Sendable, Equatable {
+    public enum Subject: String, Sendable {
+        case item, approval
+    }
+
+    public enum Action: String, Sendable {
+        case approve, deny
+    }
+
+    public var subject: Subject
+    public var id: String
+    /// Nil for a click on the notification itself.
+    public var action: Action?
+
+    public init(subject: Subject, id: String, action: Action? = nil) {
+        self.subject = subject
+        self.id = id
+        self.action = action
+    }
+}
+
+/// What a notification click does.
+public enum NotificationRoute: Equatable, Sendable {
+    /// The list it needs hasn't loaded yet (a click that launched the app):
+    /// try again once it has.
+    case wait
+    /// Open the item as its row would.
+    case open(AttentionItem)
+    case answerApproval(id: String, approve: Bool)
+    /// It's gone, answered or cleared since: show what's left.
+    case showPanel
+}
+
+/// Routes a notification click against what's pending. An approval is
+/// answered from its buttons only while it's still pending, so a stale
+/// notification can't answer anything.
+public func routeNotificationTap(_ tap: NotificationTap, in inbox: AttentionInbox) -> NotificationRoute {
+    switch tap.subject {
+    case .approval:
+        guard let action = tap.action else { return .showPanel }
+        guard inbox.approvalsLoaded else { return .wait }
+        guard inbox.approvals.contains(where: { $0.id == tap.id }) else { return .showPanel }
+        return .answerApproval(id: tap.id, approve: action == .approve)
+    case .item:
+        guard inbox.itemsLoaded else { return .wait }
+        return inbox.items.first(where: { $0.id == tap.id }).map(NotificationRoute.open) ?? .showPanel
+    }
+}
+
 // MARK: Opening a place natively
 
 private func wholeNumber(_ value: JSONValue?) -> Int? {

@@ -180,17 +180,41 @@ private func client(_ body: String) -> (YarvisClient, String) {
 
 @Suite struct TelegramAlertTests {
     func event(_ seq: Int64, _ type: String) -> TelegramSecurityEvent {
-        TelegramSecurityEvent(seq: seq, ts: 0, type: type, chatId: 1)
+        event(seq, type, ts: 0)
+    }
+
+    func event(_ seq: Int64, _ type: String, ts: Int64) -> TelegramSecurityEvent {
+        TelegramSecurityEvent(seq: seq, ts: ts, type: type, chatId: 1)
     }
 
     @Test func theFirstPollOnlySetsTheCursor() {
         var cursor = TelegramAlertCursor()
-        #expect(cursor.take([event(1, "unlock"), event(2, "failed")]).isEmpty)
-        #expect(cursor.lastSeq == 2)
-        #expect(cursor.take([event(3, "failed"), event(4, "lock"), event(5, "lockout")]).map(\.seq) == [3, 5])
-        #expect(cursor.lastSeq == 5)
-        #expect(cursor.take([]).isEmpty)
-        #expect(cursor.lastSeq == 5)
+        #expect(cursor.take([event(1, "unlock"), event(2, "failed")], nowMs: 100).isEmpty)
+        #expect(cursor.since == 2)
+        #expect(cursor.take([event(3, "failed"), event(4, "lock"), event(5, "lockout")], nowMs: 200).map(\.seq) == [3, 5])
+        #expect(cursor.since == 5)
+        #expect(cursor.take([], nowMs: 300).isEmpty)
+        #expect(cursor.since == 5)
+    }
+
+    @Test func afterLosingTheServerItRereadsAndAlertsOnlyOnNewerEvents() {
+        var cursor = TelegramAlertCursor()
+        _ = cursor.take([event(7, "unlock", ts: 1_000)], nowMs: 2_000)
+        cursor.lostServer()
+        // The server restarted: its sequence began again, below the cursor.
+        #expect(cursor.since == 0)
+        let fresh = cursor.take([event(1, "failed", ts: 1_500), event(2, "failed", ts: 3_000)], nowMs: 4_000)
+        #expect(fresh.map(\.seq) == [2])
+        #expect(cursor.since == 2)
+        #expect(cursor.take([event(3, "lockout", ts: 5_000)], nowMs: 6_000).map(\.seq) == [3])
+    }
+
+    @Test func aBlipWithoutARestartRepeatsNothing() {
+        var cursor = TelegramAlertCursor()
+        _ = cursor.take([], nowMs: 1_000)
+        #expect(cursor.take([event(1, "failed", ts: 2_000)], nowMs: 2_500).map(\.seq) == [1])
+        cursor.lostServer()
+        #expect(cursor.take([event(1, "failed", ts: 2_000), event(2, "unlock", ts: 3_000)], nowMs: 3_500).map(\.seq) == [2])
     }
 
     @Test func describesWhatIsWorthAnAlert() {
@@ -206,5 +230,39 @@ private func client(_ body: String) -> (YarvisClient, String) {
         let (req, _) = try #require(StubProtocol.recorded(id).first)
         #expect(req.url?.path == "/api/sidecar/api/telegram/security-events")
         #expect(req.url?.query == "since=3")
+    }
+}
+
+@Suite struct NotificationRouteTests {
+    func approval(_ id: String) -> Approval {
+        Approval(id: id, kind: "git.sign", summary: "Sign", data: .object([:]), createdAt: 1, expiresAt: 2)
+    }
+
+    @Test func aClickBeforeTheFirstLoadWaits() {
+        let inbox = AttentionInbox()
+        #expect(routeNotificationTap(NotificationTap(subject: .item, id: "a"), in: inbox) == .wait)
+        #expect(routeNotificationTap(NotificationTap(subject: .approval, id: "g", action: .approve), in: inbox) == .wait)
+        // A plain click on an approval only shows the panel, which needs nothing loaded.
+        #expect(routeNotificationTap(NotificationTap(subject: .approval, id: "g"), in: inbox) == .showPanel)
+    }
+
+    @Test func anItemOpensWhileItIsPendingAndShowsThePanelOnceGone() {
+        var inbox = AttentionInbox()
+        let a = item("a", seq: 1)
+        _ = inbox.loadItems([a])
+        #expect(routeNotificationTap(NotificationTap(subject: .item, id: "a"), in: inbox) == .open(a))
+        #expect(routeNotificationTap(NotificationTap(subject: .item, id: "gone"), in: inbox) == .showPanel)
+    }
+
+    @Test func anApprovalIsAnsweredOnlyWhileStillPending() {
+        var inbox = AttentionInbox()
+        _ = inbox.loadApprovals([approval("g")])
+        #expect(routeNotificationTap(NotificationTap(subject: .approval, id: "g", action: .approve), in: inbox)
+            == .answerApproval(id: "g", approve: true))
+        #expect(routeNotificationTap(NotificationTap(subject: .approval, id: "g", action: .deny), in: inbox)
+            == .answerApproval(id: "g", approve: false))
+        inbox.remove(approvalId: "g")
+        #expect(routeNotificationTap(NotificationTap(subject: .approval, id: "g", action: .approve), in: inbox)
+            == .showPanel)
     }
 }

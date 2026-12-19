@@ -33,6 +33,9 @@ final class AttentionModel {
     private var streamTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var telegramTask: Task<Void, Never>?
+    /// Notification clicks waiting for the list they need, such as the click
+    /// that launched the app, which comes before the first load.
+    private var pendingTaps: [NotificationTap] = []
     private var activationObserver: NSObjectProtocol?
     private var stopped = false
 
@@ -72,7 +75,9 @@ final class AttentionModel {
         streamTask?.cancel()
         pollTask?.cancel()
         telegramTask?.cancel()
-        NotificationClicks.shared.handler = nil
+        pendingTaps = []
+        NotificationClicks.shared.reset()
+        Notifier.removeAll()
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
         activationObserver = nil
     }
@@ -137,6 +142,7 @@ final class AttentionModel {
         do {
             for item in inbox.loadItems(try await client.attentionItems()) { announce(item) }
             error = nil
+            replayPendingTaps()
         } catch {
             self.error = error.localizedDescription
         }
@@ -158,9 +164,11 @@ final class AttentionModel {
     private func loadApprovals() async {
         do {
             for a in inbox.loadApprovals(try await client.approvals()) {
-                Notifier.post(id: a.id, title: "Approval needed", body: a.summary, subject: .approval,
+                // The kind in the title, so Approve is never pressed blind.
+                Notifier.post(id: a.id, title: "Approval needed: \(a.kind)", body: a.summary, subject: .approval,
                               thread: "approvals", category: Notifier.approvalCategory)
             }
+            replayPendingTaps()
         } catch {
             self.error = error.localizedDescription
         }
@@ -189,26 +197,27 @@ final class AttentionModel {
     // MARK: Notifications
 
     /// A click on a notification: an item opens as it would from the panel,
-    /// and an approval is answered from its buttons or shown in the panel.
+    /// and a still-pending approval is answered from its buttons.
     private func handle(_ tap: NotificationTap) {
         NSApp.activate(ignoringOtherApps: true)
-        switch tap.subject {
-        case .approval:
-            if let action = tap.action, action == Notifier.approveAction || action == Notifier.denyAction {
-                answerApproval(id: tap.id, approve: action == Notifier.approveAction)
-            } else {
-                app.attentionOpen = true
-            }
-        case .item:
-            // Gone means it was answered or cleared since; the panel shows what's left.
-            guard let item = inbox.items.first(where: { $0.id == tap.id }) else {
-                app.attentionOpen = true
-                return
-            }
+        switch routeNotificationTap(tap, in: inbox) {
+        case .wait:
+            pendingTaps.append(tap)
+        case .answerApproval(let id, let approve):
+            answerApproval(id: id, approve: approve)
+        case .showPanel:
+            app.attentionOpen = true
+        case .open(let item):
             // The answer sheet hangs off the panel, so the panel has to show.
             if item.kind == "question" || item.isHookPermission { app.attentionOpen = true }
             open(item)
         }
+    }
+
+    private func replayPendingTaps() {
+        let taps = pendingTaps
+        pendingTaps = []
+        taps.forEach(handle)
     }
 
     /// Notifies of Telegram unlocks, failed codes and lockouts, as the web's
@@ -218,7 +227,8 @@ final class AttentionModel {
         var cursor = TelegramAlertCursor()
         while !Task.isCancelled {
             do {
-                for event in cursor.take(try await client.telegramSecurityEvents(since: cursor.lastSeq)) {
+                let events = try await client.telegramSecurityEvents(since: cursor.since)
+                for event in cursor.take(events, nowMs: Int64(Date().timeIntervalSince1970 * 1000)) {
                     guard let message = describeSecurityEvent(event) else { continue }
                     Notifier.post(id: "telegram-security-\(event.seq)", title: message.title, body: message.body,
                                   thread: "telegram-security")
@@ -226,7 +236,9 @@ final class AttentionModel {
             } catch YarvisError.unauthorized {
                 return
             } catch {
-                // The server isn't up, or Telegram isn't set up: try again next time.
+                // The server isn't up, or Telegram isn't set up: try again next
+                // time, from the start in case the server restarted.
+                cursor.lostServer()
             }
             try? await Task.sleep(for: Self.telegramPollInterval)
         }
@@ -377,26 +389,12 @@ final class AttentionModel {
     }
 }
 
-/// What a click on one of Yarvis's notifications asks for.
-struct NotificationTap: Sendable {
-    enum Subject: String, Sendable {
-        case item, approval
-    }
-
-    var subject: Subject
-    var id: String
-    /// `Notifier.approveAction`, `Notifier.denyAction`, or nil for a click on the notification itself.
-    var action: String?
-}
-
 /// macOS notifications. They need a bundle identifier, so they work from the
 /// `Yarvis.app` wrapper and are skipped under `swift run`.
 enum Notifier {
     static var available: Bool { Bundle.main.bundleIdentifier != nil }
 
     static let approvalCategory = "approval"
-    static let approveAction = "approve"
-    static let denyAction = "deny"
 
     /// Asks to post, and takes the clicks. Run at launch, so a click that
     /// launched the app isn't lost.
@@ -404,11 +402,15 @@ enum Notifier {
         guard available else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = NotificationClicks.shared
-        // Both answers open the app: answering can need a fresh code.
+        // Both answers open the app, since answering can need a fresh code.
+        // Approve also needs the Mac unlocked, so it can't be given from the
+        // lock screen.
         center.setNotificationCategories([
             UNNotificationCategory(identifier: approvalCategory, actions: [
-                UNNotificationAction(identifier: approveAction, title: "Approve", options: [.foreground]),
-                UNNotificationAction(identifier: denyAction, title: "Deny", options: [.foreground, .destructive]),
+                UNNotificationAction(identifier: NotificationTap.Action.approve.rawValue, title: "Approve",
+                                     options: [.foreground, .authenticationRequired]),
+                UNNotificationAction(identifier: NotificationTap.Action.deny.rawValue, title: "Deny",
+                                     options: [.foreground, .destructive]),
             ], intentIdentifiers: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -435,6 +437,14 @@ enum Notifier {
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(ids))
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: Array(ids))
     }
+
+    /// Takes back everything shown, on sign-out, so nothing from the old
+    /// session can still be clicked.
+    static func removeAll() {
+        guard available else { return }
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+    }
 }
 
 /// Hands notification clicks to whoever handles them, holding any that come
@@ -444,6 +454,12 @@ final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationClicks()
 
     private var pending: [NotificationTap] = []
+
+    /// Forgets the handler and any held clicks, on sign-out.
+    func reset() {
+        handler = nil
+        pending = []
+    }
     var handler: ((NotificationTap) -> Void)? {
         didSet {
             guard let handler else { return }
@@ -460,7 +476,7 @@ final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
         let action = response.actionIdentifier
         let tap = (info["subject"] as? String).flatMap(NotificationTap.Subject.init(rawValue:)).map {
             NotificationTap(subject: $0, id: info["id"] as? String ?? response.notification.request.identifier,
-                            action: action == UNNotificationDefaultActionIdentifier ? nil : action)
+                            action: NotificationTap.Action(rawValue: action))
         }
         completionHandler()
         guard let tap, action != UNNotificationDismissActionIdentifier else { return }

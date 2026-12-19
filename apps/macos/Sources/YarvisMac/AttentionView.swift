@@ -109,10 +109,11 @@ struct AttentionView: View {
                 timestamp(item)
             }
             Spacer()
+            // A note still opens where it points, as its web row does.
+            Button(actionLabel(item)) { model.open(item) }
             if note {
                 Button("Mark read") { model.markRead(item) }
             } else {
-                Button(actionLabel(item)) { model.open(item) }
                 Button { model.dismiss(item) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
                     .help("Dismiss")

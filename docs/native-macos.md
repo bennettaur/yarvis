@@ -175,11 +175,14 @@ Native:
   `prRef(navTarget:)` and `issueSeed(navTarget:title:)`. New attention items
   and approvals post a macOS notification when the app runs as `Yarvis.app`,
   threaded by `attentionNotificationThread`; `NotificationClicks` (a
-  `UNUserNotificationCenterDelegate`) routes a click back to the item or
-  answers an approval, and a notification is removed once its id leaves
+  `UNUserNotificationCenterDelegate`) hands a click to
+  `routeNotificationTap`, which opens the item, answers a still-pending
+  approval, or holds the click until the first load, and a notification is removed once its id leaves
   `AttentionInbox.pendingIds`. Telegram security alerts poll
   `GET /api/telegram/security-events` every 15 seconds with
-  `TelegramAlertCursor`, as the web's `useTelegramSecurityAlerts`.
+  `TelegramAlertCursor`, as the web's `useTelegramSecurityAlerts`, except
+  that after a failed poll it rereads from 0 and alerts only on events newer
+  than the last seen, since the sequence restarts with the server.
 
 In a `WKWebView` of the web UI: first-run setup, and what a native page
 doesn't build yet, such as Omni's one-PR and Terminal widgets
