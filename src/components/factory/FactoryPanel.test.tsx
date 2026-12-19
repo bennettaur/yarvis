@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
-import type { FactoryRun } from "../../lib/factory";
+import type { FactoryRequest, FactoryRun, FactoryStep } from "../../lib/factory";
 import type { Repo } from "../../lib/repos";
 import { clearResourceCache } from "../../lib/resourceCache";
 import type { FactoryLine } from "../../lib/settings";
@@ -52,13 +52,43 @@ function run(over: Partial<FactoryRun>): FactoryRun {
     startedAt: null,
     finishedAt: null,
     updatedAt: "2026-12-13T10:00:00Z",
+    steps: [],
+    ...over,
+  };
+}
+
+function request(over: Partial<FactoryRequest>): FactoryRequest {
+  return {
+    id: "q1",
+    runId: "f1",
+    stepId: "s1",
+    kind: "question",
+    status: "open",
+    title: "Factory question: acme/widget#7",
+    body: "Keep the old table?",
+    bodySource: "builder",
+    options: [
+      { label: "Keep it", recommended: true },
+      { label: "Drop it", recommended: false },
+    ],
+    answer: null,
+    choice: null,
+    createdAt: "2026-12-13T10:00:00Z",
+    answeredAt: null,
+    repoOwner: "acme",
+    repoName: "widget",
+    sourceNumber: 7,
+    sourceTitle: "Fix the thing",
     ...over,
   };
 }
 
 let runs: FactoryRun[] = [];
+let requests: FactoryRequest[] = [];
 const posts: { path: string; body: unknown }[] = [];
 let runsReads = 0;
+/** When set, answering fails with this status. */
+let answerStatus: number | null = null;
 
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
@@ -75,8 +105,18 @@ stubSidecarApi({
     const method = init?.method ?? "GET";
     if (method === "POST") {
       posts.push({ path, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (path.startsWith("/api/factory/requests/")) {
+        if (answerStatus !== null) {
+          return new Response(JSON.stringify({ error: "the run already ended" }), {
+            status: answerStatus,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        requests = [];
+      }
       return json({ ok: true, run: run({}) });
     }
+    if (path === "/api/factory/requests") return json({ requests });
     if (path === "/api/factory/config") return json({ paused: false, buildTimeoutMinutes: 120 });
     runsReads += 1;
     return json({ runs });
@@ -94,7 +134,33 @@ beforeEach(() => {
   posts.length = 0;
   lines = [line({})];
   warningAt = null;
+  requests = [];
+  answerStatus = null;
 });
+
+function step(over: Partial<FactoryStep>): FactoryStep {
+  return {
+    id: "s1",
+    runId: "f1",
+    kind: "build",
+    status: "running",
+    outcome: null,
+    summary: null,
+    data: null,
+    workspaceId: "w1",
+    createdAt: "2026-12-13T10:00:00Z",
+    finishedAt: null,
+    updatedAt: "2026-12-13T10:00:00Z",
+    ...over,
+  };
+}
+
+async function typeInto(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await waitFor(() => input.value === value, "the typed text");
+}
 
 describe("FactoryPanel", () => {
   it("shows each run's state, its workspace and its PR", async () => {
@@ -194,6 +260,188 @@ describe("FactoryPanel", () => {
     );
     const submit = host.querySelector<HTMLButtonElement>("button[type='submit']");
     expect(submit?.disabled).toBe(true);
+    unmount();
+  });
+
+  it("shows each run's steps with their outcome and summary", async () => {
+    runs = [
+      run({
+        status: "pr_open",
+        steps: [
+          {
+            id: "s1",
+            runId: "f1",
+            kind: "build",
+            status: "done",
+            outcome: "done",
+            summary: "Added the index and a test.",
+            data: { prNumber: 41 },
+            workspaceId: "w1",
+            createdAt: "2026-12-13T10:00:00Z",
+            finishedAt: "2026-12-13T11:00:00Z",
+            updatedAt: "2026-12-13T11:00:00Z",
+          },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(
+      () => host.textContent?.includes("Added the index and a test.") ?? false,
+      "the step's summary",
+    );
+    expect(host.textContent).toContain("build");
+    expect(host.textContent).toContain("done");
+    unmount();
+  });
+
+  it("answers an open request with one of its options", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({})];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    expect(host.textContent).toContain("The builder asks:");
+    expect(host.textContent).toContain("Keep the old table?");
+    const keep = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Keep it"),
+    );
+    keep?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Keep it" },
+    });
+    await waitFor(
+      () => !(host.textContent?.includes("Waiting on you") ?? true),
+      "the request gone after answering",
+    );
+    unmount();
+  });
+
+  it("sends a free-text answer to a question", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({ options: [] })];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    const answerBox = () => host.querySelector<HTMLInputElement>("input[aria-label='Your answer']");
+    await waitFor(() => answerBox() !== null, "the answer box");
+    const input = answerBox();
+    if (!input) throw new Error("no answer box");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, "Drop it, nothing reads it");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => input.value === "Drop it, nothing reads it", "the typed answer");
+    input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { answer: "Drop it, nothing reads it" },
+    });
+    unmount();
+  });
+
+  it("labels a step's report and the builder's summary", async () => {
+    runs = [
+      run({
+        status: "building",
+        workspaceId: "w1",
+        steps: [
+          step({ status: "waiting", outcome: "blocked", summary: "CI secrets are missing." }),
+        ],
+      }),
+      run({
+        id: "f2",
+        status: "pr_open",
+        workspaceId: "w2",
+        steps: [step({ id: "s2", runId: "f2", status: "done", summary: "A PR was linked." })],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("CI secrets") ?? false, "the steps");
+    expect(host.textContent).toContain("(reported blocked)");
+    expect(host.textContent).toContain(": the builder says CI secrets are missing.");
+    // A summary the app wrote isn't put in the builder's mouth.
+    expect(host.textContent).toContain(": A PR was linked.");
+    expect(host.textContent).not.toContain("the builder says A PR was linked.");
+    unmount();
+  });
+
+  it("answers an escalation only by picking an option", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        title: "Factory build needs you: acme/widget#7",
+        body: "The builder ended 2 turns without reporting.",
+        bodySource: "app",
+        options: [
+          { label: "Continue the build", recommended: true },
+          { label: "Fail the run", recommended: false },
+        ],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    const note = () =>
+      host.querySelector<HTMLInputElement>("input[aria-label='A note for the builder']");
+    await waitFor(() => note() !== null, "the escalation");
+    expect(host.textContent).not.toContain("The builder says:");
+    const input = note();
+    if (!input) throw new Error("no note box");
+    await typeInto(input, "Check the CI log");
+    input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(posts).toEqual([]);
+
+    const proceed = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Continue the build"),
+    );
+    proceed?.click();
+    await waitFor(() => posts.length === 1, "the answer");
+    expect(posts[0]).toEqual({
+      path: "/api/factory/requests/q1/answer",
+      body: { choice: "Continue the build", answer: "Check the CI log" },
+    });
+    unmount();
+  });
+
+  it("labels a blocked report's body as the builder's", async () => {
+    runs = [run({ status: "building" })];
+    requests = [
+      request({
+        kind: "escalation",
+        title: "Factory build blocked: acme/widget#7",
+        body: "CI secrets are missing.",
+        options: [{ label: "Continue the build", recommended: true }],
+      }),
+    ];
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("The builder says:") ?? false, "the label");
+    unmount();
+  });
+
+  it("shows why an answer was refused and keeps the request", async () => {
+    runs = [run({ status: "building" })];
+    requests = [request({})];
+    answerStatus = 409;
+    const { host, unmount } = await mountForInteraction(
+      createElement(FactoryPanel, { onOpenWorkspace: () => {} }),
+    );
+    await waitFor(() => host.textContent?.includes("Waiting on you (1)") ?? false, "the request");
+    const keep = [...host.querySelectorAll("button")].find((b) =>
+      b.textContent?.startsWith("Keep it"),
+    );
+    keep?.click();
+    await waitFor(() => host.textContent?.includes("409") ?? false, "the error");
+    expect(host.textContent).toContain("Waiting on you (1)");
     unmount();
   });
 });

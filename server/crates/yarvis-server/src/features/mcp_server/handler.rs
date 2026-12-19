@@ -19,11 +19,16 @@ use uuid::Uuid;
 use super::actions::{ActionError, Backends};
 use super::origin::QuestionOrigin;
 use super::tools::{
-    AddWorktreeArgs, ForgetArgs, LinkPullRequestArgs, ListMemoriesArgs, ListReviewCommentsArgs,
-    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, offered,
+    Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, FactoryAccess, ForgetArgs,
+    LinkPullRequestArgs, ListMemoriesArgs, ListReviewCommentsArgs, RecallArgs, RememberArgs,
+    ResolveReviewCommentArgs, TakeNoteArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
+use crate::features::factory::protocol::MCP_INSTRUCTIONS as FACTORY_INSTRUCTIONS;
+use crate::features::factory::report::{self, CompleteInput, ReportError};
+use crate::features::factory::requests::RequestOption;
+use crate::features::factory::steps::BoundStep;
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::memory::MemoryKind;
 use crate::features::memory::embedder::choose_embedder;
@@ -73,9 +78,22 @@ pub struct Caller {
     /// The header alone is anyone's claim, and `add_worktree` widens the
     /// workspace's sandbox.
     pub proven_terminal: bool,
+    /// The live factory step this terminal is bound to, read when the
+    /// request arrived. Each factory write checks the step is still running.
+    pub factory_step: Option<BoundStep>,
 }
 
 impl Caller {
+    fn access(&self) -> Access {
+        Access {
+            workspace: self.workspace_id.is_some(),
+            proven_terminal: self.proven_terminal,
+            factory_step: self.factory_step.map(|step| FactoryAccess {
+                private_repo: step.private_repo,
+            }),
+        }
+    }
+
     pub fn instructions(&self) -> String {
         let mut parts = vec![INSTRUCTIONS];
         if self.workspace_id.is_some() {
@@ -83,6 +101,9 @@ impl Caller {
             if self.proven_terminal {
                 parts.push(WORKTREE_INSTRUCTIONS);
             }
+        }
+        if self.factory_step.is_some() {
+            parts.push(FACTORY_INSTRUCTIONS);
         }
         parts.join(" ")
     }
@@ -126,9 +147,7 @@ impl ServerHandler for YarvisMcp {
     ) -> Result<ListToolsResult, ErrorData> {
         let caller = caller(&context)?;
         Ok(ListToolsResult::with_all_items(
-            offered(caller.workspace_id.is_some(), caller.proven_terminal)
-                .map(|t| t.tool.clone())
-                .collect(),
+            offered(caller.access()).map(|t| t.tool.clone()).collect(),
         ))
     }
 
@@ -139,9 +158,7 @@ impl ServerHandler for YarvisMcp {
     ) -> Result<CallToolResponse, ErrorData> {
         let caller = caller(&context)?;
         // Listing is not authorization: a call is checked against the caller's own list.
-        let Some(def) = offered(caller.workspace_id.is_some(), caller.proven_terminal)
-            .find(|t| t.name() == request.name)
-        else {
+        let Some(def) = offered(caller.access()).find(|t| t.name() == request.name) else {
             return Err(ErrorData::invalid_params(
                 format!("Tool {} not found", request.name),
                 None,
@@ -169,6 +186,9 @@ impl ServerHandler for YarvisMcp {
             "resolve_review_comment" => call.resolve_review_comment(parse(args)?).await,
             "link_pull_request" => call.link_pull_request(parse(args)?).await,
             "add_worktree" => call.add_worktree(parse(args)?).await,
+            "factory_get_context" => call.factory_get_context().await,
+            "factory_complete_step" => call.factory_complete_step(parse(args)?).await,
+            "factory_ask_human" => call.factory_ask_human(parse(args)?).await,
             other => unreachable!("tool {other} is listed but has no handler"),
         };
         Ok(match outcome {
@@ -232,6 +252,13 @@ fn with_validity(mut out: Map<String, Value>, record: &MemoryRecord) -> Map<Stri
     out
 }
 
+fn report_failure(e: ReportError) -> Failure {
+    match e {
+        ReportError::Caller(text) => Failure::Caller(text),
+        ReportError::Db(e) => internal(e),
+    }
+}
+
 fn object(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(map) => map,
@@ -262,6 +289,61 @@ impl Call {
         let store = MemoryStore::new(self.db()?.clone());
         let embedder = choose_embedder(self.state()).await.map_err(internal)?;
         Ok((store, embedder))
+    }
+
+    fn factory_step(&self) -> BoundStep {
+        self.caller
+            .factory_step
+            .expect("factory tools are offered only to a bound step")
+    }
+
+    async fn factory_get_context(&self) -> Outcome {
+        report::step_context(self.db()?, self.factory_step())
+            .await
+            .map_err(report_failure)
+    }
+
+    async fn factory_complete_step(&self, args: CompleteStepArgs) -> Outcome {
+        let session_key = self
+            .caller
+            .origin
+            .session_key
+            .as_deref()
+            .expect("a bound step comes from a verified session key");
+        report::complete_step(
+            self.state(),
+            self.factory_step(),
+            session_key,
+            CompleteInput {
+                outcome: args.outcome,
+                summary: args.summary,
+                data: args.data.map(Value::Object),
+            },
+        )
+        .await
+        .map_err(report_failure)
+    }
+
+    async fn factory_ask_human(&self, args: AskHumanArgs) -> Outcome {
+        let options = args
+            .options
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| RequestOption {
+                label: o.label.trim().to_string(),
+                recommended: o.recommended.unwrap_or(false),
+            })
+            .collect();
+        report::ask_human(
+            self.db()?,
+            self.factory_step(),
+            report::AskInput {
+                question: args.question,
+                options,
+            },
+        )
+        .await
+        .map_err(report_failure)
     }
 
     fn workspace_id(&self) -> Uuid {

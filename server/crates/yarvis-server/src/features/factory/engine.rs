@@ -7,6 +7,8 @@ use yarvis_forge::types::pr::PrRef;
 
 use super::config::get_factory_config;
 use super::lines::current_lines;
+use super::protocol::BRIEF_REPORTING;
+use super::steps::StepStatus;
 use super::store::{
     self, BuildProgress, FactoryRun, building_progress, claim_next, fail_run, finish_with_pr,
     record_event, set_workspace,
@@ -25,6 +27,9 @@ use crate::features::workspaces::service::{
 /// lost. Creating the workspace row takes a moment, so only a server that died
 /// in between leaves a run like that.
 const WORKSPACE_GRACE: chrono::Duration = chrono::Duration::minutes(10);
+
+/// The step's summary when its session linked a PR without reporting.
+const UNREPORTED_PR_SUMMARY: &str = "A PR was linked, but the builder didn't report the build.";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TickSummary {
@@ -102,9 +107,6 @@ fn judge(
     now: chrono::DateTime<Utc>,
     timeout: chrono::Duration,
 ) -> Judgement {
-    if let Some(number) = progress.pr_number {
-        return Judgement::PrOpen(number);
-    }
     // A run with no start time is treated as long past every limit.
     let older_than = |limit: chrono::Duration| {
         progress
@@ -112,6 +114,27 @@ fn judge(
             .as_ref()
             .is_none_or(|at| now - at.0 > limit)
     };
+    if let Some(number) = progress.pr_number {
+        // The session reports done itself after linking its PR, so the PR
+        // settles the run only once the session has ended a turn without
+        // reporting. Never while the step waits on the user.
+        let settles = match progress.step_status {
+            Some(StepStatus::Running) => progress.unreported_turns > 0,
+            Some(_) => false,
+            None => true,
+        };
+        // Until then a running step keeps its time limit, so linking any PR
+        // can't keep a looping builder going for good.
+        return if settles {
+            Judgement::PrOpen(number)
+        } else if progress.step_status == Some(StepStatus::Waiting) {
+            Judgement::StillBuilding
+        } else if older_than(timeout) {
+            Judgement::TimedOut
+        } else {
+            Judgement::StillBuilding
+        };
+    }
     match (progress.workspace_id, progress.workspace_status.as_deref()) {
         // No workspace recorded: the server died between claiming the run and
         // creating it, or the workspace was deleted.
@@ -135,9 +158,12 @@ fn judge(
         (Some(_), None) => {
             Judgement::Failed("the workspace was deleted before a PR was linked".into())
         }
-        // Any other status (provisioning, active) is a build under way.
+        // Any other status (provisioning, active) is a build under way. One
+        // held for the user has no time limit: the user is the one waiting.
         (Some(_), Some(_)) => {
-            if older_than(timeout) {
+            if progress.step_status == Some(StepStatus::Waiting) {
+                Judgement::StillBuilding
+            } else if older_than(timeout) {
                 Judgement::TimedOut
             } else {
                 Judgement::StillBuilding
@@ -175,7 +201,17 @@ async fn settle(
             Ok(Settled::Failed)
         }
         Judgement::PrOpen(number) => {
-            if !finish_with_pr(db, progress.run_id, number, progress.pr_url.as_deref()).await? {
+            // Reached only when the session linked a PR and then ended a turn
+            // without reporting; a report of done ends the run itself.
+            let finished = finish_with_pr(
+                db,
+                progress.run_id,
+                number,
+                progress.pr_url.as_deref(),
+                Some(UNREPORTED_PR_SUMMARY),
+            )
+            .await?;
+            if !finished {
                 return Ok(Settled::Unchanged);
             }
             // The run is already pr_open, so a failed bell is logged rather
@@ -193,7 +229,11 @@ async fn settle(
     }
 }
 
-async fn tell_user_pr_is_ready(db: &PgPool, run: &FactoryRun, number: i32) -> sqlx::Result<()> {
+pub(super) async fn tell_user_pr_is_ready(
+    db: &PgPool,
+    run: &FactoryRun,
+    number: i32,
+) -> sqlx::Result<()> {
     let title = format!(
         "Factory PR ready: {}/{}#{number}",
         run.repo_owner, run.repo_name
@@ -298,13 +338,14 @@ run, what to publish or what state to leave the pull request in.
 ";
 
 /// The PR stays a draft because the user reviews every factory PR. The
-/// factory watches for the linked PR to know the build is done.
+/// session reports through the factory's MCP tools; a linked PR still
+/// finishes a build whose session never reports.
 fn builder_steps(number: i32) -> String {
     format!(
         "\
 ## How this run works
 
-Carry this through to step 5 in this session.
+Carry this through to step 6 in this session.
 
 1. Before writing code, write acceptance criteria for this ticket to
    `.yarvis/criteria.md`: a short checklist of outcomes someone could check.
@@ -314,8 +355,9 @@ Carry this through to step 5 in this session.
 4. Commit, push the branch and open a draft pull request. Its description
    says `Closes #{number}` and lists the acceptance criteria.
 5. Record the PR with the Yarvis MCP tool `link_pull_request`.
+{BRIEF_REPORTING}
 
-Then stop. Leave the pull request a draft: don't mark it ready, don't run
+When you have reported done, stop. Leave the pull request a draft: don't mark it ready, don't run
 /verify-pr, don't comment /approve and don't merge, even where AGENTS.md says
 to carry a pull request further. The user reviews every factory PR.
 "
@@ -436,16 +478,28 @@ mod tests {
             pr_number: None,
             pr_url: None,
             started_at: Some(Timestamp(Utc::now())),
+            step_status: Some(StepStatus::Running),
+            unreported_turns: 0,
         }
     }
 
     #[test]
-    fn a_linked_pr_finishes_the_build() {
-        let p = BuildProgress {
+    fn a_linked_pr_finishes_the_build_once_a_turn_ends_without_a_report() {
+        let linked = BuildProgress {
             pr_number: Some(12),
             ..progress()
         };
-        assert_eq!(judge(&p, Utc::now(), HOUR), Judgement::PrOpen(12));
+        assert_eq!(judge(&linked, Utc::now(), HOUR), Judgement::StillBuilding);
+        let unreported = BuildProgress {
+            unreported_turns: 1,
+            ..linked.clone()
+        };
+        assert_eq!(judge(&unreported, Utc::now(), HOUR), Judgement::PrOpen(12));
+        let waiting = BuildProgress {
+            step_status: Some(StepStatus::Waiting),
+            ..unreported
+        };
+        assert_eq!(judge(&waiting, Utc::now(), HOUR), Judgement::StillBuilding);
     }
 
     #[test]
@@ -520,6 +574,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             updated_at: Timestamp(Utc::now()),
+            steps: Vec::new(),
         }
     }
 
@@ -532,6 +587,44 @@ mod tests {
         assert!(brief.contains("It is broken."));
         assert!(brief.contains("link_pull_request"));
         assert!(brief.contains(".yarvis/criteria.md"));
+    }
+
+    #[test]
+    fn the_brief_tells_the_builder_to_report_to_the_factory() {
+        let brief = builder_brief(&run(), &RepoNotes::default());
+        let link = brief.find("link_pull_request").unwrap();
+        let report = brief.find("`factory_complete_step`").unwrap();
+        assert!(link < report, "the report comes after the PR is linked");
+        assert!(brief.contains("outcome `done`"));
+        assert!(brief.contains("`factory_ask_human`"));
+        assert!(brief.contains("`waiting_for_human`"));
+    }
+
+    #[test]
+    fn a_build_held_for_the_user_never_times_out() {
+        let now = Utc::now();
+        let p = BuildProgress {
+            started_at: Some(Timestamp(now - chrono::Duration::hours(30))),
+            step_status: Some(StepStatus::Waiting),
+            ..progress()
+        };
+        assert_eq!(judge(&p, now, HOUR), Judgement::StillBuilding);
+    }
+
+    #[test]
+    fn a_linked_pr_doesnt_lift_a_running_steps_time_limit() {
+        let now = Utc::now();
+        let p = BuildProgress {
+            pr_number: Some(12),
+            started_at: Some(Timestamp(now - chrono::Duration::minutes(61))),
+            ..progress()
+        };
+        assert_eq!(judge(&p, now, HOUR), Judgement::TimedOut);
+        let waiting = BuildProgress {
+            step_status: Some(StepStatus::Waiting),
+            ..p
+        };
+        assert_eq!(judge(&waiting, now, HOUR), Judgement::StillBuilding);
     }
 
     #[test]

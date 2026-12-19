@@ -6,6 +6,7 @@ import {
   type FactoryConfig,
   type FactoryRun,
   type FactoryRunStatus,
+  type FactoryStep,
   getFactoryConfig,
   listFactoryRuns,
   moveFactoryRun,
@@ -15,6 +16,7 @@ import { listRepos, type Repo } from "../../lib/repos";
 import { useCachedResource } from "../../lib/resourceCache";
 import { type FactoryLine, getSettings, type Settings } from "../../lib/settings";
 import RefreshingIndicator from "../RefreshingIndicator";
+import FactoryRequests from "./FactoryRequests";
 
 /**
  * The factory's queue: tickets waiting, the ones being built in a workspace,
@@ -44,6 +46,35 @@ const STATUS_CLASS: Record<FactoryRunStatus, string> = {
   failed: "text-red-400",
   cancelled: "text-zinc-500",
 };
+
+const STEP_LABEL: Record<FactoryStep["status"], string> = {
+  running: "running",
+  waiting: "waiting on you",
+  done: "done",
+  failed: "failed",
+  cancelled: "cancelled",
+};
+
+/** A step's line on its run: what it is, where it stands, and its summary. */
+function StepLine({ step }: { step: FactoryStep }) {
+  return (
+    <li className="text-xs text-zinc-400">
+      <span className="font-medium capitalize text-zinc-300">{step.kind}</span>{" "}
+      <span>{STEP_LABEL[step.status]}</span>
+      {/* "done" and "failed" share their status's name, so only a report that
+          differs from where the step ended says something new. */}
+      {step.outcome && step.outcome !== step.status ? (
+        <span className="text-zinc-500"> (reported {step.outcome.replace(/_/g, " ")})</span>
+      ) : null}
+      {step.summary ? (
+        <span className="text-zinc-500">
+          : {step.outcome ? "the builder says " : ""}
+          {step.summary}
+        </span>
+      ) : null}
+    </li>
+  );
+}
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -275,6 +306,8 @@ export default function FactoryPanel({
         </button>
       </form>
 
+      <FactoryRequests onAnswered={refresh} />
+
       {error ? <p className="text-sm text-red-400">{error}</p> : null}
       {runsRes.error ? <p className="text-sm text-red-400">{runsRes.error}</p> : null}
 
@@ -361,6 +394,13 @@ export default function FactoryPanel({
                   </button>
                 ) : null}
               </div>
+              {run.steps.length > 0 ? (
+                <ul className="mt-1 space-y-0.5">
+                  {run.steps.map((step) => (
+                    <StepLine key={step.id} step={step} />
+                  ))}
+                </ul>
+              ) : null}
               {run.error ? <p className="mt-1 text-xs text-red-400">{run.error}</p> : null}
             </li>
           );

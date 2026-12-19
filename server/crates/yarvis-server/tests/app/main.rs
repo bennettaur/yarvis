@@ -25,6 +25,7 @@ mod custom_providers;
 mod digest;
 mod events;
 mod factory;
+mod factory_steps;
 mod github;
 mod google;
 mod heads_down;

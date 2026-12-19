@@ -28,6 +28,7 @@ use self::actions::Backends;
 use self::handler::{Caller, YarvisMcp};
 use self::origin::{is_uuid_shaped, question_origin};
 use crate::AppState;
+use crate::features::factory::steps::bound_step;
 
 /// Identifies the server to clients, and names it in a workspace's `.mcp.json`.
 pub const MCP_SERVER_NAME: &str = "yarvis";
@@ -134,10 +135,23 @@ async fn serve(
     let origin = question_origin(headers, &state.session_tokens.signing_key);
     let proven_terminal =
         origin.session_key.is_some() && origin.workspace_id.as_deref() == workspace_header;
+    // The step comes from the verified session key alone: nothing the
+    // session sends says which step it is on.
+    let factory_step = match (&origin.session_key, state.db.pool()) {
+        (Some(key), Ok(db)) => match bound_step(db, key).await {
+            Ok(step) => step,
+            Err(e) => {
+                tracing::warn!("[mcp] couldn't read the caller's factory step: {e}");
+                None
+            }
+        },
+        _ => None,
+    };
     let caller = Caller {
         workspace_id: workspace_header.and_then(|v| Uuid::parse_str(v).ok()),
         origin,
         proven_terminal,
+        factory_step,
         state,
     };
     request.extensions_mut().insert(caller);
