@@ -34,6 +34,8 @@ final class HeadsDownModel {
     private(set) var messages: [HeadsDownMessage]?
     private(set) var autoApprovals: [HeadsDownQuestion]?
     private(set) var routines: HeadsDownRoutines?
+    /// Review prep's PRs, for the Overview.
+    private(set) var reviewStream: ReviewStream?
     private(set) var routinesError: String?
     private(set) var config: HeadsDownConfig?
     private(set) var allowedTools: [HeadsDownAllowedTool]?
@@ -47,6 +49,9 @@ final class HeadsDownModel {
     @ObservationIgnored private var reloadAgain = false
     /// True while the page is on screen and following the live stream.
     @ObservationIgnored private var following = false
+    /// The stream just reconnected, so the next read checks whether the live
+    /// pass finished while it was down.
+    @ObservationIgnored private var reconcileLive = false
 
     /// A pass is running now. Flips only when that changes, so the header
     /// doesn't redraw on every streamed token.
@@ -94,13 +99,16 @@ final class HeadsDownModel {
         Task {
             repeat {
                 reloadAgain = false
-                apply(await HeadsDownLoad.read(client))
+                // Only a read that starts after the reconnect can tell whether the pass finished.
+                let reconcile = reconcileLive
+                reconcileLive = false
+                apply(await HeadsDownLoad.read(client), reconcilingLive: reconcile)
             } while reloadAgain
             refreshing = false
         }
     }
 
-    private func apply(_ load: HeadsDownLoad) {
+    private func apply(_ load: HeadsDownLoad, reconcilingLive: Bool) {
         update(\.state, load.state)
         update(\.questions, load.questions)
         update(\.streams, load.streams)
@@ -108,6 +116,11 @@ final class HeadsDownModel {
         update(\.messages, load.messages)
         update(\.autoApprovals, load.autoApprovals)
         update(\.routines, load.routines)
+        update(\.reviewStream, load.reviewStream)
+        if reconcilingLive {
+            live.reconcile(state: load.state, passes: load.passes)
+            setLive(live.pass)
+        }
         if error != load.failure { error = load.failure }
         if routinesError != load.routinesFailure { routinesError = load.routinesFailure }
     }
@@ -135,6 +148,10 @@ final class HeadsDownModel {
 
     /// Follows the live stream while the page is on screen, reading the lists
     /// again on each connect since the stream doesn't replay what it missed.
+    /// A drop keeps the live pass up; the read after the reconnect drops it if
+    /// it finished meanwhile. Reconnects back off from 1 to 30 seconds, and
+    /// start again from 1 after a connection that stayed up a while, so a
+    /// server that sends one event and closes doesn't get a reconnect a second.
     func follow() async {
         following = true
         defer {
@@ -142,10 +159,13 @@ final class HeadsDownModel {
             live.reset()
             setLive(nil)
         }
+        var backoff = Backoff(min: .seconds(1), max: .seconds(30))
+        var firstConnect = true
         while !Task.isCancelled {
-            live.reset()
-            setLive(nil)
+            if !firstConnect { reconcileLive = true }
+            firstConnect = false
             reload()
+            let connectedAt = ContinuousClock.now
             do {
                 for try await event in try client.headsDownStream() {
                     let changed = live.apply(event)
@@ -157,9 +177,8 @@ final class HeadsDownModel {
             } catch {
                 // Dropped: reconnect below.
             }
-            live.reset()
-            setLive(nil)
-            try? await Task.sleep(for: .seconds(5))
+            if ContinuousClock.now - connectedAt >= .seconds(30) { backoff.reset() }
+            do { try await Task.sleep(for: backoff.take()) } catch { return }
         }
     }
 
@@ -292,10 +311,13 @@ final class HeadsDownModel {
                               questionsOpen: questionFlow != nil)
     }
 
-    /// Answers a held merge. Review denies it and opens the PR, so the user
-    /// can look at the feedback themselves.
-    func answer(_ review: MergeReview, approve: Bool) async throws {
-        try await client.answerHeadsDownQuestion(id: review.questionId, choice: approve ? "approve" : "deny")
+    /// Answers a held merge. Review denies it, passing on any directions the
+    /// user typed, and opens the PR so they can look at the feedback themselves.
+    func answer(_ review: MergeReview, approve: Bool, directions: String = "") async throws {
+        try await client.answerHeadsDownQuestion(
+            id: review.questionId,
+            choice: approve ? "approve" : "deny",
+            answer: approve ? nil : denialDirections(directions))
         app.attention?.reload()
         if following { reload() }
         guard !approve else { return }

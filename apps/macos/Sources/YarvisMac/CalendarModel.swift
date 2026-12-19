@@ -149,6 +149,13 @@ final class CalendarModel {
         return buckets[grid.dayKey(day)] ?? .empty
     }
 
+    /// "+N more" in a month cell: that day in the day view. The anchor moves
+    /// first, so the mode change makes the one load.
+    func openDay(_ day: Date) {
+        dayAnchor = day
+        mode = .day
+    }
+
     // MARK: Alarms
 
     func isArmed(_ event: CalendarEvent) -> Bool { app.alarms?.isArmed(event) ?? false }

@@ -4,6 +4,7 @@ import { useAttentionWorkspaceIds } from "../lib/attentionStore";
 import { clearDraft, draftKey, fileKey, useWorkspaceDraftKeys } from "../lib/fileDrafts";
 import type { NewWorkspaceRequest, OpenWorkspaceRequest } from "../lib/nav";
 import { useOmniChatContext } from "../lib/omniChatContext";
+import { pollWhileVisible } from "../lib/pollWhileVisible";
 import {
   type AgentConfig,
   getAgentConfig,
@@ -307,37 +308,29 @@ export default function WorkspacesPanel({
     return () => clearInterval(timer);
   }, [archivingCount, refresh]);
 
-  // Keeps the rows' PR badges current. Chained rather than on an interval so a
-  // slow fetch can't overlap the next tick, and it re-reads only the list — the
-  // repos behind it don't change on the poller's account. A failed tick leaves
-  // the last-known rows and says nothing: the user didn't ask for this fetch,
-  // so a transient server hiccup must not paint an error over the list.
+  // Keeps the rows' PR badges current. It re-reads only the list — the repos
+  // behind it don't change on the poller's account. A failed tick leaves the
+  // last-known rows and says nothing: the user didn't ask for this fetch, so a
+  // transient server hiccup must not paint an error over the list.
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
-      timer = null;
-      try {
-        const ws = await listWithBadges();
-        // Written into the cache rather than into local state so the badges the
-        // poller earned survive the next tab switch along with the list itself.
-        if (live) primeCache(WORKSPACES_KEY, ws);
-      } catch {
-        // Keep what's on screen; the next tick tries again.
-      }
-      if (live && !document.hidden) timer = setTimeout(tick, CACHE_REFRESH_INTERVAL_MS);
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) void tick();
-    };
-
-    timer = setTimeout(tick, CACHE_REFRESH_INTERVAL_MS);
-    document.addEventListener("visibilitychange", onVisibility);
+    const stop = pollWhileVisible(
+      async () => {
+        try {
+          const ws = await listWithBadges();
+          // Written into the cache rather than into local state so the badges the
+          // poller earned survive the next tab switch along with the list itself.
+          if (live) primeCache(WORKSPACES_KEY, ws);
+        } catch {
+          // Keep what's on screen; the next tick tries again.
+        }
+      },
+      CACHE_REFRESH_INTERVAL_MS,
+      { immediate: false },
+    );
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, []);
 
@@ -1023,40 +1016,19 @@ function WorkspaceDetailView({
     onChanged();
   }, [load, onChanged]);
 
-  // Initial fetch + polling combined: chained setTimeout in `finally` ensures a
-  // slow load doesn't overlap the next tick (the setInterval shape did). Each
-  // mount/id change increments the generation so any still-resolving call from
-  // the previous run is dropped at write time (see `load` above). Skipped while
-  // the tab is hidden so a backgrounded app isn't hitting the server; on
-  // return we fire one immediate load and resume. A running background archive
-  // restarts the loop at a faster cadence so it lands without a manual reload.
+  // Initial fetch + polling. Each mount/id change increments the generation so
+  // any still-resolving call from the previous run is dropped at write time
+  // (see `load` above). A running background archive restarts the loop at a
+  // faster cadence so it lands without a manual reload.
   useEffect(() => {
     generationRef.current += 1;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let live = true;
-
-    const tick = async () => {
-      await load();
-      if (live && !document.hidden) {
-        timer = setTimeout(
-          tick,
-          archiveRunning ? ARCHIVING_REFRESH_INTERVAL_MS : CACHE_REFRESH_INTERVAL_MS,
-        );
-      }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) {
-        void tick();
-      }
-    };
-
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    const stop = pollWhileVisible(
+      load,
+      archiveRunning ? ARCHIVING_REFRESH_INTERVAL_MS : CACHE_REFRESH_INTERVAL_MS,
+    );
     return () => {
-      live = false;
+      stop();
       generationRef.current += 1;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [load, archiveRunning]);
 

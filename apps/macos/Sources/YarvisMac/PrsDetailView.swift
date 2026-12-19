@@ -199,10 +199,7 @@ private struct PrsDetailBody: View {
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onChange(of: detail.jumpRequest) { _, request in
-                guard let request else { return }
-                withAnimation(nil) { proxy.scrollTo(prFileAnchor(request.path), anchor: .top) }
-            }
+            .task(id: detail.jumpRequest) { await landPrFileJump(detail, proxy: proxy) }
         }
     }
 
