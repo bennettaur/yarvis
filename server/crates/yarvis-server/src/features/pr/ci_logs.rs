@@ -10,8 +10,8 @@ use serde::Serialize;
 use yarvis_forge::github::{ActionsStep, FailureReason, GithubClient};
 use yarvis_llm::error::redact_secrets;
 
-use super::fix_checks::failing_checks;
-use super::types::CheckItem;
+use super::fix_checks::{check_link_root, failing_checks, link_under};
+use super::types::{CheckItem, PrRef};
 
 /// Failed jobs read in one call. Each costs two API calls and a download, and
 /// a PR failing more than this usually fails them all for the same reason.
@@ -45,22 +45,24 @@ pub struct FailedCiLogs {
     pub omitted: usize,
 }
 
-/// The logs of the failing checks GitHub ran, or of the one `only` names.
+/// The logs of the failing checks GitHub ran, or of the one `only_check_run_id` names.
 /// A check another app posted, or a commit status, has no log here. Refuses
 /// with a reason when there's nothing to read; a job whose log can't be had
 /// says why in its own entry.
 pub async fn failed_ci_logs(
     client: &GithubClient,
-    owner: &str,
-    repo: &str,
+    pr: &PrRef,
     checks: &[CheckItem],
-    only: Option<i64>,
+    only_check_run_id: Option<i64>,
 ) -> Result<FailedCiLogs, String> {
+    let PrRef::Github { owner, repo, .. } = pr else {
+        return Err("CI logs can only be read from GitHub pull requests".into());
+    };
     let failing: Vec<CheckItem> = failing_checks(checks)
         .into_iter()
         .filter(|c| c.check_run_id.is_some())
         .collect();
-    let wanted: Vec<CheckItem> = match only {
+    let to_read: Vec<CheckItem> = match only_check_run_id {
         Some(id) => {
             let check = failing
                 .into_iter()
@@ -75,50 +77,54 @@ pub async fn failed_ci_logs(
         }
         None => failing,
     };
-    let omitted = wanted.len().saturating_sub(MAX_JOBS);
+    let omitted = to_read.len().saturating_sub(MAX_JOBS);
+    let link_root = check_link_root(pr, None);
     let logs = join_all(
-        wanted
+        to_read
             .iter()
             .take(MAX_JOBS)
-            .map(|check| job_log(client, owner, repo, check)),
+            .map(|check| job_log(client, owner, repo, &link_root, check)),
     )
     .await;
     Ok(FailedCiLogs { logs, omitted })
 }
 
+/// A check's link is kept only inside the PR's repository, as for "Fix with
+/// Claude": whoever posts a check picks its link, and an agent may open it.
 async fn job_log(
     client: &GithubClient,
     owner: &str,
     repo: &str,
+    link_root: &str,
     check: &CheckItem,
 ) -> FailedJobLog {
     let id = check.check_run_id.unwrap_or_default();
     let entry = FailedJobLog {
         check_run_id: id,
         name: check.name.clone(),
-        url: check.url.clone(),
+        url: link_under(check.url.as_deref(), link_root),
         step: None,
         log: None,
         truncated: false,
         unavailable: None,
     };
-    let unavailable = |reason: String| FailedJobLog {
+    let without_log = |reason: String| FailedJobLog {
         unavailable: Some(reason),
         ..entry.clone()
     };
     let job = match client.actions_job(owner, repo, id).await {
         Ok(job) => job,
         Err(e) if e.reason() == Some(FailureReason::NotFound) => {
-            return unavailable(
+            return without_log(
                 "This check wasn't run by GitHub Actions, so there is no log to read here. Open it on GitHub."
                     .into(),
             );
         }
-        Err(e) => return unavailable(redact_secrets(&e.to_string())),
+        Err(e) => return without_log(redact_secrets(&e.to_string())),
     };
     let text = match client.actions_job_log(owner, repo, id).await {
         Ok(text) => text,
-        Err(e) => return unavailable(redact_secrets(&e.to_string())),
+        Err(e) => return without_log(redact_secrets(&e.to_string())),
     };
     let excerpt = failing_step_excerpt(&text, &job.steps, MAX_LOG_LINES, MAX_LOG_CHARS);
     FailedJobLog {
@@ -170,10 +176,11 @@ pub fn failing_step_excerpt(
     let mut text = redact_secrets(&joined.join("\n"));
     let chars = text.chars().count();
     if chars > max_chars {
-        let (cut, _) = text
+        // `chars > max_chars`, so the index is inside the text.
+        let cut = text
             .char_indices()
             .nth(chars - max_chars)
-            .unwrap_or((0, ' '));
+            .map_or(0, |(i, _)| i);
         // Start on a whole line.
         let start = text[cut..].find('\n').map_or(cut, |i| cut + i + 1);
         text = text[start..].to_string();
@@ -339,6 +346,37 @@ continued without a stamp
             !excerpt.text.contains("abcdefghijklmnopqrstuvwxyz0123"),
             "{}",
             excerpt.text
+        );
+    }
+
+    #[test]
+    fn counts_the_character_cap_in_characters_not_bytes() {
+        let log = format!("{}\nété ✓", "é".repeat(50));
+        let excerpt = failing_step_excerpt(&log, &[], 100, 10);
+        assert_eq!(excerpt.text, "été ✓");
+    }
+
+    #[test]
+    fn picks_the_first_failed_step_and_counts_a_timeout_as_failed() {
+        let steps = vec![
+            step(
+                "Build",
+                "timed_out",
+                "2026-01-01T10:00:00Z",
+                Some("2026-01-01T10:00:01Z"),
+            ),
+            step(
+                "Run tests",
+                "failure",
+                "2026-01-01T10:00:03Z",
+                Some("2026-01-01T10:00:06Z"),
+            ),
+        ];
+        let excerpt = failing_step_excerpt(LOG, &steps, 100, 10_000);
+        assert_eq!(excerpt.step.as_deref(), Some("Build"));
+        assert_eq!(
+            excerpt.text,
+            "##[group]Run actions/checkout@v4\nchecked out"
         );
     }
 

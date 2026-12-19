@@ -13,6 +13,7 @@ use super::tools::{AddWorktreeArgs, GetFailedCiLogArgs, LinkPullRequestArgs};
 use crate::AppState;
 use crate::features::github::github_client;
 use crate::features::pr::ci_logs::{FailedCiLogs, failed_ci_logs};
+use crate::features::pr::types::PrRef;
 use crate::features::workspaces::extra_worktree::{AddExtraWorktreeInput, AddExtraWorktreeResult};
 use crate::features::workspaces::poller::{
     PrLinkError, github_repo_of, is_azure_repo, link_workspace_pr,
@@ -20,6 +21,7 @@ use crate::features::workspaces::poller::{
 use crate::features::workspaces::service::{
     ExtraWorktreeError, add_extra_worktree, find_ready_repo, get_workspace, ready_repo_folders,
 };
+use yarvis_forge::github::FailureReason;
 
 /// How a workspace action failed.
 #[derive(Debug)]
@@ -181,8 +183,19 @@ impl WorkspaceActions for LiveActions {
         let pr = client
             .pr_detail(&owner, &repo, args.number)
             .await
-            .map_err(|e| failed(&e))?;
-        failed_ci_logs(&client, &owner, &repo, &pr.checks, args.check_run_id)
+            .map_err(|e| match e.reason() {
+                Some(FailureReason::NotFound) => ActionError::Refused(format!(
+                    "{} has no pull request #{}",
+                    workspace_repo.repo.name, args.number
+                )),
+                _ => failed(&e),
+            })?;
+        let pr_ref = PrRef::Github {
+            owner,
+            repo,
+            number: args.number,
+        };
+        failed_ci_logs(&client, &pr_ref, &pr.checks, args.check_run_id)
             .await
             .map_err(ActionError::Refused)
     }

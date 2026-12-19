@@ -571,8 +571,8 @@ impl Call {
         serde_json::to_value(linked).map_err(internal)
     }
 
-    /// Log text comes from the code under test and names from the workflow's
-    /// author, so all three are fenced under one nonce.
+    /// Log text comes from the code under test, names from the workflow's
+    /// author and a refusal can quote GitHub, so all are fenced under one nonce.
     async fn get_failed_ci_log(&self, args: GetFailedCiLogArgs) -> Outcome {
         let found = self
             .backends
@@ -593,7 +593,7 @@ impl Call {
                     "step": log.step.as_deref().map(fenced),
                     "log": log.log.as_deref().map(fenced),
                     "truncated": log.truncated,
-                    "unavailable": log.unavailable,
+                    "unavailable": log.unavailable.as_deref().map(fenced),
                 })
             })
             .collect();

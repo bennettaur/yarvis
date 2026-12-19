@@ -30,7 +30,7 @@ use super::shapes::{
     to_issue_summary, to_pr_detail, to_pr_involvement, to_pr_summary, to_review_decision,
     to_review_thread, to_stack_entry, variables,
 };
-use super::transport::{HttpRequest, HttpResponse};
+use super::transport::{DOWNLOAD_TIMEOUT, HttpRequest, HttpResponse};
 use crate::types::issues::{IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary};
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
@@ -409,9 +409,6 @@ fn repo_path(owner: &str, repo: &str) -> Result<String, ClientError> {
 /// and the Azure blob storage behind it. A redirect anywhere else isn't
 /// followed, since the link is GitHub's to choose and nothing else's.
 const LOG_HOST_SUFFIXES: [&str; 2] = [".actions.githubusercontent.com", ".blob.core.windows.net"];
-
-/// A job log download covers the whole log, which can be tens of megabytes.
-const LOG_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The redirect's target, when it is https on one of [`LOG_HOST_SUFFIXES`].
 fn log_download_url(location: &str) -> Result<String, ClientError> {
@@ -1922,7 +1919,8 @@ impl GithubClient {
             JSON_MEDIA_TYPE,
         );
         let response = self.rest_send(request).await?;
-        // A stand-in on this machine may serve the log itself.
+        // A local stand-in for GitHub (a test's or the demo's) may answer with
+        // the log itself rather than a redirect.
         if response.ok() {
             return Ok(response.text());
         }
@@ -1937,7 +1935,7 @@ impl GithubClient {
                 ClientError::Other(format!("GitHub redirected {path} without saying where"))
             })?;
         let url = log_download_url(location)?;
-        let download = HttpRequest::new(Method::GET, url).timeout(LOG_DOWNLOAD_TIMEOUT);
+        let download = HttpRequest::new(Method::GET, url).timeout(DOWNLOAD_TIMEOUT);
         let response = self.config.0.download.send(download).await.map_err(|e| {
             ClientError::Other(format!("Couldn't download the job's log: {}", e.message))
         })?;

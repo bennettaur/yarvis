@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type FailedJobLog, fetchCheckLog } from "../../lib/pr/checkLog";
+import { refKey } from "../../lib/pr/ref";
 import type { PrRef } from "../../lib/pr/types";
 import CopyButton from "../CopyButton";
 import LoadingIndicator from "../LoadingIndicator";
@@ -17,11 +18,17 @@ type Load =
  */
 export default function CheckLog({ prRef, checkRunId }: { prRef: PrRef; checkRunId: number }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
+  // Keyed on the PR's identity, not the object: a host that re-reads its PR
+  // hands over an equal ref each time, which mustn't download the log again.
+  const key = refKey(prRef);
+  const refForKey = useRef(prRef);
+  refForKey.current = prRef;
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `key` stands in for `prRef`, read through the ref
   useEffect(() => {
     let live = true;
     setLoad({ kind: "loading" });
-    fetchCheckLog(prRef, checkRunId).then(
+    fetchCheckLog(refForKey.current, checkRunId).then(
       (log) => live && setLoad({ kind: "loaded", log }),
       (e) =>
         live && setLoad({ kind: "error", message: e instanceof Error ? e.message : String(e) }),
@@ -29,7 +36,7 @@ export default function CheckLog({ prRef, checkRunId }: { prRef: PrRef; checkRun
     return () => {
       live = false;
     };
-  }, [prRef, checkRunId]);
+  }, [key, checkRunId]);
 
   if (load.kind === "loading") {
     return <LoadingIndicator label="Reading the log…" className="text-xs text-zinc-500" />;

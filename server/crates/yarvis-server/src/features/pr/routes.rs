@@ -859,7 +859,7 @@ async fn check_log_route(
         .pr_detail(owner, repo, *number)
         .await
         .map_err(|e| bad_gateway(redact_secrets(&e.to_string())))?;
-    let logs = failed_ci_logs(&client, owner, repo, &detail.checks, only)
+    let logs = failed_ci_logs(&client, &pr, &detail.checks, only)
         .await
         .map_err(ApiError::bad_request)?;
     Ok(Json(logs))

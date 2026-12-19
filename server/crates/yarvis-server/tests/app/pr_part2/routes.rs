@@ -755,6 +755,48 @@ async fn check_log_refuses_a_check_run_that_isnt_failing_on_the_pr() {
 }
 
 #[tokio::test]
+async fn check_log_says_why_a_check_from_another_app_has_no_log_and_drops_its_link() {
+    let (api, fake, _root) = github_api().await;
+    let mut pr = open_pr();
+    pr["commits"] = json!({ "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+        { "__typename": "CheckRun", "databaseId": 9, "name": "codecov", "status": "COMPLETED",
+          "conclusion": "FAILURE", "detailsUrl": "https://codecov.example.com/o/r" },
+    ] } } } }] });
+    fake.answer(move |seen| {
+        if seen.path.contains("/actions/jobs/") {
+            return json_reply(404, &json!({ "message": "Not Found" }));
+        }
+        json_reply(
+            200,
+            &json!({ "data": { "repository": { "pullRequest": pr.clone() } } }),
+        )
+    });
+    let (status, body) = api.get(&format!("/api/pr/check-log?{REF_QUERY}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entry = &body["logs"][0];
+    assert_eq!(entry["log"], Value::Null);
+    assert_eq!(entry["url"], Value::Null);
+    assert!(
+        entry["unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("GitHub Actions"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn check_log_refuses_a_check_run_id_that_isnt_a_positive_integer() {
+    let api = Api::new().await;
+    for bad in ["abc", "0", "-1"] {
+        let (status, _) = api
+            .get(&format!("/api/pr/check-log?{REF_QUERY}&checkRunId={bad}"))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn check_log_is_github_only() {
     let api = Api::new().await;
     let (status, body) = api

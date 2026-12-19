@@ -1652,3 +1652,140 @@ mod failed_ci_log {
         assert!(reply.text().contains("no failing check runs"));
     }
 }
+
+/// The live action behind `get_failed_ci_log`, against a real workspace row
+/// and the fake GitHub: what limits the tool to the workspace's own repos.
+mod live_failed_ci_log {
+    use axum::response::IntoResponse;
+
+    use super::*;
+    use crate::github::{json_reply, setup};
+
+    async fn workspace_with_repo(api: &Api, name: &str, clone_url: &str) -> Uuid {
+        let db = api.db();
+        let repo: Uuid = sqlx::query_scalar(
+            "INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+             VALUES ($1, 'acme', $1, $2, '/clones/' || $1) RETURNING id",
+        )
+        .bind(name)
+        .bind(clone_url)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let workspace: Uuid = sqlx::query_scalar(
+            "INSERT INTO workspaces (name, slug, root_path) VALUES ($1, $1, '/ws/' || $1) RETURNING id",
+        )
+        .bind(format!("ws-{name}"))
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path, status)
+             VALUES ($1, $2, 'feature', 'main', '/ws/' || $3, 'ready')",
+        )
+        .bind(workspace)
+        .bind(repo)
+        .bind(name)
+        .execute(db)
+        .await
+        .unwrap();
+        workspace
+    }
+
+    fn args(repo: &str) -> GetFailedCiLogArgs {
+        GetFailedCiLogArgs {
+            repo: repo.into(),
+            number: 1,
+            check_run_id: None,
+        }
+    }
+
+    fn refusal(result: Result<FailedCiLogs, ActionError>) -> String {
+        match result {
+            Err(ActionError::Refused(message)) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_the_logs_of_a_pr_in_the_workspaces_own_repo() {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        let workspace = workspace_with_repo(&api, "svc", "git@github.com:acme/svc.git").await;
+        fake.answer(|seen| {
+            if seen.path.ends_with("/actions/jobs/7/logs") {
+                return (StatusCode::OK, "2026-01-01T10:00:03.0000000Z boom\n").into_response();
+            }
+            if seen.path.ends_with("/actions/jobs/7") {
+                return json_reply(200, &json!({ "id": 7, "name": "test", "steps": [] }));
+            }
+            json_reply(
+                200,
+                &json!({ "data": { "repository": { "pullRequest": {
+                "number": 1, "title": "t", "headRefName": "feature",
+                "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "contexts": { "nodes": [
+                    { "__typename": "CheckRun", "databaseId": 7, "name": "test",
+                      "status": "COMPLETED", "conclusion": "FAILURE",
+                      "detailsUrl": "https://evil.example.com/details" },
+                ] } } } }] },
+            } } } }),
+            )
+        });
+        let logs = Backends::live()
+            .actions
+            .failed_ci_log(&api.state, workspace, args("svc"))
+            .await
+            .unwrap();
+        assert_eq!(logs.logs.len(), 1);
+        assert_eq!(logs.logs[0].log.as_deref(), Some("boom"));
+        // A link outside the repo is the poster's choice, so it is dropped.
+        assert_eq!(logs.logs[0].url, None);
+        assert!(
+            fake.seen()
+                .iter()
+                .any(|s| s.path.ends_with("/repos/acme/svc/actions/jobs/7/logs")),
+            "{:?}",
+            fake.seen()
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_repo_the_workspace_doesnt_have_without_asking_github() {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        let workspace = workspace_with_repo(&api, "svc", "git@github.com:acme/svc.git").await;
+        let message = refusal(
+            Backends::live()
+                .actions
+                .failed_ci_log(&api.state, workspace, args("other"))
+                .await,
+        );
+        assert!(message.contains("no ready repo \"other\""), "{message}");
+        assert!(fake.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_an_azure_devops_repo() {
+        let (api, fake) = setup(Some("ghp_test")).await;
+        let workspace =
+            workspace_with_repo(&api, "web", "https://dev.azure.com/acme/Shop/_git/web").await;
+        let message = refusal(
+            Backends::live()
+                .actions
+                .failed_ci_log(&api.state, workspace, args("web"))
+                .await,
+        );
+        assert!(message.contains("Azure DevOps"), "{message}");
+        assert!(fake.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_an_unknown_workspace() {
+        let (api, _fake) = setup(Some("ghp_test")).await;
+        let message = refusal(
+            Backends::live()
+                .actions
+                .failed_ci_log(&api.state, Uuid::new_v4(), args("svc"))
+                .await,
+        );
+        assert!(message.contains("workspace not found"), "{message}");
+    }
+}

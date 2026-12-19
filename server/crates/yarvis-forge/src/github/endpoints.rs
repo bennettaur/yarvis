@@ -114,23 +114,34 @@ pub(crate) struct ConfigInner {
 impl GithubConfig {
     pub fn new(endpoints: GithubEndpoints) -> Self {
         let transport = ReqwestTransport::for_origins([endpoints.api(), endpoints.graphql()]);
-        let mut config = Self::with_transport(endpoints, Arc::new(transport), system_clock());
-        Arc::get_mut(&mut config.0)
-            .expect("the config was just built")
-            .download = Arc::new(DownloadTransport);
-        config
+        Self::build(
+            endpoints,
+            Arc::new(transport),
+            Arc::new(DownloadTransport),
+            system_clock(),
+        )
     }
 
     /// A config whose every request, downloads included, goes to `transport`.
+    #[cfg(test)]
     pub(crate) fn with_transport(
         endpoints: GithubEndpoints,
         transport: SharedTransport,
         clock: Clock,
     ) -> Self {
+        Self::build(endpoints, transport.clone(), transport, clock)
+    }
+
+    fn build(
+        endpoints: GithubEndpoints,
+        transport: SharedTransport,
+        download: SharedTransport,
+        clock: Clock,
+    ) -> Self {
         Self(Arc::new(ConfigInner {
             endpoints,
-            download: transport.clone(),
             transport,
+            download,
             clock,
             rate_limits: RateLimits::default(),
             viewer_logins: Mutex::default(),

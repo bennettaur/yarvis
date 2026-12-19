@@ -175,6 +175,9 @@ impl Transport for ReqwestTransport {
 /// refused rather than read into memory.
 const MAX_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
 
+/// A job log download covers the whole log, which can be tens of megabytes.
+pub(crate) const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Fetches the signed, short-lived link GitHub redirects a job log download
 /// to, on a storage host that varies from one download to the next. It goes
 /// through `yarvis-llm`'s `get_untrusted`, so the SSRF guard runs on every
@@ -193,7 +196,7 @@ impl Transport for DownloadTransport {
                 &request.url,
                 &headers,
                 MAX_DOWNLOAD_BYTES,
-                request.timeout.unwrap_or(Duration::from_secs(60)),
+                request.timeout.unwrap_or(DOWNLOAD_TIMEOUT),
                 OutboundUrlOptions::default(),
             )
             .await
@@ -201,6 +204,7 @@ impl Transport for DownloadTransport {
                 timed_out: false,
                 message: e.to_string(),
             })?;
+            // The caller reads only the status and body of a download.
             Ok(HttpResponse {
                 status: response.status,
                 headers: HeaderMap::new(),

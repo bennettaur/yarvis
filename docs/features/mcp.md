@@ -390,9 +390,7 @@ pointing by hand.
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
 review comment, question, `add_worktree`, `link_pull_request` and
-`get_failed_ci_log` tools, and it
-changes every time
-the server restarts.
+`get_failed_ci_log` tools, and it changes every time the server restarts.
 
 The port and token are made once each time the server starts. Saving a secret
 keeps them. Restarting the server picks new ones, so copy the command again
