@@ -447,7 +447,7 @@ async fn cancelling_a_run_unbinds_its_terminal() {
 // ---- reports ----
 
 #[tokio::test]
-async fn done_needs_an_open_linked_pr_then_finishes_the_run() {
+async fn done_needs_an_open_linked_pr_then_sends_it_to_review() {
     let build = Build::start().await;
     let (error, text) = build
         .complete(json!({ "outcome": "done", "summary": "Fixed it." }))
@@ -475,10 +475,16 @@ async fn done_needs_an_open_linked_pr_then_finishes_the_run() {
     assert_eq!(step.summary.as_deref(), Some("Fixed it."));
     let finished = run(build.api(), build.run_id).await;
     assert_eq!(
-        (finished.status.as_str(), finished.pr_number),
-        ("pr_open", Some(41))
+        (
+            finished.status.as_str(),
+            finished.stage.as_deref(),
+            finished.pr_number
+        ),
+        ("building", Some("pr_review"), Some(41))
     );
-    assert!(build.has_bell("Factory PR ready: acme/widget#41").await);
+    // The bell rings once the PR reviewer passes it.
+    assert!(!build.has_bell("Factory PR ready").await);
+    // The review step has no session, so the builder's tools go away.
     assert!(
         build
             .unoffered(
@@ -487,7 +493,7 @@ async fn done_needs_an_open_linked_pr_then_finishes_the_run() {
             )
             .await
     );
-    assert_eq!(build.run_status().await, "pr_open");
+    assert_eq!(build.run_status().await, "building");
 }
 
 #[tokio::test]
@@ -921,9 +927,9 @@ async fn a_tool_call_hook_wakes_a_waiting_step() {
 async fn a_pr_linked_without_a_report_finishes_the_build_after_the_turn_ends() {
     let build = Build::start().await;
     build.link_pr(41, None).await;
-    assert_eq!(tick(&build.api().state).await.unwrap().pr_opened, 0);
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 0);
     build.turn_end().await;
-    assert_eq!(tick(&build.api().state).await.unwrap().pr_opened, 1);
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 1);
     let step = build.step().await;
     assert_eq!(step.status, StepStatus::Done);
     assert_eq!(step.outcome, None);
@@ -952,7 +958,10 @@ async fn a_pr_linked_then_reported_keeps_the_sessions_summary() {
     build.report("done", "Added the index.").await;
     let step = build.step().await;
     assert_eq!(step.summary.as_deref(), Some("Added the index."));
-    assert_eq!(build.run_status().await, "pr_open");
+    assert_eq!(
+        run(build.api(), build.run_id).await.stage.as_deref(),
+        Some("pr_review")
+    );
 }
 
 #[tokio::test]
@@ -965,7 +974,7 @@ async fn a_pr_linked_while_waiting_doesnt_settle_the_run() {
         .execute(build.db())
         .await
         .unwrap();
-    assert_eq!(tick(&build.api().state).await.unwrap().pr_opened, 0);
+    assert_eq!(tick(&build.api().state).await.unwrap().built, 0);
     assert_eq!(build.run_status().await, "building");
 }
 

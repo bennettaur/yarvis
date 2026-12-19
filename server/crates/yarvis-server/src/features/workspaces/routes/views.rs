@@ -22,7 +22,9 @@ use crate::features::workspaces::poller::{
     unlink_workspace_pr,
 };
 use crate::features::workspaces::service::get_repo;
-use crate::features::workspaces::stack::{merge_workspace_repo_stack, workspace_repo_stack};
+use crate::features::workspaces::stack::{
+    StackMerge, merge_workspace_repo_stack, workspace_repo_stack,
+};
 use crate::features::workspaces::worktrees::resolve_worktree;
 use crate::features::{QueryPairs, json_body, parse_uuid};
 
@@ -180,6 +182,9 @@ struct StackMergeBody {
     up_to: i64,
     /// The plan the user was shown; a stack that moved since is refused.
     expect: Vec<i64>,
+    /// Each layer's head commit as the user saw it, keyed by PR number.
+    #[serde(default)]
+    expect_heads: std::collections::HashMap<i64, String>,
     method: Option<MergeMethod>,
     worktree: Option<String>,
 }
@@ -193,7 +198,11 @@ async fn merge_stack(
 ) -> ApiResult<Json<Value>> {
     let (id, wr_id) = repo_ids(&id, &wr_id)?;
     let body: StackMergeBody = json_body(&body)?;
-    if body.up_to < 1 || body.expect.len() > 64 || body.expect.iter().any(|n| *n < 1) {
+    if body.up_to < 1
+        || body.expect.len() > 64
+        || body.expect.iter().any(|n| *n < 1)
+        || body.expect_heads.len() > 64
+    {
         return Err(ApiError::bad_request(
             "upTo and expect must be PR numbers, at most 64 of them",
         ));
@@ -203,10 +212,13 @@ async fn merge_stack(
         &state,
         id,
         wr_id,
-        body.up_to,
-        &body.expect,
-        body.method,
-        worktree.as_deref(),
+        StackMerge {
+            up_to: body.up_to,
+            expected: &body.expect,
+            expected_heads: &body.expect_heads,
+            method: body.method,
+            worktree: worktree.as_deref(),
+        },
     )
     .await
     .map_err(error_status)?;

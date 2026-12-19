@@ -263,7 +263,7 @@ async fn a_paused_factory_starts_nothing() {
 }
 
 #[tokio::test]
-async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
+async fn a_linked_pr_finishes_the_build_and_sends_it_to_review() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
@@ -279,18 +279,20 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     .execute(api.db())
     .await
     .unwrap();
-    // The PR settles the run only once the session ends a turn without
+    // The PR settles the build only once the session ends a turn without
     // reporting the build itself.
     on_turn_end(&api.state, &format!("ws-claude:{workspace_id}"))
         .await
         .unwrap();
 
     let summary = tick(&api.state).await.unwrap();
-    assert_eq!(summary.pr_opened, 1);
-    let done = run(&api, queued.id).await;
-    assert_eq!(done.status, "pr_open");
-    assert_eq!(done.pr_number, Some(41));
+    assert_eq!(summary.built, 1);
+    let built = run(&api, queued.id).await;
+    assert_eq!(built.status, "building");
+    assert_eq!(built.stage.as_deref(), Some("pr_review"));
+    assert_eq!(built.pr_number, Some(41));
 
+    // The PR-ready bell waits for the review to pass.
     let items = list_attention(
         api.db(),
         &ListAttention {
@@ -301,9 +303,9 @@ async fn a_linked_pr_finishes_the_build_and_rings_the_bell() {
     .await
     .unwrap();
     assert!(
-        items
+        !items
             .iter()
-            .any(|i| i.title == "Factory PR ready: acme/widget#41"),
+            .any(|i| i.title.starts_with("Factory PR ready")),
         "{items:?}"
     );
 }
@@ -427,7 +429,7 @@ async fn the_config_refuses_a_time_limit_under_five_minutes() {
 }
 
 /// The issue GitHub's REST API returns, for the fake to answer with.
-fn issue_json(number: i64, state: &str) -> serde_json::Value {
+pub(crate) fn issue_json(number: i64, state: &str) -> serde_json::Value {
     json!({
         "number": number,
         "title": "Add the Devices page to the README",
@@ -642,7 +644,7 @@ async fn a_cancelled_build_ignores_a_later_pr() {
     .await
     .unwrap();
 
-    assert_eq!(tick(&api.state).await.unwrap().pr_opened, 0);
+    assert_eq!(tick(&api.state).await.unwrap().built, 0);
     let cancelled = run(&api, queued.id).await;
     assert_eq!(cancelled.status, "cancelled");
     assert_eq!(cancelled.workspace_id, Some(workspace_id));

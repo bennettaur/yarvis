@@ -9,7 +9,7 @@ macro_rules! stack_link_fields {
     () => {
         "
   number title url state isDraft isInMergeQueue isCrossRepository
-  baseRefName headRefName mergeStateStatus reviewDecision
+  baseRefName headRefName headRefOid mergeStateStatus reviewDecision
 "
     };
 }

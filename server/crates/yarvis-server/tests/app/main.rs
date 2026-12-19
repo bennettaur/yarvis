@@ -26,6 +26,7 @@ mod digest;
 mod events;
 mod factory;
 mod factory_criteria_review;
+mod factory_pr_review;
 mod factory_refine;
 mod factory_steps;
 mod github;

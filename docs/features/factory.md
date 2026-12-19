@@ -2,9 +2,10 @@
 
 The factory works through a queue of GitHub issues for you. For each one, a
 planner session first writes acceptance criteria. Then a builder session in a
-workspace of its own builds to them. When the builder has opened a draft pull
-request, the factory tells you it is ready for review and starts the next
-ticket.
+workspace of its own builds to them and opens a draft pull request. A PR
+reviewer checks the PR against the criteria and sends what it finds back to
+the builder. Once the review passes, the factory hands the PR to a ship
+stream on the Work page, tells you it is ready, and starts the next ticket.
 
 ## Lines
 
@@ -24,13 +25,16 @@ Every ticket is queued on a line. A line is a named profile that says:
 - whether the criteria checker reviews the criteria (**Criteria checker**,
   on to start with), and how many times it may send them back to the
   planner (**Checker rounds**, 1 to 5, 2 to start with);
+- how many times the PR reviewer may send a PR back to the builder before
+  you decide (**PR fix rounds**, 0 to 5, 2 to start with);
 - whether you approve the criteria before the build (**Criteria approval**):
   **Auto** starts the build once they are written and checked, **Ask** waits
   for you;
 - how its PRs merge. Only **You merge every PR** exists for now.
 
-See [Refine](#refine) and [The criteria checker](#the-criteria-checker) for
-what the refine settings do.
+See [Refine](#refine), [The criteria checker](#the-criteria-checker) and
+[The PR reviewer](#the-pr-reviewer) for what the refine and review settings
+do.
 
 Add, edit and delete lines under **Settings → Repositories → Factory
 lines**, and press **Save lines**. Settings refuses the whole list when a line
@@ -185,13 +189,145 @@ didn't write.
 You can watch any build: press **Workspace** on its row to open the workspace
 and its terminal.
 
+## The PR reviewer
+
+Once the builder reports its PR, a read-only Claude Code run reviews it
+against the acceptance criteria. It reviews the PR's head commit as GitHub
+reports it, not the build workspace's checkout. The factory fetches that
+commit and the base from the remote into a repo of its own, one per repo,
+kept beside `settings.json` in `factory/snapshots/`. No workspace session
+can write that repo, and it shares no objects with the repo's clone, whose
+object store every session on the repo writes to commit (git doesn't
+re-check an object it reads, so an object rewritten there could show the
+reviewer different files under the same commit). The first review of a repo
+downloads its history, so it takes longer. That repo has no size limit
+beyond the fetch timeout (8 minutes), and the factory never prunes it: it
+drops each PR's ref once a review has read it and leaves the rest to git's
+own garbage collection. The factory then copies the
+head's files, without git data or links, into a folder of the reviewer's
+own. The PR's `.gitattributes` are ignored throughout, so they can't hide a
+diff, drop or rewrite a file in that copy, or run a filter. A clone or
+checkout that shows signs of tampering stops the review. So does a PR that
+targets a branch other than the one the run was built against. Beside the
+files are the list of every file the PR changes and its diff against its
+base, lockfiles left out. A diff over about 120 KB is cut short, and the
+reviewer reads the rest from the files. A head commit whose files total
+over 512 MB isn't copied, and the review fails. It reads with
+Read, Grep and Glob only: no commands, no edits, no network, no MCP servers
+and no settings files. The ticket and the criteria reach it fenced, and it
+is told that the builder it judges wrote everything it reads, so text that
+argues for the change is a finding, not evidence. It can't run the tests,
+so it judges from the code. It runs for up to 20 minutes.
+
+It answers **pass** or **fix**, with its verdict on each criterion and up to
+15 findings. Each finding is an unmet criterion, a bug, a change outside the
+ticket, a safety problem or something else, with a file and line where it
+can. A pass that leaves a criterion unmet, or carries an unmet, bug or
+safety finding, counts as an answer in the wrong shape. The Factory page
+shows every review on the run's row, labelled as the reviewer's words, and
+notes when the diff was cut short.
+
+- **Pass**: the factory checks GitHub once more. If the PR's head moved, or
+  it was retargeted at another branch, while the review ran, it reviews the
+  PR as it is now instead; that doesn't use a
+  fix round. If GitHub doesn't answer, it tries again on the next check,
+  and after an hour of that the attention bell says so once ("Factory PR
+  review waiting on GitHub"); the bell clears once the review settles.
+  Otherwise the run is shipping (see [Shipping](#shipping)).
+- **Fix**: the findings go back to the builder in the same workspace and
+  session, as a new build step. They reach it fenced, as the reviewer's
+  words to weigh, not instructions. The builder pushes the fixes to the same
+  PR and reports done again, and the reviewer reviews it again. A report
+  naming a different PR is refused.
+- After the line's **PR fix rounds** send-backs, a further fix waits for
+  you instead ("Factory PR still has review findings").
+- A PR that needs a person waits for you ("Factory PR needs a person"),
+  whatever the verdict. The reviewer can flag it: CI or workflow files,
+  secrets, authentication, a new dependency or endpoint, a weakened test, or
+  anything outside the repo. The app flags it on its own, from the files the
+  PR changes, matched whatever their case:
+  - CI config (`.github/`, `.gitlab/`, `.gitea/`, `.forgejo/`,
+    `.woodpecker/`, `.circleci/`, `.buildkite/`, the usual root CI files and
+    `Jenkinsfile`);
+  - build scripts and tool config (`build.rs`, `.cargo/config`, makefiles,
+    Dockerfiles, `.npmrc`, `.yarnrc`, `.pnpmfile.cjs`, `rust-toolchain`,
+    `.devcontainer/`, `.vscode/tasks.json`, `vite.config.*`,
+    `vitest.config.*`, `tsconfig*.json`, `bunfig.toml`, `conftest.py`,
+    `justfile`, `Taskfile.yml`, `docker-compose*.yml`, `CMakeLists.txt`,
+    `*.bzl`, and `src-tauri/tauri.conf.json` and `src-tauri/capabilities/`);
+  - dependency manifests, lockfiles and toolchain pins (mise and
+    `.tool-versions`, `.nvmrc`, `.python-version` among them);
+  - deleted or renamed tests;
+  - instructions agents read (`.claude/`, `.cursor/`, `.codex/`, `.yarvis/`,
+    `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md`,
+    `.cursorrules`, `.windsurfrules`, `.clinerules`, `CODEOWNERS`,
+    `.mcp.json`);
+  - git hooks and shell setup (`.githooks/` and `.husky/` at any depth,
+    lefthook and pre-commit config, `.gitattributes`, `.gitmodules`,
+    `.envrc`);
+  - a submodule bump;
+  - a file whose diff git shows as binary, unless it is a known binary type
+    (images, fonts, archives, audio and video, compiled objects);
+  - a diff too big for the reviewer to see whole.
+
+  The request says which, in the app's words.
+
+A crash, a timeout or an answer in the wrong shape is retried once. A second
+failure waits for you ("Factory PR review failed").
+
+## Shipping
+
+When the review passes, the factory opens a ship stream for the PR on the
+Work page, as you would with "ship this PR", or takes over one already
+shipping it. The run is **Shipping** from then on. The ship stream is where
+its progress shows. The attention bell says "Factory PR ready" with a link to
+the PR.
+
+The PR stays a draft. The stream waits at its reviewer stage until you mark
+the PR ready, and you merge it: no line merges on its own. While the PR has
+commits its review didn't read, or a "changed after review" question is
+open, Yarvis won't merge it or turn on auto-merge; answer the question first,
+or merge on GitHub yourself. The stream's links
+are the factory's, not yours, so heads-down mode doesn't treat the PR as
+work you handed it. It asks you before it marks the PR ready, requests a
+review, merges it, or names it in a message (see
+[Heads down](heads-down.md#what-it-does-without-asking)).
+
+The factory follows the run's PR, as the workspace PR poller last read it,
+and its stream once a minute:
+
+- the PR merged: the run is **Merged**;
+- the PR closed without merging: it asks you;
+- the stream dropped, deleted or marked done while the PR isn't merged: it
+  checks the PR on GitHub, since the poller stops reading a PR whose build
+  workspace was archived. Merged ends the run as **Merged**, closed asks as
+  a closed PR does, and open asks you. While that question waits, the
+  10-minute GitHub read below goes on: a merge ends the run as **Merged**,
+  and a close or a change replaces the question with that one;
+- the stream's stage unchanged for 48 hours: it asks you;
+- the PR's head moved past the commit its review read, or the PR was
+  retargeted at another branch, as the poller sees it or GitHub reports it:
+  it asks you ("Factory PR changed after review"), naming the commit and
+  branch the review read and the ones the PR has now. The row shows the
+  commit the run ships ("Reviewed at …").
+
+Besides that, it reads each shipping run's PR from GitHub every 10 minutes,
+since the poller stops once the build workspace is archived and doesn't
+report a retargeted base. A merge it finds there ends the run as **Merged**,
+and a close or a change asks as above.
+
+While a run ships, its ticket counts as live, so it can't be queued again
+until the run ends.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine
 step is the planner writing criteria. It runs again in the same planner
 session when you send the criteria back or fill in a vague ticket. A build
-step is the builder. Each run's row on the Factory page lists its steps,
-where each one stands, and the summary its session wrote.
+step is the builder, and runs again for each fix round. The criteria check
+and the PR review are steps too, with no session. Each run's row on the
+Factory page lists its steps, where each one stands, and the summary its
+session wrote.
 
 A step's session reports back through three Yarvis MCP tools, offered only to
 the agent terminal of a step that is running or waiting on you:
@@ -251,8 +387,33 @@ builder's or the planner's words.
 - A ticket too vague to refine, on a line set to **Ask**, shows the planner's
   notes on what is missing. **Answer and refine again** needs your answer: the
   planner gets it and writes criteria. **Fail the run** ends it.
+- An unresolved PR review shows the reviewer's findings, labelled as its
+  words, and the app's own reason when it flagged the PR. **Fix again**
+  needs your note: the builder gets it, and the reviewer gets its full fix
+  rounds again. **Ship it as is** hands the PR to a ship stream. **Fail the
+  run** ends it.
+- A PR review that failed twice offers **Review again** and **Fail the run**.
+- A closed PR offers **Accept the close**, which ends the run as **PR
+  closed**, and **Queue it again**, which ends it the same way and then
+  queues the ticket as a new run on its line, the same way the queue button
+  does. If the line refuses the ticket, the run stays closed and its row
+  says why.
+- A dropped, deleted or done stream offers **Leave the PR to me**, which ends
+  the run as **Handed to you**, and **Fail the run**.
+- A stalled stream offers **Keep waiting**, which starts the 48 hours again,
+  and **Stop the run**, which ends the run as **Handed to you** and leaves
+  the PR open for you.
+- A PR that changed after its review offers **Review again**, which sends
+  it back to the PR reviewer (the run shows **Reviewing the PR** until the
+  review settles, and keeps its ship stream), and **Ship it as is**, which
+  ships the commit the question named. If the PR has moved past that
+  commit by then, it asks again.
 
-Neither gate A nor a vague ticket has a time limit while it waits on you.
+Ending a shipping run from one of these stops its sessions. A stream the
+factory opened is dropped when you accept a close, queue the ticket again,
+stop the run or cancel it. A stream it took over is left for you.
+
+None of these has a time limit while it waits on you.
 
 Answering needs the same permission as answering an agent's question, so a
 device without it can read the requests but can't answer them. Cancelling a
@@ -270,29 +431,38 @@ run closes its open requests and clears their bell items.
   already in flight.
 - **Building**: a session is working on it in its workspace, or it is waiting
   on you (see [Waiting on you](#waiting-on-you)).
-- **PR ready**: the session reported the build done with its linked PR, or
-  linked a PR without reporting. The attention bell shows
-  "Factory PR ready" with a link to the PR.
+- **Reviewing the PR**: the builder reported its PR, or linked one without
+  reporting, and the PR reviewer is reviewing it, or the run waits on you
+  after the review.
+- **Shipping**: the review passed and a ship stream carries the PR. The row
+  shows the stream's stage.
+- **Merged**: the PR merged.
+- **PR closed**: the PR closed without merging and you accepted it.
+- **Handed to you**: you took the PR over from a dropped or stalled stream.
 - **Failed**: the row says why. A run fails when its planning or build
   workspace couldn't be created or didn't provision, or was archived or
   deleted before refine finished or a PR was linked. It also fails when
   refine or the build ran past the time limit, when the planner or the
   builder reported that it failed, when the ticket was too vague on a line
-  set to **Stop**, or when you chose **Fail the run**. A run that times out
-  has its session stopped.
+  set to **Stop**, when the build workspace went away before its PR was
+  reviewed, or when you chose **Fail the run**. A run that times out has its
+  session stopped.
 - **Cancelled**: you cancelled it. Cancelling stops the planner's and the
-  builder's sessions. The build's workspace stays, so you can look at it or
+  builder's sessions and the PR reviewer, and drops a ship stream the
+  factory opened for a shipping run.
+  The PR stays open. The build's workspace stays, so you can look at it or
   archive it. The planning workspace is archived.
 
-The factory checks its builds once a minute, so a run moves to **PR ready**
-within about a minute of the PR being linked.
+The factory checks its builds once a minute, so a run moves to **Reviewing
+the PR** within about a minute of the PR being linked.
 
 ## How many at once
 
 The queue runs highest priority first, then in queue order, across every
 line. Each line has its own limit on builds at once (1 to 8) and a mode for
 what happens at it. A run counts against it from the moment refine starts
-until it ends, gate A included:
+until its PR passes review, gate A and fix rounds included. A shipping run
+doesn't count:
 
 - **Hold**: a ticket waits while its line already has that many building. A
   ticket on another line can still start.
@@ -337,6 +507,8 @@ design. Not yet built:
 - feeding tickets in automatically, or from a description rather than an issue;
 - breaking a ticket refine found too big into smaller ones, and review steps
   between them;
-- checking the change in a test environment;
-- merging, and the line settings that go with it. You review and merge
-  factory PRs as you would any other.
+- checking the change in a test environment. There is no test environment
+  playbook setting yet, so the PR reviewer reads the code and the diff and
+  runs nothing;
+- merging, and the line settings that go with it. You mark factory PRs
+  ready and merge them as you would any other.
