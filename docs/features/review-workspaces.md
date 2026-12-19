@@ -91,7 +91,8 @@ Clicking the PR's header folds its group away.
 A diff tab shows one file's changes in the editor, side by side or unified as
 set in the top bar, with unchanged stretches folded behind bars you can
 expand. **Whole file** shows it all; **Open file** opens the file at the PR's
-head in a tab of its own.
+head in a tab of its own. A markdown file also has **Diff** and **Preview**:
+**Preview** renders the head version, with no raw HTML and no images loaded.
 
 - **Threads** sit under their lines on either side. Reply, resolve and
   reopen them in place. Threads whose line no longer exists are folded into a

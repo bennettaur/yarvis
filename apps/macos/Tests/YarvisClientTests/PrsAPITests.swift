@@ -163,6 +163,14 @@ private let ghSummaryJSON = #"""
         #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/file?path=src%2Fa%20b%2Ets")
     }
 
+    @Test func aFilesTextIsReadAtACommitForItsPreview() async throws {
+        let (c, id) = client(200, #"{"content":"# Title"}"#)
+        #expect(try await c.prFileContent(gh, path: "docs/a b.md", sha: "abc") == "# Title")
+        #expect(path(try last(id).0) == "/api/sidecar/api/github/pr/o/api/12/content?path=docs%2Fa%20b%2Emd&ref=abc")
+        _ = try await c.prFileContent(az, path: "README.md", sha: "def")
+        #expect(path(try last(id).0) == "/api/sidecar/api/azure/pr/Proj%20X/web/7/content?path=README%2Emd&ref=def")
+    }
+
     @Test func theReviewMarkNamesTheHeadOnScreen() async throws {
         let (c, id) = client(200, #"""
         {"mark":{"headSha":"h","baseSha":null,"mergeBaseSha":null,"source":"provider","createdAt":"c"},

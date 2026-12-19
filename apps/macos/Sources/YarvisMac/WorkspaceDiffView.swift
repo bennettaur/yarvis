@@ -19,11 +19,14 @@ struct WorkspaceDiffView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if model.canPreview { DiffPreviewPicker(preview: $model.preview) }
                 Button("Refresh", action: model.refresh).controlSize(.small)
             }
             .padding(8)
             Divider()
-            if let error = model.error {
+            if model.preview {
+                previewBody
+            } else if let error = model.error {
                 Text(error).foregroundStyle(.red).padding()
                 Spacer()
             } else if !model.loaded {
@@ -67,6 +70,24 @@ struct WorkspaceDiffView: View {
 }
 
 extension WorkspaceDiffView {
+    @ViewBuilder
+    private var previewBody: some View {
+        if let error = model.previewError {
+            Text(error).foregroundStyle(.red).padding()
+            Spacer()
+        } else if let file = model.previewFile {
+            if let content = file.content {
+                MarkdownPreview(content: content)
+            } else {
+                Text("This file can't be shown as text.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
     /// The area left for content. Always-visible scrollbars take their width
     /// out of the viewport, and content sized to the full viewport would then
     /// scroll by that much.

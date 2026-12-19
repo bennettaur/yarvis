@@ -166,8 +166,9 @@ Native:
   It shows the provisioning log, with retry and ignore. The side panel has
   changed files, all files, review comments with Copy for Claude, and PR
   checks; files open as a diff (click a line number, then shift-click
-  another, to comment on a range) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
+  another, to comment on a range; a markdown file has Diff and Preview)
+  or in an editor (Cmd-S saves) that won't overwrite a change made since
+  it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
@@ -187,7 +188,8 @@ Native:
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
   counts; their diffs fold once viewed, and a click on a line number
-  comments there (shift-click for a range). The provider, list and open
+  comments there (shift-click for a range). A markdown file has Diff and
+  Preview, which renders it at the PR's head. The provider, list and open
   PR come back after a relaunch.
   - Not as on the web: diffs are unified only, with no Whole file or
     more context, no "?" questions about lines, and no guided review or
@@ -210,7 +212,8 @@ Native:
     stretches fold (Show 20 more, Show all, or Whole file). Hover a line
     number for + (comment) or ? (ask about the lines); drag or
     shift-click line numbers to cover a range. Cmd-F finds in the file.
-    Copying is by whole line.
+    Copying is by whole line. A markdown file's diff has Diff and Preview,
+    which renders the head version.
   - Cmd-click or F12 goes to a definition and Shift-F12 finds
     references, using the checkout's text search. There are no
     TypeScript-aware answers, hover info or peek previews.

@@ -38,6 +38,7 @@ private struct ReviewChangedFileDiff: View {
     let file: ReviewChangedFile
 
     @State private var wholeFile = false
+    @State private var preview = false
     @State private var find = ReviewFindState()
     @State private var reveal = ReviewRevealState()
     @State private var document: ReviewCodeDocument?
@@ -51,6 +52,8 @@ private struct ReviewChangedFileDiff: View {
     private var path: String { file.path }
     private var hasBase: Bool { file.status != "added" }
     private var hasHead: Bool { file.status != "deleted" }
+    private var canPreview: Bool { hasHead && !file.binary && isMarkdownPath(path) }
+    private var showPreview: Bool { canPreview && preview }
     private var report: VerificationReport? { context.pr.checklist.value?.report }
     private var mustRead: VerificationMustRead? { report?.mustRead?.first { $0.path == path } }
 
@@ -120,7 +123,8 @@ private struct ReviewChangedFileDiff: View {
                 .help(mustRead.reason)
             }
             Spacer(minLength: 8)
-            Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox)
+            if canPreview { DiffPreviewPicker(preview: $preview) }
+            if !showPreview { Toggle("Whole file", isOn: $wholeFile).toggleStyle(.checkbox) }
             if hasHead {
                 Button("Open file") { context.openTab(.file(prId: pr.prId, path: path)) }
                     .buttonStyle(.link)
@@ -147,6 +151,8 @@ private struct ReviewChangedFileDiff: View {
             ReviewCodeNote(text: "Binary file — no text diff to show.")
         } else if base?.tooLarge == true || head?.tooLarge == true {
             ReviewCodeNote(text: "This file is too large to show here (\(file.additions) additions, \(file.deletions) deletions).")
+        } else if showPreview, let head {
+            MarkdownPreview(content: head.content)
         } else if let document, document.new.lines.isEmpty && (document.old?.lines.isEmpty ?? true) {
             ReviewCodeNote(text: "This file is empty.")
         } else if let document {
