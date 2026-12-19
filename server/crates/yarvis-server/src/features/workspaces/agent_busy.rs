@@ -19,12 +19,12 @@
 
 use std::collections::HashMap;
 
-use futures_util::future::join_all;
+use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::agent_sessions::{pid_is_alive, reap_and_list_agent_sessions};
+use super::agent_sessions::pid_is_alive;
 use super::claude_session::agent_tab_session_key;
 use crate::AppState;
 use crate::features::attention::service::{
@@ -68,15 +68,42 @@ impl From<&AttentionItem> for HookSignal {
     }
 }
 
-/// The decision itself, apart from where its inputs come from. `items` are
-/// the workspace's attention items in any status; only the agent tab's own
-/// hook items count. `transcript_mtime_ms` is when the session's transcript
-/// was last written, or `None` when it has none.
+/// What a workspace's agent looks to be doing, when it isn't idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentActivity {
+    Working,
+    /// Waiting on a permission prompt.
+    Blocked,
+}
+
+impl AgentActivity {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Working => AGENT_WORKING_REASON,
+            Self::Blocked => AGENT_PERMISSION_REASON,
+        }
+    }
+}
+
+/// [`agent_activity`] as the message the user is shown.
 pub fn agent_busy_reason(
     session_key: &str,
     items: &[HookSignal],
     transcript_mtime_ms: Option<f64>,
 ) -> Option<&'static str> {
+    agent_activity(session_key, items, transcript_mtime_ms).map(AgentActivity::reason)
+}
+
+/// The decision itself, apart from where its inputs come from. `items` are
+/// the workspace's attention items in any status; only the agent tab's own
+/// hook items count. `transcript_mtime_ms` is when the session's transcript
+/// was last written, or `None` when it has none.
+pub fn agent_activity(
+    session_key: &str,
+    items: &[HookSignal],
+    transcript_mtime_ms: Option<f64>,
+) -> Option<AgentActivity> {
     let own: Vec<_> = items
         .iter()
         .filter(|i| {
@@ -87,7 +114,7 @@ pub fn agent_busy_reason(
         .iter()
         .any(|i| i.kind == AttentionKind::Permission && i.status == AttentionStatus::Pending)
     {
-        return Some(AGENT_PERMISSION_REASON);
+        return Some(AgentActivity::Blocked);
     }
     // A session that has never written a transcript hasn't been given anything.
     let transcript = transcript_mtime_ms?;
@@ -108,17 +135,29 @@ pub fn agent_busy_reason(
         .reduce(f64::max);
     match last_waiting {
         Some(at) if transcript <= at + TRANSCRIPT_SETTLE_MS => None,
-        _ => Some(AGENT_WORKING_REASON),
+        _ => Some(AgentActivity::Working),
     }
 }
 
-/// Reads the inputs for [`agent_busy_reason`] for a workspace's agent tab.
+/// [`workspace_agent_activity`] as the message the user is shown.
 pub async fn workspace_agent_busy_reason(
     state: &AppState,
     db: &PgPool,
     workspace_id: Uuid,
     root_path: &str,
 ) -> sqlx::Result<Option<&'static str>> {
+    Ok(workspace_agent_activity(state, db, workspace_id, root_path)
+        .await?
+        .map(AgentActivity::reason))
+}
+
+/// Reads the inputs for [`agent_activity`] for a workspace's agent tab.
+pub async fn workspace_agent_activity(
+    state: &AppState,
+    db: &PgPool,
+    workspace_id: Uuid,
+    root_path: &str,
+) -> sqlx::Result<Option<AgentActivity>> {
     let options = ListAttention {
         workspace_id: Some(workspace_id),
         limit: Some(ITEMS_READ),
@@ -133,66 +172,59 @@ pub async fn workspace_agent_busy_reason(
     );
     let signals: Vec<HookSignal> = items?.iter().map(HookSignal::from).collect();
     let transcript_mtime_ms = transcript.ok().flatten().map(|t| t.mtime_ms);
-    Ok(agent_busy_reason(
+    Ok(agent_activity(
         &agent_tab_session_key(workspace_id),
         &signals,
         transcript_mtime_ms,
     ))
 }
 
-/// What a workspace's agent looks to be doing, for the activity indicator in
-/// the workspace list. A workspace whose agent is idle, or not running, has
-/// no entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentActivity {
-    Working,
-    /// Waiting on a permission prompt.
-    Blocked,
-}
-
-impl AgentActivity {
-    pub fn from_busy_reason(reason: &str) -> Self {
-        if reason == AGENT_PERMISSION_REASON {
-            Self::Blocked
-        } else {
-            Self::Working
-        }
-    }
-}
+/// How many workspaces are checked at once, so a poll can't hold the whole
+/// connection pool.
+const ACTIVITY_CHECKS_AT_ONCE: usize = 4;
 
 /// [`AgentActivity`] for every active workspace whose agent tab has a live
-/// registered session. Only those are asked: a killed session's transcript
-/// would otherwise read as a turn under way until the workspace next ran one.
+/// registered session, keyed by workspace; idle ones are left out. Only live
+/// sessions are asked about, since a killed session's transcript would read
+/// as a turn in progress indefinitely.
+///
+/// Read-only on purpose: this is polled, and closing dead rows here (as
+/// [`reap_and_list_agent_sessions`] does) could beat the startup resume sweep
+/// to the sessions it is about to bring back.
+///
+/// [`reap_and_list_agent_sessions`]: super::agent_sessions::reap_and_list_agent_sessions
 pub async fn workspaces_agent_activity(
     state: &AppState,
     db: &PgPool,
 ) -> sqlx::Result<HashMap<Uuid, AgentActivity>> {
-    let rows: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, root_path FROM workspaces WHERE status = 'active'")
-            .fetch_all(db)
-            .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
-    let sessions = reap_and_list_agent_sessions(db, &ids, pid_is_alive).await?;
-    let running = rows.into_iter().filter(|(id, _)| {
-        let key = agent_tab_session_key(id);
-        sessions
-            .get(id)
-            .is_some_and(|list| list.iter().any(|s| s.session_key == key))
-    });
-    let reasons = join_all(running.map(|(id, root)| async move {
-        workspace_agent_busy_reason(state, db, id, &root)
-            .await
-            .map(|reason| (id, reason))
-    }))
-    .await;
-    let mut activity = HashMap::new();
-    for result in reasons {
-        if let (id, Some(reason)) = result? {
-            activity.insert(id, AgentActivity::from_busy_reason(reason));
+    let rows: Vec<(Uuid, String, String, i32)> = sqlx::query_as(
+        "SELECT w.id, w.root_path, s.session_key, s.pid
+         FROM workspace_agent_sessions s JOIN workspaces w ON w.id = s.workspace_id
+         WHERE w.status = 'active' AND s.ended_at IS NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    let running: HashMap<Uuid, String> = rows
+        .into_iter()
+        .filter(|(id, _, key, pid)| *key == agent_tab_session_key(id) && pid_is_alive(*pid))
+        .map(|(id, root, _, _)| (id, root))
+        .collect();
+    let checks: Vec<_> = stream::iter(running)
+        .map(|(id, root)| async move {
+            let activity = workspace_agent_activity(state, db, id, &root).await?;
+            Ok::<_, sqlx::Error>((id, activity))
+        })
+        .buffer_unordered(ACTIVITY_CHECKS_AT_ONCE)
+        .collect()
+        .await;
+    let mut by_workspace = HashMap::new();
+    for check in checks {
+        let (id, activity) = check?;
+        if let Some(activity) = activity {
+            by_workspace.insert(id, activity);
         }
     }
-    Ok(activity)
+    Ok(by_workspace)
 }
 
 #[cfg(test)]

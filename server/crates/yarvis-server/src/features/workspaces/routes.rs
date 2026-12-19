@@ -334,7 +334,8 @@ async fn list_workspaces(
 }
 
 /// Which workspaces' agents are working or blocked on a permission prompt,
-/// keyed by workspace id. Polled by the list, so it reads no PR or repo state.
+/// keyed by workspace id. Polled every few seconds, so it stays free of PR and
+/// repo reads.
 async fn agent_activity(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     let activity = super::agent_busy::workspaces_agent_activity(&state, db(&state)?).await?;
     Ok(Json(json!(activity)))

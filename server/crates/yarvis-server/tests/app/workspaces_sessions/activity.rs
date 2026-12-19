@@ -432,4 +432,13 @@ async fn lists_only_workspaces_whose_running_agent_is_working_or_blocked() {
             ids["blocked"].to_string(): "blocked",
         })
     );
+    // The poll leaves a dead session's row open for the startup resume sweep.
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workspace_agent_sessions WHERE workspace_id = $1 AND ended_at IS NULL",
+    )
+    .bind(ids["killed"])
+    .fetch_one(api.db())
+    .await
+    .unwrap();
+    assert_eq!(open, 1);
 }
