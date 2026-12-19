@@ -378,13 +378,16 @@ describe("PrFloatingHeader viewer's review", () => {
     unmount();
   });
 });
+
 describe("PrFloatingHeader close", () => {
   const closes: (string | undefined)[] = [];
+  let refuse = false;
   // In beforeAll: an earlier suite's resetPrApi would clear a stub set while the file loads.
   beforeAll(() =>
     stubPrApi({
       closePr: async (_ref: PrRef, comment?: string) => {
         closes.push(comment);
+        if (refuse) throw new Error("Resource not accessible by integration");
         return { ok: true };
       },
     }),
@@ -403,22 +406,69 @@ describe("PrFloatingHeader close", () => {
     );
   const buttons = (host: HTMLElement, label: string) =>
     [...host.querySelectorAll("button")].filter((b) => b.textContent === label);
+  const commentBox = (host: HTMLElement) =>
+    host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Close pull request comment"]');
+  // Opens the comment box from the header's Close button.
+  const openClose = async (host: HTMLElement) => {
+    const close = buttons(host, "Close")[0];
+    expect(close).toBeDefined();
+    await act(async () => close?.click());
+    const box = commentBox(host);
+    expect(box).not.toBeNull();
+    return box as HTMLTextAreaElement;
+  };
 
   it("closes only after the comment box is confirmed, sending the comment", async () => {
     closes.length = 0;
+    refuse = false;
     const { host, unmount } = await mount(summary(), detail());
-    await act(async () => buttons(host, "Close")[0]?.click());
+    const box = await openClose(host);
     expect(closes).toEqual([]);
-    const box = host.querySelector('textarea[aria-label="Close pull request comment"]');
-    typeInto(box as HTMLTextAreaElement, "Superseded by #2");
+    typeInto(box, "Superseded by #2");
     await act(async () => buttons(host, "Close pull request")[0]?.click());
     await waitFor(() => closes.length === 1, "the close request");
     expect(closes).toEqual(["Superseded by #2"]);
+    await waitFor(() => commentBox(host) === null, "the comment box to close");
     unmount();
   });
 
-  it("offers no Close on a merged PR or an Azure PR", async () => {
+  it("shows the error and keeps the comment box open when closing fails", async () => {
+    closes.length = 0;
+    refuse = true;
+    const { host, unmount } = await mount(summary(), detail());
+    await openClose(host);
+    await act(async () => buttons(host, "Close pull request")[0]?.click());
+    await waitFor(
+      () => host.textContent?.includes("Resource not accessible by integration") ?? false,
+      "the error",
+    );
+    expect(commentBox(host)).not.toBeNull();
+    refuse = false;
+    unmount();
+  });
+
+  it("sends nothing when the comment box is cancelled", async () => {
+    closes.length = 0;
+    const { host, unmount } = await mount(summary(), detail());
+    await openClose(host);
+    await act(async () => buttons(host, "Cancel")[0]?.click());
+    expect(commentBox(host)).toBeNull();
+    expect(closes).toEqual([]);
+    unmount();
+  });
+
+  it("closes the approval box when Close opens, so one popover shows at a time", async () => {
+    const { host, unmount } = await mount(summary(), detail());
+    await act(async () => buttons(host, "Approve")[0]?.click());
+    expect(host.querySelector('textarea[aria-label="Approve comment"]')).not.toBeNull();
+    await openClose(host);
+    expect(host.querySelector('textarea[aria-label="Approve comment"]')).toBeNull();
+    unmount();
+  });
+
+  it("offers no Close on a merged, closed or Azure PR", async () => {
     expect(textOf(await render(detail({ state: "MERGED" })))).not.toMatch(/\bClose\b/);
+    expect(textOf(await render(detail({ state: "CLOSED" })))).not.toMatch(/\bClose\b/);
     const azure = await renderToHtml(
       createElement(PrFloatingHeader, {
         pr: summary({ ref: { provider: "azure", org: "o", project: "p", repo: "r", prId: 1 } }),
@@ -431,5 +481,4 @@ describe("PrFloatingHeader close", () => {
     expect(textOf(azure)).not.toMatch(/\bClose\b/);
   });
 });
-
 afterAll(resetSidecarApi);

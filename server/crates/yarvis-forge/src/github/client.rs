@@ -1978,7 +1978,8 @@ impl GithubClient {
     }
 
     /// Closes the pull request without merging. A non-blank `comment` is
-    /// posted first, so a comment GitHub refuses leaves the PR open.
+    /// posted first, so a comment GitHub refuses leaves the PR open. A close
+    /// that fails after the comment posted leaves the comment in place.
     pub async fn close_pull_request(
         &self,
         owner: &str,

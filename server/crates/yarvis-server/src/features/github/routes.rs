@@ -602,18 +602,23 @@ async fn close(
     let result = async {
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
-        // No body at all is a close with no comment.
-        let close: CloseBody = if body.is_empty() {
-            CloseBody::default()
+        // An empty or `null` body is a close with no comment, as for merge.
+        let value: Value = if body.is_empty() {
+            Value::Null
         } else {
             json_body(&body)?
         };
-        let comment = close.comment.as_deref().unwrap_or_default();
-        if comment.chars().count() > MAX_BODY_CHARS {
+        let close_body: CloseBody = if value.is_null() {
+            CloseBody::default()
+        } else {
+            serde_json::from_value(value).map_err(|e| ApiError::bad_request(e.to_string()))?
+        };
+        let comment = close_body.comment.as_deref();
+        if comment.is_some_and(|c| c.chars().count() > MAX_BODY_CHARS) {
             return Err(ApiError::bad_request("comment is too long").into());
         }
         let db = db(&state)?;
-        gh.close_pull_request(&pr.owner, &pr.repo, pr.number, Some(comment))
+        gh.close_pull_request(&pr.owner, &pr.repo, pr.number, comment)
             .await?;
         retire_guide(&db, &pr.pr_ref()).await;
         Ok(ok())

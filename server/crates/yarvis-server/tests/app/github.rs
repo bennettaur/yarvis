@@ -289,19 +289,40 @@ async fn pins_auto_merge_to_the_reviewed_head() {
 
 // --- github close route ---
 
-/// The GraphQL operation names the fake saw, in order.
-fn graphql_ops(fake: &Fake) -> Vec<String> {
+/// What each GraphQL request the fake saw did, in order.
+fn graphql_ops(fake: &Fake) -> Vec<&'static str> {
     fake.seen()
         .iter()
         .map(|seen| {
             let query = seen.body["query"].as_str().unwrap_or_default();
-            ["pullRequest(number", "addComment", "closePullRequest"]
-                .into_iter()
-                .find(|op| query.contains(op))
-                .unwrap_or("other")
-                .to_string()
+            [
+                ("pullRequest(number", "resolveNodeId"),
+                ("addComment", "addComment"),
+                ("closePullRequest", "closePullRequest"),
+            ]
+            .into_iter()
+            .find(|(needle, _)| query.contains(needle))
+            .map_or("other", |(_, op)| op)
         })
         .collect()
+}
+
+async fn add_guide(api: &Api) {
+    sqlx::query(
+        "INSERT INTO pr_guides (ref_key, provider, head_sha, steps) VALUES ('gh:octo/repo/1', 'github', $1, '[]')",
+    )
+    .bind("a".repeat(40))
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+async fn guides_left(api: &Api) -> i64 {
+    let (left,): (i64,) = sqlx::query_as("SELECT count(*) FROM pr_guides")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    left
 }
 
 #[tokio::test]
@@ -318,7 +339,7 @@ async fn closes_a_pr_after_posting_its_comment() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         graphql_ops(&fake),
-        ["pullRequest(number", "addComment", "closePullRequest"]
+        ["resolveNodeId", "addComment", "closePullRequest"]
     );
     let seen = fake.seen();
     assert_eq!(
@@ -339,9 +360,9 @@ async fn closes_a_pr_without_a_comment_when_none_is_given() {
     assert_eq!(
         graphql_ops(&fake),
         [
-            "pullRequest(number",
+            "resolveNodeId",
             "closePullRequest",
-            "pullRequest(number",
+            "resolveNodeId",
             "closePullRequest"
         ]
     );
@@ -353,7 +374,10 @@ async fn leaves_the_pr_open_when_github_refuses_the_comment() {
     fake.answer(|seen| {
         let query = seen.body["query"].as_str().unwrap_or_default();
         if query.contains("addComment") {
-            json_reply(200, &json!({ "errors": [{ "message": "locked" }] }))
+            json_reply(
+                200,
+                &json!({ "errors": [{ "type": "FORBIDDEN", "message": "locked" }] }),
+            )
         } else {
             json_reply(
                 200,
@@ -368,8 +392,62 @@ async fn leaves_the_pr_open_when_github_refuses_the_comment() {
             Some(json!({ "comment": "Closing" })),
         )
         .await;
-    assert_ne!(status, StatusCode::OK);
-    assert!(!graphql_ops(&fake).contains(&"closePullRequest".to_string()));
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!graphql_ops(&fake).contains(&"closePullRequest"));
+}
+
+#[tokio::test]
+async fn closing_retires_the_prs_guide() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }));
+    add_guide(&api).await;
+    let (status, _) = api.call("POST", &format!("{PR}/close"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(guides_left(&api).await, 0);
+}
+
+#[tokio::test]
+async fn keeps_the_guide_when_github_refuses_the_close() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.answer(|seen| {
+        let query = seen.body["query"].as_str().unwrap_or_default();
+        if query.contains("closePullRequest") {
+            json_reply(
+                200,
+                &json!({ "errors": [{ "type": "FORBIDDEN", "message": "no" }] }),
+            )
+        } else {
+            json_reply(
+                200,
+                &json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }),
+            )
+        }
+    });
+    add_guide(&api).await;
+    let (status, _) = api.call("POST", &format!("{PR}/close"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(guides_left(&api).await, 1);
+}
+
+#[tokio::test]
+async fn reads_a_null_close_body_as_no_comment() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "data": { "repository": { "pullRequest": { "id": "PR_node" } } } }));
+    let (status, _) = api
+        .call("POST", &format!("{PR}/close"), Some(Value::Null))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(graphql_ops(&fake), ["resolveNodeId", "closePullRequest"]);
+}
+
+#[tokio::test]
+async fn refuses_a_close_body_that_isnt_json() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    let (status, _) = api
+        .call_raw("POST", &format!("{PR}/close"), "not json")
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(fake.seen().is_empty());
 }
 
 #[tokio::test]

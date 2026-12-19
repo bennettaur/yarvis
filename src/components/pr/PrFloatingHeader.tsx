@@ -480,7 +480,29 @@ export function PrActionButtons({
   const status = derivePrUiStatus(detail, pr);
   const actions = actionsForStatus(status);
   const mergeControls = mergeControlsFor(detail, status);
-  const { open, setOpen, pending, busy, mergeMenu, setMergeMenu, mergePending } = state;
+  const { open, pending, busy, mergeMenu, mergePending } = state;
+  // One popover at a time, as on the Mac, where a single prompt enum keeps them exclusive.
+  const setOpen = (next: ReviewAction | null) => {
+    state.setOpen(next);
+    if (next) {
+      state.setMergeMenu(null);
+      state.setCloseOpen(false);
+    }
+  };
+  const setMergeMenu = (next: null | "merge" | "auto_merge") => {
+    state.setMergeMenu(next);
+    if (next) {
+      state.setOpen(null);
+      state.setCloseOpen(false);
+    }
+  };
+  const toggleClose = () => {
+    if (!state.closeOpen) {
+      state.setOpen(null);
+      state.setMergeMenu(null);
+    }
+    state.setCloseOpen(!state.closeOpen);
+  };
   const viewerReview = state.submittedReview ?? detail?.viewerReview;
   // A newly loaded detail is the provider's answer, which outranks the verdict
   // kept from the submit. A null detail is a reload in flight, not an answer.
@@ -584,7 +606,7 @@ export function PrActionButtons({
         <div className="relative">
           <button
             type="button"
-            onClick={() => state.setCloseOpen(!state.closeOpen)}
+            onClick={toggleClose}
             disabled={busy}
             title={busy ? BUSY_TITLE : "Close this PR without merging, with an optional comment"}
             className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 disabled:opacity-50"
