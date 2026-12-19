@@ -49,7 +49,12 @@ Native:
   surface in the web's shape.
 - Workspaces: the list, the detail page with its agent and terminals,
   provisioning, new workspaces, archiving, changed and all files, diffs
-  with review comments, and the editor.
+  with review comments, and the editor. A diff tab reads the file
+  (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
+  version by applying the patch in reverse (`reverseApplyPatch`), so it
+  shows in the review's `ReviewCodeView`. When the file can't be read as
+  text or the patch doesn't match it, the tab draws the patch as rows. The
+  web's `ReviewDiffBody` draws the patch rows in every case.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening
