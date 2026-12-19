@@ -722,10 +722,10 @@ mod agent_job_store {
         .unwrap()
     }
 
+    /// Moves the anchor creating the job set a month back.
     async fn stale_lease(api: &Api, id: uuid::Uuid) {
         sqlx::query(
-            "INSERT INTO job_runs (name, last_started_at, updated_at)
-             VALUES ($1, now() - interval '30 days', now())",
+            "UPDATE job_runs SET last_started_at = now() - interval '30 days' WHERE name = $1",
         )
         .bind(job_scheduler_name(id))
         .execute(api.db())
@@ -1363,11 +1363,21 @@ mod agent_job_routes {
         let api = Api::new().await;
         let id = create(&api, body_with(json!({ "enabled": false }))).await;
         let name = format!("agent-job:{id}");
-        assert!(get_job_run(api.db(), &name).await.unwrap().is_none());
+        // Saving a job anchors it, or it would never come due (#626).
+        let saved = get_job_run(api.db(), &name).await.unwrap().unwrap();
+        assert!(saved.last_started_at.is_some());
+        assert!(saved.lease_until.is_none(), "anchoring takes no lease");
+        sqlx::query(
+            "UPDATE job_runs SET last_started_at = now() - interval '30 days' WHERE name = $1",
+        )
+        .bind(&name)
+        .execute(api.db())
+        .await
+        .unwrap();
         api.call("PUT", &format!("/api/jobs/agent-jobs/{id}"), Some(body()))
             .await;
         let run = get_job_run(api.db(), &name).await.unwrap().unwrap();
-        assert!(run.last_started_at.is_some());
+        assert!(run.last_started_at.unwrap() > saved.last_started_at.unwrap());
         assert!(run.lease_until.is_none(), "anchoring takes no lease");
     }
 

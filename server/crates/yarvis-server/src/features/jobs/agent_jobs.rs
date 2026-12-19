@@ -24,6 +24,7 @@ use super::cron::{is_valid_cron, next_cron_run};
 use super::runners::{AgentJobRunInput, RunnerSet, default_runners};
 use super::schedule::JobSchedule;
 use super::scheduler::{JobContext, JobDefinition, JobError, JobResult, JobTrigger};
+use super::store::anchor_job;
 use crate::AppState;
 
 /// Prefix of the scheduler name a stored job runs under.
@@ -202,7 +203,12 @@ pub async fn get_agent_job(db: &PgPool, id: Uuid) -> sqlx::Result<Option<AgentJo
 }
 
 /// A duplicate name fails with Postgres's unique violation (23505).
+///
+/// Anchors the schedule in the same transaction. A cron job that has never
+/// started waits for a firing after its anchor, so without one it would wait
+/// for ever: each tick would ask for a firing after that tick's own "now".
 pub async fn create_agent_job(db: &PgPool, input: AgentJobInput) -> sqlx::Result<AgentJob> {
+    let mut tx = db.begin().await?;
     let row: JobRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO scheduled_jobs (name, description, cron, prompt, enabled, agent_kind, agent_config)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -215,8 +221,10 @@ pub async fn create_agent_job(db: &PgPool, input: AgentJobInput) -> sqlx::Result
     .bind(input.enabled)
     .bind(input.target.kind())
     .bind(input.target.config())
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await?;
+    anchor_job(&mut *tx, &job_scheduler_name(row.id)).await?;
+    tx.commit().await?;
     Ok(row.into())
 }
 
@@ -257,21 +265,9 @@ pub async fn update_agent_job(
     let resumed = before.as_ref().is_some_and(|b| !b.enabled && input.enabled);
     let rescheduled = before.as_ref().is_some_and(|b| b.cron != input.cron);
     if resumed || rescheduled {
-        anchor_schedule(db, id).await?;
+        anchor_job(db, &job_scheduler_name(id)).await?;
     }
     Ok(Some(row.into()))
-}
-
-/// Moves a job's schedule anchor to now without recording a run.
-async fn anchor_schedule(db: &PgPool, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query(
-        "INSERT INTO job_runs (name, last_started_at, updated_at) VALUES ($1, now(), now())
-         ON CONFLICT (name) DO UPDATE SET last_started_at = now(), updated_at = now()",
-    )
-    .bind(job_scheduler_name(id))
-    .execute(db)
-    .await?;
-    Ok(())
 }
 
 /// Deletes a job, its history (through the runs table's cascade), and its

@@ -109,6 +109,20 @@ pub struct FinishJob {
     pub cursor: Option<Value>,
 }
 
+/// Sets when a job's schedule counts from, without taking the lease or
+/// recording a run. A cron job is due when a firing falls between this and
+/// now, so this is what makes "the next firing after now" its first one.
+pub async fn anchor_job<'e>(db: impl sqlx::PgExecutor<'e>, name: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO job_runs (name, last_started_at, updated_at) VALUES ($1, now(), now())
+         ON CONFLICT (name) DO UPDATE SET last_started_at = now(), updated_at = now()",
+    )
+    .bind(name)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Releases the lease and records the outcome.
 pub async fn finish_job(db: &PgPool, name: &str, input: FinishJob) -> sqlx::Result<()> {
     let replace_cursor = input.cursor.is_some();
