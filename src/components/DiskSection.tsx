@@ -21,6 +21,15 @@ const LEVEL_CLASS: Record<DiskLevel, string> = {
   critical: "text-red-400",
 };
 
+/** A volume's level against the thresholds; a zero threshold is off. */
+function levelOf(availableBytes: number, status: DiskStatus): DiskLevel {
+  if (availableBytes < status.thresholds.criticalBytes) return "critical";
+  if (availableBytes < status.thresholds.warningBytes) return "warning";
+  return "ok";
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 /** How many of the largest build folders the scan lists. */
 const LISTED_FOLDERS = 15;
 
@@ -118,15 +127,17 @@ export default function DiskSection() {
   const clean = () => {
     const ids = [...new Set(cleanable.map((f) => f.workspaceId))];
     const ok = window.confirm(
-      `Delete ${cleanable.length} build folder${cleanable.length === 1 ? "" : "s"} (${formatGb(cleanableBytes)}) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them.`,
+      `Delete ${plural(cleanable.length, "build folder")} (${formatGb(cleanableBytes)}) from archived or merged workspaces? They are build caches; the next build in that workspace recreates them.`,
     );
     if (!ok) return;
     run("clean", async () => {
       const outcome = await cleanBuildFolders(ids);
-      setScan(await scanBuildFolders());
       refreshStatus();
+      // The folders are gone whatever the rescan does, so a failed rescan
+      // clears the list rather than hiding what was removed.
+      setScan(await scanBuildFolders().catch(() => null));
       const failed = outcome.errors.length ? ` ${outcome.errors.length} couldn't be removed.` : "";
-      return `Removed ${outcome.removed.length} build folders, freeing ${formatGb(outcome.freedBytes)}.${failed}`;
+      return `Removed ${plural(outcome.removed.length, "build folder")}, freeing ${formatGb(outcome.freedBytes)}.${failed}`;
     });
   };
 
@@ -150,7 +161,7 @@ export default function DiskSection() {
       {status && (
         <ul className="mb-4 space-y-1 text-sm" data-testid="disk-volumes">
           {status.volumes.map((v) => (
-            <li key={v.path} className={LEVEL_CLASS[status.level]}>
+            <li key={v.path} className={LEVEL_CLASS[levelOf(v.availableBytes, status)]}>
               {formatGb(v.availableBytes)} free of {formatGb(v.totalBytes)}{" "}
               <span className="text-xs text-zinc-500">({v.path})</span>
             </li>
