@@ -39,6 +39,7 @@ import {
   REVIEW_STREAM_CACHE_KEY,
   type ReviewStream as ReviewStreamData,
 } from "../../lib/reviewPrep";
+import KeepAwakeSettings from "../KeepAwakeSettings";
 import RefreshingIndicator from "../RefreshingIndicator";
 import AgentMark, { type AgentState } from "./AgentMark";
 import AutoApprovals from "./AutoApprovals";
@@ -671,6 +672,9 @@ export default function HeadsDownPanel() {
               )}
             </div>
           </Section>
+          <div className="mt-4 max-w-3xl rounded-xl border border-zinc-800 bg-zinc-900/50 p-5">
+            <KeepAwakeSettings />
+          </div>
         </div>
       )}
     </div>

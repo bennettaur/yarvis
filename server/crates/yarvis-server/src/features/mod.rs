@@ -31,6 +31,7 @@ pub mod help;
 pub mod issues;
 pub mod jira;
 pub mod jobs;
+pub mod keep_awake;
 pub mod lib;
 pub mod llm;
 pub mod logs;
@@ -107,6 +108,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         .nest("/issues", issues::router())
         .nest("/jira", jira::router())
         .nest("/jobs", jobs::routes::router())
+        .nest("/keep-awake", keep_awake::router())
         .nest("/logs", logs::router())
         .nest("/mcp", mcp::routes::router())
         .nest("/mcp-endpoint", mcp_server::router())
