@@ -165,10 +165,11 @@ Native:
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
   changed files, all files, review comments with Copy for Claude, and PR
-  checks; files open as a diff (click a line number, then shift-click
-  another, to comment on a range) or in an editor (Cmd-S saves) that won't
-  overwrite a change made since it loaded. New workspaces are created with repos and
-  branches. Lists are polled only while the page is on screen. A linked
+  checks; files open as a diff in the review's code view (syntax colours,
+  wrapping, folding with Whole file, a Split layout and Cmd-F find; click a
+  line's +, then shift-click another, to comment on a range) or in an editor
+  (Cmd-S saves) that won't overwrite a change made since it loaded. New
+  workspaces are created with repos and branches. Lists are polled only while the page is on screen. A linked
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Open tasks show under Overdue, Today, Upcoming or This week

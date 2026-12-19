@@ -59,6 +59,8 @@ struct ReviewCodeView: NSViewRepresentable {
     var reveal: CodeReveal?
     var annotation: @MainActor (CodeAnnotationSlot) -> AnyView = { _ in AnyView(EmptyView()) }
     var onLineAction: (@MainActor (CodeLineAction) -> Void)?
+    /// False where there's no one to ask: the gutter offers comments only.
+    var canAsk = true
     var symbols: CodeSymbols?
     var find: CodeFind?
     /// Told how many matches `find` has whenever that changes.
@@ -638,6 +640,7 @@ final class CodeViewCoordinator: NSObject, NSTableViewDataSource, NSTableViewDel
     }
 
     var canAct: Bool { view?.onLineAction != nil }
+    var canAsk: Bool { canAct && (view?.canAsk ?? true) }
 
     /// The text of the selected lines, or of the clicked line.
     func copyText() -> String? {
@@ -793,7 +796,8 @@ final class CodeTableView: NSTableView {
         let shift = event.modifierFlags.contains(.shift)
         switch at.spot {
         case .comment, .ask:
-            guard coordinator.actionSides(row: at.row).contains(at.side),
+            guard at.spot == .comment || coordinator.canAsk,
+                  coordinator.actionSides(row: at.row).contains(at.side),
                   let line = coordinator.line(row: at.row, side: at.side) else { return }
             coordinator.lineAction(at.spot == .comment ? .comment : .ask, side: at.side, line: line, extend: shift)
         case .number:
@@ -859,9 +863,11 @@ final class CodeTableView: NSTableView {
             let comment = item("Comment on \(lines)…", #selector(commentFromMenu(_:)))
             comment.representedObject = [at.side.rawValue, line] as [Any]
             menu.addItem(comment)
-            let ask = item("Ask About \(lines)…", #selector(askFromMenu(_:)))
-            ask.representedObject = [at.side.rawValue, line] as [Any]
-            menu.addItem(ask)
+            if coordinator.canAsk {
+                let ask = item("Ask About \(lines)…", #selector(askFromMenu(_:)))
+                ask.representedObject = [at.side.rawValue, line] as [Any]
+                menu.addItem(ask)
+            }
             menu.addItem(.separator())
         }
         menu.addItem(item(coordinator.selection == nil ? "Copy Line" : "Copy Lines", #selector(copy(_:))))
@@ -1036,7 +1042,9 @@ final class CodeRowView: NSView {
 
             if let hover = coordinator.hover, hover.row == row, hover.side == lane.side, coordinator.canAct {
                 drawAction("+", at: lane.actionsX + 2, tint: .controlAccentColor)
-                drawAction("?", at: lane.actionsX + CodeMetrics.actionWidth / 2 + 1, tint: .systemPurple)
+                if coordinator.canAsk {
+                    drawAction("?", at: lane.actionsX + CodeMetrics.actionWidth / 2 + 1, tint: .systemPurple)
+                }
             }
             if let markerX = lane.markerX, let kind {
                 let attrs: [NSAttributedString.Key: Any] = [
