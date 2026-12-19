@@ -665,6 +665,47 @@ private func file(_ content: String?, hash: String? = "h1", unreadable: String? 
         #expect(a.showsTab)
     }
 
+    @Test func aFailedLivenessReadNeverAutoStarts() {
+        var a = WorkspaceAgentState()
+        // The read was sent, then failed: nothing is applied.
+        _ = a.beginProbe()
+        #expect(!a.probed)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        // A failed read after the server launched a session leaves it running.
+        let seen = a.beginProbe()
+        let applied = a.probed(active: true, probe: seen)
+        #expect(applied)
+        _ = a.beginProbe()
+        #expect(a.active)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
+    @Test func anOlderNotRunningAnswerLandingLastIsDropped() {
+        var a = WorkspaceAgentState()
+        // The poll asks before the server's session starts, a PTY event asks after.
+        let poll = a.beginProbe()
+        let event = a.beginProbe()
+        let stale = a.probed(active: false, probe: poll)
+        #expect(!stale)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        let fresh = a.probed(active: true, probe: event)
+        #expect(fresh)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+        #expect(a.showsTab)
+    }
+
+    @Test func theNewestNotRunningAnswerStartsTheAgentOnce() {
+        var a = WorkspaceAgentState()
+        let first = a.beginProbe()
+        a.probed(active: false, probe: first)
+        #expect(a.shouldAutoStart(workspaceStatus: "active"))
+        a.started()
+        let afterStart = a.beginProbe()
+        a.probed(active: false, probe: afterStart)
+        #expect(a.probed)
+        #expect(!a.shouldAutoStart(workspaceStatus: "active"))
+    }
+
     @Test func closingTheTabHidesItAndOffersStartAgain() {
         var a = WorkspaceAgentState()
         a.probed(active: true)
@@ -869,5 +910,78 @@ private func prDetail(state: String = "OPEN", fromFork: Bool = false, checks: St
         #expect(runInitialCommand(script: "bun run dev", sessionExists: false) == "bun run dev")
         #expect(runInitialCommand(script: "bun run dev", sessionExists: true) == nil)
         #expect(runInitialCommand(script: "bun run dev", sessionExists: nil) == nil)
+    }
+}
+
+@Suite struct LinkWorkTests {
+    private func issue(_ id: String, repo: String = "o/api", title: String = "Fix it",
+                       provider: IssueProvider = .github) -> IssueSummary {
+        IssueSummary(provider: provider, sourceKey: repo, sourceLabel: repo, externalId: id, displayId: "#\(id)",
+                     title: title)
+    }
+
+    private func detail(pullIssues: Bool = true, linked: [IssueLink] = []) -> WorkspaceDetail {
+        var repo = repoDetail("wr", name: "api")
+        repo.repo.pullIssues = pullIssues
+        var d = WorkspaceDetail(id: "w", name: "W", status: "active", rootPath: "/w", repos: [repo])
+        d.issues = linked
+        return d
+    }
+
+    @Test func readsAJiraKeyFromAKeyOrAURL() {
+        #expect(parseJiraKey("proj-123")?.key == "PROJ-123")
+        #expect(parseJiraKey("proj-123")?.project == "PROJ")
+        #expect(parseJiraKey(" https://acme.atlassian.net/browse/AB2-7 ")?.key == "AB2-7")
+        #expect(parseJiraKey("PROJ") == nil)
+        #expect(parseJiraKey("123-4") == nil)
+    }
+
+    @Test func theJiraFormLeavesBlankFieldsOut() {
+        #expect(jiraLinkInput(key: "nope", title: "", url: "") == nil)
+        #expect(jiraLinkInput(key: "proj-9", title: "  ", url: " https://x/browse/PROJ-9 ")
+            == LinkIssueInput(provider: "jira", sourceKey: "PROJ", externalId: "PROJ-9", title: nil,
+                              url: "https://x/browse/PROJ-9"))
+    }
+
+    @Test func offersOnlyUnlinkedTasksMatchingTheFilter() {
+        let tasks = [WorkspaceTask(id: "a", title: "Write docs", status: "open"),
+                     WorkspaceTask(id: "b", title: "Ship it", status: "open"),
+                     WorkspaceTask(id: "c", title: "Write tests", status: "open")]
+        let linked = [WorkspaceTask(id: "a", title: "Write docs", status: "open")]
+        #expect(linkableTasks(tasks, linked: linked, query: "").map(\.id) == ["b", "c"])
+        #expect(linkableTasks(tasks, linked: linked, query: "write").map(\.id) == ["c"])
+    }
+
+    @Test func offersGithubIssuesOnlyFromTheWorkspacesIssueRepos() {
+        let issues = [issue("1"), issue("2", repo: "o/other"), issue("3", title: "Docs"),
+                      issue("4", provider: .jira)]
+        let linked = IssueLink(id: "l", provider: "github", sourceKey: "o/api", externalId: "1")
+        #expect(linkableIssues(issues, detail: detail(linked: [linked]), query: "").map(\.externalId) == ["3"])
+        #expect(linkableIssues(issues, detail: detail(), query: "#3").map(\.externalId) == ["3"])
+        #expect(linkableIssues(issues, detail: detail(pullIssues: false), query: "").isEmpty)
+    }
+
+    @Test func namesTheReviewStateOfAPr() {
+        #expect(prReviewLabel("approved") == "approved")
+        #expect(prReviewLabel("changes_requested") == "changes requested")
+        #expect(prReviewLabel("review_required") == nil)
+        #expect(prReviewLabel(nil) == nil)
+    }
+
+    @Test func linkingSendsTheTaskOrIssue() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json(#"{"ok":true}"#)) }
+        let c = YarvisClient(baseURL: base, token: "tok", session: session)
+        try await c.linkWorkspaceTask(id: "w", taskId: "t1")
+        try await c.linkWorkspaceIssue(id: "w", LinkIssueInput(provider: "jira", sourceKey: "PROJ",
+                                                               externalId: "PROJ-9"))
+        let reqs = StubProtocol.recorded(id)
+        #expect(reqs.map { $0.0.httpMethod } == ["POST", "POST"])
+        #expect(reqs.map { $0.0.url?.path } == ["/api/sidecar/api/workspaces/w/tasks",
+                                                 "/api/sidecar/api/workspaces/w/issues"])
+        #expect(bodyJSON(reqs[0].1) == .object(["taskId": .string("t1")]))
+        #expect(bodyJSON(reqs[1].1) == .object([
+            "provider": .string("jira"), "sourceKey": .string("PROJ"), "externalId": .string("PROJ-9"),
+            "title": .null, "url": .null,
+        ]))
     }
 }

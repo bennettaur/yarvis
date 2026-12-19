@@ -51,6 +51,10 @@ final class WorkspaceDetailModel {
     /// False while the header shows only what the list row knew.
     private(set) var detailLoaded = false
     var showArchive = false
+    var showLinkWork = false
+    /// Archive was picked from the list before the detail loaded: the sheet
+    /// waits for it, so it offers the linked issues to close.
+    private var archiveWhenLoaded = false
 
     // Agent: see WorkspaceDetailModel+Agent.swift.
     var agent = WorkspaceAgentState()
@@ -221,6 +225,10 @@ final class WorkspaceDetailModel {
             loadError = nil
             ensureSurface()
             afterDetailLoad()
+            if archiveWhenLoaded {
+                archiveWhenLoaded = false
+                if !fresh.isArchived { showArchive = true }
+            }
             if changedStatus { await page?.refresh(background: true) }
         } catch {
             guard !stopped, generation == detailGeneration else { return }
@@ -284,6 +292,12 @@ final class WorkspaceDetailModel {
         } catch {
             if !stopped { worktreeListingFailed = true }
         }
+    }
+
+    /// The Retry beside a failed Changes or All files list.
+    func retrySide() {
+        sideError = nil
+        spawn { await self.refreshSide() }
     }
 
     private func refreshSide() async {
@@ -524,6 +538,15 @@ final class WorkspaceDetailModel {
         }
     }
 
+    /// Opens the archive sheet, once the detail has loaded.
+    func requestArchive() {
+        if detailLoaded {
+            showArchive = detail?.isArchived == false
+        } else {
+            archiveWhenLoaded = true
+        }
+    }
+
     /// Starts the archive. Returns the failure, or nil.
     func archive(_ request: ArchiveRequest) async -> String? {
         var failure: String?
@@ -570,6 +593,28 @@ final class WorkspaceDetailModel {
                 await self.reloadAfterChange(list: false)
             }
         }
+    }
+
+    /// Links a task. Returns the failure, or nil.
+    func linkTask(_ taskId: String) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceTask(id: id, taskId: taskId)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
+    }
+
+    /// Links a GitHub or JIRA issue. Returns the failure, or nil.
+    func linkIssue(_ input: LinkIssueInput) async -> String? {
+        var failure: String?
+        if await perform({ failure = $0 }, { [client = self.client, id = self.id] in
+            try await client.linkWorkspaceIssue(id: id, input)
+        }) {
+            await reloadAfterChange(list: false)
+        }
+        return failure
     }
 
     func unlinkTask(_ task: WorkspaceTask) {

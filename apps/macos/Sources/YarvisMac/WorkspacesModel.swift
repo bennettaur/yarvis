@@ -88,6 +88,37 @@ final class WorkspacesModel {
         if let focusSessionKey { detail?.focus(sessionKey: focusSessionKey) }
     }
 
+    // MARK: Row actions
+
+    /// The row menu's Archive…: opens the workspace and its archive sheet.
+    func archive(id: String) {
+        open(id: id, focusSessionKey: nil)
+        detail?.requestArchive()
+    }
+
+    func copyPath(_ ws: WorkspaceSummary) {
+        _ = copyToPasteboard(clipboardSafeText(ws.rootPath))
+    }
+
+    /// The row menu's Open PR. The list row carries only the repo name and
+    /// number, so the link comes from the workspace's detail.
+    func openPr(workspaceId: String, _ pr: WorkspaceSummaryPr) {
+        Task {
+            do {
+                let detail = try await client.workspace(id: workspaceId, viewing: false)
+                let url = detail.repos.first { $0.repo.name == pr.repoName }?
+                    .prs?.first { $0.prNumber == pr.prNumber }?.prUrl
+                if let url {
+                    openExternal(url)
+                } else {
+                    error = "#\(pr.prNumber) has no link yet."
+                }
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     // MARK: Visibility
 
     /// Polls run only while the user can see the page: the app is in front,
