@@ -72,8 +72,9 @@ restart. It is stored as `maxPtySessions` in `~/.yarvis/settings.json` (see
 The Terminal tab and each workspace use the same component, each with its own
 saved layout. The differences:
 
-- A workspace always has its **agent tab** pinned at the front of the strip. It
-  can't be split or dragged, and closing it ends the Claude Code session. See
+- A workspace's **agent tab** starts at the front of the strip, and you can drag it
+  (or any tab) to another place, which is saved with the layout. It
+  can't be split, and closing it ends the Claude Code session. See
   [Workspaces](workspaces.md#the-agent-tab).
 - Workspace tabs can also hold diffs, the file editor and setup logs.
 - Workspace shells start in the workspace folder. Terminal tab shells start in

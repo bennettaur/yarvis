@@ -146,4 +146,70 @@ describe("split pane dimming", () => {
   });
 });
 
+describe("tab reordering", () => {
+  const regularTab = (id: string, title: string): SurfaceState["tabs"][number] => ({
+    id,
+    title,
+    kind: "terminal",
+    root: pane(`p-${id}`),
+  });
+
+  /** Fires one drag event carrying a dataTransfer, which happy-dom doesn't build. */
+  function fireDrag(el: Element, type: string, data: Map<string, string>, clientX = 0) {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clientX", { value: clientX });
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        types: [...data.keys()],
+        setData: (mime: string, value: string) => data.set(mime, value),
+        getData: (mime: string) => data.get(mime) ?? "",
+        effectAllowed: "",
+        dropEffect: "",
+      },
+    });
+    el.dispatchEvent(event);
+  }
+
+  const stripTitles = (host: HTMLElement) =>
+    [...host.querySelectorAll<HTMLElement>("div[draggable] > button:first-of-type")].map((b) =>
+      b.textContent?.replace("●", ""),
+    );
+
+  it("lets a pinned tab be dragged past regular tabs and remembers it", async () => {
+    localStorage.setItem(
+      storageKeyFor(SURFACE_KEY),
+      JSON.stringify({
+        tabs: [regularTab("t1", "One"), regularTab("t2", "Two")],
+        activeTabId: "t1",
+        focused: {},
+      } satisfies SurfaceState),
+    );
+    const mounted = await mountForInteraction(
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        pinnedTabs: [{ key: "agent", title: "Agent", sessionId: "agent-session" }],
+        onClosePinned: () => {},
+      }),
+    );
+    unmount = mounted.unmount;
+    const host = mounted.host;
+    expect(stripTitles(host)).toEqual(["Agent", "One", "Two"]);
+
+    const [agent, , two] = [...host.querySelectorAll("div[draggable]")];
+    if (!agent || !two) throw new Error("tabs not rendered");
+    const data = new Map<string, string>();
+    fireDrag(agent, "dragstart", data);
+    fireDrag(two, "dragover", data, 1000);
+    // A browser renders between dragover and drop; the drop reads that state.
+    await settle();
+    fireDrag(two, "drop", data, 1000);
+    await settle();
+
+    expect(stripTitles(host)).toEqual(["One", "Two", "Agent"]);
+    const saved = JSON.parse(localStorage.getItem(storageKeyFor(SURFACE_KEY)) ?? "{}");
+    expect(saved.order).toEqual(["t1", "t2", "pinned:agent"]);
+    expect(saved.tabs.map((t: { id: string }) => t.id)).toEqual(["t1", "t2"]);
+  });
+});
+
 afterAll(resetSidecarApi);
