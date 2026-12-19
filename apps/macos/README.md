@@ -181,18 +181,31 @@ Native:
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
   folded repo stays folded), nest stacked PRs under their bottom PR, and
-  show stars and, on GitHub, a CI badge. A PR opens in place: status,
+  show stars and, on GitHub, a CI badge ("CI unknown" when it couldn't
+  be read, asked again on the next reload). A filter box narrows every
+  list by title, repo, author or number; ↑ and ↓ pick a row and Return
+  opens it, and a row's context menu opens it, opens it externally,
+  copies its link, stars it or opens it in a review workspace. A list
+  that fails to load says why with a Retry. A PR opens in place: status,
   review and merge actions, the PR's workspace, Open in review
   workspace, the conflict banner and a note when it moved since your
   last review, then the description and comments, reviewers, stack,
   checks and the changed files. Files have viewed boxes and comment
   counts; their diffs fold once viewed, and a click on a line number
-  comments there (shift-click for a range). The provider, list and open
+  comments there (shift-click for a range). Keys: J and K for the next
+  or previous file, N for the next unviewed one, V to mark the picked
+  file viewed, Esc or ⌘[ to go back. While the app is in front the open
+  PR is read again every minute, so checks and reviews update, and a new
+  push reloads the diff. A failed read has a Retry, and a view that
+  couldn't be recorded in Activity says so. The provider, list and open
   PR come back after a relaunch.
   - Not as on the web: diffs are unified only, with no Whole file or
     more context, no "?" questions about lines, and no guided review or
     flow diagram. Those are in a review workspace (Open in review
     workspace).
+  - Mac only for now: the list filter, the arrow keys and row context
+    menu, the J/K/N/V keys, the "CI unknown" badge and the minute poll
+    of the open PR.
 - **Review.** Review workspaces, as on the web's Review page. The list
   takes a PR link or `repo#12` to start one. A workspace has a nav
   (sections, changed files with viewed boxes and must-read stars, all

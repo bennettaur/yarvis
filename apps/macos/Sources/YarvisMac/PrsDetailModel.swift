@@ -16,7 +16,15 @@ final class PrsDetailModel: PrProviderSource {
         didSet {
             guard detail.value != oldValue.value else { return }
             bar.detailChanged()
-            if detail.value?.headSha != oldValue.value?.headSha { loadReviewMark() }
+            if detail.value?.headSha != oldValue.value?.headSha {
+                loadReviewMark()
+                // A push seen by the poll: the diff and GitHub's viewed set
+                // moved with it. The first read has nothing to reload.
+                if oldValue.value != nil {
+                    loadFiles(force: true)
+                    loadViewed()
+                }
+            }
         }
     }
     private(set) var stack = Loaded<PrStack?>()
@@ -52,6 +60,18 @@ final class PrsDetailModel: PrProviderSource {
     /// through a stack doesn't make the section vanish and come back.
     private let heldStack: PrStack?
     private var viewRecorded = false
+    /// Why logging this view to the activity feed failed.
+    private(set) var recordViewError: String?
+    /// Reads this model started itself, by what they read, cancelled when
+    /// another PR opens. The detail, stack and files reads go through
+    /// `loadInto`, whose generation check drops a late answer instead.
+    private var readTasks: [String: Task<Void, Never>] = [:]
+
+    /// Starts a read under `key`, cancelling one still running there.
+    private func startRead(_ key: String, _ work: @escaping @MainActor () async -> Void) {
+        readTasks[key]?.cancel()
+        readTasks[key] = Task { await work() }
+    }
 
     init(client: YarvisClient, server: URL, app: AppModel, summary: PrSummary, heldStack: PrStack? = nil) {
         self.client = client
@@ -61,7 +81,11 @@ final class PrsDetailModel: PrProviderSource {
         bar = ReviewPrBarModel(source: self, app: app)
     }
 
-    func stop() { bar.stop() }
+    func stop() {
+        bar.stop()
+        for task in readTasks.values { task.cancel() }
+        readTasks = [:]
+    }
 
     var ref: PrRef { summary.ref }
 
@@ -111,9 +135,15 @@ final class PrsDetailModel: PrProviderSource {
 
     func invalidateLastReview() { loadReviewMark() }
 
-    func refreshProvider() {
+    /// The poll while the detail is on screen: the detail carries the checks
+    /// and reviews, the stack its layers' states. A new head reloads the diff.
+    func refreshLive() {
         loadDetail(force: true)
         loadStack(force: true)
+    }
+
+    func refreshProvider() {
+        refreshLive()
         loadFiles(force: true)
         loadViewed()
     }
@@ -128,7 +158,14 @@ final class PrsDetailModel: PrProviderSource {
         guard recordView, !viewRecorded else { return }
         viewRecorded = true
         let summary = summary
-        Task { [client] in try? await client.recordPrViewed(summary) }
+        // A write, so it isn't in `readTasks`: opening another PR doesn't undo the view.
+        Task { [client] in
+            do {
+                try await client.recordPrViewed(summary)
+            } catch {
+                recordViewError = "Couldn't record this view in Activity: \(error.localizedDescription)"
+            }
+        }
     }
 
     // MARK: Diffs
@@ -164,6 +201,23 @@ final class PrsDetailModel: PrProviderSource {
         if open { loadDiff(path) }
     }
 
+    /// J and K: the file `delta` places from the one last picked, in the list's order.
+    func stepFile(by delta: Int) {
+        if let path = stepSelection(fileOrder, from: selectedFile, by: delta) { jump(to: path) }
+    }
+
+    /// N: the next file not yet viewed.
+    func jumpToNextUnviewed() {
+        guard let viewed else { return }
+        if let path = nextUnviewedFile(fileOrder, viewed: viewed, after: selectedFile) { jump(to: path) }
+    }
+
+    /// V: marks the file last picked viewed, or unviewed.
+    func toggleSelectedViewed() {
+        guard let path = selectedFile, filesByPath[path] != nil else { return }
+        toggleViewed(path)
+    }
+
     /// Opens the file's diff and scrolls to it.
     func jump(to path: String) {
         selectedFile = path
@@ -186,11 +240,13 @@ final class PrsDetailModel: PrProviderSource {
         fileDiffs[path] = pending
         let ref = ref
         let generation = diffGeneration
-        Task { [client] in
+        let client = client
+        startRead("diff:\(path)") { [self] in
             var next = Loaded<PrFile>()
             do {
                 next.value = try await client.prFileDiff(ref, file: file)
             } catch {
+                if Task.isCancelled { return }
                 next.error = error.localizedDescription
             }
             guard diffGeneration == generation else { return }
@@ -210,12 +266,13 @@ final class PrsDetailModel: PrProviderSource {
             return
         }
         let ref = ref
-        Task {
+        startRead("viewed") { [self] in
             do {
                 viewed = Set(try await client.viewedFiles(ref))
                 viewedError = nil
                 seedOpenFiles()
             } catch {
+                if Task.isCancelled { return }
                 viewedError = error.localizedDescription
                 seedOpenFiles(fallback: [])
             }
