@@ -5,23 +5,32 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
+use yarvis_llm::error::redact_secrets;
 
-/// Serializes claims across instances, so two can't both see a free slot and
-/// both take it. Any constant unique among the app's advisory locks.
-const CLAIM_LOCK_KEY: i64 = 0x6f_6666_6c6f_6164;
+/// Serializes claims and enqueues across instances, so two can't both see a
+/// free slot, or room under a cap, and both take it.
+const QUEUE_LOCK_KEY: i64 = 0x6f_6666_6c6f_6164; // "offload" in ASCII
 
 /// A running task whose heartbeat is older than this belonged to a server
 /// that stopped. Several heartbeats long, so a slow database round trip
 /// doesn't fail a live task.
-pub const STALE_AFTER_SECS: i64 = 120;
+const STALE_AFTER_SECS: i64 = 120;
 
 /// Most tasks one workspace may have waiting. A session looping on
 /// `offload_task` would otherwise bury everyone else's tasks.
 pub const MAX_QUEUED_PER_WORKSPACE: i64 = 20;
 
+/// Most tasks waiting across every workspace. The workspace header is the
+/// caller's choice, so the per-workspace cap alone doesn't bound the queue.
+pub const MAX_QUEUED_TOTAL: i64 = 50;
+
+/// How long a finished task is kept. Its context can hold pasted logs, and
+/// nothing reads a task once its session has collected the result.
+const KEEP_FINISHED_DAYS: i32 = 7;
+
 /// Longest answer kept. The point of offloading is a short answer, and this
 /// one is read back into the session's context.
-pub const MAX_RESULT_CHARS: usize = 8000;
+const MAX_RESULT_CHARS: usize = 8000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +53,7 @@ impl TaskStatus {
 pub struct OffloadTask {
     pub id: Uuid,
     pub workspace_id: Option<Uuid>,
+    /// Who does the work: `yarvis` for the Yarvis agent.
     pub assistant: String,
     pub task: String,
     pub context: Option<String>,
@@ -73,7 +83,12 @@ pub struct NewTask<'a> {
 
 #[derive(Debug)]
 pub enum EnqueueError {
+    /// The caller's workspace has [`MAX_QUEUED_PER_WORKSPACE`] waiting.
+    WorkspaceFull,
+    /// [`MAX_QUEUED_TOTAL`] are waiting across every workspace.
     QueueFull,
+    /// The workspace the header names doesn't exist.
+    NoSuchWorkspace,
     Db(sqlx::Error),
 }
 
@@ -84,14 +99,22 @@ impl From<sqlx::Error> for EnqueueError {
 }
 
 pub async fn enqueue(db: &PgPool, input: NewTask<'_>) -> Result<OffloadTask, EnqueueError> {
-    let waiting: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM offload_tasks
-         WHERE status = 'queued' AND workspace_id IS NOT DISTINCT FROM $1",
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(QUEUE_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
+    let (total, mine): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COUNT(*) FILTER (WHERE workspace_id IS NOT DISTINCT FROM $1)
+         FROM offload_tasks WHERE status = 'queued'",
     )
     .bind(input.workspace_id)
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await?;
-    if waiting >= MAX_QUEUED_PER_WORKSPACE {
+    if mine >= MAX_QUEUED_PER_WORKSPACE {
+        return Err(EnqueueError::WorkspaceFull);
+    }
+    if total >= MAX_QUEUED_TOTAL {
         return Err(EnqueueError::QueueFull);
     }
     let task = sqlx::query_as(concat!(
@@ -102,9 +125,20 @@ pub async fn enqueue(db: &PgPool, input: NewTask<'_>) -> Result<OffloadTask, Enq
     .bind(input.workspace_id)
     .bind(input.assistant)
     .bind(input.task)
-    .bind(input.context)
-    .fetch_one(db)
-    .await?;
+    .bind(input.context.map(redact_secrets))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| {
+        let missing_workspace = e
+            .as_database_error()
+            .is_some_and(|d| d.is_foreign_key_violation());
+        if missing_workspace {
+            EnqueueError::NoSuchWorkspace
+        } else {
+            EnqueueError::Db(e)
+        }
+    })?;
+    tx.commit().await?;
     Ok(task)
 }
 
@@ -120,6 +154,22 @@ pub async fn get_task(
         columns!(),
         " FROM offload_tasks WHERE id = $1 AND workspace_id IS NOT DISTINCT FROM $2"
     ))
+    .bind(id)
+    .bind(workspace_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// Just a task's status, for a caller polling until it finishes.
+pub async fn task_status(
+    db: &PgPool,
+    id: Uuid,
+    workspace_id: Option<Uuid>,
+) -> sqlx::Result<Option<TaskStatus>> {
+    sqlx::query_scalar(
+        "SELECT status FROM offload_tasks
+         WHERE id = $1 AND workspace_id IS NOT DISTINCT FROM $2",
+    )
     .bind(id)
     .bind(workspace_id)
     .fetch_optional(db)
@@ -154,7 +204,7 @@ pub async fn claim_next(
 ) -> sqlx::Result<Option<OffloadTask>> {
     let mut tx = db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(CLAIM_LOCK_KEY)
+        .bind(QUEUE_LOCK_KEY)
         .execute(&mut *tx)
         .await?;
     sqlx::query(
@@ -171,6 +221,9 @@ pub async fn claim_next(
             .fetch_one(&mut *tx)
             .await?;
     if running >= i64::from(max_running) {
+        // Committed, not dropped: a full queue is when the stale sweep above
+        // matters most, since a dead task is what holds the slot.
+        tx.commit().await?;
         return Ok(None);
     }
     // A cancel doesn't take the claim lock, so the status is checked again
@@ -208,8 +261,8 @@ pub async fn heartbeat(db: &PgPool, id: Uuid) -> sqlx::Result<Option<TaskStatus>
 /// cancelled.
 pub async fn finish(db: &PgPool, id: Uuid, outcome: Result<String, String>) -> sqlx::Result<()> {
     let (status, result, error) = match outcome {
-        Ok(text) => (TaskStatus::Succeeded, Some(cap(&text)), None),
-        Err(e) => (TaskStatus::Failed, None, Some(cap(&e))),
+        Ok(text) => (TaskStatus::Succeeded, Some(truncate_result(&text)), None),
+        Err(e) => (TaskStatus::Failed, None, Some(truncate_result(&e))),
     };
     sqlx::query(
         "UPDATE offload_tasks SET status = $2, result = $3, error = $4, finished_at = now()
@@ -243,9 +296,25 @@ pub async fn cancel(
     get_task(db, id, workspace_id).await
 }
 
-fn cap(text: &str) -> String {
+/// Deletes finished tasks past [`KEEP_FINISHED_DAYS`]. Answers how many.
+pub async fn prune_finished(db: &PgPool) -> sqlx::Result<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM offload_tasks
+         WHERE status IN ('succeeded', 'failed', 'cancelled')
+           AND finished_at < now() - make_interval(days => $1)",
+    )
+    .bind(KEEP_FINISHED_DAYS)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
+/// Cuts text past [`MAX_RESULT_CHARS`], saying it did, after redacting
+/// anything shaped like a credential, since it is stored and shown.
+fn truncate_result(text: &str) -> String {
+    let text = redact_secrets(text);
     match text.char_indices().nth(MAX_RESULT_CHARS) {
         Some((at, _)) => format!("{}\n…(truncated)", &text[..at]),
-        None => text.to_string(),
+        None => text,
     }
 }

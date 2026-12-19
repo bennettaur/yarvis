@@ -478,7 +478,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   Any caller also gets the `offload_*` tools (`features/offload/`), which
   queue a task for the `offload-agent` specialist, a read-only delegated run,
   and hand its answer back fenced. A task is scoped to the workspace the
-  header names, which is convenience, not a boundary. The queue is one table
+  header names, which is convenience, not a boundary: the agent reads every
+  workspace and memory, so the bare MCP token now reaches those reads too. The queue is one table
   for the whole database, claimed under an advisory lock so instances share
   `offload.maxConcurrent`, and a heartbeat both keeps a claim alive and
   carries a cancel sent through another instance.

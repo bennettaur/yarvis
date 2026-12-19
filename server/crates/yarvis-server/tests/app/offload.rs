@@ -14,7 +14,7 @@ use yarvis_server::AppState;
 use yarvis_server::features::offload::State;
 use yarvis_server::features::offload::config::{OffloadConfig, save_offload_config};
 use yarvis_server::features::offload::runner::Executor;
-use yarvis_server::features::offload::store::{OffloadTask, claim_next};
+use yarvis_server::features::offload::store::{OffloadTask, claim_next, prune_finished};
 
 use crate::common::features::Api;
 use crate::common::until;
@@ -36,6 +36,12 @@ impl Executor for Gate {
         cancel: CancellationToken,
     ) -> Result<String, String> {
         self.started.lock().unwrap().push(task.task.clone());
+        match task.task.as_str() {
+            "fail" => return Err("the provider said no".into()),
+            "panic" => panic!("the executor fell over"),
+            "long" => return Ok("x".repeat(9000)),
+            _ => {}
+        }
         tokio::select! {
             permit = self.permits.acquire() => {
                 permit.unwrap().forget();
@@ -200,6 +206,12 @@ async fn waits_for_the_result_when_asked_to() {
     let offload = Offload::new(1).await;
     let task = offload.enqueue("a", &[]).await;
     offload.until_started(1).await;
+    // Without a wait the task is still running, so a succeeded answer below
+    // can only come from waiting.
+    assert_eq!(
+        offload.status(&task["taskId"], &[]).await["status"],
+        "running"
+    );
     let gate = offload.gate.clone();
     let waiting = offload.mcp.ok(
         "offload_status",
@@ -207,12 +219,82 @@ async fn waits_for_the_result_when_asked_to() {
         &[],
     );
     let release = async {
-        // Released only after the wait has started reading.
         tokio::task::yield_now().await;
         gate.release(1);
     };
     let (answer, ()) = tokio::join!(waiting, release);
     assert_eq!(answer["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn answers_running_when_the_wait_runs_out() {
+    let offload = Offload::new(1).await;
+    let task = offload.enqueue("a", &[]).await;
+    offload.until_started(1).await;
+    let answer = offload
+        .mcp
+        .ok(
+            "offload_status",
+            json!({ "taskId": task["taskId"], "waitSeconds": 1 }),
+            &[],
+        )
+        .await;
+    assert_eq!(answer["status"], "running");
+}
+
+#[tokio::test]
+async fn reports_a_failed_task_and_starts_the_next() {
+    let offload = Offload::new(1).await;
+    let failing = offload.enqueue("fail", &[]).await;
+    let next = offload.enqueue("next", &[]).await;
+    let failed = offload.until_status(&failing["taskId"], "failed").await;
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.starts_with("<offload-result-"), "{error}");
+    assert!(error.contains("the provider said no"), "{error}");
+    assert!(failed["finishedAt"].is_string());
+    offload.until_status(&next["taskId"], "running").await;
+}
+
+#[tokio::test]
+async fn fails_a_task_whose_executor_panics_and_frees_its_slot() {
+    let offload = Offload::new(1).await;
+    let crashing = offload.enqueue("panic", &[]).await;
+    let next = offload.enqueue("next", &[]).await;
+    let failed = offload.until_status(&crashing["taskId"], "failed").await;
+    assert!(
+        failed["error"].as_str().unwrap().contains("crashed"),
+        "{failed}"
+    );
+    offload.until_status(&next["taskId"], "running").await;
+}
+
+#[tokio::test]
+async fn cuts_a_long_result() {
+    let offload = Offload::new(1).await;
+    let task = offload.enqueue("long", &[]).await;
+    let done = offload.until_status(&task["taskId"], "succeeded").await;
+    let result = done["result"].as_str().unwrap();
+    assert!(result.contains("…(truncated)"), "{}", result.len());
+    assert!(result.len() < 8200, "{}", result.len());
+}
+
+#[tokio::test]
+async fn starts_waiting_tasks_when_the_limit_is_raised() {
+    let offload = Offload::new(1).await;
+    let a = offload.enqueue("a", &[]).await;
+    offload.until_status(&a["taskId"], "running").await;
+    let b = offload.enqueue("b", &[]).await;
+    let (status, body) = offload
+        .mcp
+        .api
+        .call(
+            "PUT",
+            "/api/offload/config",
+            Some(json!({ "maxConcurrent": 2, "timeoutMinutes": 15, "yarvisTier": "max" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    offload.until_status(&b["taskId"], "running").await;
 }
 
 #[tokio::test]
@@ -335,6 +417,97 @@ async fn refuses_a_task_past_the_workspaces_waiting_limit() {
 }
 
 #[tokio::test]
+async fn refuses_a_task_once_the_whole_queue_is_full() {
+    let offload = Offload::new(1).await;
+    let theirs = offload.workspace("theirs").await;
+    sqlx::query(
+        "INSERT INTO offload_tasks (workspace_id, assistant, task)
+         SELECT $1, 'yarvis', 'filler ' || n FROM generate_series(1, 50) AS n",
+    )
+    .bind(theirs)
+    .execute(offload.mcp.api.db())
+    .await
+    .unwrap();
+    let refused = offload
+        .mcp
+        .call("offload_task", json!({ "task": "one more" }), &[])
+        .await;
+    assert!(refused.is_error());
+    assert!(
+        refused.text().contains("across every workspace"),
+        "{}",
+        refused.text()
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_task_from_a_workspace_that_doesnt_exist() {
+    let offload = Offload::new(1).await;
+    let refused = offload
+        .mcp
+        .call(
+            "offload_task",
+            json!({ "task": "a" }),
+            &in_workspace(Uuid::new_v4()),
+        )
+        .await;
+    assert!(refused.is_error());
+    assert!(
+        refused.text().contains("doesn't exist"),
+        "{}",
+        refused.text()
+    );
+}
+
+#[tokio::test]
+async fn removes_finished_tasks_after_a_week() {
+    let api = Api::new().await;
+    let db = api.db();
+    sqlx::query(
+        "INSERT INTO offload_tasks (assistant, task, status, finished_at) VALUES
+           ('yarvis', 'old', 'succeeded', now() - interval '8 days'),
+           ('yarvis', 'recent', 'succeeded', now() - interval '1 day')",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(prune_finished(db).await.unwrap(), 1);
+    let left: Vec<String> = sqlx::query_scalar("SELECT task FROM offload_tasks")
+        .fetch_all(db)
+        .await
+        .unwrap();
+    assert_eq!(left, vec!["recent"]);
+}
+
+#[tokio::test]
+async fn fails_a_stopped_servers_task_even_when_the_limit_is_reached() {
+    let api = Api::new().await;
+    let db = api.db();
+    let stale: Uuid = sqlx::query_scalar(
+        "INSERT INTO offload_tasks (assistant, task, status, started_at, heartbeat_at)
+         VALUES ('yarvis', 'stale', 'running', now() - interval '1 hour', now() - interval '1 hour')
+         RETURNING id",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO offload_tasks (assistant, task, status, started_at, heartbeat_at)
+         VALUES ('yarvis', 'live', 'running', now(), now())",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert!(claim_next(db, 1, "test").await.unwrap().is_none());
+    let status: String = sqlx::query_scalar("SELECT status::text FROM offload_tasks WHERE id = $1")
+        .bind(stale)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(status, "failed");
+}
+
+#[tokio::test]
 async fn fails_a_running_task_whose_server_stopped_and_starts_the_next() {
     let api = Api::new().await;
     let db = api.db();
@@ -390,6 +563,147 @@ async fn offers_the_tools_to_a_session_with_no_workspace() {
             names.contains(&tool.to_string()),
             "{tool} missing from {names:?}"
         );
+    }
+}
+
+/// The real Yarvis agent, on a fake chat provider saved as the medium tier.
+mod yarvis_agent {
+    use axum::body::Bytes;
+    use axum::http::header;
+    use axum::response::IntoResponse;
+    use yarvis_llm::catalog::{ModelCapability, ModelInfo};
+    use yarvis_llm::complexity::ComplexityTier;
+    use yarvis_llm::registry::CustomProviderApiKind;
+    use yarvis_server::custom_providers::set_custom_provider_secret;
+    use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
+    use yarvis_server::settings::SectionUpdate;
+
+    use super::*;
+
+    type Bodies = Arc<Mutex<Vec<Value>>>;
+
+    /// Answers every chat request with `reply`, streamed or not as asked,
+    /// and keeps the bodies it was sent.
+    async fn fake_provider(reply: &'static str) -> (String, Bodies) {
+        let bodies = Bodies::default();
+        let log = bodies.clone();
+        let router = axum::Router::new().fallback(move |body: Bytes| {
+            let log = log.clone();
+            async move {
+                let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let streamed = body["stream"] == true;
+                log.lock().unwrap().push(body);
+                if streamed {
+                    let chunk = |delta: Value, finish: Value| {
+                        let data = json!({
+                            "id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "m1",
+                            "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+                        });
+                        format!("data: {data}\n\n")
+                    };
+                    let sse = chunk(json!({ "content": reply }), Value::Null)
+                        + &chunk(json!({}), json!("stop"))
+                        + "data: [DONE]\n\n";
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse).into_response()
+                } else {
+                    axum::Json(json!({
+                        "id": "c1", "object": "chat.completion", "created": 0, "model": "m1",
+                        "choices": [{ "index": 0, "message": { "role": "assistant", "content": reply }, "finish_reason": "stop" }],
+                        "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 },
+                    }))
+                    .into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (format!("http://{addr}/v1"), bodies)
+    }
+
+    #[tokio::test]
+    async fn runs_the_task_on_the_configured_tier_with_the_context_fenced() {
+        let api = Api::new().await;
+        let (base_url, bodies) = fake_provider("CI is green on PR 12.").await;
+        let row = create_custom_provider(
+            &api.state.settings,
+            CustomProviderInput {
+                name: "local".into(),
+                base_url,
+                api_kind: CustomProviderApiKind::OpenaiChat,
+                models: vec![ModelInfo {
+                    id: "m1".into(),
+                    capabilities: vec![ModelCapability::Chat],
+                    compact_at_tokens: None,
+                }],
+                header_names: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        set_custom_provider_secret(
+            &api.state.secrets,
+            row.id.clone(),
+            "apiKey".into(),
+            "sk-fake".into(),
+        )
+        .unwrap();
+        let provider = format!("custom:{}", row.id);
+        api.state
+            .settings
+            .with_section_async::<Value, _, _>("complexityModels", move |_| {
+                (
+                    SectionUpdate::Save(
+                        json!({ "medium": { "provider": provider, "model": "m1" } }),
+                    ),
+                    (),
+                )
+            })
+            .await
+            .unwrap();
+        save_offload_config(
+            &api.state,
+            OffloadConfig {
+                yarvis_tier: ComplexityTier::Medium,
+                ..OffloadConfig::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mcp = Mcp::on_api(api);
+
+        let task = mcp
+            .ok(
+                "offload_task",
+                json!({ "task": "Is CI green on PR 12?", "context": "CONTEXT-MARKER" }),
+                &[],
+            )
+            .await;
+        let done = until("the agent to answer", || async {
+            let current = mcp
+                .ok("offload_status", json!({ "taskId": task["taskId"] }), &[])
+                .await;
+            current["status"]
+                .as_str()
+                .is_some_and(|s| s != "queued" && s != "running")
+                .then_some(current)
+        })
+        .await;
+        assert_eq!(done["status"], "succeeded", "{done}");
+        assert!(
+            done["result"]
+                .as_str()
+                .unwrap()
+                .contains("CI is green on PR 12.")
+        );
+
+        let sent = bodies.lock().unwrap()[0].clone();
+        assert_eq!(sent["model"], "m1");
+        let prompt = sent["messages"].to_string();
+        assert!(prompt.contains("Is CI green on PR 12?"), "{prompt}");
+        // The context arrives inside the material fence, not as the task.
+        let at = prompt.find("CONTEXT-MARKER").expect("context sent");
+        assert!(prompt[..at].contains("<material-"), "{prompt}");
     }
 }
 

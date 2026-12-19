@@ -245,7 +245,8 @@ const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
     "ask_user",
     "wait_for_answer",
     // The Yarvis agent reads memory and every workspace, which a builder
-    // steered by a ticket mustn't reach through it.
+    // steered by a ticket mustn't reach through it. Like the rest of this
+    // list, it holds only while the builder sends its session token.
     "offload_task",
     "offload_status",
     "offload_cancel",
