@@ -2,7 +2,14 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { type DisplayError, formatError } from "../lib/errors";
 import ErrorNotice from "./ErrorNotice";
 import ReportErrorButton from "./ReportErrorButton";
-import { type Tab, tabLabel } from "./shell/nav";
+import { ACTIVE_TAB_KEY, NAV_ITEMS, type Tab, tabLabel } from "./shell/nav";
+import { Button } from "./ui/button";
+
+/** The error with the component stack added to its detail. */
+function withComponentStack(error: DisplayError, componentStack: string): DisplayError {
+  const stack = `Component stack:${componentStack}`;
+  return { ...error, detail: error.detail ? `${error.detail}\n\n${stack}` : stack };
+}
 
 /**
  * The last line of defence: a render error anywhere below would otherwise
@@ -22,15 +29,12 @@ export default class AppErrorBoundary extends Component<
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("[app] render failed", error, info.componentStack);
     // The component stack says which part of the page broke, which the error's
-    // own stack (minified in a packaged build) often can't.
-    if (info.componentStack) {
+    // own stack (minified in a packaged build) often can't. It only arrives
+    // here, after getDerivedStateFromError has already set the state.
+    const { componentStack } = info;
+    if (componentStack) {
       this.setState(({ error: shown }) => ({
-        error: shown && {
-          ...shown,
-          detail: [shown.detail, `Component stack:${info.componentStack}`]
-            .filter(Boolean)
-            .join("\n\n"),
-        },
+        error: shown && withComponentStack(shown, componentStack),
       }));
     }
   }
@@ -46,13 +50,9 @@ export default class AppErrorBoundary extends Component<
             error={error}
             actions={
               <>
-                <button
-                  type="button"
-                  onClick={() => window.location.reload()}
-                  className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
-                >
+                <Button variant="outline" size="xs" onClick={() => window.location.reload()}>
                   Reload
-                </button>
+                </Button>
                 <ReportErrorButton error={error} view={currentView()} />
               </>
             }
@@ -65,6 +65,6 @@ export default class AppErrorBoundary extends Component<
 
 /** The page the user was on, from the tab `App` saves as it changes. */
 function currentView(): string {
-  const tab = localStorage.getItem("yarvis.activeTab") as Tab | null;
-  return tab ? tabLabel(tab) : "unknown";
+  const tab = localStorage.getItem(ACTIVE_TAB_KEY);
+  return NAV_ITEMS.some((item) => item.id === tab) ? tabLabel(tab as Tab) : "unknown";
 }

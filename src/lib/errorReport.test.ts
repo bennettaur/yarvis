@@ -17,6 +17,19 @@ describe("redactSecrets", () => {
     ["a URL password", "https://me:s3cretpw@example.com/x", "s3cretpw"],
     ["an email address", "signed in as someone@example.com", "someone@example.com"],
     ["a home folder's user name", "/Users/someone/dev/yarvis", "someone"],
+    ["a prefixed env variable", "OPENAI_API_KEY=abcdef123456", "abcdef123456"],
+    ["a prefixed token variable", "GITHUB_TOKEN: abcdef123456", "abcdef123456"],
+    [
+      "a query-string signature",
+      "https://x.blob.core.windows.net/c?sv=1&sig=abcDEF123%2B",
+      "abcDEF123",
+    ],
+    ["a cookie header", "Cookie: session=abc123def456", "abc123def456"],
+    [
+      "a private key",
+      "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+      "MIIEpAIBAAKCAQEA",
+    ],
   ])("removes %s", (_, input, secret) => {
     expect(redactSecrets(input)).not.toContain(secret);
   });
@@ -77,6 +90,12 @@ describe("buildErrorReport", () => {
   it("fences text holding backticks so it can't close its block early", () => {
     const { body } = buildErrorReport({ ...base, error: { message: "has ``` inside" } });
     expect(body).toContain("````\nhas ``` inside\n````");
+  });
+
+  it("leaves no start of a token the title cut through", () => {
+    const message = `${"x".repeat(80)} ${githubToken}`;
+    const { title } = buildErrorReport({ ...base, error: { message } });
+    expect(title).not.toContain("ghp_");
   });
 
   it("says why the log is missing", () => {

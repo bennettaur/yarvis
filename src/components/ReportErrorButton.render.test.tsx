@@ -5,6 +5,7 @@ import { resetSidecarApi, stubSidecarApi } from "../test/sidecarApi";
 
 const githubToken = `ghp_${"b2".repeat(18)}`;
 const sent: { path: string; method: string; body: Record<string, unknown> | null }[] = [];
+let logsFail = false;
 
 stubSidecarApi({
   sidecarFetch: async (path: string, init: RequestInit = {}) => {
@@ -14,6 +15,8 @@ stubSidecarApi({
       body: init.body ? JSON.parse(String(init.body)) : null,
     });
     if (path.startsWith("/api/logs")) {
+      if (logsFail)
+        return new Response(JSON.stringify({ error: "log tail unavailable" }), { status: 500 });
       return new Response(
         JSON.stringify({
           entries: [
@@ -42,6 +45,7 @@ let unmount = () => {};
 afterEach(() => {
   unmount();
   sent.length = 0;
+  logsFail = false;
 });
 afterAll(resetSidecarApi);
 
@@ -79,9 +83,19 @@ describe("ReportErrorButton", () => {
     expect(sent.some((s) => s.method === "POST")).toBe(false);
     button(host, "Create")?.click();
     await waitFor(() => host.textContent?.includes("Reported as #901") ?? false, "the filed note");
+    // Filed once; the button goes so a second press can't file a duplicate.
+    expect(button(host, "Report this error")).toBeUndefined();
     const post = sent.find((s) => s.method === "POST");
     expect(post?.path).toBe("/api/issues/github/create/bennettaur/yarvis");
     expect(String(post?.body?.body)).toContain("Provider returned 500");
+  });
+
+  it("still opens the report when the server log can't be read", async () => {
+    logsFail = true;
+    const host = await openReport();
+    const body = host.querySelector("textarea")?.value ?? "";
+    expect(body).toContain("Couldn't read the server log");
+    expect(body).toContain("Provider returned 500");
   });
 
   it("files nothing when the dialog is cancelled", async () => {

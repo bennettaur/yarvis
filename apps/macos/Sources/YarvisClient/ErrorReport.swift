@@ -13,34 +13,47 @@ public enum ErrorReport {
     public static let logLines = 40
 
     // Caps that keep a report well under GitHub's 65,536-character body limit.
+    private static let messageChars = 4000
     private static let detailChars = 8000
     private static let logLineChars = 500
     private static let titleChars = 100
 
-    /// Each pattern and its replacement, applied in order; the same list as the
-    /// web's `REDACTIONS`. Private keys and URL passwords go first, so the
-    /// generic `name=value` rule can't half-match them.
-    private static let redactions: [(NSRegularExpression, String)] = ([
-        (#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]", false),
-        (#"([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@", true),
-        (#"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 [redacted]", true),
-        (#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"#, "[redacted]", false),
-        (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[redacted]", false),
-        (#"\b((?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", true),
-        (#"\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#, "[email]", false),
-        (#"(/Users/|/home/|[A-Z]:\\Users\\)[^/\\\s]+"#, "$1[user]", false),
-    ] as [(String, String, Bool)]).map { pattern, replacement, ignoreCase in
-        // swiftlint:disable:next force_try
-        (try! NSRegularExpression(pattern: pattern, options: ignoreCase ? [.caseInsensitive] : []), replacement)
+    private struct Rule {
+        let regex: NSRegularExpression
+        let replacement: String
+
+        init(_ pattern: String, _ replacement: String, ignoringCase: Bool = false) {
+            // The patterns are literals, checked by the tests.
+            // swiftlint:disable:next force_try
+            regex = try! NSRegularExpression(pattern: pattern, options: ignoringCase ? [.caseInsensitive] : [])
+            self.replacement = replacement
+        }
     }
+
+    /// Applied in order; the same list as the web's `REDACTIONS`. Private keys
+    /// and URL passwords go first, so the generic `name=value` rule can't
+    /// half-match them.
+    private static let rules: [Rule] = [
+        Rule(#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"#, "[redacted private key]"),
+        Rule(#"([a-z][a-z0-9+.-]*://)[^\s/:@]+:[^\s/@]+@"#, "$1[redacted]@", ignoringCase: true),
+        Rule(#"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 [redacted]", ignoringCase: true),
+        Rule(#"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"#, "[redacted]"),
+        Rule(#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[redacted]"),
+        Rule(#"\b((?:set-)?cookie\s*:\s*)[^\n]+"#, "$1[redacted]", ignoringCase: true),
+        Rule(#"([?&](?:sig|signature|key|api[_-]?key|access[_-]?token|token|code|session|auth)=)[^&\s#"']+"#, "$1[redacted]", ignoringCase: true),
+        Rule(#"\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+"#, "$1[redacted]", ignoringCase: true),
+        Rule(#"\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"#, "[email]"),
+        Rule(#"(/Users/|/home/|[A-Z]:\\Users\\)[^/\\\s]+"#, "$1[user]"),
+    ]
 
     /// Removes what a public issue mustn't carry: tokens, keys, passwords,
     /// email addresses and the user's name in home folder paths. It works by
     /// pattern and can miss a secret with no recognizable shape, which is why
     /// the report is shown for review first.
     public static func redactSecrets(_ text: String) -> String {
-        redactions.reduce(text) { out, rule in
-            rule.0.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: rule.1)
+        rules.reduce(text) { out, rule in
+            rule.regex.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out),
+                                                withTemplate: rule.replacement)
         }
     }
 
@@ -50,7 +63,7 @@ public enum ErrorReport {
                              logLines: [String], logError: String? = nil) -> (title: String, body: String) {
         let firstLine = message.split(separator: "\n", omittingEmptySubsequences: false).first
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        let title = redactSecrets(clip("Error report: \(firstLine.isEmpty ? "Unknown error" : firstLine)", titleChars))
+        let title = safe("Error report: \(firstLine.isEmpty ? "Unknown error" : firstLine)", titleChars)
 
         var lines = [
             "## What happened", "",
@@ -60,10 +73,10 @@ public enum ErrorReport {
             "- **App version:** \(appVersion)",
             "- **OS:** \(os)", "",
             "### Message", "",
-            fenced(message),
+            fenced(safe(message, messageChars)),
         ]
         if let detail, !detail.isEmpty {
-            lines += ["", "### Details", "", fenced(clip(detail, detailChars))]
+            lines += ["", "### Details", "", fenced(safe(detail, detailChars))]
         }
         lines += ["", "### Recent server log", ""]
         if let logError {
@@ -71,10 +84,16 @@ public enum ErrorReport {
         } else if logLines.isEmpty {
             lines.append("_The server logged nothing at info level or above._")
         } else {
-            lines.append(fenced(logLines.map { clip($0, logLineChars) }.joined(separator: "\n")))
+            lines.append(fenced(logLines.map { safe($0, logLineChars) }.joined(separator: "\n")))
         }
         lines += ["", "_Filed from Yarvis's Report this error._"]
         return (title, redactSecrets(lines.joined(separator: "\n")))
+    }
+
+    /// Redacted, then clipped: clipping first could cut a token below the
+    /// length its pattern needs and leave its start in a public issue.
+    private static func safe(_ text: String, _ max: Int) -> String {
+        clip(redactSecrets(text), max)
     }
 
     private static func clip(_ text: String, _ max: Int) -> String {

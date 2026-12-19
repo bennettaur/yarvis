@@ -1,23 +1,23 @@
 // A named import, so the bundle carries the version and not the whole manifest.
 import { version } from "../../package.json";
-import type { DisplayError } from "./errors";
+import { type DisplayError, formatError } from "./errors";
 import { formatEntry, getLogs } from "./logs";
 import { inTauri } from "./server";
 
-/**
- * "Report this error": a failure written up as a GitHub issue on Yarvis's own
- * repo, with what a maintainer needs to chase it — the view it happened on,
- * the error and its detail, the app version, the OS and the server's recent
- * log. The issue is public, so everything passes through `redactSecrets`
- * first, and the user reads and edits the result before anything is filed.
- */
+// "Report this error": a failure written up as a GitHub issue on Yarvis's own
+// repo, with the view it happened on, the error and its detail, the app
+// version, the OS and the server's recent log. The issue is public, so every
+// piece passes through `redactSecrets`, and the user reads and edits the
+// result before anything is filed. `ErrorReport.swift` in the Mac app is a
+// twin of this file: keep the rules and caps in step.
 
-/** The repo reports are filed in. The server accepts it as a create target even when the user doesn't pull its issues. */
+/** Where reports go; the server's create route accepts it unconfigured (`YARVIS_REPO`). */
 export const ERROR_REPORT_REPO = { owner: "bennettaur", repo: "yarvis" } as const;
 
 /** How many of the server's newest log lines a report carries. */
-export const REPORT_LOG_LINES = 40;
+const REPORT_LOG_LINES = 40;
 /** Caps that keep a report well under GitHub's 65,536-character body limit. */
+const MESSAGE_CHARS = 4000;
 const DETAIL_CHARS = 8000;
 const LOG_LINE_CHARS = 500;
 const TITLE_CHARS = 100;
@@ -44,9 +44,17 @@ const REDACTIONS: [RegExp, string][] = [
   ],
   // A JSON web token: three base64url segments, the first a JSON header.
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, REDACTED],
-  // A value named like a secret, as `name=value`, `name: value` or JSON.
+  // A cookie header carries a session: drop the rest of the line.
+  [/\b((?:set-)?cookie\s*:\s*)[^\n]+/gi, `$1${REDACTED}`],
+  // A credential in a query string, such as an Azure SAS `sig`.
   [
-    /\b((?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
+    /([?&](?:sig|signature|key|api[_-]?key|access[_-]?token|token|code|session|auth)=)[^&\s#"']+/gi,
+    `$1${REDACTED}`,
+  ],
+  // A value named like a secret, as `name=value`, `name: value` or JSON.
+  // Prefixed names (`OPENAI_API_KEY`, `GITHUB_TOKEN`) count too.
+  [
+    /\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|token|secret|secret[_-]?access[_-]?key|client[_-]?secret|password|passwd|pwd|otp|totp)["']?\s*[:=]\s*["']?)[^\s"'&,;}]+/gi,
     `$1${REDACTED}`,
   ],
   [/\b(?!git@)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[email]"],
@@ -90,10 +98,16 @@ function fenced(text: string): string {
   return `${fence}\n${text}\n${fence}`;
 }
 
+/**
+ * Redacted, then clipped: clipping first could cut a token below the length
+ * its pattern needs and leave its start in a public issue.
+ */
+const safe = (text: string, max: number) => clip(redactSecrets(text), max);
+
 /** The issue's title and Markdown body, redacted. */
 export function buildErrorReport(input: ErrorReportInput): { title: string; body: string } {
   const firstLine = input.error.message.split("\n")[0].trim() || "Unknown error";
-  const title = redactSecrets(clip(`Error report: ${firstLine}`, TITLE_CHARS));
+  const title = safe(`Error report: ${firstLine}`, TITLE_CHARS);
 
   const sections = [
     "## What happened",
@@ -108,18 +122,18 @@ export function buildErrorReport(input: ErrorReportInput): { title: string; body
     "",
     "### Message",
     "",
-    fenced(input.error.message),
+    fenced(safe(input.error.message, MESSAGE_CHARS)),
   ];
   if (input.error.detail) {
-    sections.push("", "### Details", "", fenced(clip(input.error.detail, DETAIL_CHARS)));
+    sections.push("", "### Details", "", fenced(safe(input.error.detail, DETAIL_CHARS)));
   }
-  sections.push("", `### Recent server log`, "");
+  sections.push("", "### Recent server log", "");
   if (input.logError) {
     sections.push(`_Couldn't read the server log: ${input.logError}_`);
   } else if (input.logLines.length === 0) {
     sections.push("_The server logged nothing at info level or above._");
   } else {
-    sections.push(fenced(input.logLines.map((line) => clip(line, LOG_LINE_CHARS)).join("\n")));
+    sections.push(fenced(input.logLines.map((line) => safe(line, LOG_LINE_CHARS)).join("\n")));
   }
   sections.push("", "_Filed from Yarvis's Report this error._");
 
@@ -139,16 +153,20 @@ export async function gatherErrorReport(
   view: string,
   error: DisplayError,
 ): Promise<{ title: string; body: string }> {
-  const logs = await getLogs({ minLevel: "info", limit: REPORT_LOG_LINES }).then(
-    (page) => ({ lines: page.entries.map(formatEntry), error: undefined }),
-    (e: unknown) => ({ lines: [], error: e instanceof Error ? e.message : String(e) }),
-  );
+  let logLines: string[] = [];
+  let logError: string | undefined;
+  try {
+    const page = await getLogs({ minLevel: "info", limit: REPORT_LOG_LINES });
+    logLines = page.entries.map(formatEntry);
+  } catch (e) {
+    logError = formatError(e).message;
+  }
   return buildErrorReport({
     view,
     error,
     appVersion: `${version} (${inTauri() ? "desktop app" : "browser"})`,
     os: describeOs(navigator.userAgent),
-    logLines: logs.lines,
-    logError: logs.error,
+    logLines,
+    logError,
   });
 }

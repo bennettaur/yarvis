@@ -18,6 +18,11 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         ("https://me:s3cretpw@example.com/x", "s3cretpw"),
         ("signed in as someone@example.com", "someone@example.com"),
         ("/Users/someone/dev/yarvis", "someone"),
+        ("OPENAI_API_KEY=abcdef123456", "abcdef123456"),
+        ("GITHUB_TOKEN: abcdef123456", "abcdef123456"),
+        ("https://x.blob.core.windows.net/c?sv=1&sig=abcDEF123%2B", "abcDEF123"),
+        ("Cookie: session=abc123def456", "abc123def456"),
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "MIIEpAIBAAKCAQEA"),
     ])
     func removesSecrets(input: String, secret: String) {
         #expect(!ErrorReport.redactSecrets(input).contains(secret))
@@ -58,6 +63,12 @@ private let jwt = "eyJ\(String(repeating: "h", count: 12)).\(String(repeating: "
         let report = ErrorReport.build(view: "Chat", message: "has ``` inside", detail: nil,
                                        appVersion: "0.1.0", os: "macOS", logLines: [])
         #expect(report.body.contains("````\nhas ``` inside\n````"))
+    }
+
+    @Test func leavesNoStartOfATokenTheTitleCutThrough() {
+        let report = ErrorReport.build(view: "Chat", message: String(repeating: "x", count: 80) + " " + githubToken,
+                                       detail: nil, appVersion: "0.1.0", os: "macOS", logLines: [])
+        #expect(!report.title.contains("ghp_"))
     }
 
     @Test func saysWhyTheLogIsMissing() {

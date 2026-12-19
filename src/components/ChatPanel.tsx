@@ -288,6 +288,7 @@ export default function ChatPanel({
               <Button variant="outline" size="xs" onClick={retry} disabled={busy}>
                 Retry
               </Button>
+              {/* A stopped turn is the user's own doing, not a failure to report. */}
               {error.tone !== "notice" && <ReportErrorButton error={error} view="Chat" />}
             </>
           }

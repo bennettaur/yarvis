@@ -22,6 +22,7 @@ use super::service::{
     delete_filter, find_repo_by_source_key, list_filters, list_issue_repos, list_links, list_stars,
     merge_repo_issues, remove_star, upsert_link,
 };
+use super::tools::YARVIS_REPO;
 use super::validation::{is_owner_name, is_repo_name, parse_issue_number};
 use crate::AppState;
 use crate::features::events::{EventType, NewEvent, emit_event};
@@ -297,14 +298,10 @@ struct CreateIssueBody {
     body: String,
 }
 
-/// Where the app's "Report this error" files its reports (`ERROR_REPORT_REPO`
-/// in `src/lib/errorReport.ts`). The create route takes it even when the user
-/// doesn't pull its issues, since most users never will.
-pub(crate) const ERROR_REPORT_REPO: (&str, &str) = ("bennettaur", "yarvis");
-
 /// Opens an issue in a repo configured to pull issues (the set the create
-/// dialog offers) or in `ERROR_REPORT_REPO`, so this route can't open issues
-/// in any repo the token can write to.
+/// dialog offers), so this route can't open issues in any repo the token can
+/// write to. Yarvis's own repo (`YARVIS_REPO`) is the exception: the app's
+/// "Report this error" files there, and most users never pull its issues.
 async fn create_route(
     State(state): State<AppState>,
     Path((p, owner, repo)): Path<(String, String, String)>,
@@ -318,10 +315,10 @@ async fn create_route(
     if len16(&input.body) > MAX_BODY {
         return Err(Failure::bad_request("body is too long"));
     }
-    let reporting_an_error = (owner.as_str(), repo.as_str()) == ERROR_REPORT_REPO;
-    let configured = list_issue_repos(&db).await?;
+    let reporting_an_error = (owner.as_str(), repo.as_str()) == YARVIS_REPO;
     if !reporting_an_error
-        && !configured
+        && !list_issue_repos(&db)
+            .await?
             .iter()
             .any(|r| r.owner == owner && r.repo == repo)
     {

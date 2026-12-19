@@ -66,7 +66,7 @@ struct ReportErrorSheet: View {
 
     var body: some View {
         SheetFrame(title: "Report this error", error: error) {
-            Text("This files a public issue on \(ErrorReport.owner)/\(ErrorReport.repo) with your GitHub account. Tokens, keys, email addresses and your user name were removed, but read the text before you create it.")
+            Text("This files a public issue on \(ErrorReport.owner)/\(ErrorReport.repo) with your GitHub account. Tokens, keys, passwords, email addresses and your user name were removed, but repo names, paths, hostnames and log lines can remain: read the text and edit it before you create it.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let filed {
                 Text("Reported as \(filed.displayId)").font(.callout)
@@ -94,7 +94,7 @@ struct ReportErrorSheet: View {
         var lines: [String] = []
         var logError: String?
         do {
-            lines = try await client.logs(minLevel: "info").entries.suffix(ErrorReport.logLines).map(\.formatted)
+            lines = try await client.logs(minLevel: "info", limit: ErrorReport.logLines).entries.map(\.formatted)
         } catch {
             logError = error.localizedDescription
         }

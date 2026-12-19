@@ -26,7 +26,7 @@ use crate::features::parse_uuid;
 use crate::features::workspaces::service::{RepoRemote, parse_repo_remote};
 
 /// Where Yarvis's own bugs and feature requests are tracked.
-const YARVIS_REPO: (&str, &str) = ("bennettaur", "yarvis");
+pub(crate) const YARVIS_REPO: (&str, &str) = ("bennettaur", "yarvis");
 const NO_TOKEN: &str = "GitHub token not configured in Settings";
 /// Short enough that the user reads the whole body in the approval prompt
 /// before it goes public.
