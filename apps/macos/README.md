@@ -170,8 +170,11 @@ Native:
   agent runs as a pinned tab on the workspace's own terminal surface, and
   starts on its own the first time you open a workspace with none running.
   It shows the provisioning log, with retry and ignore. The side panel has
-  changed files, all files, review comments with Copy for Claude, and PR
-  checks; files open as a diff (click a line number, then shift-click
+  changed files, all files, review comments with Copy for Claude, PR
+  checks (every check, the failing ones on top with Fix with Claude), and
+  the Stack (layers, View for a layer in another worktree, and Merge
+  stack up to the current layer). A ready repo with a run script has a
+  Run button that opens its run terminal as a tab; files open as a diff (click a line number, then shift-click
   another, to comment on a range) or in an editor (Cmd-S saves) that won't
   overwrite a change made since it loaded. New workspaces are created with repos and
   branches. Lists are polled only while the page is on screen. A linked
