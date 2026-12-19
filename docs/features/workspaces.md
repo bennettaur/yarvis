@@ -519,9 +519,9 @@ line also says which layer you're on, as **PR n of m**, for the branch checked
 out in the workspace's own worktree. That holds even when the poller hasn't
 linked the layer, as happens when `gh stack add` checks each new branch out in
 the same worktree. A picker beside it switches to another layer to show its
-state and open it. Like the Stack tab, this is read when the workspace opens
-rather than polled; **Refresh** reads it again, and so does refreshing the Stack
-tab.
+state and open it; it doesn't check the branch out. Like the Stack tab, this is
+read when the workspace opens rather than polled. **Refresh** reads it again,
+and refreshing the Stack tab updates it too.
 
 Yarvis finds PRs by searching the repo's worktree branch and the branches of
 the worktrees an agent added. Every PR on those branches is kept, not only the

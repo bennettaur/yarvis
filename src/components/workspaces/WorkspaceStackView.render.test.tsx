@@ -1,6 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrStack, StackEntry } from "../../lib/pr/types";
-import { cachedFetch, clearResourceCache, PROVIDER_FRESHNESS } from "../../lib/resourceCache";
+import {
+  cachedFetch,
+  clearResourceCache,
+  PROVIDER_FRESHNESS,
+  resourceCacheSize,
+} from "../../lib/resourceCache";
 import type {
   StackMergeResult,
   WorkspaceRepoDetail,
@@ -123,6 +128,24 @@ describe("WorkspaceStackView", () => {
     expect(text).toContain("2 PRs");
     expect(text).toContain("stack #7");
     expect(text).toContain("layer 1");
+  });
+
+  it("keeps another worktree's stack out of the status line's cache", async () => {
+    clearResourceCache();
+    const mounted = await mountForInteraction(
+      <WorkspaceStackView
+        workspaceId="ws-1"
+        repo={REPO}
+        worktree="/ws/web-auth"
+        branch="auth"
+        worktrees={WORKTREES}
+        onViewWorktree={() => {}}
+      />,
+    );
+    unmount = mounted.unmount;
+    await waitFor(() => textOf(mounted.host.innerHTML).includes("2 PRs"), "the stack");
+
+    expect(resourceCacheSize()).toBe(0);
   });
 
   it("hands the primary worktree's stack to the status line's cache", async () => {

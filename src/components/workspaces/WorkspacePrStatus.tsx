@@ -16,7 +16,7 @@ import {
   workspaceRepoSync,
 } from "../../lib/workspaces";
 import CopyLinkButton from "../CopyLinkButton";
-import WorkspaceStackLayer, { stackOf, useRepoStack } from "./WorkspaceStackLayer";
+import WorkspaceStackLayer, { multiLayerStack, useRepoStack } from "./WorkspaceStackLayer";
 
 const ROLLUP_LABEL: Record<CheckRollup, string> = {
   success: "✓ checks passing",
@@ -393,8 +393,8 @@ export default function WorkspacePrStatus({
   onPrsChanged: () => void;
 }) {
   const sync = useRepoSync(workspaceId, repo.id);
-  const stackRead = useRepoStack(workspaceId, repo);
-  const stack = stackOf(stackRead);
+  const stackResource = useRepoStack(workspaceId, repo);
+  const stack = multiLayerStack(stackResource);
 
   return (
     <div className="space-y-1 text-xs">
@@ -419,8 +419,8 @@ export default function WorkspacePrStatus({
         <WorkspaceStackLayer
           repo={repo}
           stack={stack}
-          refreshing={stackRead.refreshing}
-          onRefresh={() => void stackRead.refresh()}
+          refreshing={stackResource.refreshing}
+          onRefresh={() => void stackResource.refresh()}
         />
       )}
       {repo.prs.map((pr) => (

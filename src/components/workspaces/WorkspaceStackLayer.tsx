@@ -13,6 +13,7 @@ import {
   workspaceStackKey,
 } from "../../lib/workspaces";
 import CopyLinkButton from "../CopyLinkButton";
+import { stackEntrySummary } from "../pr/PrStackList";
 
 /**
  * The layer the status line starts on. The server marks the branch checked out
@@ -27,10 +28,12 @@ function defaultLayer(stack: PrStack, repo: WorkspaceRepoDetail): StackEntry {
     entries.find((e) => e.isCurrent) ??
     entries.find((e) => e.headRef === repo.branch) ??
     entries.find((e) => repo.pr?.prNumber != null && e.number === repo.pr.prNumber) ??
+    // Callers only get here through `multiLayerStack`, so there is a top layer.
     (entries[entries.length - 1] as StackEntry)
   );
 }
 
+// The API walk can leave a layer's head branch blank, so its number stands in.
 const layerKey = (entry: StackEntry): string => entry.headRef || `#${entry.number}`;
 
 function layerLabel(entry: StackEntry): string {
@@ -57,8 +60,11 @@ export function useRepoStack(
   );
 }
 
-/** Whether a stack read found more than the one PR the status line already lists. */
-export function stackOf(resource: Resource<WorkspaceStack>): PrStack | null {
+/**
+ * The stack, when the read found more than one layer. A single layer is the PR
+ * the status line already lists, so there is nothing to place it in.
+ */
+export function multiLayerStack(resource: Resource<WorkspaceStack>): PrStack | null {
   const stack = resource.data?.stack ?? null;
   return stack && stack.entries.length > 1 ? stack : null;
 }
@@ -87,6 +93,8 @@ export default function WorkspaceStackLayer({
 }) {
   const [picked, setPicked] = useState<string | null>(null);
 
+  // A picked layer that a refresh dropped (merged away, say) falls back to the
+  // default rather than leaving the picker on something no longer there.
   const selected =
     stack.entries.find((e) => picked !== null && layerKey(e) === picked) ??
     defaultLayer(stack, repo);
@@ -129,18 +137,7 @@ export default function WorkspaceStackLayer({
         {openable && (
           <button
             type="button"
-            onClick={() =>
-              requestOpenPr({
-                ref: selected.ref,
-                title: selected.title,
-                url: selected.url,
-                author: "",
-                draft: selected.draft,
-                state: selected.state,
-                createdAt: "",
-                updatedAt: "",
-              })
-            }
+            onClick={() => requestOpenPr(stackEntrySummary(selected))}
             className="rounded border border-indigo-700/60 bg-indigo-900/30 px-1.5 py-0.5 text-indigo-200 hover:bg-indigo-900/60"
           >
             Review
