@@ -441,14 +441,12 @@ final class WorkspaceDetailModel {
         guard let repo = repo(workspaceRepoId), let script = runScript(repo) else { return }
         let sessionId = runSessionId(workspaceRepoId)
         spawn {
-            // An unanswered check types nothing: running the script twice is worse
-            // than the user typing it.
-            let running = (try? await self.client.ptyExists(sessionId)) ?? true
+            let exists = try? await self.client.ptyExists(sessionId)
             guard !self.stopped, self.tabs.contains(.run(repo: workspaceRepoId)),
                   self.runs[workspaceRepoId] == nil else { return }
-            self.runs[workspaceRepoId] = TerminalController(app: self.app, client: self.client, sessionId: sessionId,
-                                                            cwd: repo.worktreePath,
-                                                            initialCommand: running ? nil : script)
+            self.runs[workspaceRepoId] = TerminalController(
+                app: self.app, client: self.client, sessionId: sessionId, cwd: repo.worktreePath,
+                initialCommand: runInitialCommand(script: script, sessionExists: exists))
         }
     }
 
