@@ -239,23 +239,23 @@ pub async fn tick(
     for job in jobs {
         // Read before claiming: the claim writes `last_started_at`, so asking
         // afterwards would always look due.
-        let (last, read) = match get_job_run(&db, &job.name).await {
-            Ok(run) => (run.and_then(|r| r.last_started_at).map(|t| t.0), true),
+        let last = match get_job_run(&db, &job.name).await {
+            Ok(run) => match run.and_then(|r| r.last_started_at).map(|t| t.0) {
+                // A cron job with no anchor would never come due. Jobs saved
+                // by builds that didn't anchor on create are like that.
+                None if matches!(job.schedule, JobSchedule::Cron(_)) => {
+                    if let Err(e) = anchor_job(&db, &job.name).await {
+                        tracing::error!("[jobs] couldn't anchor {}'s schedule: {e}", job.name);
+                    }
+                    continue;
+                }
+                last => last,
+            },
             Err(e) => {
                 tracing::error!("[jobs] couldn't read {}'s last run: {e}", job.name);
-                (None, false)
+                None
             }
         };
-        // A cron job counts from its anchor, and one with none would never
-        // come due. Jobs saved by builds that didn't anchor on create are in
-        // that state, so the first tick to see one anchors it now. Not after
-        // a failed read, which would move a real anchor forward.
-        if read && last.is_none() && matches!(job.schedule, JobSchedule::Cron(_)) {
-            if let Err(e) = anchor_job(&db, &job.name).await {
-                tracing::error!("[jobs] couldn't anchor {}'s schedule: {e}", job.name);
-            }
-            continue;
-        }
         if !is_due(&job.schedule, last, &local_now) {
             continue;
         }

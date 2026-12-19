@@ -206,7 +206,7 @@ pub async fn get_agent_job(db: &PgPool, id: Uuid) -> sqlx::Result<Option<AgentJo
 ///
 /// Anchors the schedule in the same transaction. A cron job that has never
 /// started waits for a firing after its anchor, so without one it would wait
-/// for ever: each tick would ask for a firing after that tick's own "now".
+/// forever: each tick would ask for a firing after that tick's own "now".
 pub async fn create_agent_job(db: &PgPool, input: AgentJobInput) -> sqlx::Result<AgentJob> {
     let mut tx = db.begin().await?;
     let row: JobRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(

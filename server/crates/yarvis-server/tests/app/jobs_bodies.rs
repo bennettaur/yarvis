@@ -11,6 +11,7 @@ mod agent_job_runs {
     use yarvis_server::features::jobs::scheduler::{
         JobTrigger, RunOutcome, RunStatus, run_job, tick,
     };
+    use yarvis_server::features::jobs::store::get_job_run;
 
     use crate::common::features::Api;
 
@@ -243,6 +244,7 @@ mod agent_job_runs {
             .unwrap();
         assert_eq!(leases, 0);
     }
+
     /// The schedule anchor as the database holds it, in seconds before now.
     async fn anchor_age_secs(api: &Api, job: &AgentJob) -> Option<i64> {
         sqlx::query_scalar(
@@ -252,6 +254,12 @@ mod agent_job_runs {
         .fetch_optional(api.db())
         .await
         .unwrap()
+    }
+
+    /// Within a minute, which leaves slow CI room.
+    async fn assert_anchored_just_now(api: &Api, job: &AgentJob) {
+        let age = anchor_age_secs(api, job).await;
+        assert!(age.is_some_and(|age| age < 60), "anchor age: {age:?}");
     }
 
     /// Moves the anchor back, as though the job had been saved that long ago.
@@ -275,11 +283,7 @@ mod agent_job_runs {
     async fn runs_a_saved_job_at_its_first_firing_and_then_waits_for_the_next() {
         let api = Api::new().await;
         let job = create_agent_job(api.db(), input()).await.unwrap();
-        assert!(
-            anchor_age_secs(&api, &job)
-                .await
-                .is_some_and(|age| age < 60)
-        );
+        assert_anchored_just_now(&api, &job).await;
 
         // Saving it at 17:00 is no reason to run the 09:00 job.
         tick_once(&api, &job).await;
@@ -293,11 +297,7 @@ mod agent_job_runs {
         assert_eq!(after_first[0].trigger, "schedule");
         assert_eq!(after_first[0].status, "ok");
         // The run moved the anchor up, so the next firing is tomorrow's.
-        assert!(
-            anchor_age_secs(&api, &job)
-                .await
-                .is_some_and(|age| age < 60)
-        );
+        assert_anchored_just_now(&api, &job).await;
 
         tick_once(&api, &job).await;
         assert_eq!(runs(&api, &job).await.len(), 1);
@@ -316,15 +316,18 @@ mod agent_job_runs {
         // The first tick anchors it rather than running it out of turn.
         tick_once(&api, &job).await;
         assert!(runs(&api, &job).await.is_empty());
-        assert!(
-            anchor_age_secs(&api, &job)
-                .await
-                .is_some_and(|age| age < 60)
-        );
+        assert_anchored_just_now(&api, &job).await;
+        let anchored = get_job_run(api.db(), &job_scheduler_name(job.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(anchored.lease_until.is_none(), "anchoring takes no lease");
 
         backdate_anchor(&api, &job, "1 day").await;
         tick_once(&api, &job).await;
-        assert_eq!(runs(&api, &job).await.len(), 1);
+        let after = runs(&api, &job).await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].trigger, "schedule");
     }
 }
 

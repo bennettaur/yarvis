@@ -110,8 +110,8 @@ pub struct FinishJob {
 }
 
 /// Sets when a job's schedule counts from, without taking the lease or
-/// recording a run. A cron job is due when a firing falls between this and
-/// now, so this is what makes "the next firing after now" its first one.
+/// recording a run. A cron job is due once a firing falls between this
+/// anchor and now, so without one its first firing is always still ahead.
 pub async fn anchor_job<'e>(db: impl sqlx::PgExecutor<'e>, name: &str) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO job_runs (name, last_started_at, updated_at) VALUES ($1, now(), now())

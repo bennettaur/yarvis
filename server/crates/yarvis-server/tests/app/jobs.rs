@@ -722,15 +722,17 @@ mod agent_job_store {
         .unwrap()
     }
 
-    /// Moves the anchor creating the job set a month back.
-    async fn stale_lease(api: &Api, id: uuid::Uuid) {
-        sqlx::query(
+    /// Moves the anchor that creating the job set back a month.
+    async fn backdate_anchor(api: &Api, id: uuid::Uuid) {
+        let moved = sqlx::query(
             "UPDATE job_runs SET last_started_at = now() - interval '30 days' WHERE name = $1",
         )
         .bind(job_scheduler_name(id))
         .execute(api.db())
         .await
-        .unwrap();
+        .unwrap()
+        .rows_affected();
+        assert_eq!(moved, 1, "creating the job should have anchored it");
     }
 
     #[tokio::test]
@@ -862,7 +864,7 @@ mod agent_job_store {
         let job = create_agent_job(api.db(), paused).await.unwrap();
         // A month-old start would otherwise make the 09:00 firing overdue the
         // moment the job is switched back on.
-        stale_lease(&api, job.id).await;
+        backdate_anchor(&api, job.id).await;
         update_agent_job(api.db(), job.id, input()).await.unwrap();
         assert!(lease_age_secs(&api, job.id).await < 60);
     }
@@ -871,7 +873,7 @@ mod agent_job_store {
     async fn re_anchors_when_the_schedule_itself_changes() {
         let api = Api::new().await;
         let job = create_agent_job(api.db(), input()).await.unwrap();
-        stale_lease(&api, job.id).await;
+        backdate_anchor(&api, job.id).await;
         let evening = AgentJobInput {
             cron: "0 18 * * *".into(),
             ..input()
@@ -884,7 +886,7 @@ mod agent_job_store {
     async fn leaves_the_anchor_alone_for_an_edit_that_doesnt_change_when_it_runs() {
         let api = Api::new().await;
         let job = create_agent_job(api.db(), input()).await.unwrap();
-        stale_lease(&api, job.id).await;
+        backdate_anchor(&api, job.id).await;
         let renamed = AgentJobInput {
             name: "renamed".into(),
             ..input()
