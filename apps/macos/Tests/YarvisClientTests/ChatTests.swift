@@ -241,6 +241,22 @@ import Testing
         ]))
     }
 
+    @Test func aTurnSendsScreenContextOnlyWhenThereIsSome() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json("data: {\"type\":\"done\"}\n\n")) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        for context in ["[tab] Viewing the PRs tab", ""] {
+            for try await _ in try client.sendChat(ChatTurn(sessionId: "s1", message: "hi", provider: "p", model: "m",
+                                                            context: context)) {}
+        }
+        let bodies = StubProtocol.recorded(id).map { bodyJSON($0.1) }
+        #expect(bodies == [
+            .object(["sessionId": .string("s1"), "message": .string("hi"), "provider": .string("p"),
+                     "model": .string("m"), "context": .string("[tab] Viewing the PRs tab")]),
+            .object(["sessionId": .string("s1"), "message": .string("hi"), "provider": .string("p"),
+                     "model": .string("m")]),
+        ])
+    }
+
     @Test func alwaysAllowPatchesTheEncodedToolId() async throws {
         let (session, id) = StubProtocol.session { _, _ in (200, json("{}")) }
         let client = YarvisClient(baseURL: base, token: "t", session: session)

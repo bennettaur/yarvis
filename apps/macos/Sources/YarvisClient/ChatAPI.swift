@@ -11,15 +11,19 @@ public struct ChatTurn: Sendable {
     /// A saved user message to restart from: it and everything after it are
     /// dropped before this turn runs.
     public var rewindTo: String?
+    /// What the user was looking at, sent with this turn only (Omni Chat).
+    /// The server fences it as data and never saves it.
+    public var context: String?
 
     public init(sessionId: String, message: String, provider: String, model: String,
-                reasoning: Bool = false, rewindTo: String? = nil) {
+                reasoning: Bool = false, rewindTo: String? = nil, context: String? = nil) {
         self.sessionId = sessionId
         self.message = message
         self.provider = provider
         self.model = model
         self.reasoning = reasoning
         self.rewindTo = rewindTo
+        self.context = context
     }
 }
 
@@ -53,6 +57,7 @@ extension YarvisClient {
         ]
         if turn.reasoning { body["reasoning"] = .bool(true) }
         if let rewindTo = turn.rewindTo { body["rewindTo"] = .string(rewindTo) }
+        if let context = turn.context, !context.isEmpty { body["context"] = .string(context) }
         let req = try request("POST", Self.sidecar("/api/chat"), body: .object(body))
         return decodedEventStream(req, ChatStreamEvent.decode)
     }

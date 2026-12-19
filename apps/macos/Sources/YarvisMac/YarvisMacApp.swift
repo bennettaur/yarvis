@@ -4,9 +4,13 @@ import YarvisClient
 
 @main
 struct YarvisMacApp: App {
-    @State private var app = AppModel()
+    @State private var app: AppModel
+    @State private var quickChat: QuickChatController
 
     init() {
+        let app = AppModel()
+        _app = State(initialValue: app)
+        _quickChat = State(initialValue: QuickChatController(app: app))
         // Run from `swift run` there is no bundle telling macOS this is a
         // regular app, so it would open with no Dock icon or focus.
         NSApplication.shared.setActivationPolicy(.regular)
@@ -15,7 +19,7 @@ struct YarvisMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Yarvis") {
+        WindowGroup("Yarvis", id: mainWindowId) {
             RootView()
                 .environment(app)
                 .frame(minWidth: 820, minHeight: 520)
@@ -57,7 +61,17 @@ struct YarvisMacApp: App {
                 Divider()
                 Button("Attention") { app.attentionOpen.toggle() }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Omni Chat") { quickChat.toggle() }
+                    .disabled(app.client == nil)
             }
+        }
+
+        MenuBarExtra {
+            MenuBarMenu(quickChat: quickChat)
+                .environment(app)
+        } label: {
+            MenuBarLabel()
+                .environment(app)
         }
 
         Window("Yarvis Web", id: "web") {
@@ -187,7 +201,7 @@ struct AttentionBell: View {
     @State private var bounce = 0
 
     var body: some View {
-        let count = (app.attention?.count ?? 0) + (app.alarms?.ringing.count ?? 0)
+        let count = attentionCount(app)
         Button { app.attentionOpen.toggle() } label: {
             Label("Attention", systemImage: count > 0 ? "bell.badge.fill" : "bell")
                 .foregroundStyle(count > 0 ? .orange : .primary)
@@ -251,3 +265,19 @@ struct CodePromptView: View {
         app.answerCode(trimmed)
     }
 }
+
+/// Brings the main window forward, leaving the panel and the web UI window
+/// alone. False when it was closed, which only a view can reopen.
+@MainActor @discardableResult
+func showMainWindow() -> Bool {
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    let main = NSApplication.shared.windows.first {
+        !($0 is NSPanel) && $0.identifier?.rawValue.hasPrefix(mainWindowId) == true
+    }
+    main?.makeKeyAndOrderFront(nil)
+    return main != nil
+}
+
+/// The `WindowGroup` id of the main window. SwiftUI gives its windows
+/// identifiers that start with it.
+let mainWindowId = "main"
