@@ -105,16 +105,24 @@ Native:
 - Calendar: agenda, week, month and day views, and meeting alarms.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
-  is a non-activating panel on every screen.
+  is a non-activating panel on every screen. A failed list read is kept
+  for the page (`alarmListState`), so an empty list it couldn't read
+  isn't shown as "No alarms set.".
 - Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
   the server sends for a job already running is read as the `busy`
   outcome and shown as "Already running."; the web treats that 409 as
   an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
-  enabled task specialists.
+  enabled task specialists. Run now is off while the job's status says
+  it is running or a Run now from this app is still waiting
+  (`canRunJobNow`), and switching away from an edited draft asks first
+  (`jobDraftIsDirty`, against what the editor opened with). The list's
+  search (`filterJobs`) is client-side.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
-  a session's transcript, and the plans.
+  a session's transcript, and the plans. Rows are keyed by session id
+  (`ccSessionRows`, which also does the client-side search), so a reload
+  that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
   approvals, then the web's Overview, Routines, History and Settings
   tabs, and the merge pop-ups. The live pass comes from

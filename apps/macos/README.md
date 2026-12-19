@@ -178,11 +178,12 @@ Native:
   PR's row has Open in review workspace.
 - **Tasks.** Type a task in "Add a task..." and pick Today or This
   week. Open tasks show under Overdue, Today, Upcoming or This week
-  with a date chip. The circle completes a task. Hovering a task shows
-  Create workspace and Start work, which open the New workspace form
-  for it (Start work also starts the agent on the task once the
-  workspace is ready), and Delete, which deletes at once with no
-  confirmation. "Today" is the UTC day, as on the web.
+  with a date chip. The circle completes a task. Hovering a task, or
+  tabbing to its actions, shows Create workspace and Start work, which
+  open the New workspace form for it (Start work also starts the agent
+  on the task once the workspace is ready), and Delete, which deletes
+  at once with no confirmation. Right-click a task for the same
+  actions. "Today" is the UTC day, as on the web.
 - **PRs.** My PRs, Needs review, Reviewing (GitHub only) and saved
   Filters for GitHub or Azure DevOps, with a toggle when both are set up
   and a box that opens a PR link or `repo#123`. Rows group by repo (a
@@ -241,7 +242,8 @@ Native:
   behind the same provider toggle as the web UI, with the same tabs:
   Assigned to me, All open and Filters on GitHub; Assigned to me,
   Created by me, Search (JQL or a key, or WIQL, title text or an id) and
-  Starred on the other two. Rows star, open, and Start work (▶). A
+  Starred on the other two. Rows star, open, and Start work (▶), and
+  right-clicking one also offers opening it externally and Copy link. A
   detail view edits the title, description, labels and assignees, and
   closes or reopens a GitHub issue; changes a JIRA ticket's status,
   assignee and labels; and changes a work item's state and tags,
@@ -281,16 +283,26 @@ Native:
   a second and none answers Return, so a stray click or key can't answer
   it. Answering here, or on another device, stops the sound and releases
   the screens, even if the server couldn't be reached to record it; the
-  alarm then stays under Ringing.
+  alarm then stays under Ringing. Right-click a ringing alarm to snooze
+  or dismiss it, or an upcoming one to cancel it. When the list can't
+  be read and none is on screen, Upcoming says so instead of "No alarms
+  set."
 - **Jobs.** Scheduled agent jobs: a cron schedule, a prompt, and the
   agent that runs it (Yarvis with an optional specialist, or a headless
   Claude Code session with a directory, model and permission mode). Create,
   edit and delete a job (Delete asks a second time), pick a schedule
-  preset, and Run now, which waits for the run to end. Each job's run
-  history opens a run in place to show its output. The editor warns
-  beside the permission modes that ask for nothing.
+  preset, and Run now, which waits for the run to end and is off while
+  the job is running. Each job's run history opens a run in place to
+  show its output. The editor warns beside the permission modes that
+  ask for nothing. A search box filters the list by name or
+  description, and right-clicking a job offers Run now, Edit and Delete
+  (with a confirm). Opening another job or New job with unsaved edits
+  asks before dropping them. Not on the web: the search, the menu and
+  the unsaved-edits check.
 - **Sessions.** Claude Code's sessions on the server's machine, by
   project, with each one's transcript, and its saved plans. Read-only.
+  A search box filters a project's sessions by title, prompt, branch or
+  directory (not on the web).
 - **Heads down.** Start a run with a focus and an optional stop time,
   then pause, resume, stop, change the stop time or clear old work. The
   header names the model passes run on. Needs you lists the pass's
