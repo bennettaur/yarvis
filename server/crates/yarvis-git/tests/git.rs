@@ -1698,7 +1698,13 @@ async fn merges_the_remote_base_branch_never_a_local_ref() {
     calls_eq(
         &runner.calls(),
         0,
-        &["merge", "--no-edit", "refs/remotes/origin/main"],
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "merge",
+            "--no-edit",
+            "refs/remotes/origin/main",
+        ],
     );
 }
 
@@ -1716,7 +1722,7 @@ async fn distinguishes_an_already_merged_base_from_a_real_merge() {
 #[tokio::test]
 async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
     let runner = FakeGitRunner::new(|args| match args[0].as_str() {
-        "merge" => exit(1, "Automatic merge failed"),
+        "-c" if args[2] == "merge" => exit(1, "Automatic merge failed"),
         "diff" => stdout("src/app.ts\nREADME.md\n"),
         _ => GitRunResult::default(),
     });
@@ -1740,7 +1746,7 @@ async fn reports_the_conflicted_files_and_leaves_the_merge_in_the_worktree() {
 #[tokio::test]
 async fn fails_when_the_merge_failed_for_a_reason_other_than_conflicts() {
     let runner = FakeGitRunner::new(|args| {
-        if args[0] == "merge" {
+        if args[2] == "merge" {
             return exit(128, "fatal: refusing to merge unrelated histories");
         }
         // No unmerged paths.
@@ -1767,7 +1773,14 @@ async fn pushes_the_branch_and_sets_it_as_upstream() {
     calls_eq(
         &runner.calls(),
         0,
-        &["push", "--set-upstream", "origin", "yarvis/fix-the-widget"],
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "--set-upstream",
+            "origin",
+            "yarvis/fix-the-widget",
+        ],
     );
 }
 
@@ -1778,6 +1791,145 @@ async fn fails_with_gits_own_message_when_the_push_is_rejected() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("fetch first"), "{err}");
+}
+
+/// Plants a hook in the clone that leaves a marker file when it runs, and
+/// answers the marker's path.
+fn plant_hook(clone: &Path, hook: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let marker = clone.join(format!("{hook}-ran"));
+    let path = clone.join(".git/hooks").join(hook);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    marker
+}
+
+// fastForwardWorktree
+
+impl CloneWithOrigin {
+    /// Points `origin/task` at a new commit on top of the worktree's and
+    /// takes the worktree back off it, as a push from elsewhere would leave
+    /// things after a fetch. Answers the remote commit.
+    fn remote_moves_on(&self) -> String {
+        self.commit("remote.txt");
+        let remote = self.rev("refs/heads/task");
+        git(&self.own, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(
+            &self.clone,
+            &["update-ref", "refs/remotes/origin/task", &remote],
+        );
+        remote
+    }
+
+    async fn fast_forward(&self) -> FastForward {
+        fast_forward_worktree(default_git_runner(), &self.own, "task")
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn fast_forwards_to_the_remote_branch_without_running_hooks() {
+    let t = clone_with_origin();
+    let remote = t.remote_moves_on();
+    let marker = plant_hook(&t.clone, "post-merge");
+
+    assert_eq!(t.fast_forward().await, FastForward::FastForwarded);
+
+    assert_eq!(t.rev("refs/heads/task"), remote);
+    assert!(t.own.join("remote.txt").exists());
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn reports_up_to_date_when_the_checkout_already_has_the_remote_commits() {
+    let t = clone_with_origin();
+    t.commit("b.txt");
+    let head = t.rev("refs/heads/task");
+    git(
+        &t.clone,
+        &[
+            "update-ref",
+            "refs/remotes/origin/task",
+            "refs/remotes/origin/main",
+        ],
+    );
+
+    assert_eq!(t.fast_forward().await, FastForward::UpToDate);
+    assert_eq!(t.rev("refs/heads/task"), head);
+}
+
+#[tokio::test]
+async fn leaves_a_diverged_branch_untouched_rather_than_merging() {
+    let t = clone_with_origin();
+    t.remote_moves_on();
+    t.commit("local.txt");
+    let head = t.rev("refs/heads/task");
+
+    assert_eq!(t.fast_forward().await, FastForward::Diverged);
+    assert_eq!(t.rev("refs/heads/task"), head);
+    assert!(!t.own.join("remote.txt").exists());
+}
+
+#[tokio::test]
+async fn fails_rather_than_guessing_when_the_remote_branch_is_missing() {
+    let t = clone_with_origin();
+    let err = fast_forward_worktree(default_git_runner(), &t.own, "task")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("merge-base"), "{err}");
+}
+
+// tracksLfsFiles
+
+#[tokio::test]
+async fn finds_an_lfs_filter_in_any_gitattributes_of_the_revisions_asked_about() {
+    let t = clone_with_origin();
+    let lfs = |revs: &[&str]| {
+        let revs: Vec<String> = revs.iter().map(|r| r.to_string()).collect();
+        let own = t.own.clone();
+        async move {
+            let revs: Vec<&str> = revs.iter().map(String::as_str).collect();
+            tracks_lfs_files(default_git_runner(), &own, &revs)
+                .await
+                .unwrap()
+        }
+    };
+    std::fs::write(t.own.join(".gitattributes"), "*.txt text\n").unwrap();
+    git(&t.own, &["add", "-A"]);
+    git(&t.own, &["commit", "-qm", "attributes"]);
+    assert!(!lfs(&["HEAD"]).await);
+
+    std::fs::create_dir(t.own.join("assets")).unwrap();
+    std::fs::write(
+        t.own.join("assets/.gitattributes"),
+        "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    git(&t.own, &["add", "-A"]);
+    git(&t.own, &["commit", "-qm", "lfs"]);
+    assert!(lfs(&["HEAD"]).await);
+    // Either revision carrying it is enough.
+    assert!(lfs(&["refs/remotes/origin/main", "HEAD"]).await);
+    assert!(!lfs(&["refs/remotes/origin/main"]).await);
+}
+
+#[tokio::test]
+async fn finds_an_lfs_filter_in_the_top_level_gitattributes() {
+    let t = clone_with_origin();
+    std::fs::write(t.own.join(".gitattributes"), "*.bin filter=lfs -text\n").unwrap();
+    git(&t.own, &["add", "-A"]);
+    git(&t.own, &["commit", "-qm", "lfs"]);
+    assert!(
+        tracks_lfs_files(default_git_runner(), &t.own, &["HEAD"])
+            .await
+            .unwrap()
+    );
 }
 
 // diff record parsing

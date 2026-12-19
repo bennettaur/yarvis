@@ -34,6 +34,13 @@ struct SyncScript {
     push_rejected: Option<&'static str>,
     /// The integrity check's `for-each-ref` fails, as on a corrupt clone.
     refs_unreadable: bool,
+    /// Remote-branch commits the checkout lacks.
+    behind: Option<u32>,
+    /// The checkout has commits the remote branch lacks as well, so the two
+    /// can't be fast-forwarded.
+    diverged: bool,
+    /// A `.gitattributes` routes files through Git LFS.
+    lfs: bool,
 }
 
 /// Git scripted for the sync. `per_worktree` keys a script by a fragment of
@@ -45,7 +52,14 @@ fn sync_git(
     per_worktree: Vec<(&'static str, SyncScript)>,
 ) -> Arc<FakeGitRunner> {
     let branch = branch.to_string();
-    Arc::new(FakeGitRunner::with_options(move |args, opts| {
+    Arc::new(FakeGitRunner::with_options(move |all_args, opts| {
+        // Leading `-c key=value` pairs (hooks off) don't change which
+        // command this is.
+        let mut skip = 0;
+        while all_args.get(skip).map(String::as_str) == Some("-c") {
+            skip += 2;
+        }
+        let args = &all_args[skip.min(all_args.len())..];
         let cwd = opts
             .cwd
             .as_deref()
@@ -75,6 +89,31 @@ fn sync_git(
                     fail("")
                 }
             }
+            // `merge-base --is-ancestor <a> <b>`: is the remote branch in the
+            // checkout (nothing to pull), and is the checkout in the remote
+            // branch (a fast-forward can bring it up).
+            "merge-base" if arg(2) == "HEAD" => {
+                if script.diverged {
+                    fail("")
+                } else {
+                    GitRunResult::default()
+                }
+            }
+            "merge-base" => {
+                if script.behind.unwrap_or(0) > 0 {
+                    fail("")
+                } else {
+                    GitRunResult::default()
+                }
+            }
+            "grep" => {
+                if script.lfs {
+                    GitRunResult::default()
+                } else {
+                    fail("")
+                }
+            }
+            "merge" if arg(1) == "--ff-only" => GitRunResult::default(),
             "merge" => match &script.conflicts {
                 Some(_) => fail("Automatic merge failed"),
                 None => stdout("Merge made by the 'ort' strategy.\n"),
@@ -83,6 +122,9 @@ fn sync_git(
                 "{}\n",
                 script.conflicts.clone().unwrap_or_default().join("\n")
             )),
+            "rev-list" if arg(2) == format!("HEAD..refs/remotes/origin/{branch}") => {
+                stdout(&format!("{}\n", script.behind.unwrap_or(0)))
+            }
             "rev-list" => stdout(&format!("{}\n", script.ahead.unwrap_or(2))),
             "push" => match script.push_rejected {
                 Some(stderr) => exit(128, stderr),
@@ -102,8 +144,19 @@ async fn sync(ctx: &mut Ctx, git: &Arc<FakeGitRunner>, input: Value) -> Value {
     ctx.run("sync_workspaces_with_base", input).await
 }
 
+/// The first call of `command`, past any leading `-c key=value` pairs.
+fn call_with(git: &FakeGitRunner, command: &str) -> Option<Vec<String>> {
+    git.calls().into_iter().find(|c| {
+        let mut i = 0;
+        while c.get(i).map(String::as_str) == Some("-c") {
+            i += 2;
+        }
+        c.get(i).map(String::as_str) == Some(command)
+    })
+}
+
 fn any_call(git: &FakeGitRunner, command: &str) -> bool {
-    git.calls().iter().any(|c| c[0] == command)
+    call_with(git, command).is_some()
 }
 
 /// The one repo of the one workspace a sync reported on.
@@ -135,11 +188,10 @@ mod sync {
         assert_eq!(only_repo(&result)["pushed"], true);
         // The base is merged from the remote-tracking ref, after a fetch.
         assert!(any_call(&git, "fetch"));
-        assert!(
-            git.calls()
-                .iter()
-                .any(|c| c[0] == "merge" && c[2] == "refs/remotes/origin/main")
-        );
+        assert!(git.calls().iter().any(|c| {
+            c.iter().any(|a| a == "merge")
+                && c.last().is_some_and(|a| a == "refs/remotes/origin/main")
+        }));
         assert!(any_call(&git, "push"));
     }
 
@@ -946,5 +998,282 @@ mod revert_investigations {
 
         assert!(result["error"].is_string(), "{result}");
         assert!(result.get("workspaceId").is_none());
+    }
+}
+
+/// The buttons beside a workspace repo's push/pull counts.
+mod repo_actions {
+    use axum::http::StatusCode;
+
+    use super::*;
+
+    async fn act(
+        ctx: &mut Ctx,
+        git: &Arc<FakeGitRunner>,
+        id: Uuid,
+        action: &str,
+    ) -> (StatusCode, Value) {
+        ctx.use_git(git.clone());
+        let wr = ctx.detail(id).await.repos[0].id;
+        ctx.api
+            .call(
+                "POST",
+                &format!("/api/workspaces/{id}/repos/{wr}/{action}"),
+                None,
+            )
+            .await
+    }
+
+    fn hooks_off(call: &[String]) -> bool {
+        call.windows(2)
+            .any(|w| w[0] == "-c" && w[1] == "core.hooksPath=/dev/null")
+    }
+
+    #[tokio::test]
+    async fn pull_fast_forwards_to_the_remote_branch_with_hooks_off() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Pull me").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                behind: Some(3),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "pull").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["message"],
+            format!("Pulled 3 commits from origin/{branch}")
+        );
+        assert!(any_call(&git, "fetch"));
+        let merge = call_with(&git, "merge").unwrap();
+        assert!(hooks_off(&merge), "{merge:?}");
+        let tail: Vec<&str> = merge.iter().rev().take(2).map(String::as_str).collect();
+        let remote = format!("refs/remotes/origin/{branch}");
+        assert_eq!(tail, [remote.as_str(), "--ff-only"]);
+    }
+
+    #[tokio::test]
+    async fn pull_refuses_a_branch_that_has_diverged_from_its_remote() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Diverged").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                behind: Some(1),
+                diverged: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "pull").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("can't be fast-forwarded"), "{error}");
+        assert!(
+            error.contains("2 commits here, 1 commit on the remote"),
+            "{error}"
+        );
+        assert!(call_with(&git, "merge").is_none());
+    }
+
+    #[tokio::test]
+    async fn pull_leaves_uncommitted_changes_alone() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Dirty").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                dirty: " M src/app.ts\0",
+                behind: Some(1),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "pull").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("uncommitted changes")
+        );
+        assert!(call_with(&git, "merge").is_none());
+    }
+
+    #[tokio::test]
+    async fn pull_merge_and_push_refuse_a_repo_that_uses_git_lfs() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Large files").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                behind: Some(1),
+                lfs: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        for action in ["pull", "merge-base", "push"] {
+            let (status, body) = act(&mut ctx, &git, id, action).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{action}: {body}");
+            assert!(
+                body["error"].as_str().unwrap().contains("Git LFS"),
+                "{action}: {body}"
+            );
+        }
+        assert!(call_with(&git, "merge").is_none());
+        assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn merge_base_reports_conflicts_it_left_in_the_worktree_without_pushing() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Conflicted").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                conflicts: Some(vec!["src/app.ts".into()]),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "merge-base").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["conflicts"], json!(["src/app.ts"]));
+        assert_eq!(body["conflictCount"], 1);
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("left conflicts in 1 file")
+        );
+        let merge = call_with(&git, "merge").unwrap();
+        assert!(hooks_off(&merge), "{merge:?}");
+        assert!(merge.iter().any(|a| a == "refs/remotes/origin/main"));
+        assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn push_publishes_the_branch_with_hooks_off() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Push me").await;
+        let git = sync_git(&branch, script(), vec![]);
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["message"],
+            format!("Pushed 2 commits to origin/{branch}")
+        );
+        let push = call_with(&git, "push").unwrap();
+        assert!(hooks_off(&push), "{push:?}");
+        assert_eq!(push.last(), Some(&branch));
+    }
+
+    #[tokio::test]
+    async fn push_answers_with_gits_reason_when_the_remote_rejects_it() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Rejected").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                push_rejected: Some("! [rejected] (fetch first)"),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("fetch first"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn push_does_nothing_when_the_remote_has_every_commit() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Pushed").await;
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                ahead: Some(0),
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["message"], "Nothing to push");
+        assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn push_wont_run_when_the_integrity_check_cant_read_the_clone() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Unchecked").await;
+        let clone = ctx.detail(id).await.repos[0]
+            .repo
+            .primary_clone_path
+            .clone();
+        std::fs::create_dir_all(Path::new(&clone).join(".git")).unwrap();
+        let git = sync_git(
+            &branch,
+            SyncScript {
+                refs_unreadable: true,
+                ..script()
+            },
+            vec![],
+        );
+
+        let (status, body) = act(&mut ctx, &git, id, "push").await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("won't pull, merge or push")
+        );
+        assert!(call_with(&git, "push").is_none());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_repo_of_another_workspace() {
+        let mut ctx = Ctx::new().await;
+        let (id, branch) = ctx.widget_workspace("Mine").await;
+        let (other, _) = ctx
+            .active_workspace("Theirs", &["https://github.com/acme/gadget.git"])
+            .await;
+        let git = sync_git(&branch, script(), vec![]);
+        ctx.use_git(git.clone());
+        let theirs = ctx.detail(other).await.repos[0].id;
+
+        let (status, _) = ctx
+            .api
+            .call(
+                "POST",
+                &format!("/api/workspaces/{id}/repos/{theirs}/push"),
+                None,
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(call_with(&git, "push").is_none());
     }
 }

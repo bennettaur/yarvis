@@ -422,6 +422,44 @@ export async function workspaceRepoSync(
   return res.json();
 }
 
+/** A button beside a workspace repo's push/pull counts. */
+export type WorkspaceRepoAction = "pull" | "merge-base" | "push";
+
+/** What a pull, base merge or push did, and how the branch stands after it. */
+export interface WorkspaceRepoActionResult {
+  /** One line on what happened. */
+  message: string;
+  /** Paths a base merge left with conflict markers (capped; see `conflictCount`). */
+  conflicts: string[];
+  conflictCount: number;
+  sync: WorkspaceRepoSync;
+}
+
+const REPO_ACTION_NAMES: Record<WorkspaceRepoAction, string> = {
+  pull: "pull",
+  "merge-base": "merge",
+  push: "push",
+};
+
+/**
+ * Pulls (fast-forward only), merges the base into, or pushes a workspace
+ * repo's branch. A refusal (a diverged branch, uncommitted changes, a rejected
+ * push) throws with the server's reason; a conflicted merge resolves, with
+ * the conflicts listed.
+ */
+export async function runWorkspaceRepoAction(
+  workspaceId: string,
+  workspaceRepoId: string,
+  action: WorkspaceRepoAction,
+): Promise<WorkspaceRepoActionResult> {
+  const res = await sidecarFetch(
+    `/api/workspaces/${workspaceId}/repos/${workspaceRepoId}/${action}`,
+    { method: "POST" },
+  );
+  if (!res.ok) return readError(res, REPO_ACTION_NAMES[action]);
+  return res.json();
+}
+
 /** What a detection search found on one repo's branches. */
 export interface DetectedPrs {
   workspaceRepoId: string;

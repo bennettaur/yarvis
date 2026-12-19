@@ -9,7 +9,9 @@ import {
   type DetectedPrs,
   detectWorkspacePrs,
   linkWorkspacePr,
+  runWorkspaceRepoAction,
   unlinkWorkspacePr,
+  type WorkspaceRepoAction,
   type WorkspaceRepoDetail,
   type WorkspaceRepoPr,
   type WorkspaceRepoSync,
@@ -55,8 +57,14 @@ function buildPrSummary(repo: WorkspaceRepoDetail, pr: WorkspaceRepoPr): PrSumma
  *  is deliberately slower than the file/changes polling. */
 const SYNC_REFRESH_INTERVAL_MS = 30_000;
 
-/** Polls a workspace repo's push/pull divergence, pausing while hidden. */
-function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRepoSync | null {
+/**
+ * Polls a workspace repo's push/pull divergence, pausing while hidden. The
+ * setter takes the counts a pull, merge or push answers with.
+ */
+function useRepoSync(
+  workspaceId: string,
+  workspaceRepoId: string,
+): [WorkspaceRepoSync | null, (sync: WorkspaceRepoSync) => void] {
   const [sync, setSync] = useState<WorkspaceRepoSync | null>(null);
 
   useEffect(() => {
@@ -87,7 +95,7 @@ function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRep
     };
   }, [workspaceId, workspaceRepoId]);
 
-  return sync;
+  return [sync, setSync];
 }
 
 /**
@@ -120,6 +128,101 @@ function SyncChips({ sync }: { sync: WorkspaceRepoSync }) {
   }
   if (chips.length === 0) return null;
   return <span className="flex items-center gap-1.5">{chips}</span>;
+}
+
+const ACTION_BUSY: Record<WorkspaceRepoAction, string> = {
+  pull: "Pulling…",
+  "merge-base": "Merging…",
+  push: "Pushing…",
+};
+
+/**
+ * Pull, merge-base and push buttons for whichever directions have work. Each
+ * runs once per click; a refusal or a conflicted merge is shown beside them,
+ * to fix by hand or hand to the agent.
+ */
+function SyncActions({
+  workspaceId,
+  repo,
+  sync,
+  onSynced,
+}: {
+  workspaceId: string;
+  repo: WorkspaceRepoDetail;
+  sync: WorkspaceRepoSync;
+  onSynced: (sync: WorkspaceRepoSync) => void;
+}) {
+  const [busy, setBusy] = useState<WorkspaceRepoAction | null>(null);
+  const [note, setNote] = useState<{ text: string; tone: "ok" | "warn" | "error" } | null>(null);
+
+  const run = async (action: WorkspaceRepoAction) => {
+    setBusy(action);
+    setNote(null);
+    try {
+      const result = await runWorkspaceRepoAction(workspaceId, repo.id, action);
+      onSynced(result.sync);
+      setNote({ text: result.message, tone: result.conflictCount > 0 ? "warn" : "ok" });
+    } catch (e) {
+      setNote({ text: e instanceof Error ? e.message : String(e), tone: "error" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const actions: { action: WorkspaceRepoAction; label: string; title: string }[] = [];
+  if (sync.behind > 0) {
+    actions.push({
+      action: "pull",
+      label: "Pull",
+      title: `Fast-forward ${repo.branch} to origin/${repo.branch}`,
+    });
+  }
+  if (sync.baseBehind > 0) {
+    actions.push({
+      action: "merge-base",
+      label: `Merge ${repo.baseBranch}`,
+      title: `Merge origin/${repo.baseBranch} into ${repo.branch}. Conflicts are left in the worktree.`,
+    });
+  }
+  if (sync.ahead > 0) {
+    actions.push({
+      action: "push",
+      label: "Push",
+      title: `Push ${repo.branch} to origin`,
+    });
+  }
+  if (actions.length === 0 && !note) return null;
+
+  return (
+    <span className="flex items-center gap-1.5">
+      {actions.map(({ action, label, title }) => (
+        <button
+          key={action}
+          type="button"
+          onClick={() => void run(action)}
+          disabled={busy !== null}
+          title={title}
+          className="rounded border border-zinc-700 px-1.5 py-0.5 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+        >
+          {busy === action ? ACTION_BUSY[action] : label}
+        </button>
+      ))}
+      {note && (
+        <span
+          role={note.tone === "error" ? "alert" : "status"}
+          className={
+            note.tone === "error"
+              ? "text-red-400"
+              : note.tone === "warn"
+                ? "text-amber-300"
+                : "text-zinc-500"
+          }
+        >
+          {note.text}
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** One line on what detection found, for the note beside its button. */
@@ -391,7 +494,7 @@ export default function WorkspacePrStatus({
   /** Called after a PR is linked or unlinked, to re-read the workspace. */
   onPrsChanged: () => void;
 }) {
-  const sync = useRepoSync(workspaceId, repo.id);
+  const [sync, setSync] = useRepoSync(workspaceId, repo.id);
 
   return (
     <div className="space-y-1 text-xs">
@@ -408,6 +511,9 @@ export default function WorkspacePrStatus({
           </span>
         )}
         {sync && <SyncChips sync={sync} />}
+        {sync && (
+          <SyncActions workspaceId={workspaceId} repo={repo} sync={sync} onSynced={setSync} />
+        )}
         <LinkPrControl workspaceId={workspaceId} repo={repo} onLinked={onPrsChanged} />
       </div>
       {repo.prs.map((pr) => (
