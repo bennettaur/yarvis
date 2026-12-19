@@ -53,6 +53,7 @@ use crate::features::chat::types::{ChatMessageMetadata, MessageSource, ToolActiv
 use crate::features::llm::provider_context;
 use crate::features::scheduled_tasks::service::{claim_due_wakes, list_pending_wakes};
 use crate::features::work_streams::service::{ListStreamsOptions, list_streams};
+use crate::features::work_streams::ship::github_pr_state_check;
 use crate::features::work_streams::types::WorkStreamStatus;
 use crate::features::work_streams::watches::{
     MAX_WATCHES_PER_PASS, due_watches, expire_watches, mark_watches_offered,
@@ -590,6 +591,7 @@ pub async fn run_pass(
                     merge_feedback: Some(merge_feedback.clone()),
                     send_instruction: None,
                     review_prep_since,
+                    check_pr: Some(github_pr_state_check(state.clone())),
                 },
             ));
             params.confirm_builtins = Some(confirm_builtins.clone());

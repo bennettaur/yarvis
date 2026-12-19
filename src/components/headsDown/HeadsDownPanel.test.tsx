@@ -257,6 +257,7 @@ let passCounts = { passesToday: 4, maxPassesPerDay: null as number | null };
 
 /** Writes the page made, in order, with their bodies. */
 const writes: { method: string; path: string; body: unknown }[] = [];
+let streamsAnswer: unknown[] = [STREAM, WATCH];
 
 /** What the live stream sends when the page connects; empty means no stream. */
 let streamFrames: unknown[] = [];
@@ -312,7 +313,7 @@ stubSidecarApi({
       });
     }
     if (path === "/api/heads-down/questions") return json([QUESTION, APPROVAL]);
-    if (path === "/api/work-streams") return json([STREAM, WATCH]);
+    if (path === "/api/work-streams") return json(streamsAnswer);
     if (path === "/api/workspaces") return json([{ id: WORKSPACE_ID, name: "Billing invoices" }]);
     if (path === "/api/heads-down/passes") return json(passesAnswer);
     if (path === "/api/heads-down/messages") return json([]);
@@ -366,6 +367,7 @@ afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount();
   clearResourceCache();
   writes.length = 0;
+  streamsAnswer = [STREAM, WATCH];
   streamFrames = [];
   savedConfig = CONFIG;
   currentRun = RUN;
@@ -874,6 +876,37 @@ describe("HeadsDownPanel pausing", () => {
       path: "/api/work-streams/s1",
       body: { paused: true },
     });
+  });
+
+  it("marks a ship stream's PR safe to ship, and takes the mark back", async () => {
+    const ship = {
+      repo: "acme/api",
+      number: 12,
+      url: "https://github.com/acme/api/pull/12",
+      stage: "merge",
+      stages: {},
+      log: [],
+    };
+    streamsAnswer = [{ ...STREAM, ship }];
+    let host = await mount();
+    await waitForText(host, "Mark safe to ship");
+    buttonNamed(host, "Mark safe to ship").click();
+    await waitForWrite("POST", "/api/work-streams/s1/safe-to-ship");
+
+    for (const unmount of mounted.splice(0)) unmount();
+    clearResourceCache();
+    streamsAnswer = [
+      {
+        ...STREAM,
+        ship: { ...ship, safeToShip: { headSha: "abc1234def", at: "2026-10-19T10:00:00.000Z" } },
+      },
+    ];
+    host = await mount();
+    await waitForText(host, "Safe to ship at abc1234");
+    expect(host.textContent).toContain("Safe to ship at abc1234");
+    expect(host.textContent).not.toContain("Mark safe to ship");
+    buttonNamed(host, "Unmark").click();
+    await waitForWrite("DELETE", "/api/work-streams/s1/safe-to-ship");
   });
 
   it("picks the next time the clock reads the stop time", () => {

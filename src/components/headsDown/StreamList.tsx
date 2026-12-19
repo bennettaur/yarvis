@@ -1,7 +1,9 @@
 import { useState } from "react";
 import {
+  markSafeToShip,
   SHIP_STAGES,
   type ShipStage,
+  unmarkSafeToShip,
   updateWorkStream,
   type WorkStream,
   type WorkStreamLink,
@@ -142,11 +144,11 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
 
   const paused = stream.pausedAt !== null;
 
-  const applyPatch = async (patch: WorkStreamPatch) => {
+  const runWrite = async (write: () => Promise<unknown>) => {
     setBusy(true);
     setError(null);
     try {
-      await updateWorkStream(stream.id, patch);
+      await write();
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -154,6 +156,10 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
       setBusy(false);
     }
   };
+  const applyPatch = (patch: WorkStreamPatch) => runWrite(() => updateWorkStream(stream.id, patch));
+  const shipping =
+    stream.ship && stream.ship.stage !== "done" && !["done", "dropped"].includes(stream.status);
+  const safeToShip = stream.ship?.safeToShip;
 
   return (
     <li className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
@@ -218,6 +224,36 @@ function StreamCard({ stream, onChanged }: { stream: WorkStream; onChanged: () =
         </p>
       )}
       {stream.ship && <ShipStages ship={stream.ship} />}
+      {shipping && (
+        <div className="mt-1 flex items-center gap-2 text-xs">
+          {safeToShip ? (
+            <>
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-300">
+                Safe to ship at {safeToShip.headSha.slice(0, 7)}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runWrite(() => unmarkSafeToShip(stream.id))}
+                aria-label={`Unmark ${stream.title} safe to ship`}
+                className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
+              >
+                Unmark
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runWrite(() => markSafeToShip(stream.id))}
+              title="Lets heads-down mode merge and deploy the PR's current commit without asking"
+              className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
+            >
+              Mark safe to ship
+            </button>
+          )}
+        </div>
+      )}
       {stream.waitingOn && (
         <p className="mt-1 text-xs text-amber-200/80">
           Waiting on: <WorkspaceMentionText text={stream.waitingOn} names={workspaceNames} />

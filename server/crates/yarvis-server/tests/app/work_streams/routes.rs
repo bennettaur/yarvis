@@ -256,3 +256,63 @@ async fn refuses_to_save_a_link_to_a_workspace_that_doesnt_exist() {
     );
     assert_eq!(stream_count(&api).await, 0);
 }
+
+// /api/work-streams/:id/safe-to-ship
+
+#[tokio::test]
+async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_shipping() {
+    use yarvis_server::features::work_streams::ship::{ShipPr, initial_ship};
+    use yarvis_server::features::work_streams::types::{SafeToShip, WorkStreamShip};
+
+    let api = Api::new().await;
+    let plain = new_stream(&api, "not shipping", None).await;
+    let (status, _) = api
+        .call(
+            "POST",
+            &format!("/api/work-streams/{}/safe-to-ship", plain.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let (status, _) = api
+        .call(
+            "DELETE",
+            &format!("/api/work-streams/{missing}/safe-to-ship"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let ship = WorkStreamShip {
+        safe_to_ship: Some(SafeToShip {
+            head_sha: "abc123".into(),
+            at: "2026-11-23T10:00:00.000Z".into(),
+        }),
+        ..initial_ship(ShipPr {
+            repo: "acme/api".into(),
+            number: 12,
+            url: PR_URL.into(),
+        })
+    };
+    let shipping = create_stream(
+        api.db(),
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new("Ship acme/api#12")
+        },
+    )
+    .await
+    .unwrap();
+    let (_, listed) = api.get(&format!("/api/work-streams/{}", shipping.id)).await;
+    assert_eq!(listed["ship"]["safeToShip"]["headSha"], "abc123");
+    let (status, cleared) = api
+        .call(
+            "DELETE",
+            &format!("/api/work-streams/{}/safe-to-ship", shipping.id),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cleared["ship"].get("safeToShip"), None);
+}

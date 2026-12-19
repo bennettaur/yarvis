@@ -18,10 +18,10 @@ use serde_json::Value;
 use sqlx::PgPool;
 use yarvis_db::Timestamp;
 
-use super::service::{UpdateOptions, UpdateStreamInput, WorkStream, update_stream};
+use super::service::{UpdateOptions, UpdateStreamInput, WorkStream, get_stream, update_stream};
 use super::types::{
-    ReviewGateResult, ShipLogEntry, ShipReviewGate, ShipStage, ShipStageOutcome, ShipStageResult,
-    WorkStreamShip, WorkStreamStatus,
+    ReviewGateResult, SafeToShip, ShipLogEntry, ShipReviewGate, ShipStage, ShipStageOutcome,
+    ShipStageResult, WorkStreamShip, WorkStreamStatus,
 };
 use crate::AppState;
 use crate::features::attention::nav_target::AttentionNavTarget;
@@ -173,6 +173,7 @@ pub fn initial_ship(pr: ShipPr) -> WorkStreamShip {
         monitor_until: None,
         log: Vec::new(),
         review_gate: None,
+        safe_to_ship: None,
     }
 }
 
@@ -532,30 +533,34 @@ pub async fn update_ship_stage(
             },
         );
         let (next, auto_skipped) = first_stage_to_run(stage.index() + 1, playbook.as_ref());
+        // The user marking the PR safe to ship at its current head is their
+        // go-ahead to merge it, so it stands in for the review gate.
         if next == ShipStage::Merge
             && playbook
                 .as_ref()
                 .is_some_and(|p| has_step(p, "reviewBeforeMerge"))
         {
-            match &updated_ship.review_gate {
-                None => {
-                    return Err(refused(format!(
-                        "the review gate hasn't been checked: {CHECK_AGAIN}"
-                    )));
-                }
-                Some(gate) => {
-                    let pr = read_pr(&mut pr_state).await.map_err(|e| {
-                        refused(format!(
-                            "couldn't read the PR's head commit ({}); try again later",
-                            js_slice(&e, 200)
-                        ))
-                    })?;
-                    if pr.head_sha != gate.head_sha {
-                        return Err(refused(format!(
-                            "the PR has new commits since the review gate was checked: {CHECK_AGAIN}"
-                        )));
-                    }
-                }
+            if updated_ship.review_gate.is_none() && updated_ship.safe_to_ship.is_none() {
+                return Err(refused(format!(
+                    "the review gate hasn't been checked: {CHECK_AGAIN}"
+                )));
+            }
+            let pr = read_pr(&mut pr_state).await.map_err(|e| {
+                refused(format!(
+                    "couldn't read the PR's head commit ({}); try again later",
+                    js_slice(&e, 200)
+                ))
+            })?;
+            let at_head = |sha: Option<&String>| sha.is_some_and(|sha| *sha == pr.head_sha);
+            let gate_holds = at_head(updated_ship.review_gate.as_ref().map(|g| &g.head_sha));
+            let marked_safe = at_head(updated_ship.safe_to_ship.as_ref().map(|s| &s.head_sha));
+            if !gate_holds && !marked_safe {
+                return Err(refused(match updated_ship.review_gate {
+                    None => format!("the review gate hasn't been checked: {CHECK_AGAIN}"),
+                    Some(_) => format!(
+                        "the PR has new commits since the review gate was checked: {CHECK_AGAIN}"
+                    ),
+                }));
             }
         }
         for skipped in &auto_skipped {
@@ -597,6 +602,16 @@ pub async fn update_ship_stage(
         result.next_check_at = Some(next_check.to_js_string());
     } else if finishing {
         patch.wake_at = Some(None);
+    }
+
+    // A push since the user marked the PR safe to ship ends their go-ahead.
+    if let Some(Ok(pr)) = &pr_state
+        && updated_ship
+            .safe_to_ship
+            .as_ref()
+            .is_some_and(|s| s.head_sha != pr.head_sha)
+    {
+        updated_ship.safe_to_ship = None;
     }
 
     patch.ship = Some(Some(updated_ship));
@@ -648,4 +663,97 @@ pub async fn update_ship_stage(
         None => {}
     }
     Ok(result)
+}
+
+/// Marks a ship stream's PR safe to ship at its current head commit, read
+/// from GitHub. Heads-down mode then merges and deploys it without asking
+/// while the PR stays at that commit (`heads_down::policy`). Only the user's
+/// route calls this: no tool sets it. `None` when there is no such stream.
+pub async fn mark_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    check_pr: &PrStateCheck,
+    now: Timestamp,
+) -> Result<Option<WorkStream>, ShipUpdateError> {
+    let Some(found) = get_stream(db, stream_id).await? else {
+        return Ok(None);
+    };
+    let stream = found.stream;
+    let Some(ship) = &stream.ship else {
+        return Err(refused("this work stream isn't shipping a PR"));
+    };
+    if ship.stage == ShipStage::Done || stream.status.is_closed() {
+        return Err(refused("this work stream has finished"));
+    }
+    let pr = check_pr(ship.repo.clone(), ship.number)
+        .await
+        .map_err(|e| {
+            refused(format!(
+                "couldn't read the PR's head commit ({}); try again later",
+                js_slice(&e, 200)
+            ))
+        })?;
+    let marked = WorkStreamShip {
+        safe_to_ship: Some(SafeToShip {
+            head_sha: pr.head_sha,
+            at: now.to_js_string(),
+        }),
+        ..ship.clone()
+    };
+    replace_ship(db, stream.id, ship, marked).await.map(Some)
+}
+
+/// Takes back the user's safe-to-ship mark. `None` when there is no such stream.
+pub async fn clear_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+) -> Result<Option<WorkStream>, ShipUpdateError> {
+    let Some(found) = get_stream(db, stream_id).await? else {
+        return Ok(None);
+    };
+    let stream = found.stream;
+    let Some(ship) = &stream.ship else {
+        return Err(refused("this work stream isn't shipping a PR"));
+    };
+    if ship.safe_to_ship.is_none() {
+        return Ok(Some(stream));
+    }
+    drop_safe_to_ship(db, stream.id, ship).await.map(Some)
+}
+
+/// `ship` without its safe-to-ship mark, written only while the stream still has `ship`.
+pub async fn drop_safe_to_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    ship: &WorkStreamShip,
+) -> Result<WorkStream, ShipUpdateError> {
+    let cleared = WorkStreamShip {
+        safe_to_ship: None,
+        ..ship.clone()
+    };
+    replace_ship(db, stream_id, ship, cleared).await
+}
+
+/// Writes `ship` only while the stream still has `expected`, so a stage the
+/// pass reported in between isn't lost.
+async fn replace_ship(
+    db: &PgPool,
+    stream_id: uuid::Uuid,
+    expected: &WorkStreamShip,
+    ship: WorkStreamShip,
+) -> Result<WorkStream, ShipUpdateError> {
+    update_stream(
+        db,
+        stream_id,
+        UpdateStreamInput {
+            ship: Some(Some(ship)),
+            ..UpdateStreamInput::default()
+        },
+        UpdateOptions {
+            unless_paused: false,
+            expected_ship: Some(Some(expected.clone())),
+        },
+    )
+    .await?
+    .ok_or_else(|| refused("the stream changed in the meantime; try again"))
 }
