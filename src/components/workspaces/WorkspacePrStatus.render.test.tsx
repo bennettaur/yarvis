@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import type { PrStack, StackEntry } from "../../lib/pr/types";
+import { clearResourceCache } from "../../lib/resourceCache";
 import type { WorkspaceRepoDetail, WorkspaceRepoPr } from "../../lib/workspaces";
 import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
@@ -112,17 +114,18 @@ beforeEach(() => {
   sent.length = 0;
   replies = {};
   changed = 0;
+  clearResourceCache();
 });
 
 afterEach(() => unmount());
 
 afterAll(resetSidecarApi);
 
-async function mountStatus(prs: WorkspaceRepoPr[] = []) {
+async function mountStatus(prs: WorkspaceRepoPr[] = [], over: Partial<WorkspaceRepoDetail> = {}) {
   const mounted = await mountForInteraction(
     createElement(WorkspacePrStatus, {
       workspaceId: "ws-1",
-      repo: { ...repo, prs, pr: prs[0] ?? null },
+      repo: { ...repo, prs, pr: prs[0] ?? null, ...over },
       showRepoName: false,
       onPrsChanged: () => changed++,
     }),
@@ -227,6 +230,123 @@ describe("WorkspacePrStatus", () => {
     await waitFor(() => host.querySelector("input") === null, "the field to close");
     expect(button(host, "Link PR")).toBeDefined();
     expect(sent.filter((r) => r.method === "POST")).toEqual([]);
+  });
+});
+
+const layer = (number: number, headRef: string, extra: Partial<StackEntry> = {}): StackEntry => ({
+  ref: { provider: "github", owner: "acme", repo: "widget", number },
+  number,
+  title: `layer ${number}`,
+  url: `https://github.com/acme/widget/pull/${number}`,
+  baseRef: "",
+  headRef,
+  state: "open",
+  merged: false,
+  draft: false,
+  queued: false,
+  checks: { total: 1, success: 1, failure: 0, pending: 0 },
+  reviewDecision: null,
+  isCurrent: false,
+  needsUpdate: false,
+  statusKnown: true,
+  ...extra,
+});
+
+const stackOf = (entries: StackEntry[]): PrStack => ({
+  trunk: "main",
+  entries,
+  stackNumber: 7,
+  truncated: false,
+});
+
+function replyStack(stack: PrStack | null): void {
+  replies["/repos/wr-1/stack"] = {
+    status: 200,
+    body: { stack, ghStackError: null, prStackError: null },
+  };
+}
+
+const stackLine = (host: HTMLElement) =>
+  host.querySelector("[data-testid=workspace-stack-layer]") as HTMLElement | null;
+
+function pick(select: HTMLSelectElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+  setter?.call(select, value);
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+describe("WorkspacePrStatus in a stack", () => {
+  it("names the checked-out layer of a stack the poller found no PR for", async () => {
+    // `gh stack add` checked out stack-2 in the workspace's own worktree, so
+    // the poller, searching "topic", linked nothing (#402).
+    replyStack(
+      stackOf([
+        layer(11, "stack-1"),
+        layer(12, "stack-2", { isCurrent: true }),
+        layer(13, "stack-3", { checks: { total: 1, success: 0, failure: 1, pending: 0 } }),
+      ]),
+    );
+    const host = await mountStatus();
+
+    await waitFor(() => stackLine(host) !== null, "the stack line");
+    const line = stackLine(host) as HTMLElement;
+    expect(line.textContent).toContain("PR 2 of 3 in stack #7");
+    expect((line.querySelector("select") as HTMLSelectElement).value).toBe("stack-2");
+    expect(host.textContent).not.toContain("No PR yet");
+    expect(sent.some((r) => r.path === "/api/workspaces/ws-1/repos/wr-1/stack")).toBe(true);
+  });
+
+  it("switches to another layer and shows its state", async () => {
+    replyStack(
+      stackOf([
+        layer(11, "stack-1"),
+        layer(12, "stack-2", { isCurrent: true }),
+        layer(13, "stack-3", { checks: { total: 1, success: 0, failure: 1, pending: 0 } }),
+      ]),
+    );
+    const host = await mountStatus();
+    await waitFor(() => stackLine(host) !== null, "the stack line");
+
+    const select = (stackLine(host) as HTMLElement).querySelector("select") as HTMLSelectElement;
+    const options = [...select.options].map((o) => o.textContent);
+    // Top layer first, as a stack is drawn everywhere else.
+    expect(options).toEqual(["#13 stack-3", "#12 stack-2 (checked out)", "#11 stack-1"]);
+    pick(select, "stack-3");
+
+    await waitFor(
+      () => (stackLine(host)?.textContent ?? "").includes("PR 3 of 3"),
+      "the picked layer",
+    );
+    expect(stackLine(host)?.textContent).toContain("checks failing");
+  });
+
+  it("falls back to the workspace's branch when no layer is marked checked out", async () => {
+    replyStack(stackOf([layer(11, "base"), layer(12, "topic"), layer(13, "above")]));
+    const host = await mountStatus([linkedPr(12)]);
+
+    await waitFor(() => stackLine(host) !== null, "the stack line");
+    expect(stackLine(host)?.textContent).toContain("PR 2 of 3");
+    // The linked PR row stays beside it.
+    expect(host.querySelectorAll("[data-testid=workspace-pr]")).toHaveLength(1);
+  });
+
+  it("shows no stack line for a PR that isn't stacked", async () => {
+    replyStack(stackOf([layer(12, "topic", { isCurrent: true })]));
+    const host = await mountStatus();
+
+    await waitFor(() => sent.some((r) => r.path.endsWith("/repos/wr-1/stack")), "the stack read");
+    expect(stackLine(host)).toBeNull();
+    expect(host.textContent).toContain("No PR yet");
+  });
+
+  it("doesn't read a stack for an Azure DevOps repo", async () => {
+    const host = await mountStatus([], {
+      repo: { ...repo.repo, cloneUrl: "https://dev.azure.com/acme/proj/_git/widget" },
+    });
+
+    await waitFor(() => sent.some((r) => r.path.endsWith("/sync")), "the sync poll");
+    expect(sent.some((r) => r.path.endsWith("/stack"))).toBe(false);
+    expect(host.textContent).toContain("No PR yet");
   });
 });
 

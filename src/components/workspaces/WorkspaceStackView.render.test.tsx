@@ -1,12 +1,14 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { PrStack, StackEntry } from "../../lib/pr/types";
+import { cachedFetch, clearResourceCache, PROVIDER_FRESHNESS } from "../../lib/resourceCache";
 import type {
   StackMergeResult,
   WorkspaceRepoDetail,
   WorkspaceStack,
   WorkspaceWorktree,
 } from "../../lib/workspaces";
-import { mountForInteraction, textOf } from "../../test/render";
+import { workspaceStackKey } from "../../lib/workspaces";
+import { mountForInteraction, textOf, waitFor } from "../../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../../test/workspacesApi";
 
 let stackResult: WorkspaceStack | Error;
@@ -121,6 +123,21 @@ describe("WorkspaceStackView", () => {
     expect(text).toContain("2 PRs");
     expect(text).toContain("stack #7");
     expect(text).toContain("layer 1");
+  });
+
+  it("hands the primary worktree's stack to the status line's cache", async () => {
+    clearResourceCache();
+    const mounted = await view();
+    unmount = mounted.unmount;
+    await waitFor(() => textOf(mounted.host.innerHTML).includes("2 PRs"), "the stack");
+
+    // A loader that fails proves the value came from the cache.
+    const cached = await cachedFetch<WorkspaceStack>(
+      workspaceStackKey("ws-1", "wr-1"),
+      () => Promise.reject(new Error("not primed")),
+      PROVIDER_FRESHNESS,
+    );
+    expect(cached).toEqual(stackResult as WorkspaceStack);
   });
 
   // One boolean stands between a click and merging several pull requests, so
