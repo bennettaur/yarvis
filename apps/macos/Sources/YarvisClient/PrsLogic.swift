@@ -393,6 +393,40 @@ extension PrSummary {
     }
 }
 
+public let recentPrsLimit = 10
+/// More events than PRs listed, since going back and forth logs the same PR repeatedly.
+public let recentPrEventsRead = 200
+
+public struct RecentPr: Sendable, Equatable {
+    public var ref: PrRef
+    public var title: String
+}
+
+/// The distinct PRs in `pr.viewed` events, which arrive newest first.
+public func recentPrs(from events: [EventRecord]) -> [RecentPr] {
+    var positions: [String: Int] = [:]
+    var out: [RecentPr] = []
+    for event in events {
+        guard let payload = event.payload, let ref = payload["ref"].flatMap(prRef) else { continue }
+        let title = payload["title"]?.stringValue ?? ""
+        if let i = positions[ref.key] {
+            // A view logged before the PR had loaded has an empty title, so an older one may fill it.
+            if out[i].title.isEmpty { out[i].title = title }
+        } else {
+            positions[ref.key] = out.count
+            out.append(RecentPr(ref: ref, title: title))
+        }
+    }
+    return out.prefix(recentPrsLimit).map {
+        RecentPr(ref: $0.ref, title: $0.title.isEmpty ? "PR #\($0.ref.number)" : $0.title)
+    }
+}
+
+private func prRef(_ value: JSONValue) -> PrRef? {
+    guard let data = try? JSONEncoder().encode(value) else { return nil }
+    return try? JSONDecoder().decode(PrRef.self, from: data)
+}
+
 /// The file's page on the provider at `headSha`, from the PR's own link, or
 /// nil when the link isn't a PR page or the path has `.`/`..` segments.
 public func prFileURL(prUrl: String, provider: PrProvider, headSha: String, path: String) -> String? {

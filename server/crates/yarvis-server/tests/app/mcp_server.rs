@@ -72,14 +72,14 @@ impl WorkspaceActions for FakeActions {
 }
 
 /// An app with the endpoint mounted where the session listener mounts it.
-struct Mcp {
-    api: Api,
+pub(crate) struct Mcp {
+    pub(crate) api: Api,
     router: Router,
     actions: Arc<FakeActions>,
 }
 
 /// A reply's JSON-RPC messages, in order.
-struct Reply {
+pub(crate) struct Reply {
     status: StatusCode,
     content_type: String,
     messages: Vec<Value>,
@@ -106,14 +106,14 @@ impl Reply {
     }
 
     /// The response to the request, not a notification sent before it.
-    fn response(&self) -> &Value {
+    pub(crate) fn response(&self) -> &Value {
         self.messages
             .iter()
             .find(|m| m.get("id").is_some_and(|id| !id.is_null()))
             .unwrap_or_else(|| panic!("no response in {:?}", self.messages))
     }
 
-    fn result(&self) -> &Value {
+    pub(crate) fn result(&self) -> &Value {
         &self.response()["result"]
     }
 
@@ -126,23 +126,23 @@ impl Reply {
     }
 
     /// A tool's one JSON text block.
-    fn payload(&self) -> Value {
+    pub(crate) fn payload(&self) -> Value {
         let text = self.result()["content"][0]["text"].as_str().unwrap();
         serde_json::from_str(text).unwrap()
     }
 
-    fn is_error(&self) -> bool {
+    pub(crate) fn is_error(&self) -> bool {
         self.result()["isError"] == true
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         self.result()["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
             .to_string()
     }
 
-    fn tool_names(&self) -> Vec<String> {
+    pub(crate) fn tool_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.result()["tools"]
             .as_array()
             .unwrap()
@@ -206,6 +206,11 @@ impl Mcp {
         Self::on(Api::new().await, actions)
     }
 
+    /// The endpoint on `api`, with no workspace actions expected.
+    pub(crate) fn on_api(api: Api) -> Self {
+        Self::on(api, FakeActions::default())
+    }
+
     fn on(api: Api, actions: FakeActions) -> Self {
         let actions = Arc::new(actions);
         let backends = Backends {
@@ -227,7 +232,7 @@ impl Mcp {
     }
 
     /// Headers proving the caller runs in `workspace`'s agent terminal.
-    fn terminal_of(&self, workspace: &str) -> Vec<(&'static str, String)> {
+    pub(crate) fn terminal_of(&self, workspace: &str) -> Vec<(&'static str, String)> {
         let key = format!("ws-claude:{workspace}");
         vec![
             (
@@ -329,13 +334,13 @@ impl Mcp {
             .unwrap()
     }
 
-    async fn rpc(&self, body: Value, headers: &[(&str, String)]) -> Reply {
+    pub(crate) async fn rpc(&self, body: Value, headers: &[(&str, String)]) -> Reply {
         let token = self.token();
         self.send(self.request("POST", Some(&token), HOST, headers, Some(body)))
             .await
     }
 
-    async fn list_tools(&self, headers: &[(&str, String)]) -> Vec<String> {
+    pub(crate) async fn list_tools(&self, headers: &[(&str, String)]) -> Vec<String> {
         self.rpc(
             json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
             headers,
@@ -344,7 +349,7 @@ impl Mcp {
         .tool_names()
     }
 
-    async fn call(&self, name: &str, args: Value, headers: &[(&str, String)]) -> Reply {
+    pub(crate) async fn call(&self, name: &str, args: Value, headers: &[(&str, String)]) -> Reply {
         let reply = self
             .rpc(
                 json!({
@@ -361,7 +366,7 @@ impl Mcp {
     }
 
     /// A call that must succeed, returning its JSON payload.
-    async fn ok(&self, name: &str, args: Value, headers: &[(&str, String)]) -> Value {
+    pub(crate) async fn ok(&self, name: &str, args: Value, headers: &[(&str, String)]) -> Value {
         let reply = self.call(name, args, headers).await;
         assert!(!reply.is_error(), "{name} failed: {}", reply.text());
         reply.payload()
@@ -624,6 +629,63 @@ mod endpoint {
     }
 
     #[tokio::test]
+    async fn a_container_builds_terminal_is_never_offered_add_worktree() {
+        let mcp = Mcp::with_actions(FakeActions {
+            worktree_reply: Some(Box::new(|| panic!("add_worktree must not run"))),
+            ..FakeActions::default()
+        })
+        .await;
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path, code_in_container)
+             VALUES ($1::uuid, 'build', 'build', 'active', '/tmp/build', true)",
+        )
+        .bind(WORKSPACE_ID)
+        .execute(mcp.api.db())
+        .await
+        .unwrap();
+        // The build terminal's own tokens, as the bridge sends them.
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+
+        let offered = mcp.list_tools(&headers).await;
+        assert!(offered.contains(&"link_pull_request".to_string()));
+        assert!(!offered.contains(&"add_worktree".to_string()));
+        let init = mcp.rpc(initialize(), &headers).await;
+        let instructions = init.result()["instructions"].as_str().unwrap();
+        assert!(instructions.contains("link_pull_request"), "{instructions}");
+        assert!(!instructions.contains("add_worktree"), "{instructions}");
+        let reply = mcp
+            .call(
+                "add_worktree",
+                json!({ "repo": "widget", "branch": "elsewhere" }),
+                &headers,
+            )
+            .await;
+        assert!(
+            reply.response()["error"].is_object(),
+            "{:?}",
+            reply.response()
+        );
+        assert!(mcp.actions.worktrees.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_whose_workspace_cant_be_read_is_never_offered_add_worktree() {
+        let mcp = Mcp::new().await;
+        // Every read of whether the workspace is a container build fails.
+        sqlx::query("ALTER TABLE workspaces RENAME COLUMN code_in_container TO unreadable")
+            .execute(mcp.api.db())
+            .await
+            .unwrap();
+        let mut headers = vec![workspace_header(WORKSPACE_ID)];
+        headers.extend(mcp.terminal_of(WORKSPACE_ID));
+
+        let offered = mcp.list_tools(&headers).await;
+        assert!(offered.contains(&"link_pull_request".to_string()));
+        assert!(!offered.contains(&"add_worktree".to_string()));
+    }
+
+    #[tokio::test]
     async fn refuses_a_request_addressed_to_a_host_that_is_not_ours() {
         // A page can point a name it controls at 127.0.0.1; the Host header is
         // what separates that from a client that dialed us directly.
@@ -697,8 +759,16 @@ mod endpoint {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut ours = schemas();
         // The fixture has no add_worktree: its server had no proven terminal.
-        ours.as_object_mut().unwrap().remove("add_worktree");
-        fixture.as_object_mut().unwrap().remove("add_worktree");
+        // The factory tools are Yarvis's own and were never the sidecar's.
+        for name in [
+            "add_worktree",
+            "factory_get_context",
+            "factory_complete_step",
+            "factory_ask_human",
+        ] {
+            ours.as_object_mut().unwrap().remove(name);
+            fixture.as_object_mut().unwrap().remove(name);
+        }
         assert_eq!(ours, fixture);
     }
 }

@@ -1132,3 +1132,135 @@ async fn racing_spawns_for_one_id_leave_one_shell() {
     })
     .await;
 }
+
+/// Prints where `gh` resolves, so a test can tell the factory's read-only
+/// wrapper from the user's own.
+const REPORT_GH: &str = "#!/bin/sh\nprintf 'gh-is=[%s]\\n' \"$(command -v gh)\"\n";
+
+fn reported_gh(output: &str) -> Option<String> {
+    let rest = output
+        .split("gh-is=[")
+        .skip(1)
+        .find(|rest| !rest.starts_with('%'))?;
+    Some(rest[..rest.find(']')?].to_string())
+}
+
+/// Starts the agent in `workspace` the way the UI does on opening it, and
+/// returns where its `gh` resolved.
+async fn gh_of_started_agent(server: &Server, workspace: &str) -> (u16, String) {
+    let script = server.dir.path().join("claude");
+    std::fs::write(&script, REPORT_GH).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    server.write_settings(json!({ "agentCommand": script.display().to_string() }));
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let cwd = server.dir.path().to_string_lossy().into_owned();
+    let (status, body) = core(
+        server,
+        &token,
+        "pty_start_claude",
+        json!({"workspaceId": workspace, "cwd": cwd, "name": "n", "remoteControl": false}),
+    )
+    .await;
+    if status != 204 {
+        return (status, body.to_string());
+    }
+    let id = format!("ws-claude:{workspace}");
+    let session = {
+        let pty = server.state.pty.clone();
+        let id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            pty.attach_or_spawn(
+                &id,
+                yarvis_server::pty::session::Size {
+                    cols: 400,
+                    rows: 24,
+                },
+                None,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    let gh = until("the agent's report", || {
+        let session = session.clone();
+        async move { reported_gh(&common::pty::output_of(&session)) }
+    })
+    .await;
+    (status, gh)
+}
+
+async fn insert_workspace(server: &Server, factory_app_builder: bool) -> String {
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (name, slug, root_path, status, factory_app_builder)
+         VALUES ('Build', gen_random_uuid()::text, '/tmp/build', 'active', $1) RETURNING id",
+    )
+    .bind(factory_app_builder)
+    .fetch_one(server.state.db.pool().unwrap())
+    .await
+    .unwrap();
+    id.to_string()
+}
+
+/// A session the user starts in a factory build workspace on an app repo
+/// takes the builder's terminal, so it gets the read-only `gh` too, even
+/// before the run row names the workspace.
+#[tokio::test]
+async fn an_agent_the_user_starts_in_an_app_build_workspace_gets_the_builders_gh() {
+    let server = serve(PtyOptions::default()).await;
+    let workspace = insert_workspace(&server, true).await;
+    let (status, gh) = gh_of_started_agent(&server, &workspace).await;
+    assert_eq!(status, 204, "{gh}");
+    assert!(
+        gh.contains(yarvis_server::pty::FACTORY_GH_SHIM_DIR),
+        "the agent ran the user's gh: {gh}"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_started_in_an_ordinary_workspace_keeps_the_users_gh() {
+    let server = serve(PtyOptions::default()).await;
+    let workspace = insert_workspace(&server, false).await;
+    let (status, gh) = gh_of_started_agent(&server, &workspace).await;
+    assert_eq!(status, 204, "{gh}");
+    assert!(
+        !gh.contains(yarvis_server::pty::FACTORY_GH_SHIM_DIR),
+        "{gh}"
+    );
+}
+
+/// Without the database the server can't tell whether the workspace is an
+/// app build, so it starts nothing rather than hand it the user's `gh`.
+#[tokio::test]
+async fn no_agent_starts_when_the_server_cant_tell_if_the_workspace_is_an_app_build() {
+    let server = serve_with(Setup {
+        no_db: true,
+        ..Setup::default()
+    })
+    .await;
+    let workspace = "0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f79";
+    let (status, body) = gh_of_started_agent(&server, workspace).await;
+    assert_eq!(status, 500, "{body}");
+    assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
+}
+
+/// A plain shell in an app builder's agent tab would have the user's `gh`,
+/// SSH agent and signing, so an attach there never spawns one. An ordinary
+/// workspace's tab still gets a shell.
+#[tokio::test]
+async fn an_app_builders_tab_never_gets_a_plain_shell() {
+    let server = serve(PtyOptions::default()).await;
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let builder = format!("ws-claude:{}", insert_workspace(&server, true).await);
+    let mut client = Client::connect(&server, &builder, hello(&token, &server)).await;
+    let error = client.wait_for_text("error").await;
+    assert_eq!(error["error"], "the factory builder's session has ended");
+    assert_eq!(client.wait_for_close().await, 4400);
+    assert!(!server.state.pty.exists(&builder));
+
+    let ordinary = format!("ws-claude:{}", insert_workspace(&server, false).await);
+    let mut client = Client::connect(&server, &ordinary, hello(&token, &server)).await;
+    client.wait_for_text("attached").await;
+    assert!(server.state.pty.exists(&ordinary));
+}

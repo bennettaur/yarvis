@@ -65,6 +65,7 @@ struct PrsView: View {
                     if let review = model.review {
                         PrLocatorField(model: review, actionLabel: "Open") { model.open($0) }
                     }
+                    PrRecentlyViewed(model: model)
                     tabBar
                     if model.tab != .filters || model.filterResults != nil {
                         TextField("Filter by title, repo, author or #number", text: $model.listFilter)
@@ -104,6 +105,8 @@ struct PrsView: View {
                 if let key = model.selectedKey { proxy.scrollTo(key, anchor: .center) }
             }
         }
+        // Runs again on closing a PR, so the one just left is at the top.
+        .onAppear { model.loadRecent() }
     }
 
     /// ↑ and ↓ pick a row, Return opens it; left to a text box that has the keyboard.
@@ -191,6 +194,52 @@ struct OmniPrsWidget: View {
         .onAppear {
             guard model == nil, let client = app.client else { return }
             model = PrsModel(app: app, client: client, persistsPlace: false)
+        }
+    }
+}
+
+/// The last few PRs opened, for jumping back between reviews.
+private struct PrRecentlyViewed: View {
+    @Bindable var model: PrsModel
+
+    /// A provider with no working credentials can't open its PRs.
+    private var prs: [RecentPr] { model.recent.filter { model.available.contains($0.ref.prProvider) } }
+
+    var body: some View {
+        if !prs.isEmpty {
+            DisclosureGroup(isExpanded: Binding(get: { !model.recentCollapsed },
+                                                set: { model.recentCollapsed = !$0 })) {
+                VStack(spacing: 0) {
+                    ForEach(Array(prs.enumerated()), id: \.element.ref.key) { i, pr in
+                        if i > 0 { Divider() }
+                        Button {
+                            model.openRecent(pr)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text(pr.title).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text("\(pr.ref.displayRepo)#\(String(pr.ref.number))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.openingRecent)
+                    }
+                }
+                .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.top, 6)
+            } label: {
+                HStack(spacing: 6) {
+                    ReviewSectionTitle("Recently viewed")
+                    Text("(\(prs.count))").font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+        }
+        if let error = model.recentError {
+            Text(error).foregroundStyle(.red).textSelection(.enabled)
         }
     }
 }

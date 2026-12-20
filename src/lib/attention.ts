@@ -50,7 +50,9 @@ export type AttentionNavTarget =
       workspaceId: string;
       prId: string;
       tab?: "verification" | "since-review";
-    };
+    }
+  /** A factory run, on the Factory page. */
+  | { type: "factory"; runId: string };
 
 export interface AttentionItem {
   id: string;
