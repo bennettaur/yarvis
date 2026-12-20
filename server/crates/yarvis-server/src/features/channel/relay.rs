@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use super::protocol::{CHANNEL_SERVER_NAME, RELAY_ID_HEADER, RELAY_PID_HEADER};
 use super::send::launched_from_channel_command;
 use crate::features::workspaces::session_headers::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADER};
+use crate::session_listener::{LEGACY_PORT_ENV, PORT_ENV};
 use crate::settings::SettingsStore;
 
 /// Wait after a failed poll, so the relay never spins against the server.
@@ -77,7 +78,7 @@ pub fn relay_env(
     parent_pid: u32,
 ) -> Option<RelayEnv> {
     let var = |name: &str| env.get(name).filter(|v| !v.is_empty());
-    let port = var("YARVIS_SIDECAR_PORT")?;
+    let port = var(PORT_ENV).or_else(|| var(LEGACY_PORT_ENV))?;
     // Digits only: the port is spliced into the URL every request goes to.
     if !port.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -423,7 +424,7 @@ mod tests {
     #[test]
     fn builds_nothing_outside_a_yarvis_terminal_and_only_digits_for_a_port() {
         let full: HashMap<String, String> = [
-            ("YARVIS_SIDECAR_PORT", "8765"),
+            ("YARVIS_SERVER_PORT", "8765"),
             ("YARVIS_ATTENTION_TOKEN", "t"),
             ("YARVIS_SESSION_KEY", "ws-claude:k"),
             ("YARVIS_SESSION_TOKEN", "s"),
@@ -441,14 +442,21 @@ mod tests {
             Some("http://127.0.0.1:8765/ingest/channel".into())
         );
         assert_eq!(
-            relay_env(&with("YARVIS_SIDECAR_PORT", "8765@evil"), "r", 1),
+            relay_env(&with("YARVIS_SERVER_PORT", "8765@evil"), "r", 1),
             None
         );
         assert_eq!(
-            relay_env(&with("YARVIS_SIDECAR_PORT", "evil.example:8765"), "r", 1),
+            relay_env(&with("YARVIS_SERVER_PORT", "evil.example:8765"), "r", 1),
             None
         );
         assert_eq!(relay_env(&with("YARVIS_SESSION_TOKEN", ""), "r", 1), None);
+        // A `.mcp.json` not yet rewritten passes only the old port name.
+        let mut legacy = with("YARVIS_SIDECAR_PORT", "9000");
+        legacy.remove("YARVIS_SERVER_PORT");
+        assert_eq!(
+            relay_env(&legacy, "r", 1).map(|r| r.base_url),
+            Some("http://127.0.0.1:9000/ingest/channel".into())
+        );
     }
 
     #[test]

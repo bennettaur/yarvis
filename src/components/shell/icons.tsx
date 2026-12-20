@@ -22,6 +22,7 @@ export type IconName =
   | "jobs"
   | "sessions"
   | "headsdown"
+  | "factory"
   | "field"
   | "dashboard"
   | "settings"
@@ -129,6 +130,14 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="m22 6-3-3" />
       <path d="M6.38 18.7 4 21" />
       <path d="M17.64 18.67 20 21" />
+    </>
+  ),
+  factory: (
+    <>
+      <path d="M3 21V10l5 3V10l5 3V6l8 4v11z" />
+      <path d="M7 17h2" />
+      <path d="M12 17h2" />
+      <path d="M17 17h1" />
     </>
   ),
   jobs: (

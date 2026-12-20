@@ -17,6 +17,7 @@ const EXISTING = {
   createdAt: "2026-06-01T09:00:00.000Z",
   updatedAt: "2026-06-01T09:00:00.000Z",
   archivedAt: null,
+  codeInContainer: false,
   repoNames: ["web"],
   prs: [
     {
@@ -105,6 +106,24 @@ const ARCHIVE_STOPPED = {
 /** The repos the server has registered; empty for most tests. */
 let registeredRepos: unknown[] = [];
 
+// A factory build whose code lives in its container: repo rows, no checkout here.
+const IN_CONTAINER = {
+  ...ARCHIVING,
+  id: "ws-container",
+  name: "Container build",
+  slug: "container-build",
+  status: "active",
+  codeInContainer: true,
+  repos: [
+    {
+      ...WEB_REPO,
+      workspaceId: "ws-container",
+      prs: [],
+      repo: { ...WEB_REPO.repo, runScript: "bun dev" },
+    },
+  ],
+};
+
 /** Every path the panel asked the server for, in order. */
 let requested: string[] = [];
 
@@ -142,9 +161,14 @@ stubSidecarApi({
     // The panel flags its reads for the PR poller (`?badges=1`, `?viewing=1`),
     // which doesn't change what they return.
     if (path === "/api/workspaces")
-      return json([{ ...EXISTING, lastActiveAt: new Date().toISOString() }, IDLE]);
+      return json([
+        { ...EXISTING, lastActiveAt: new Date().toISOString() },
+        IDLE,
+        { ...EXISTING, ...IN_CONTAINER, repoNames: ["web"], prs: [], lastActiveAt: null },
+      ]);
     if (path === `/api/workspaces/${JUST_CREATED.id}`) return json(JUST_CREATED);
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
+    if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
     if (path === `/api/workspaces/${ARCHIVE_STOPPED.id}`) return json(ARCHIVE_STOPPED);
     if (path.startsWith("/api/workspaces/ws-missing")) return json({ error: "not found" }, 404);
     return json([]);
@@ -248,6 +272,26 @@ describe("WorkspacesPanel", () => {
     const html = await renderToHtml(<WorkspacesPanel requested={{ id: ARCHIVE_STOPPED.id }} />);
 
     expect(html).not.toContain("Removing worktrees…");
+    expect(html).toContain("All files");
+  });
+
+  it("badges an in-container workspace and hides its repo code controls", async () => {
+    const list = await renderToHtml(<WorkspacesPanel />);
+    expect(list.match(/In container/g)).toHaveLength(1);
+
+    const html = await renderToHtml(<WorkspacesPanel requested={{ id: IN_CONTAINER.id }} />);
+    expect(html).toContain("In container");
+    expect(html).toContain("There is no checkout on this Mac.");
+    expect(html).toContain("The code lives in this build");
+    expect(html).not.toContain("All files");
+    expect(html).not.toMatch(/>Run</);
+  });
+
+  it("shows no badge and keeps the repo code controls for a normal workspace", async () => {
+    const html = await renderToHtml(<WorkspacesPanel requested={{ id: ARCHIVE_STOPPED.id }} />);
+
+    // The list still holds the container row's badge, so look for the page's note.
+    expect(html).not.toContain("The code lives in this build");
     expect(html).toContain("All files");
   });
 

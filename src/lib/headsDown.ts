@@ -259,6 +259,20 @@ export const SHIP_STAGES = [
 
 export type ShipStage = (typeof SHIP_STAGES)[number];
 
+/** Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items. */
+export const SHIP_STAGE_LABEL: Record<ShipStage, string> = {
+  ci: "CI",
+  reviewer: "Reviewer",
+  feedback: "Review feedback",
+  staging_test: "Staging test",
+  merge: "Merge",
+  deploy: "Deploy",
+  monitor_deploy: "Watch deploy",
+  monitor_production: "Watch production",
+  test_production: "Production test",
+  done: "Done",
+};
+
 export interface WorkStreamShip {
   repo: string;
   number: number;

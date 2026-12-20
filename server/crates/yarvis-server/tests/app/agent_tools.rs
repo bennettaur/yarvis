@@ -4,11 +4,13 @@
 use serde_json::{Value, json};
 use yarvis_llm::generate::tool;
 use yarvis_server::features::agent_tools::registry::{
-    SyncCounts, always_on_names, builtin_descriptors, name_for_builtin_id, sync_families,
+    SyncCounts, always_on_names, builtin_descriptors, categories_for, name_for_builtin_id,
+    sync_families,
 };
 use yarvis_server::features::agent_tools::store::{
     RegistryTool, SyncScope, ToolApproval, ToolDescriptor, ToolSettings, ToolSource,
-    list_registry_tools_in, search_registry_in, set_tool_settings, sync_tool_set,
+    list_registry_tools_in, search_registry_among, search_registry_in, set_tool_settings,
+    sync_tool_set,
 };
 use yarvis_server::features::chat::tool_family::{FamilyTool, ToolFamily, ToolPolicy};
 use yarvis_server::features::memory::embedder::Embedder;
@@ -319,6 +321,33 @@ mod search_registry {
         assert!(hits[0].score >= 0.0);
     }
 
+    /// How `search_tools` narrows to one category: only the ids it names are
+    /// ranked, however close the others are.
+    #[tokio::test]
+    async fn ranks_only_the_tools_it_is_given() {
+        let api = Api::new().await;
+        let scope = SyncScope {
+            default_policy: ToolPolicy::Search,
+            ..builtin_scope()
+        };
+        sync_tool_set(
+            api.db(),
+            &Embedder::Hash,
+            &[builtin("a", "alpha"), builtin("b", "beta")],
+            &scope,
+        )
+        .await
+        .unwrap();
+
+        let among = ["builtin:b".to_string()];
+        let hits =
+            search_registry_among(api.db(), &Embedder::Hash, "alpha", Some(&among), Some(10))
+                .await
+                .unwrap();
+        let got: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(got, ["builtin:b"]);
+    }
+
     /// The state-level search the agent's `search_tools` calls. With no
     /// embeddings provider configured it embeds offline, as the sync did.
     #[tokio::test]
@@ -347,9 +376,115 @@ mod search_registry {
         .await
         .unwrap();
 
-        let hits = registry_search(&api.state, "alpha", 1).await.unwrap();
+        let hits = registry_search(&api.state, "alpha", None, 1).await.unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "builtin:a");
+    }
+}
+
+/// `search_tools` as the agent calls it, over the real built-ins.
+mod search_tools {
+    use std::sync::Arc;
+
+    use tokio_util::sync::CancellationToken;
+    use yarvis_llm::generate::ToolContext;
+    use yarvis_server::features::agent_tools::registry::sync_builtins;
+    use yarvis_server::features::mcp::chat_tools::meta_tools;
+
+    use super::*;
+
+    /// With no embeddings provider configured, search embeds offline.
+    async fn api() -> Api {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::new(dir.keep().join("settings.json"));
+        api.state.secrets = SecretBlob::with_store(
+            SecretStore {
+                label: "the fake store",
+                backend: MemoryBackend::empty(),
+            },
+            settings.clone(),
+        );
+        api.state.settings = settings;
+        sync_builtins(&api.state).await.unwrap();
+        api
+    }
+
+    async fn search(api: &Api, args: Value) -> Result<Value, String> {
+        let tools = meta_tools(&api.state, "s");
+        let search = tools
+            .iter()
+            .find(|t| t.spec().name == "search_tools")
+            .unwrap();
+        search
+            .execute(
+                args,
+                ToolContext {
+                    tool_call_id: "call-1".into(),
+                    messages: Arc::new(Vec::new()),
+                    cancel: CancellationToken::new(),
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    fn categories_of(result: &Value) -> Vec<&str> {
+        result["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["category"].as_str().unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn lists_a_categorys_tools_without_a_query() {
+        let api = api().await;
+        let result = search(&api, json!({ "category": "Browser" }))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = result["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"builtin:list_browser_tabs"), "{ids:?}");
+        assert!(categories_of(&result).iter().all(|c| *c == "browser"));
+        let names = result["categories"].as_array().unwrap();
+        assert!(names.contains(&json!("browser")) && names.contains(&json!("jira")));
+    }
+
+    #[tokio::test]
+    async fn ranks_only_within_the_category_given_with_a_query() {
+        let api = api().await;
+        let result = search(
+            &api,
+            json!({ "query": "read a web page", "category": "jira" }),
+        )
+        .await
+        .unwrap();
+        let categories = categories_of(&result);
+        assert!(!categories.is_empty());
+        assert!(categories.iter().all(|c| *c == "jira"), "{categories:?}");
+    }
+
+    #[tokio::test]
+    async fn names_the_categories_when_the_one_asked_for_has_no_tools() {
+        let api = api().await;
+        let result = search(&api, json!({ "category": "spreadsheets" }))
+            .await
+            .unwrap();
+        assert_eq!(result["results"], json!([]));
+        assert!(!result["categories"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_call_with_neither_a_query_nor_a_category() {
+        let api = api().await;
+        let err = search(&api, json!({ "query": "  " })).await.unwrap_err();
+        assert!(err.contains("give a query, a category, or both"), "{err}");
     }
 }
 
@@ -450,6 +585,17 @@ mod registry {
         let by_id = |id: &str| rows.iter().find(|r| r.id == id).unwrap().policy;
         assert_eq!(by_id("builtin:create_task"), ToolPolicy::Always);
         assert_eq!(by_id("builtin:jira_get_issue"), ToolPolicy::Search);
+    }
+
+    #[test]
+    fn files_each_built_in_under_its_familys_name() {
+        let families = [
+            family("browser", ToolPolicy::Search, &["list_browser_tabs"]),
+            family("jira", ToolPolicy::Search, &["jira_get_issue"]),
+        ];
+        let categories = categories_for(&families);
+        assert_eq!(categories["builtin:list_browser_tabs"], "browser");
+        assert_eq!(categories["builtin:jira_get_issue"], "jira");
     }
 
     #[test]

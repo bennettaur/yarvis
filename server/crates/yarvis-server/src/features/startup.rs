@@ -211,6 +211,12 @@ pub fn before_migrations() {
 /// a crashed process left from one this process started.
 pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
     // Every instance.
+    if let Some(base) = state.settings.path().parent() {
+        log_count(
+            "factory",
+            Ok::<_, String>(crate::pty::sweep_stale_gh_sockets(base)),
+        );
+    }
     workspaces::symlink_scan::register_alerts(&state);
     review_prep::service::watch_prep_dismissals(&state);
     let s = state.clone();
@@ -232,12 +238,12 @@ pub async fn run(state: AppState, booted_at: DateTime<Utc>) {
         state.readiness.set(Phase::Ready);
         return;
     }
-    match workspaces::service::session_side::refresh_channel_relays(&state).await {
+    match workspaces::service::session_side::refresh_mcp_configs(&state).await {
         Ok(0) => {}
         Ok(n) => {
-            tracing::info!("[workspaces] pointed {n} workspaces' channel relay at this server")
+            tracing::info!("[workspaces] brought {n} workspaces' .mcp.json up to date")
         }
-        Err(e) => tracing::error!("[workspaces] couldn't refresh the channel relays: {e}"),
+        Err(e) => tracing::error!("[workspaces] couldn't refresh the workspaces' .mcp.json: {e}"),
     }
     // Before readiness, so each agent tab is taken back before the frontend
     // can start a fresh session in it.

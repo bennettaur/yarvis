@@ -87,6 +87,9 @@ struct HeadsDownView: View {
 
             VStack(alignment: .leading, spacing: 24) {
                 HeadsDownSection("Tell it something") { HeadsDownMessageBox(model: model) }
+                if let stream = model.reviewStream, !stream.isEmpty {
+                    HeadsDownSection("Review stream") { HeadsDownReviewStream(stream: stream) }
+                }
             }
             .frame(width: 300, alignment: .leading)
         }
@@ -248,6 +251,7 @@ struct HeadsDownRunHeader: View {
                 Text(NextPass(state: state, run: run, working: working).text { $0.formatted(date: .omitted, time: .standard) })
                     .font(.caption)
                     .foregroundStyle(agent == .working ? Color.cyan : Color.secondary)
+                Text(state.passesTodayLine).font(.caption).foregroundStyle(.secondary)
                 HeadsDownModelLine(model: state.model)
                 HeadsDownStopTime(stopAt: run.stopAt, disabled: busy) { stopAt in
                     act { try await $0.setHeadsDownStopAt(stopAt) }

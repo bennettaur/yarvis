@@ -12,6 +12,8 @@ final class McpConnectionModel {
     /// Servers with a sign-in or reconnect running.
     private(set) var working: Set<String> = []
     var error: String?
+    /// Why the last check couldn't read the servers' state.
+    private(set) var loadError: String?
     private var poll: Task<Void, Never>?
 
     init(client: YarvisClient) {
@@ -23,8 +25,17 @@ final class McpConnectionModel {
     }
 
     private func check() async {
-        // A failed list leaves the bar as it was rather than flashing it empty.
-        if let found = try? await client.mcpConnectionIssues() { issues = found }
+        // A failed list keeps the issues already shown rather than flashing
+        // them away, and says the check failed.
+        do {
+            issues = try await client.mcpConnectionIssues()
+            loadError = nil
+        } catch let e as URLError where e.code == .cancelled {
+            // The poll stopped because the page left, not because the check failed.
+        } catch is CancellationError {
+        } catch {
+            loadError = error.localizedDescription
+        }
     }
 
     /// Rechecks every minute while the bar is on screen.
@@ -84,7 +95,7 @@ struct McpConnectionBar: View {
     let model: McpConnectionModel
 
     var body: some View {
-        if !model.issues.isEmpty || model.error != nil {
+        if !model.issues.isEmpty || model.error != nil || model.loadError != nil {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(model.issues) { issue in
                     HStack(spacing: 8) {
@@ -99,6 +110,14 @@ struct McpConnectionBar: View {
                             Button(issue.fix == .authorize ? "Sign in" : "Reconnect") { model.fix(issue) }
                                 .controlSize(.small)
                         }
+                    }
+                }
+                if let loadError = model.loadError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                        Text("Couldn't check MCP servers: \(loadError)").font(.caption).textSelection(.enabled)
+                        Spacer()
+                        Button("Retry") { model.recheck() }.controlSize(.small)
                     }
                 }
                 if let error = model.error {

@@ -44,6 +44,9 @@ The UI can save and clear a secret, but it never reads one back.
 | JIRA API token | JIRA issues | `jira_api_token` |
 | Google client secret | Google Calendar | `google_client_secret` |
 | Merge reviewer signing key | Signing the merge reviewer's PR approvals | `verify_agent_signing_key` |
+| Factory GitHub App private key | Factory builds on repos set to build as the app | `factory_github_app_private_key` |
+| Factory container API key | Model calls of container builders on lines using the API key | `factory_anthropic_api_key` |
+| Factory container Claude token | Model calls of container builders on lines using a Claude subscription (`claude setup-token`; not yet checked against the API) | `factory_claude_oauth_token` |
 | Telegram bot token | The Telegram bot | `telegram_bot_token` |
 | Telegram allowed chat ids | Who the bot answers | `telegram_allowed_chat_ids` |
 | Telegram OTP secret | The bot's optional second factor | `telegram_otp_secret` |
@@ -357,10 +360,13 @@ has written your providers and MCP servers into it.
 | `jiraBaseUrl` | unset | `https://your-org.atlassian.net` |
 | `jiraEmail` | unset | The Atlassian account the JIRA token belongs to |
 | `googleClientId` | unset | The Google OAuth client id. The secret half goes in the Keychain. |
+| `factoryGithubAppClientId` | unset | The client ID of the GitHub App factory builds use on repos set to it. Its private key is a secret. |
 | `telegramOtpWindowMinutes` | `120` | How long `/unlock` keeps the Telegram bot open |
 | `colorTheme` | `"default"` | `"default"` or `"palenight"`. An unknown name falls back to the default. |
 | `terminalFontSize` | `16` | Text size in every terminal (10–32). Cmd+= and Cmd+- change it (Ctrl+Option+= and Ctrl+Option+- in a browser). |
 | `channelMessaging` | unset (off) | Experimental: lets the assistant message a workspace's agent session over a Claude Code channel and read its replies, instead of typing at its prompt. Also needs the channel flag in `agentCommand`. Set from Settings → Repositories → Agent; see [Workspaces](features/workspaces.md#messaging-a-session-over-a-channel-experimental). |
+| `factoryLines` | unset (none) | The [factory](features/factory.md)'s lines: each has an `id` (lower-case letters, digits and dashes), a `name`, a `priority` (`low`, `normal`, `high` or `urgent`), `repos` (registered repo ids), a `harness` id the assistant may start, `merge` (only `ask` for now), `inFlight` (`limit` 1–8 and `mode` `hold` or `warn`), `maxQuestionRounds` (0–10, default 3: how many questions refine may ask), `onVague` (`stop`, the default, or `ask`: what happens to a ticket refine finds too vague), `gateA` (`auto`, the default, or `ask`: whether you approve the criteria before the build), `criteriaReview` (`on`, the default, or `skip`: whether the criteria checker reviews refine's criteria), `criteriaReviewRounds` (1–5, default 2: how many times the checker may send them back) and `fixRounds` (0–5, default 2: how many times the PR reviewer may send a PR back to the builder before you decide), `containerCredential` (`apiKey`, the default, `oauthToken` or `local`: what a container builder's model calls carry, see [the bridge](features/factory.md#the-bridge)) and `localModelUrl` (for `local`: `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`). Only Settings → Repositories → Factory lines writes it: no route or agent tool can, so the assistant can't change what the factory runs unattended. An entry that doesn't fit is ignored. |
+| `factoryInFlightWarning` | unset (no warning) | Runs building across every factory line past which the Factory page shows the count in amber. Set from Settings → Repositories → Factory lines. |
 | `attentionAnimation` | `true` | `false` stops the amber band sweeping across the top bar and the bell shaking while the bell has something pending. The count badge still shows. |
 
 `null` and a missing key both mean "use the default".
@@ -390,6 +396,7 @@ has written your providers and MCP servers into it.
 | `voiceProfiles` | Saved voices. Their cloning clips are files in `~/.yarvis/voices/`. | Voice page |
 | `speechServer` | The local speech server's `port` (8000) | Voice page |
 | `embeddingsConfig` | The embeddings endpoint | Settings → Embeddings |
+| `factory` | `paused` (false), which stops queued [factory](features/factory.md) tickets starting, and `buildTimeoutMinutes` (120, at least 5), how long a refine or build step may run before it fails. How many build at once is each line's rule, in `factoryLines`. | Factory page |
 
 Custom providers and MCP servers carry generated ids and timestamps. Add them
 from the UI rather than by hand.
@@ -447,6 +454,9 @@ Providers → Models**, that saved list is used as it is: tag the model
 `reasoning` there, or press **Reset to built-in list** (**Reset to provider's
 list** for a custom provider) to pick up the tags. A custom provider's
 **Models** list also wins over the tags in its provider form until it is reset.
+A model you add in the provider form afterwards is added to that list with the
+tags you gave it, unless the list already has it. Removing a model in the form
+doesn't remove it from the list.
 
 Tag an OpenAI reasoning model (o-series, GPT-5) `reasoning` even if you never
 set an effort, when its id behind your gateway isn't OpenAI's own (say

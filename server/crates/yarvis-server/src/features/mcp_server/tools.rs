@@ -11,6 +11,11 @@ use serde_json::Value;
 use yarvis_llm::schema::{DRAFT_07, InputValidator, input_schema};
 
 use super::origin::UUID_SHAPE;
+use crate::features::factory::protocol::{
+    ASK_HUMAN_DESCRIPTION, COMPLETE_STEP_DESCRIPTION, GET_CONTEXT_DESCRIPTION,
+};
+use crate::features::factory::requests::{MAX_OPTION_CHARS, MAX_OPTIONS, MAX_REQUEST_BODY_CHARS};
+use crate::features::factory::steps::{MAX_SUMMARY_CHARS, StepOutcome};
 use crate::features::memory::MemoryKind;
 use crate::features::questions::contract::{
     ask_description, ask_input_schema, wait_description, wait_input_schema,
@@ -34,9 +39,26 @@ const ISO_DURATION_PATTERN: &str = r"^P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(
 
 const ASK_CALLER_GUIDANCE: &str = "The user sees them in the Yarvis app, with your task and reason beside them, and can answer from wherever they are instead of switching to this session. Use it when you need a decision you can't make from the code or the request and would otherwise stop and wait.";
 
-const ASK_WAIT_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting.";
+const ASK_WAIT_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting. For a question that shouldn't hold up your work, pass wait: false: it returns at once with a questionId, the user answers from their inbox whenever they get to it, and list_questions (or wait_for_answer with the questionId) returns the answer later. Ask that way instead of leaving an open question in a pull request description.";
+
+/// The MCP `ask_user` alone takes `wait`: the in-app agent's chat turn ends
+/// when it replies, so nothing would be left to pick up a later answer.
+fn ask_user_schema() -> Value {
+    let mut schema = ask_input_schema();
+    schema["properties"]["wait"] = serde_json::json!({
+        "description": "Wait for the answer (default true). false returns at once with a questionId, for a question you can carry on without; pick up the answer later with list_questions, or wait_for_answer with the questionId",
+        "type": "boolean"
+    });
+    schema
+}
 
 const WAIT_FOR_ANSWER_GUIDANCE: &str = "Usually blocks until the user answers, for up to a day, then returns the answers, a decline, or 'pending' again.";
+
+// `list_questions` takes nothing: the caller's verified session decides
+// whose questions it lists. Not a doc comment, which would become the
+// schema's description.
+#[derive(Deserialize, JsonSchema)]
+pub struct ListQuestionsArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +153,43 @@ pub struct AddWorktreeArgs {
     pub base: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct GetContextArgs {}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct CompleteStepArgs {
+    /// done: the step's work is finished. waiting_for_human: you asked with
+    /// factory_ask_human and are ending your turn. blocked: you can't go on
+    /// without the user. failed: the work can't be done.
+    pub outcome: StepOutcome,
+    /// What you did, or why you stopped, in a few sentences
+    #[schemars(length(min = 1, max = MAX_SUMMARY_CHARS))]
+    pub summary: String,
+    /// The step's own result fields. For a build step: prNumber, the pull
+    /// request you opened and linked. For a refine step reporting done:
+    /// verdict (complete, gaps, vague or too_big), criteria (1 to 20 one-line
+    /// acceptance criteria, needed unless the verdict is vague) and notes
+    pub data: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct AskOptionArgs {
+    #[schemars(length(min = 1, max = MAX_OPTION_CHARS))]
+    pub label: String,
+    /// Mark the option you would pick
+    pub recommended: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct AskHumanArgs {
+    /// The decision you need, with the context the user needs to make it
+    #[schemars(length(min = 1, max = MAX_REQUEST_BODY_CHARS))]
+    pub question: String,
+    /// Answers the user can pick with one click; they can always write their own
+    #[schemars(length(max = MAX_OPTIONS))]
+    pub options: Option<Vec<AskOptionArgs>>,
+}
+
 /// What a caller needs to be offered a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Needs {
@@ -139,6 +198,49 @@ pub enum Needs {
     Workspace,
     /// One of that workspace's own terminals, proven by its session token.
     WorkspaceTerminal,
+    /// A terminal bound to a live factory step, proven by its session token.
+    /// Listed while the step runs or waits, so the list doesn't change under
+    /// a reconnect; calls are refused while it waits.
+    FactoryStep,
+}
+
+/// Hidden from a factory session, while its run is in flight. It asks
+/// the user only through factory_ask_human, which never blocks, and writes no
+/// memories, since a ticket's text could otherwise steer what later sessions
+/// recall as the user's own words.
+const HIDDEN_FROM_FACTORY_STEPS: &[&str] = &[
+    "remember",
+    "take_note",
+    "forget",
+    "ask_user",
+    "wait_for_answer",
+    "list_questions",
+];
+
+/// Also hidden from a factory session on a public repo, where anyone can
+/// write the ticket it is acting on, so it can't read the user's memories.
+const HIDDEN_FROM_PUBLIC_FACTORY_STEPS: &[&str] = &["recall", "list_memories"];
+
+/// A terminal's live factory step, as far as choosing tools goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactoryAccess {
+    /// The run's repo was private when queued. Unknown counts as public.
+    pub private_repo: bool,
+}
+
+/// What the endpoint knows about a caller when choosing its tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub workspace: bool,
+    /// The workspace is a container build's, whose code isn't on the host.
+    pub code_in_container: bool,
+    pub proven_terminal: bool,
+    /// The terminal is bound to a live (running or waiting) factory step.
+    pub factory_step: Option<FactoryAccess>,
+    /// The terminal's workspace belongs to a factory run still in flight,
+    /// with or without a live step. Its memory and blocking tools stay
+    /// hidden between steps too.
+    pub factory_run: Option<FactoryAccess>,
 }
 
 pub struct ToolDef {
@@ -280,7 +382,7 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "ask_user",
             "Ask the user",
             ask_description(ASK_CALLER_GUIDANCE, Some(ASK_WAIT_GUIDANCE)),
-            ask_input_schema(),
+            ask_user_schema(),
             // Not read-only: it stores the question and rings the bell.
             Hints {
                 read_only: false,
@@ -295,6 +397,14 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             "Wait for an answer",
             wait_description(Some(WAIT_FOR_ANSWER_GUIDANCE)),
             wait_input_schema(),
+            READ_ONLY,
+            Needs::Nothing,
+        ),
+        def(
+            "list_questions",
+            "List your questions",
+            "List the questions this terminal's sessions asked the user with ask_user, newest first, up to 20: each one's questionId, task, status ('pending', 'answered' or 'declined'), when it was asked and answered, and the answers once there are some. Use it to pick up answers to questions asked with wait: false, and check it before finishing or opening a pull request. Only works from a terminal Yarvis launched; elsewhere, check a question with wait_for_answer and its questionId.".into(),
+            input_schema::<ListQuestionsArgs>(),
             READ_ONLY,
             Needs::Nothing,
         ),
@@ -360,15 +470,64 @@ pub static TOOLS: LazyLock<Vec<ToolDef>> = LazyLock::new(|| {
             },
             Needs::WorkspaceTerminal,
         ),
+        def(
+            "factory_get_context",
+            "Get factory context",
+            GET_CONTEXT_DESCRIPTION.into(),
+            input_schema::<GetContextArgs>(),
+            READ_ONLY,
+            Needs::FactoryStep,
+        ),
+        def(
+            "factory_complete_step",
+            "Report a factory step",
+            COMPLETE_STEP_DESCRIPTION.join(" "),
+            input_schema::<CompleteStepArgs>(),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::FactoryStep,
+        ),
+        def(
+            "factory_ask_human",
+            "Ask the user (factory)",
+            ASK_HUMAN_DESCRIPTION.into(),
+            input_schema::<AskHumanArgs>(),
+            Hints {
+                read_only: false,
+                destructive: Some(false),
+                idempotent: Some(false),
+                open_world: false,
+            },
+            Needs::FactoryStep,
+        ),
     ]
 });
 
 /// The tools offered to a caller, in the order they are listed.
-pub fn offered(workspace: bool, proven_terminal: bool) -> impl Iterator<Item = &'static ToolDef> {
-    TOOLS.iter().filter(move |t| match t.needs {
-        Needs::Nothing => true,
-        Needs::Workspace => workspace,
-        Needs::WorkspaceTerminal => workspace && proven_terminal,
+pub fn offered(access: Access) -> impl Iterator<Item = &'static ToolDef> {
+    TOOLS.iter().filter(move |t| {
+        if let Some(step) = access.factory_step.or(access.factory_run) {
+            let name = t.name();
+            if HIDDEN_FROM_FACTORY_STEPS.contains(&name)
+                || (!step.private_repo && HIDDEN_FROM_PUBLIC_FACTORY_STEPS.contains(&name))
+            {
+                return false;
+            }
+        }
+        match t.needs {
+            Needs::Nothing => true,
+            Needs::Workspace => access.workspace,
+            // `add_worktree` checks out on the host, which a container
+            // build's session must never reach.
+            Needs::WorkspaceTerminal => {
+                access.workspace && access.proven_terminal && !access.code_in_container
+            }
+            Needs::FactoryStep => access.factory_step.is_some(),
+        }
     })
 }
 
