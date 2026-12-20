@@ -1,6 +1,7 @@
 //! Pull-request review: the PR page's routes, evidence, guided reviews and agent tools.
 
 pub mod ask;
+pub mod ci_logs;
 pub mod code_tools;
 pub mod evidence;
 pub mod fix_checks;
