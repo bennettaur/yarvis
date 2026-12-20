@@ -567,6 +567,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       help/          the user docs, embedded, and the tools the Yarvis guide reads them with
       jobs/          scheduler and jobs: consolidation, nightly rollup, transcript
                      digest, GitHub review sync, and your own scheduled jobs
+      keep_awake/    the Keep awake switch: holds caffeinate for the nav button
+                     and while heads-down mode runs, when its settings ask
       scheduled_tasks/ prompts the assistant schedules for itself in a chat,
                      their tools, and the job that runs them
       digest/        dangling work, next-work ranking, weekly summary, dismissals,

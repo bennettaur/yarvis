@@ -36,6 +36,26 @@ stops and always-on turns off. Unticking it leaves a run that is going alone.
 It is off by default. Without it, heads-down mode runs only after you start
 it, as above, and passes don't schedule wake-ups or propose routines.
 
+## Keep the Mac awake
+
+Heads-down mode can only work while the Mac its server runs on is awake.
+The **Keep awake** button (a cup) near the bottom of the nav stops that Mac
+from going to sleep while idle, using macOS's `caffeinate`. The button is lit
+while it holds the Mac awake, and its tooltip says why. It is one switch for
+every client, since the server holds it: turning it on from the web, the
+desktop app or the Mac app's sidebar does the same thing. It turns off when
+the server stops, and starts off again after a restart. Closing a laptop's
+lid still puts it to sleep. A server that isn't on macOS doesn't show it.
+
+Two settings go with it, on this page's **Settings** tab and under
+**Settings → Assistant**:
+
+- **Keep the display on too.** Otherwise the screen can still turn off and
+  lock while Yarvis keeps working.
+- **Keep awake while heads-down mode runs.** Holds the Mac awake by itself
+  while a run is going, without the button, and lets it sleep again once
+  the run stops or pauses. Off by default.
+
 ## Pause it, or set when it stops
 
 **Pause** stops the pass that is running and runs no more until you press
