@@ -636,6 +636,28 @@ mod ingest {
     }
 
     #[tokio::test]
+    async fn an_item_names_only_a_workspace_its_terminal_belongs_to() {
+        let api = Api::new().await;
+        let other = uuid::Uuid::new_v4();
+        for key in [
+            format!("ws-claude:{other}"),
+            format!("ws:{other}/t1/p1"),
+            "plain".into(),
+        ] {
+            let body = json!({ "workspaceId": WORKSPACE_ID, "sessionKey": key, "kind": "idle" });
+            assert_eq!(raise(&api, body).await, StatusCode::FORBIDDEN, "{key}");
+        }
+        assert!(pending_items(&api).await.is_empty());
+        seed_workspace(&api, "WS").await;
+        let body = json!({
+            "workspaceId": WORKSPACE_ID,
+            "sessionKey": format!("ws-claude:{WORKSPACE_ID}"),
+            "kind": "idle",
+        });
+        assert_eq!(raise(&api, body).await, StatusCode::CREATED);
+    }
+
+    #[tokio::test]
     async fn never_lets_the_ingest_token_reach_the_read_and_mutate_routes() {
         let api = Api::new().await;
         let token = api.state.session_tokens.attention.clone();

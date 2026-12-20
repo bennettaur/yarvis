@@ -3974,6 +3974,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "yarvis-bridge"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "yarvis-db"
 version = "0.1.0"
 dependencies = [
@@ -4100,6 +4119,7 @@ dependencies = [
  "url",
  "uuid",
  "yarvis-agent-cli",
+ "yarvis-bridge",
  "yarvis-db",
  "yarvis-forge",
  "yarvis-git",

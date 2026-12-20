@@ -18,7 +18,8 @@ use uuid::Uuid;
 
 use super::detect::{ROSETTA_PROBLEM, RuntimeStatus, detect};
 use super::images::{
-    BASE_CONTAINERFILE, FETCH_DEPS_SCRIPT, base_tag, layer_containerfile, layer_inputs, repo_tag,
+    BASE_CONTAINERFILE, BRIDGE_SOURCES, FETCH_DEPS_SCRIPT, base_tag, bridge_file,
+    layer_containerfile, layer_inputs, repo_tag,
 };
 use super::runner::{ContainerRunner, Invocation, Program};
 use super::store::{BASE_KEY, claim, finish, get_image, is_building, repo_key, touch};
@@ -162,6 +163,20 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("couldn't write {}: {e}", path.display()))
 }
 
+/// The Containerfile, and the bridge's sources under `bridge/`.
+fn write_base_context(dir: &Path) -> Result<(), String> {
+    write(&dir.join("Containerfile"), BASE_CONTAINERFILE)?;
+    for (path, text) in &BRIDGE_SOURCES {
+        let target = dir.join("bridge").join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("couldn't make {}: {e}", parent.display()))?;
+        }
+        write(&target, &bridge_file(path, text))?;
+    }
+    Ok(())
+}
+
 async fn build_base(
     runner: &dyn ContainerRunner,
     version: &str,
@@ -176,7 +191,7 @@ async fn build_base(
             );
         }
     };
-    if let Err(e) = write(&context.path().join("Containerfile"), BASE_CONTAINERFILE) {
+    if let Err(e) = write_base_context(context.path()) {
         return (Err(e), String::new());
     }
     let (result, output) = container_build(

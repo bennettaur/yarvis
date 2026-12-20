@@ -7,6 +7,9 @@ import {
   BUILDER_ISOLATION_LABEL,
   BUILTIN_HARNESS_ID,
   type BuilderIsolation,
+  CONTAINER_CREDENTIAL_LABEL,
+  CONTAINER_CREDENTIALS,
+  type ContainerCredential,
   type FactoryLine,
   type FactoryLineFeeder,
   type FactoryLineInFlightMode,
@@ -72,6 +75,7 @@ function newLine(taken: FactoryLine[]): FactoryLine {
     feeder: null,
     confirmFed: true,
     builderIsolation: "host",
+    containerCredential: "apiKey",
   };
 }
 
@@ -166,6 +170,38 @@ function LineEditor({
             ))}
           </select>
         </Field>
+        <Field label="Container model credential">
+          <select
+            aria-label="Container model credential"
+            value={line.containerCredential ?? "apiKey"}
+            onChange={(e) => {
+              const containerCredential = e.target.value as ContainerCredential;
+              onChange({
+                ...line,
+                containerCredential,
+                localModelUrl: containerCredential === "local" ? (line.localModelUrl ?? "") : null,
+              });
+            }}
+            className={inputClass}
+          >
+            {CONTAINER_CREDENTIALS.map((credential) => (
+              <option key={credential} value={credential}>
+                {CONTAINER_CREDENTIAL_LABEL[credential]}
+              </option>
+            ))}
+          </select>
+        </Field>
+        {line.containerCredential === "local" && (
+          <Field label="Local model URL">
+            <input
+              aria-label="Local model URL"
+              placeholder="http://127.0.0.1:11434"
+              value={line.localModelUrl ?? ""}
+              onChange={(e) => onChange({ ...line, localModelUrl: e.target.value })}
+              className={inputClass}
+            />
+          </Field>
+        )}
         <Field label="Builds at once">
           <input
             aria-label="In-flight limit"

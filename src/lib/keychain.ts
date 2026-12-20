@@ -17,6 +17,8 @@ export type SecretKey =
   | "google_client_secret"
   | "verify_agent_signing_key"
   | "factory_github_app_private_key"
+  | "factory_anthropic_api_key"
+  | "factory_claude_oauth_token"
   // Telegram remote control. These are managed by the dedicated TelegramSection
   // rather than the generic Secrets list, so they are intentionally absent from
   // the SECRETS array below.
@@ -91,6 +93,18 @@ export const SECRETS: SecretMeta[] = [
     label: "Factory GitHub App private key",
     placeholder: "-----BEGIN RSA PRIVATE KEY-----...",
     help: "The private key (.pem) of the GitHub App the factory builds as, on repos set to use it. Paste the whole file. The app's client ID goes in Settings → Credentials → Factory GitHub App client ID. Stored as factory_github_app_private_key.",
+  },
+  {
+    key: "factory_anthropic_api_key",
+    label: "Factory container API key",
+    placeholder: "sk-ant-...",
+    help: "The Anthropic API key container builders' model calls are sent with, on lines whose container credential is the API key. Yarvis adds it on the way out, so the container never holds it. Use a key of its own, with a spend limit. Stored as factory_anthropic_api_key.",
+  },
+  {
+    key: "factory_claude_oauth_token",
+    label: "Factory container Claude token",
+    placeholder: "sk-ant-oat01-...",
+    help: "A token from `claude setup-token`, for lines whose container credential is the Claude subscription. Yarvis adds it on the way out, so the container never holds it. Not yet checked against the API: if calls fail, use an API key. Stored as factory_claude_oauth_token.",
   },
 ];
 
