@@ -26,17 +26,10 @@ async fn recorded_isolation(api: &Api, run_id: Uuid) -> Option<String> {
 }
 
 #[tokio::test]
-async fn a_line_can_ask_for_the_host_or_a_container_but_not_locked_yet() {
+async fn a_line_can_ask_for_any_builder_isolation() {
     let api = Api::new().await;
     let repo = add_repo(&api).await;
-    let mut line = line_json("main", &[repo], "hold", 1);
-    line["builderIsolation"] = json!("locked");
-    let (status, body) = api
-        .core("set_factory_lines", json!({ "lines": [line] }))
-        .await;
-    assert!(status.is_client_error(), "{status} {body}");
-    assert!(body.to_string().contains("isn't available yet"), "{body}");
-    for mode in ["host", "container"] {
+    for mode in ["host", "locked", "container"] {
         let mut line = line_json("main", &[repo], "hold", 1);
         line["builderIsolation"] = json!(mode);
         let (status, body) = api
@@ -47,20 +40,19 @@ async fn a_line_can_ask_for_the_host_or_a_container_but_not_locked_yet() {
 }
 
 #[tokio::test]
-async fn the_repo_floor_takes_only_the_host_yet_and_can_be_cleared() {
+async fn the_repo_floor_takes_any_mode_and_can_be_cleared() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
     let repo = add_repo(&api).await;
     let path = format!("/api/repos/{repo}");
 
-    let (status, _) = api
-        .call(
-            "PATCH",
-            &path,
-            Some(json!({ "minBuilderIsolation": "locked" })),
-        )
-        .await;
-    assert!(status.is_client_error(), "{status}");
+    for mode in ["locked", "container"] {
+        let (status, body) = api
+            .call("PATCH", &path, Some(json!({ "minBuilderIsolation": mode })))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{mode}: {body}");
+        assert_eq!(body["minBuilderIsolation"], mode);
+    }
 
     let (status, body) = api
         .call(
@@ -100,14 +92,15 @@ async fn a_host_build_records_its_mode() {
 }
 
 #[tokio::test]
-async fn a_floor_this_build_cannot_honour_fails_the_run_before_its_workspace() {
+async fn a_locked_floor_on_a_repo_that_builds_as_the_user_fails_the_run_before_its_workspace() {
     let mut api = Api::new().await;
     let _root = offline_workspaces(&mut api);
     no_background_ticks(&mut api);
     let repo = add_repo(&api).await;
     let queued = queue(&api, repo, 3).await;
     tick(&api.state).await.unwrap();
-    // Raised behind the route's back, as a newer build of the app could.
+    // Raised behind the route's back: locked needs the app identity, which
+    // this repo doesn't use.
     sqlx::query("UPDATE repos SET min_builder_isolation = 'locked' WHERE id = $1")
         .bind(repo)
         .execute(api.db())
@@ -142,7 +135,8 @@ async fn a_refused_build_fails_only_its_own_run() {
     let first = queue(&api, locked, 3).await;
     let second = queue(&api, open, 4).await;
     tick(&api.state).await.unwrap();
-    // Raised behind the route's back, as a newer build of the app could.
+    // Raised behind the route's back. Locked needs the app identity, which
+    // neither repo uses.
     sqlx::query("UPDATE repos SET min_builder_isolation = 'locked' WHERE id = $1")
         .bind(locked)
         .execute(api.db())
@@ -378,4 +372,62 @@ async fn a_run_that_ended_over_a_week_ago_skips_its_transcripts() {
     assert_eq!(metrics["transcripts"], 0);
     assert!(metrics["inputTokens"].is_null());
     assert!(metrics["sandboxDenials"].is_null());
+}
+
+#[tokio::test]
+async fn a_line_snapshot_this_build_cant_read_fails_the_run_before_its_build() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 3).await;
+    tick(&api.state).await.unwrap();
+    report_refine(
+        &api,
+        queued.id,
+        json!({ "verdict": "complete", "criteria": ["It works"] }),
+    )
+    .await;
+    // As a newer build could write: a mode this build doesn't know.
+    sqlx::query(
+        "UPDATE factory_runs
+         SET line_config = jsonb_set(line_config, '{builderIsolation}', '\"sealed\"')
+         WHERE id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    tick(&api.state).await.unwrap();
+    let failed = until("the run to fail", || async {
+        let r = run(&api, queued.id).await;
+        (r.status == "failed").then_some(r)
+    })
+    .await;
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("line settings can't be read"), "{error}");
+    assert_eq!(failed.workspace_id, None);
+    assert_eq!(recorded_isolation(&api, queued.id).await, None);
+}
+
+#[tokio::test]
+async fn a_line_snapshot_this_build_cant_read_fails_the_run_before_planning() {
+    let mut api = Api::new().await;
+    let _root = offline_workspaces(&mut api);
+    no_background_ticks(&mut api);
+    let repo = add_repo(&api).await;
+    let queued = queue(&api, repo, 3).await;
+    sqlx::query(
+        "UPDATE factory_runs SET line_config = jsonb_set(line_config, '{gateA}', '\"maybe\"')
+         WHERE id = $1",
+    )
+    .bind(queued.id)
+    .execute(api.db())
+    .await
+    .unwrap();
+    tick(&api.state).await.unwrap();
+    let failed = run(&api, queued.id).await;
+    assert_eq!(failed.status, "failed");
+    let error = failed.error.unwrap_or_default();
+    assert!(error.contains("line settings can't be read"), "{error}");
 }

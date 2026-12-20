@@ -53,6 +53,9 @@ pub struct CreateWorkspaceInput {
     /// A factory build on a repo that uses the GitHub App: every agent
     /// session in the workspace gets the builder's narrowed credentials.
     pub factory_app_builder: bool,
+    /// The isolation a factory build workspace's sessions launch with, set
+    /// before any can start; `None` for every other workspace.
+    pub factory_builder_isolation: Option<crate::factory_lines::BuilderIsolation>,
     /// A container-built factory run: see [`Workspace::code_in_container`].
     /// Only the factory engine sets it.
     pub code_in_container: bool,
@@ -148,8 +151,8 @@ pub async fn create_workspace(
     let workspace: Workspace = sqlx::query_as(
         "INSERT INTO workspaces
             (name, slug, root_path, status, pending_issue_prompt, pending_harness, denied_tools,
-             factory_app_builder, code_in_container)
-         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8) RETURNING *",
+             factory_app_builder, factory_builder_isolation, code_in_container)
+         VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9) RETURNING *",
     )
     .bind(input.name.trim())
     .bind(&slug)
@@ -158,6 +161,7 @@ pub async fn create_workspace(
     .bind(&pending_harness)
     .bind(&input.denied_tools)
     .bind(input.factory_app_builder)
+    .bind(input.factory_builder_isolation.map(|mode| mode.as_str()))
     .bind(input.code_in_container)
     .fetch_one(&mut *tx)
     .await?;

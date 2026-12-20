@@ -15,9 +15,18 @@ use crate::features::attention::ingest::{SESSION_KEY_HEADER, SESSION_TOKEN_HEADE
 /// Longer than the server's own `gh` timeout, so its answer arrives first.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(150);
 
+/// How the read reaches Yarvis.
+#[derive(Debug, PartialEq)]
+enum Target {
+    /// The session listener on loopback.
+    Port(String),
+    /// A locked builder's own socket, since its sandbox blocks loopback.
+    Socket(std::path::PathBuf),
+}
+
 /// The connection details the core put in the terminal's environment.
 struct SessionEnv {
-    port: String,
+    target: Target,
     attention_token: String,
     session_key: String,
     session_token: String,
@@ -25,13 +34,19 @@ struct SessionEnv {
 
 fn session_env(var: impl Fn(&str) -> Option<String>) -> Option<SessionEnv> {
     let get = |name: &str| var(name).filter(|v| !v.is_empty());
-    let port = get("YARVIS_SIDECAR_PORT")?;
-    // Digits only: the port is spliced into the URL.
-    if !port.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    let target = match get(crate::pty::GH_SOCKET_ENV) {
+        Some(socket) => Target::Socket(socket.into()),
+        None => {
+            let port = get("YARVIS_SIDECAR_PORT")?;
+            // Digits only: the port is spliced into the URL.
+            if !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Target::Port(port)
+        }
+    };
     Some(SessionEnv {
-        port,
+        target,
         attention_token: get("YARVIS_ATTENTION_TOKEN")?,
         session_key: get("YARVIS_SESSION_KEY")?,
         session_token: get("YARVIS_SESSION_TOKEN")?,
@@ -54,14 +69,22 @@ pub async fn run() -> i32 {
         eprintln!("gh (Yarvis): this gh works only inside a Yarvis factory build session");
         return 1;
     };
-    let url = format!("http://127.0.0.1:{}/ingest/github-read", env.port);
-    // Loopback only: a proxy set in the session's environment never sees
-    // the session's tokens.
-    let client = match reqwest::Client::builder()
+    // Loopback or a socket only: a proxy set in the session's environment
+    // never sees the session's tokens.
+    let client_builder = reqwest::Client::builder()
         .no_proxy()
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-    {
+        .timeout(REQUEST_TIMEOUT);
+    let (url, client_builder) = match &env.target {
+        Target::Port(port) => (
+            format!("http://127.0.0.1:{port}/ingest/github-read"),
+            client_builder,
+        ),
+        Target::Socket(path) => (
+            "http://localhost/ingest/github-read".to_string(),
+            client_builder.unix_socket(path.as_path()),
+        ),
+    };
+    let client = match client_builder.build() {
         Ok(client) => client,
         Err(e) => {
             eprintln!("gh (Yarvis): couldn't reach Yarvis: {e}");
@@ -109,33 +132,38 @@ pub async fn run() -> i32 {
 mod tests {
     use super::*;
 
+    /// Every variable set, `port` as the port, and a socket only when given.
+    fn env_with(port: &str, socket: Option<&str>) -> impl Fn(&str) -> Option<String> {
+        let port = port.to_string();
+        let socket = socket.map(str::to_string);
+        move |name: &str| match name {
+            "YARVIS_SIDECAR_PORT" => Some(port.clone()),
+            crate::pty::GH_SOCKET_ENV => socket.clone(),
+            _ => Some("x".to_string()),
+        }
+    }
+
     #[test]
     fn the_session_env_needs_every_variable_and_a_numeric_port() {
-        let full = |name: &str| {
-            Some(
-                match name {
-                    "YARVIS_SIDECAR_PORT" => "4321",
-                    _ => "x",
-                }
-                .to_string(),
-            )
-        };
-        assert!(session_env(full).is_some());
+        assert_eq!(
+            session_env(env_with("4321", None)).unwrap().target,
+            Target::Port("4321".into())
+        );
         assert!(
             session_env(|name| (name != "YARVIS_SESSION_TOKEN").then(|| "1".to_string())).is_none()
         );
-        assert!(
-            session_env(|name| {
-                Some(
-                    if name == "YARVIS_SIDECAR_PORT" {
-                        "43/x"
-                    } else {
-                        "x"
-                    }
-                    .to_string(),
-                )
-            })
-            .is_none()
+        assert!(session_env(env_with("43/x", None)).is_none());
+    }
+
+    #[test]
+    fn a_locked_builders_socket_wins_over_the_port() {
+        assert_eq!(
+            session_env(env_with("4321", Some("/s/gh.sock")))
+                .unwrap()
+                .target,
+            Target::Socket("/s/gh.sock".into())
         );
+        // With a socket the port isn't needed.
+        assert!(session_env(env_with("", Some("/s/gh.sock"))).is_some());
     }
 }

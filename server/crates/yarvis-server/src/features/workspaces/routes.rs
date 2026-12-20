@@ -476,6 +476,7 @@ async fn create_workspace(State(state): State<AppState>, body: Bytes) -> ApiResu
             harness: body.harness,
             denied_tools: Vec::new(),
             factory_app_builder: false,
+            factory_builder_isolation: None,
             // Only the factory engine makes a container build's workspace.
             code_in_container: false,
         },

@@ -40,7 +40,16 @@ async fn launch(
     let pty = server.state.pty.clone();
     let cwd = server.dir.path().to_string_lossy().into_owned();
     let session: Arc<Session> = tokio::task::spawn_blocking(move || {
-        pty.spawn_claude_session(workspace, cwd, "n", false, resume, None, None, true)?;
+        pty.spawn_claude_session(
+            workspace,
+            cwd,
+            "n",
+            false,
+            resume,
+            None,
+            None,
+            yarvis_server::pty::FactoryBuilder::App,
+        )?;
         pty.attach_or_spawn(
             &format!("ws-claude:{workspace}"),
             Size {

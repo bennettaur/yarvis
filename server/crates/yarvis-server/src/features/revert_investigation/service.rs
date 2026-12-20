@@ -600,6 +600,7 @@ async fn open_investigation_workspace(
             harness: None,
             denied_tools: Vec::new(),
             factory_app_builder: false,
+            factory_builder_isolation: None,
             code_in_container: false,
         },
     )

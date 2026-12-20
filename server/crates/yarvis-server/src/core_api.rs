@@ -196,12 +196,12 @@ async fn pty_command(
             return Ok(None);
         }
     }
-    let app_builder = if command == "pty_start_claude" {
-        Some(starts_app_builder(&state, &args).await?)
+    let builder = if command == "pty_start_claude" {
+        Some(starts_factory_builder(&state, &args).await?)
     } else {
         None
     };
-    pty::core::run(&state.pty, &command, args, app_builder).await
+    pty::core::run(&state.pty, &command, args, builder).await
 }
 
 /// The workspace whose agent tab a `pty_kill` or `pty_start_claude` names.
@@ -214,11 +214,15 @@ fn container_tab_workspace(command: &str, args: &Value) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(raw).ok()
 }
 
-/// Whether the workspace a `pty_start_claude` names builds as the factory's
-/// GitHub App. A session started there takes the builder's terminal, so it
-/// gets the builder's narrowed credentials. Refused when that can't be read,
-/// rather than starting it with the user's.
-async fn starts_app_builder(state: &AppState, args: &Value) -> Result<bool, ApiError> {
+/// How an agent session in the workspace a `pty_start_claude` names
+/// launches: as a factory builder on the GitHub App, locked or not, or as
+/// the user's own. A session started there takes the builder's terminal, so
+/// it gets the builder's narrowed credentials and lockdown. Refused when that
+/// can't be read, rather than starting it with the user's.
+async fn starts_factory_builder(
+    state: &AppState,
+    args: &Value,
+) -> Result<crate::pty::FactoryBuilder, ApiError> {
     let raw = args
         .get("workspaceId")
         .and_then(Value::as_str)
@@ -226,9 +230,9 @@ async fn starts_app_builder(state: &AppState, args: &Value) -> Result<bool, ApiE
     crate::features::core::validate_workspace_id(raw).map_err(ApiError::bad_request)?;
     // Factory workspaces are rows, so an id that isn't a row id isn't one.
     let Ok(workspace_id) = uuid::Uuid::parse_str(raw) else {
-        return Ok(false);
+        return Ok(crate::pty::FactoryBuilder::No);
     };
-    crate::features::factory::app_identity::builder_uses_app(state, workspace_id)
+    crate::features::factory::app_identity::workspace_factory_builder(&state.db, workspace_id)
         .await
         .map_err(ApiError::internal)
 }

@@ -39,7 +39,22 @@ struct Ran {
     stderr: String,
 }
 
+/// The variables a builder's terminal gives its `gh`, for the listener on
+/// `port`.
+fn session_env(port: u16) -> Vec<(&'static str, String)> {
+    vec![
+        ("YARVIS_SIDECAR_PORT", port.to_string()),
+        ("YARVIS_ATTENTION_TOKEN", "attention".into()),
+        ("YARVIS_SESSION_KEY", "ws-claude:x".into()),
+        ("YARVIS_SESSION_TOKEN", "t".repeat(64)),
+    ]
+}
+
 async fn run(port: Option<u16>, args: &[&str]) -> Ran {
+    run_with(port.map(session_env).unwrap_or_default(), args).await
+}
+
+async fn run_with(env: Vec<(&'static str, String)>, args: &[&str]) -> Ran {
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     tokio::task::spawn_blocking(move || {
         let mut command = Command::new(env!("CARGO_BIN_EXE_yarvis-server"));
@@ -48,14 +63,8 @@ async fn run(port: Option<u16>, args: &[&str]) -> Ran {
             .args(&args)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .env("GH_TOKEN", "ghp_users_own");
-        if let Some(port) = port {
-            command
-                .env("YARVIS_SIDECAR_PORT", port.to_string())
-                .env("YARVIS_ATTENTION_TOKEN", "attention")
-                .env("YARVIS_SESSION_KEY", "ws-claude:x")
-                .env("YARVIS_SESSION_TOKEN", "t".repeat(64));
-        }
+            .env("GH_TOKEN", "ghp_users_own")
+            .envs(env);
         let out = command.output().unwrap();
         Ran {
             code: out.status.code().unwrap_or(-1),
@@ -90,6 +99,32 @@ async fn a_read_prints_the_server_s_output_and_exit_code() {
     assert_eq!(headers["x-yarvis-session-key"], "ws-claude:x");
     let sent = format!("{headers:?}{body}");
     assert!(!sent.contains("ghp_users_own"), "{sent}");
+}
+
+/// A locked builder's sandbox blocks loopback, so its `gh` goes through the
+/// session's own socket, which hands the read to the listener.
+#[tokio::test]
+async fn a_locked_builders_read_goes_through_its_socket() {
+    let seen = Seen::default();
+    let port = listener(
+        StatusCode::OK,
+        json!({ "stdout": "via the socket\n", "stderr": "", "exitCode": 0 }),
+        seen.clone(),
+    )
+    .await;
+    let base = tempfile::tempdir().unwrap();
+    let socket = yarvis_server::pty::open_gh_read_socket(base.path(), port, "ws-claude:x").unwrap();
+    let mut env = session_env(port);
+    env.retain(|(name, _)| *name != "YARVIS_SIDECAR_PORT");
+    env.push(("YARVIS_GH_SOCKET", socket.path().display().to_string()));
+    let ran = run_with(env, &["pr", "view", "7"]).await;
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(ran.stdout, "via the socket\n");
+    let seen = seen.lock().unwrap();
+    let (headers, body) = &seen[0];
+    assert_eq!(body, &json!({ "args": ["pr", "view", "7"] }));
+    assert_eq!(headers["x-yarvis-session-key"], "ws-claude:x");
+    assert_eq!(headers["authorization"], "Bearer attention");
 }
 
 #[tokio::test]

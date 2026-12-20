@@ -167,6 +167,18 @@ impl FactoryRun {
         serde_json::from_value(self.line_config.clone()?).ok()
     }
 
+    /// Why the run's line snapshot can't be used, when it has one this build
+    /// can't read: written by a newer build, or with a value this build
+    /// doesn't know. A stage that starts on such a run fails it, since
+    /// [`Self::line`] would otherwise give the defaults, which can be less
+    /// careful than what the line asked for.
+    pub fn unreadable_line(&self) -> Option<String> {
+        let config = self.line_config.clone()?;
+        serde_json::from_value::<FactoryLine>(config)
+            .err()
+            .map(|e| format!("the run's line settings can't be read by this build: {e}"))
+    }
+
     pub fn stage(&self) -> Option<Stage> {
         self.stage.as_deref().and_then(Stage::parse)
     }

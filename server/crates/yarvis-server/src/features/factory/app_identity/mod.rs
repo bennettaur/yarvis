@@ -47,6 +47,8 @@ use yarvis_forge::github::app::{
 use yarvis_forge::github::{GithubClient, create_github_client};
 
 use crate::AppState;
+use crate::factory_lines::BuilderIsolation;
+use crate::pty::{FactoryBuilder, LockedWorkspace, LockedWorktree};
 use crate::secret_blob::secret_from_root;
 
 /// The secrets blob key holding the app's private key, as a PEM.
@@ -213,33 +215,146 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 
 /// Whether `workspace_id` is the build workspace of a run that builds with
 /// the app identity, whatever the run's status, so every agent session in it
-/// gets the read-only `gh` and unsigned commits. The workspace's own flag is
-/// set when the factory creates it, so this holds before the run row names
-/// it. An error when it can't be told, so the caller refuses to launch rather
-/// than hand a builder the user's `gh`.
+/// gets the read-only `gh` and unsigned commits. An error when it can't be
+/// told, so the caller refuses to launch rather than hand a builder the
+/// user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
-    workspace_builds_as_app(&state.db, workspace_id).await
+    workspace_builder_kind(&state.db, workspace_id)
+        .await
+        .map(|kind| kind != BuilderKind::No)
 }
 
-/// [`builder_uses_app`] on the database alone, for the core, which holds no
-/// `AppState`.
-pub async fn workspace_builds_as_app(
+/// How an agent session in `workspace_id` launches, as [`FactoryBuilder`]
+/// says, without what a locked launch reads from the workspace's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderKind {
+    No,
+    App,
+    Locked,
+}
+
+/// The [`BuilderKind`] of `workspace_id`. It reads both the workspace's own
+/// columns, set when the factory creates it, and any run that built there,
+/// and refuses when it can't be told, or when the recorded isolation is one
+/// this build can't launch, rather than start a builder less isolated than
+/// its run. On the database alone, for the core, which holds no `AppState`.
+pub async fn workspace_builder_kind(
     db: &yarvis_db::Db,
     workspace_id: Uuid,
-) -> Result<bool, String> {
-    let refused = |e: String| {
-        format!("couldn't tell whether this workspace builds as the factory's GitHub App: {e}")
-    };
+) -> Result<BuilderKind, String> {
+    let refused =
+        |e: String| format!("couldn't tell how this workspace's factory builder launches: {e}");
     let db = db.pool().map_err(|e| refused(e.to_string()))?;
-    sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
-             OR EXISTS (SELECT 1 FROM factory_runs
-                        WHERE workspace_id = $1 AND github_identity = 'app')",
+    let (app, modes): (bool, Vec<String>) = sqlx::query_as(
+        "SELECT
+             EXISTS (SELECT 1 FROM workspaces WHERE id = $1 AND factory_app_builder)
+               OR EXISTS (SELECT 1 FROM factory_runs
+                          WHERE workspace_id = $1 AND github_identity = 'app'),
+             ARRAY(SELECT factory_builder_isolation FROM workspaces
+                   WHERE id = $1 AND factory_builder_isolation IS NOT NULL
+                   UNION
+                   SELECT builder_isolation FROM factory_runs
+                   WHERE workspace_id = $1 AND builder_isolation IS NOT NULL)",
     )
     .bind(workspace_id)
     .fetch_one(db)
     .await
-    .map_err(|e| refused(e.to_string()))
+    .map_err(|e| refused(e.to_string()))?;
+    let mut kind = if app {
+        BuilderKind::App
+    } else {
+        BuilderKind::No
+    };
+    for mode in &modes {
+        match BuilderIsolation::parse(mode) {
+            Some(BuilderIsolation::Host) => {}
+            // Locked replaces App: `isolation::resolve` refuses a locked
+            // build on a repo that doesn't build as the app.
+            Some(BuilderIsolation::Locked) => kind = BuilderKind::Locked,
+            // A container build's session runs in its container, which the
+            // core starts itself; it never gets one on this Mac.
+            Some(BuilderIsolation::Container) => {
+                return Err(
+                    "this workspace's builder isolation is \"container\": its session runs in \
+                     its container, never on this Mac"
+                        .into(),
+                );
+            }
+            None => {
+                return Err(format!(
+                    "this workspace's builder isolation \"{mode}\" isn't one this build knows"
+                ));
+            }
+        }
+    }
+    Ok(kind)
+}
+
+/// How an agent session in `workspace_id` launches: as the user's own, as an
+/// app builder, or as a locked one, with what the locked launch reads from
+/// the workspace's rows. Refused as [`workspace_builder_kind`] refuses.
+pub async fn workspace_factory_builder(
+    db: &yarvis_db::Db,
+    workspace_id: Uuid,
+) -> Result<FactoryBuilder, String> {
+    Ok(match workspace_builder_kind(db, workspace_id).await? {
+        BuilderKind::No => FactoryBuilder::No,
+        BuilderKind::App => FactoryBuilder::App,
+        BuilderKind::Locked => {
+            let pool = db.pool().map_err(|e| {
+                format!("couldn't tell how this workspace's factory builder launches: {e}")
+            })?;
+            FactoryBuilder::Locked(locked_workspace(pool, workspace_id).await?)
+        }
+    })
+}
+
+/// What a locked launch needs from the workspace's rows: its repos' clones,
+/// skipping removed repos as the sandbox grants do, and what
+/// Yarvis would write into its settings file.
+async fn locked_workspace(
+    db: &sqlx::PgPool,
+    workspace_id: Uuid,
+) -> Result<LockedWorkspace, String> {
+    let detail = crate::features::workspaces::service::get_workspace(db, workspace_id)
+        .await
+        .map_err(|e| format!("couldn't read the locked builder's workspace: {e}"))?
+        .ok_or("the locked builder's workspace doesn't exist")?;
+    let view = crate::features::workspaces::service::session_side::settings_view(&detail);
+    let settings =
+        crate::features::workspaces::claude_settings::yarvis_workspace_settings(&view)
+            .map_err(|e| format!("couldn't build the locked builder's workspace settings: {e}"))?;
+    let repos: Vec<_> = view
+        .repos
+        .into_iter()
+        .filter(|repo| repo.status != "removed")
+        .collect();
+    let worktrees: Vec<LockedWorktree> = repos
+        .iter()
+        .flat_map(|repo| {
+            std::iter::once(&repo.worktree_path)
+                .chain(
+                    repo.extra_worktrees
+                        .iter()
+                        .map(|extra| &extra.worktree_path),
+                )
+                .map(|path| LockedWorktree {
+                    clone: repo.primary_clone_path.clone(),
+                    path: path.clone(),
+                })
+        })
+        .collect();
+    let mut clone_paths: Vec<std::path::PathBuf> = repos
+        .into_iter()
+        .map(|repo| repo.primary_clone_path)
+        .collect();
+    clone_paths.sort();
+    clone_paths.dedup();
+    Ok(LockedWorkspace {
+        clone_paths,
+        worktrees,
+        settings,
+    })
 }
 
 /// Claims `run_id` while it is in `status`, for at most `seconds`, so only

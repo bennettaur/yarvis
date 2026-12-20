@@ -1135,7 +1135,9 @@ async fn racing_spawns_for_one_id_leave_one_shell() {
 
 /// Prints where `gh` resolves, so a test can tell the factory's read-only
 /// wrapper from the user's own.
-const REPORT_GH: &str = "#!/bin/sh\nprintf 'gh-is=[%s]\\n' \"$(command -v gh)\"\n";
+/// Prints where `gh` resolved, the gh socket a locked builder is given and
+/// the agent's arguments, all inside one `gh-is=[...]`.
+const REPORT_GH: &str = "#!/bin/sh\nprintf 'gh-is=[%s|%s|%s]\\n' \"$(command -v gh)\" \"${YARVIS_GH_SOCKET-}\" \"$*\"\n";
 
 fn reported_gh(output: &str) -> Option<String> {
     let rest = output
@@ -1154,7 +1156,11 @@ async fn gh_of_started_agent(server: &Server, workspace: &str) -> (u16, String) 
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     server.write_settings(json!({ "agentCommand": script.display().to_string() }));
     let (_, token) = device(&server.state, &[Scope::Terminal]).await;
-    let cwd = server.dir.path().to_string_lossy().into_owned();
+    // A folder of its own, since a locked launch refuses a `claude` inside
+    // the workspace.
+    let workspace_dir = server.dir.path().join("ws");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    let cwd = workspace_dir.to_string_lossy().into_owned();
     let (status, body) = core(
         server,
         &token,
@@ -1191,6 +1197,20 @@ async fn gh_of_started_agent(server: &Server, workspace: &str) -> (u16, String) 
     (status, gh)
 }
 
+async fn insert_build_workspace(server: &Server, isolation: &str) -> String {
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO workspaces (name, slug, root_path, status, factory_app_builder,
+                                 factory_builder_isolation)
+         VALUES ('Build', gen_random_uuid()::text, '/tmp/build', 'active', true, $1)
+         RETURNING id",
+    )
+    .bind(isolation)
+    .fetch_one(server.state.db.pool().unwrap())
+    .await
+    .unwrap();
+    id.to_string()
+}
+
 async fn insert_workspace(server: &Server, factory_app_builder: bool) -> String {
     let id: uuid::Uuid = sqlx::query_scalar(
         "INSERT INTO workspaces (name, slug, root_path, status, factory_app_builder)
@@ -1216,6 +1236,41 @@ async fn an_agent_the_user_starts_in_an_app_build_workspace_gets_the_builders_gh
         gh.contains(yarvis_server::pty::FACTORY_GH_SHIM_DIR),
         "the agent ran the user's gh: {gh}"
     );
+}
+
+/// The isolation is read from the workspace's own row, so a session the user
+/// starts there launches locked before any run row names the workspace.
+#[tokio::test]
+async fn an_agent_the_user_starts_in_a_locked_build_workspace_launches_locked() {
+    let server = serve(PtyOptions::default()).await;
+    let workspace = insert_build_workspace(&server, "locked").await;
+    let (status, report) = gh_of_started_agent(&server, &workspace).await;
+    assert_eq!(status, 204, "{report}");
+    assert!(
+        report.contains(yarvis_server::pty::FACTORY_GH_SHIM_DIR),
+        "{report}"
+    );
+    assert!(
+        report.contains("--setting-sources  --settings "),
+        "the agent wasn't launched locked: {report}"
+    );
+    let socket = report.split('|').nth(1).unwrap_or_default();
+    assert!(
+        socket.contains(&format!("/{}/", yarvis_server::pty::GH_SOCKET_DIR))
+            && socket.ends_with(".sock"),
+        "{report}"
+    );
+}
+
+/// A mode this build can't launch starts nothing, rather than a builder less
+/// isolated than its run asked for.
+#[tokio::test]
+async fn no_agent_starts_in_a_workspace_whose_isolation_this_build_cant_launch() {
+    let server = serve(PtyOptions::default()).await;
+    let workspace = insert_build_workspace(&server, "container").await;
+    let (status, body) = gh_of_started_agent(&server, &workspace).await;
+    assert_eq!(status, 500, "{body}");
+    assert!(!server.state.pty.exists(&format!("ws-claude:{workspace}")));
 }
 
 #[tokio::test]

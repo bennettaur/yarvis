@@ -137,15 +137,15 @@ impl BuilderIsolation {
         }
     }
 
-    /// Whether the factory can launch a builder this way yet. `locked` is
-    /// refused on save and at build start until its launch code lands.
+    /// Whether the factory can launch a builder this way yet. A mode added
+    /// before its launch code is refused on save and at build start.
     pub fn is_available(self) -> bool {
-        matches!(self, Self::Host | Self::Container)
+        matches!(self, Self::Host | Self::Locked | Self::Container)
     }
 
     pub fn unavailable_message(self) -> String {
         format!(
-            "builder isolation \"{}\" isn't available yet: only \"host\" and \"container\" build today",
+            "builder isolation \"{}\" isn't available yet",
             self.as_str()
         )
     }
@@ -653,10 +653,6 @@ mod tests {
             (
                 "send a PR back at most 5 times",
                 Box::new(|l| l.fix_rounds = 6),
-            ),
-            (
-                "\"locked\" isn't available yet",
-                Box::new(|l| l.builder_isolation = BuilderIsolation::Locked),
             ),
             (
                 "one of the line's repos",

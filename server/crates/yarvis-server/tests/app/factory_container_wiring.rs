@@ -51,6 +51,9 @@ async fn container_workspace(api: &Api, repo: Uuid) -> service::Workspace {
             harness: None,
             denied_tools: Vec::new(),
             factory_app_builder: true,
+            factory_builder_isolation: Some(
+                yarvis_server::factory_lines::BuilderIsolation::Container,
+            ),
             code_in_container: true,
         },
     )
