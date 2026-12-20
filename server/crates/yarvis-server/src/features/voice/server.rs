@@ -1471,6 +1471,7 @@ mod tests {
             DownloadState::Downloading
         );
         let child = spawned.lock().unwrap()[0].clone();
+        assert_eq!(child.cwd, env.dir.path());
         assert_eq!(
             child.args,
             [

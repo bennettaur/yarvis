@@ -100,6 +100,14 @@ pub fn spawn_error_message(not_found: bool, message: &str) -> String {
 /// Spawns `request` in its own process group, so stopping it reaches the
 /// Python process `uv` starts.
 pub fn spawn_child(request: SpawnRequest, sink: ChildSink) -> io::Result<Option<u32>> {
+    // A missing folder fails the spawn with NotFound, which callers read as
+    // uv not being installed.
+    if !request.cwd.is_dir() {
+        return Err(io::Error::other(format!(
+            "the folder {} does not exist",
+            request.cwd.display()
+        )));
+    }
     let mut command = tokio::process::Command::new(&request.program);
     command
         .args(&request.args)
@@ -297,8 +305,26 @@ mod tests {
             keep_stdin: false,
         };
         spawn_child(request, sink).unwrap();
-        done_rx.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), done_rx)
+            .await
+            .expect("the child exits")
+            .unwrap();
         let printed = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert_eq!(printed.trim(), cwd.to_string_lossy());
+    }
+
+    #[test]
+    fn reports_a_missing_folder_as_its_own_error_not_as_uv_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = SpawnRequest {
+            program: "/bin/pwd".into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            cwd: dir.path().join("gone"),
+            keep_stdin: false,
+        };
+        let error = spawn_child(request, Arc::new(|_| {})).unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::NotFound);
+        assert!(error.to_string().contains("does not exist"));
     }
 }
