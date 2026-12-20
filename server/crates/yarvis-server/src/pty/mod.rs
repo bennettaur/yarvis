@@ -12,6 +12,7 @@
 //! callers go through `spawn_blocking`.
 
 pub mod core;
+mod egress_proxy;
 mod env;
 mod gh_socket;
 mod guards;
@@ -56,6 +57,7 @@ use review::{
 };
 use session::{Limits, Session, Size, Start, lock};
 
+pub use egress_proxy::{EgressProxy, open as open_egress_proxy};
 pub use gh_socket::{
     GH_SOCKET_DIR, GH_SOCKET_ENV, GhReadSocket, open as open_gh_read_socket,
     sweep_stale as sweep_stale_gh_sockets,
@@ -173,12 +175,19 @@ struct SpawnSpec {
     /// client resuming from the dead session's last offset carries on into
     /// the new one rather than being told it lost bytes.
     start_offset: u64,
-    /// A locked builder's `gh` socket, kept open until the shell exits.
-    gh_socket: Option<gh_socket::GhReadSocket>,
+    /// A locked builder's `gh` socket and proxy, kept open until the shell
+    /// exits.
+    listeners: Option<BuilderListeners>,
     /// Run this program, in its own folder, instead of the login shell, for
     /// a locked builder: the shell's startup and prompt act on the folder
     /// they open in, outside any sandbox.
     direct: Option<DirectStart>,
+}
+
+/// What a locked builder's session reaches Yarvis and the network through.
+struct BuilderListeners {
+    _gh: gh_socket::GhReadSocket,
+    _egress: egress_proxy::EgressProxy,
 }
 
 /// A program a session runs in place of the login shell.
@@ -497,7 +506,7 @@ impl PtyManager {
         &self,
         id: &str,
         spec: &SpawnSpec,
-        gh_socket: Option<gh_socket::GhReadSocket>,
+        listeners: Option<BuilderListeners>,
     ) -> Result<Arc<Session>, String> {
         let pair = native_pty_system()
             .openpty(spec.size.pty())
@@ -505,7 +514,7 @@ impl PtyManager {
         if let Some(argv) = &spec.program {
             let cmd = self.program_command(argv)?;
             let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-            return self.start_session(id, spec, pair, child, gh_socket);
+            return self.start_session(id, spec, pair, child, listeners);
         }
 
         let mut cmd = match &spec.direct {
@@ -596,7 +605,7 @@ impl PtyManager {
         }
 
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
-        self.start_session(id, spec, pair, child, gh_socket)
+        self.start_session(id, spec, pair, child, listeners)
     }
 
     /// `argv` run directly, with no shell, the server's variables or the
@@ -629,7 +638,7 @@ impl PtyManager {
         spec: &SpawnSpec,
         pair: portable_pty::PtyPair,
         child: Box<dyn portable_pty::Child + Send + Sync>,
-        gh_socket: Option<gh_socket::GhReadSocket>,
+        listeners: Option<BuilderListeners>,
     ) -> Result<Arc<Session>, String> {
         let events = self.inner.events.clone();
         let manager = Arc::downgrade(&self.inner);
@@ -649,8 +658,8 @@ impl PtyManager {
                     client_queue: self.inner.options.client_queue,
                 },
                 on_exit: Box::new(move |session, code| {
-                    // The builder's gh socket goes with its shell.
-                    drop(gh_socket);
+                    // The builder's gh socket and proxy go with its shell.
+                    drop(listeners);
                     // A spawn that lost a race for its id never held it, so its
                     // exit says nothing about the session clients see there.
                     let held = manager.upgrade().is_some_and(|inner| {
@@ -678,7 +687,7 @@ impl PtyManager {
     fn spawn_into_state(&self, id: &str, mut spec: SpawnSpec) -> Result<Arc<Session>, String> {
         // Moved out so the shell's on-exit hook can own it; `spawn_session`
         // only borrows the spec.
-        let gh_socket = spec.gh_socket.take();
+        let listeners = spec.listeners.take();
         refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
         // Checked before spawning, not after, so a flood of attaches doesn't
         // briefly hold more shells than the cap allows.
@@ -692,7 +701,7 @@ impl PtyManager {
 
         // Spawned outside the lock: openpty, spawn and the threads do real I/O
         // and would otherwise block every other PTY call meanwhile.
-        let session = self.spawn_session(id, &spec, gh_socket)?;
+        let session = self.spawn_session(id, &spec, listeners)?;
 
         let mut sessions = lock(&self.inner.sessions);
         if let Some(winner) = sessions.get(id) {
@@ -807,7 +816,7 @@ impl PtyManager {
                 no_ssh_agent: false,
                 agent: None,
                 start_offset,
-                gh_socket: None,
+                listeners: None,
                 direct: None,
             },
         )
@@ -975,7 +984,7 @@ impl PtyManager {
         } else {
             None
         };
-        let mut builder_socket = None;
+        let mut builder_listeners = None;
         let mut direct = None;
         let command = if let Some(workspace) = locked {
             // A running session's settings name its own socket. Rewriting
@@ -994,6 +1003,8 @@ impl PtyManager {
                 "Yarvis's session listener isn't up, so a locked builder's gh couldn't reach it",
             )?;
             let socket = gh_socket::open(settings_dir, port, &id)?;
+            let egress =
+                egress_proxy::open(&yarvis_agent_cli::locked_builder::LOCKED_BUILDER_DOMAINS)?;
             let server_program = std::env::current_exe()
                 .map_err(|e| format!("couldn't find the server binary: {e}"))?;
             let (shim_dir, gh_config_dir) = gh_shim
@@ -1026,6 +1037,7 @@ impl PtyManager {
                     home: &yarvis_agent_cli::args::home_dir(),
                     workspace: Path::new(&cwd),
                     gh_socket: socket.path(),
+                    proxy_port: egress.port(),
                     gh_shim_dir: &shim_dir,
                     gh_config_dir: &gh_config_dir,
                     server_path: &server_path,
@@ -1039,7 +1051,10 @@ impl PtyManager {
                     instruction,
                 },
             )?;
-            builder_socket = Some(socket);
+            builder_listeners = Some(BuilderListeners {
+                _gh: socket,
+                _egress: egress,
+            });
             direct = Some(DirectStart {
                 argv: vec![
                     "/bin/sh".into(),
@@ -1094,7 +1109,7 @@ impl PtyManager {
                 // Nothing to carry: `spawn_into_state` keeps a session already
                 // holding the id, so this spawn only lands where none does.
                 start_offset: 0,
-                gh_socket: builder_socket,
+                listeners: builder_listeners,
                 direct,
             },
         )
@@ -1145,7 +1160,7 @@ impl PtyManager {
                     env: Vec::new(),
                 }),
                 start_offset,
-                gh_socket: None,
+                listeners: None,
                 direct: None,
             },
         )
@@ -1214,7 +1229,7 @@ impl PtyManager {
                 strip_provider_secrets: true,
                 no_ssh_agent: false,
                 start_offset,
-                gh_socket: None,
+                listeners: None,
                 direct: None,
                 agent: None,
             },

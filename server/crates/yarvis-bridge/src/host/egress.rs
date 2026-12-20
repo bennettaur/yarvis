@@ -4,6 +4,8 @@
 //!
 //! It can't see inside the TLS, so a request whose `Host` names another site
 //! on the same CDN (domain fronting) gets through wherever the CDN allows it.
+//! npm's registry is the exception: it is answered here, read-only
+//! ([`super::read_only`]).
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -12,17 +14,17 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 
-use super::HostConfig;
+use super::read_only::{self, READ_ONLY_HOST};
 use super::sni;
 
 /// Where a container builder may fetch dependencies from: crates, npm and
-/// Bun packages, PyPI, rustup's toolchains and Bun's installer. No GitHub,
-/// and not `crates.io` itself, the API `cargo publish` uses: the index and
-/// downloads have hosts of their own.
+/// Bun packages (read-only), PyPI, rustup's toolchains and Bun's installer.
+/// No GitHub, and not `crates.io` itself, the API `cargo publish` uses: the
+/// index and downloads have hosts of their own.
 pub const REGISTRY_HOSTS: [&str; 7] = [
     "static.crates.io",
     "index.crates.io",
@@ -123,8 +125,13 @@ pub struct EgressPolicy {
 
 impl EgressPolicy {
     pub fn registries() -> Self {
+        Self::hosts(&REGISTRY_HOSTS)
+    }
+
+    /// Exactly `hosts`, resolved to public addresses only.
+    pub fn hosts(hosts: &[&str]) -> Self {
         Self {
-            allowed_hosts: REGISTRY_HOSTS.iter().map(|h| h.to_string()).collect(),
+            allowed_hosts: hosts.iter().map(|h| h.to_ascii_lowercase()).collect(),
             resolver: Arc::new(PublicDns),
         }
     }
@@ -145,7 +152,7 @@ impl EgressPolicy {
         }
         if !self.allowed_hosts.contains(&host) {
             return Err(format!(
-                "{host} isn't reachable from a factory container; the package registries are: {}",
+                "{host} isn't reachable from a factory builder; the package registries are: {}",
                 self.allowed_hosts.join(", ")
             ));
         }
@@ -154,7 +161,7 @@ impl EgressPolicy {
 }
 
 /// The request head and whatever arrived after it.
-async fn read_head(stream: &mut DuplexStream) -> Result<(String, Vec<u8>), String> {
+async fn read_head(stream: &mut (impl AsyncRead + Unpin)) -> Result<(String, Vec<u8>), String> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     loop {
@@ -188,7 +195,7 @@ fn connect_target(head: &str) -> Result<&str, String> {
     }
 }
 
-async fn answer(stream: &mut DuplexStream, status: &str, why: &str) {
+async fn answer(stream: &mut (impl AsyncWrite + Unpin), status: &str, why: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n{why}\n",
@@ -209,8 +216,12 @@ async fn connect(addresses: &[SocketAddr]) -> Option<TcpStream> {
     None
 }
 
-pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
-    let policy = &config.egress;
+/// Serves one proxy connection: a `CONNECT` to a host `policy` allows,
+/// tunnelled, or for [`READ_ONLY_HOST`] answered read-only.
+pub async fn serve<S>(mut stream: S, policy: &EgressPolicy)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
     let (head, rest) = match tokio::time::timeout(STEP_TIMEOUT, read_head(&mut stream)).await {
         Ok(Ok(read)) => read,
         _ => return,
@@ -237,6 +248,29 @@ pub(super) async fn serve(mut stream: DuplexStream, config: Arc<HostConfig>) {
             .await;
         }
     };
+    if host == READ_ONLY_HOST {
+        // The TLS acceptor reads from the stream itself, so bytes already
+        // read can't be handed to it. A client waits for the 200 before its
+        // hello anyway.
+        if !rest.is_empty() {
+            return;
+        }
+        let registry = match read_only::Registry::new(&addresses, STEP_TIMEOUT) {
+            Ok(registry) => registry,
+            Err(e) => {
+                tracing::warn!("[factory] couldn't serve the read-only registry: {e}");
+                return answer(&mut stream, "502 Bad Gateway", &e).await;
+            }
+        };
+        if stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await
+            .is_err()
+        {
+            return;
+        }
+        return registry.serve(stream, STEP_TIMEOUT, IDLE_TIMEOUT).await;
+    }
     let Some(mut upstream) = connect(&addresses).await else {
         return answer(
             &mut stream,
@@ -274,39 +308,42 @@ async fn copy_until_idle(
     idle: Duration,
 ) {
     let moved = Arc::new(Mutex::new(Instant::now()));
-    let mut a = Watched {
-        inner: a,
-        moved: moved.clone(),
-    };
+    let mut a = Watched::new(a, moved.clone());
     let copying = tokio::io::copy_bidirectional_with_sizes(
         &mut a,
         b,
         crate::container::COPY_BUFFER,
         crate::container::COPY_BUFFER,
     );
-    let watching = async {
-        loop {
-            let deadline = *moved.lock().unwrap_or_else(|e| e.into_inner()) + idle;
-            if Instant::now() >= deadline {
-                return;
-            }
-            tokio::time::sleep_until(deadline).await;
-        }
-    };
     tokio::select! {
         _ = copying => {}
-        _ = watching => {}
+        _ = until_idle(&moved, idle) => {}
+    }
+}
+
+/// Ends once `moved` is `idle` old.
+pub(super) async fn until_idle(moved: &Mutex<Instant>, idle: Duration) {
+    loop {
+        let deadline = *moved.lock().unwrap_or_else(|e| e.into_inner()) + idle;
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep_until(deadline).await;
     }
 }
 
 /// A stream that records when bytes last moved through it. Every byte of a
-/// tunnel passes through the container's side, so watching it is enough.
-struct Watched<'a, S> {
+/// connection passes through the builder's side, so watching it is enough.
+pub(super) struct Watched<'a, S> {
     inner: &'a mut S,
     moved: Arc<Mutex<Instant>>,
 }
 
-impl<S> Watched<'_, S> {
+impl<'a, S> Watched<'a, S> {
+    pub(super) fn new(inner: &'a mut S, moved: Arc<Mutex<Instant>>) -> Self {
+        Self { inner, moved }
+    }
+
     fn touch(&self, moved: bool) {
         if moved {
             *self.moved.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
