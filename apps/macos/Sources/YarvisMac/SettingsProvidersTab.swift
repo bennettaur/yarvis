@@ -228,7 +228,8 @@ private struct ProviderEditor: View {
             LabeledField(label: "Base URL") {
                 TextField("", text: field(\.baseUrl), prompt: Text("https://litellm.example.com/v1")).textFieldStyle(.roundedBorder)
             }
-            ChipListEditor(title: "Models", placeholder: "gpt-4o", items: list(\.models))
+            ProviderModelsEditor(models: Binding(get: { model.draft?.models ?? [] }, set: { model.draft?.models = $0 }),
+                                 capabilities: model.catalog?.capabilities ?? ProvidersRules.modelCapabilities)
             ChipListEditor(title: "Extra header names", placeholder: "X-Tenant", helper: "Values are entered after saving.",
                            items: list(\.headerNames))
             HStack {
@@ -239,6 +240,59 @@ private struct ProviderEditor: View {
         }
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+    }
+}
+
+/// The models a proxy serves, each with its capability tags, as the web's `ModelListEditor`.
+private struct ProviderModelsEditor: View {
+    @Binding var models: [CustomProviderModel]
+    let capabilities: [String]
+    @State private var pending = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("MODELS").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            Text(.init("Tags decide where a model shows up. Tag **reasoning** on models that take an effort level."))
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(models) { entry in
+                HStack(spacing: 8) {
+                    Text(entry.id).font(.system(.caption, design: .monospaced))
+                    Spacer()
+                    ForEach(capabilities, id: \.self) { capability in
+                        Toggle(capability.uppercased(), isOn: Binding(
+                            get: { entry.capabilities.contains(capability) },
+                            set: { _ in toggle(entry.id, capability) }))
+                            .toggleStyle(.checkbox)
+                            .font(.caption2)
+                            .help(ProvidersRules.capabilityHints[capability] ?? "")
+                    }
+                    Button { models.removeAll { $0.id == entry.id } } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove \(entry.id)")
+                }
+            }
+            HStack {
+                TextField("", text: $pending, prompt: Text("gpt-4o"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .accessibilityLabel("Model id")
+                    .onSubmit(add)
+                Button("Add", action: add)
+            }
+        }
+    }
+
+    private func add() {
+        let next = ProvidersRules.adding(pending, to: models)
+        guard next != models else { return }
+        models = next
+        pending = ""
+    }
+
+    private func toggle(_ id: String, _ capability: String) {
+        guard let i = models.firstIndex(where: { $0.id == id }),
+              let next = ProvidersRules.toggled(models[i].capabilities, capability) else { return }
+        models[i].capabilities = next
     }
 }
 
@@ -258,7 +312,7 @@ private struct ProviderCard: View {
                 Button("Delete", role: .destructive) { model.deleting = provider }.controlSize(.small)
             }
             if !provider.models.isEmpty {
-                Text("Models: \(provider.models.joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
+                Text("Models: \(provider.models.map(\.id).joined(separator: ", "))").font(.caption).foregroundStyle(.secondary)
             }
             secretRow(label: "API key", help: ProvidersRules.apiKeyHelp(apiKind: provider.apiKind), slot: "apiKey")
             ForEach(provider.headerNames, id: \.self) { name in

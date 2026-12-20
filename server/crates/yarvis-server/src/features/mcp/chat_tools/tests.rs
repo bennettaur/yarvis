@@ -432,7 +432,13 @@ mod assembly {
         }]);
         let built = build(&registry, options, &approvals);
 
-        let result = mount(&built.mounted, "sess-mcp", &registry, vec![id.clone()]);
+        let result = mount(
+            &built.mounted,
+            "sess-mcp",
+            &registry,
+            &ToolCategories::default(),
+            vec![id.clone()],
+        );
         let key = model_tool_key(&id);
         assert_eq!(result["mounted"], json!([{ "id": id, "callAs": key }]));
         let active = (built.toolset.active_tools)(0).unwrap();
@@ -454,13 +460,14 @@ mod assembly {
             &mounted,
             "s",
             &registry,
+            &ToolCategories::default(),
             vec!["builtin:off".into(), "builtin:nope".into()],
         );
         assert_eq!(
             result["skipped"],
             json!([
                 { "id": "builtin:off", "reason": "tool is disabled" },
-                { "id": "builtin:nope", "reason": "unknown tool id" },
+                { "id": "builtin:nope", "reason": "unknown tool: use an id or callAs name from search_tools" },
             ])
         );
         assert_eq!(result["note"], json!("No tools were mounted."));
@@ -1062,5 +1069,199 @@ mod auto_modes_decision_model {
             vec![(json!({ "title": "notes" }), Some(why.to_string()))]
         );
         assert_eq!(*ran.lock().unwrap(), Some(json!({ "title": "notes" })));
+    }
+}
+
+/// `search_tools` categories and what `mount_tools` adds around a mount. The
+/// ranked search itself runs in Postgres (`tests/app/agent_tools.rs`).
+mod categories {
+    use super::*;
+
+    fn browser_and_web() -> (Vec<RegistryTool>, ToolCategories) {
+        let registry = vec![
+            row(
+                "builtin:list_browser_tabs",
+                ToolPolicy::Search,
+                ToolApproval::Ask,
+            ),
+            row(
+                "builtin:read_browser_page",
+                ToolPolicy::Search,
+                ToolApproval::Ask,
+            ),
+            row(
+                "builtin:navigate_browser_tab",
+                ToolPolicy::Disabled,
+                ToolApproval::Ask,
+            ),
+            row(
+                "builtin:read_web_page",
+                ToolPolicy::Search,
+                ToolApproval::Ask,
+            ),
+            row("builtin:create_task", ToolPolicy::Always, ToolApproval::Ask),
+            row(&auto_id(), ToolPolicy::Search, ToolApproval::Ask),
+        ];
+        let categories = ToolCategories::new(
+            HashMap::from([
+                ("builtin:list_browser_tabs".into(), "browser".into()),
+                ("builtin:read_browser_page".into(), "browser".into()),
+                ("builtin:navigate_browser_tab".into(), "browser".into()),
+                ("builtin:read_web_page".into(), "web".into()),
+                ("builtin:create_task".into(), "tasks".into()),
+            ]),
+            HashMap::from([(SERVER_ID.into(), "Notion".into())]),
+        );
+        (registry, categories)
+    }
+
+    #[test]
+    fn lists_only_categories_with_a_searchable_tool() {
+        let (registry, categories) = browser_and_web();
+        assert_eq!(
+            category_names(&registry, &categories),
+            ["browser", "mcp:Notion", "web"]
+        );
+    }
+
+    #[test]
+    fn lists_a_categorys_searchable_tools_by_name() {
+        let (registry, categories) = browser_and_web();
+        let ids = ids_in_category(&registry, &categories, "Browser");
+        let listed = list_category(&registry, &categories, &ids, 25);
+        let got: Vec<(&str, &str)> = listed
+            .iter()
+            .map(|t| (t["id"].as_str().unwrap(), t["category"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("builtin:list_browser_tabs", "browser"),
+                ("builtin:read_browser_page", "browser"),
+            ]
+        );
+    }
+
+    #[test]
+    fn caps_a_category_listing_at_the_limit() {
+        let (registry, categories) = browser_and_web();
+        let ids = ids_in_category(&registry, &categories, "browser");
+        assert_eq!(list_category(&registry, &categories, &ids, 1).len(), 1);
+    }
+
+    #[test]
+    fn puts_an_mcp_tool_under_its_servers_name() {
+        let (registry, categories) = browser_and_web();
+        assert_eq!(
+            ids_in_category(&registry, &categories, "mcp:notion"),
+            [auto_id()]
+        );
+    }
+
+    #[test]
+    fn mounts_a_tool_named_by_its_bare_name_or_call_as_key() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["list_browser_tabs".into(), model_tool_key(&auto_id())],
+        );
+        assert_eq!(
+            result["mounted"],
+            json!([
+                { "id": "builtin:list_browser_tabs", "callAs": "list_browser_tabs" },
+                { "id": auto_id(), "callAs": model_tool_key(&auto_id()) },
+            ])
+        );
+        assert_eq!(result["skipped"], json!([]));
+    }
+
+    #[test]
+    fn skips_a_bare_name_no_tool_has() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["list_browser_windows".into()],
+        );
+        assert_eq!(
+            result["skipped"],
+            json!([{
+                "id": "list_browser_windows",
+                "reason": "unknown tool: use an id or callAs name from search_tools",
+            }])
+        );
+    }
+
+    #[test]
+    fn leaves_tools_mounted_earlier_out_of_the_related_ones() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        mounted.mount("s", &["builtin:read_browser_page".to_string()]);
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["builtin:list_browser_tabs".into()],
+        );
+        assert!(result.get("relatedUnmounted").is_none());
+    }
+
+    #[test]
+    fn mounts_a_tool_named_twice_once() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["builtin:read_web_page".into(), "read_web_page".into()],
+        );
+        assert_eq!(
+            result["mounted"],
+            json!([{ "id": "builtin:read_web_page", "callAs": "read_web_page" }])
+        );
+    }
+
+    #[test]
+    fn lists_the_unmounted_tools_that_share_a_category() {
+        let (registry, categories) = browser_and_web();
+        let mounted = MountedTools::default();
+        let result = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["builtin:list_browser_tabs".into()],
+        );
+        // The disabled navigate tool and other categories' tools are left out.
+        assert_eq!(
+            result["relatedUnmounted"],
+            json!([{ "id": "builtin:read_browser_page", "category": "browser" }])
+        );
+        assert!(
+            result["note"]
+                .as_str()
+                .unwrap()
+                .contains("relatedUnmounted")
+        );
+        assert_eq!(result["warning"], json!(SEARCH_WARNING));
+
+        let again = mount(
+            &mounted,
+            "s",
+            &registry,
+            &categories,
+            vec!["builtin:read_browser_page".into()],
+        );
+        assert!(again.get("relatedUnmounted").is_none());
     }
 }

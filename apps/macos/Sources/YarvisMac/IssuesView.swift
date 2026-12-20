@@ -399,11 +399,13 @@ private struct IssueRow: View {
             }
             .buttonStyle(.plain)
             .help(starred ? "Unstar" : "Star")
+            .accessibilityLabel(starred ? "Unstar" : "Star")
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     // A button rather than only the row's tap, so VoiceOver can open it.
                     Button(action: onOpen) { Text(issue.title).lineLimit(1) }
                         .buttonStyle(.plain)
+                        .help(issue.title)
                     ForEach(Array(issue.labels.prefix(3)), id: \.name) { label in
                         LabelPill(label: showStatus ? IssueLabel(name: label.name) : label)
                     }
@@ -426,11 +428,20 @@ private struct IssueRow: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help(openLabel)
+                .accessibilityLabel(openLabel)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .contentShape(Rectangle())
         .onTapGesture(perform: onOpen)
+        .contextMenu {
+            Button("Open", action: onOpen)
+            Button(starred ? "Unstar" : "Star", action: onStar)
+            Button("Start work", action: onStart).disabled(busy)
+            Divider()
+            Button(openLabel) { openExternal(issue.url) }.disabled(issue.url.isEmpty)
+            Button("Copy link") { copyToPasteboard(issue.url) }.disabled(issue.url.isEmpty)
+        }
     }
 
     private var metaLine: String {

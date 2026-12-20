@@ -602,6 +602,7 @@ mod tests {
             url: format!("u{number}"),
             base_ref: base_ref.into(),
             head_ref: format!("b{number}"),
+            head_sha: String::new(),
             state: state.into(),
             merged: false,
             draft: false,

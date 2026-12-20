@@ -90,11 +90,23 @@ public struct HeadsDownLive: Sendable, Equatable {
         return false
     }
 
-    /// Forgets the pass in flight. Call it when the stream drops: a pass that
-    /// finishes while it is down tells nobody, so the caller reads the lists
-    /// again instead.
+    /// Forgets the pass in flight.
     public mutating func reset() {
         pass = nil
+    }
+
+    /// Checks the pass in flight against a fresh read of the lists, after the
+    /// stream reconnects. A pass that finished while the stream was down sent
+    /// its pass-finished to nobody, so it is dropped once the pass list shows
+    /// it finished or the run is gone. One still running keeps what it has
+    /// streamed so far, rather than blanking on every drop.
+    public mutating func reconcile(state: HeadsDownState?, passes: [HeadsDownPass]?) {
+        guard let id = pass?.passId else { return }
+        if let state, state.run == nil {
+            pass = nil
+        } else if let row = passes?.first(where: { $0.id == id }), row.finishedAt != nil {
+            pass = nil
+        }
     }
 }
 
@@ -126,6 +138,7 @@ public enum HeadsDownAgentState: Sendable, Equatable {
 public enum NextPass: Sendable, Equatable {
     case paused
     case working
+    case limitReached
     case sleepingUntil(Date)
     case noneBeforeStop
     case starting
@@ -135,6 +148,8 @@ public enum NextPass: Sendable, Equatable {
             self = .paused
         } else if working {
             self = .working
+        } else if state.dailyLimitReached {
+            self = .limitReached
         } else if let next = state.nextPassAt.flatMap(parseISODate) {
             self = .sleepingUntil(next)
         } else if state.lastPass != nil, run.stopAt != nil {
@@ -149,10 +164,23 @@ public enum NextPass: Sendable, Equatable {
         switch self {
         case .paused: return "No passes until you resume it. Its streams and questions are kept."
         case .working: return "Working now"
+        case .limitReached: return "Reached today's pass limit. It starts again after midnight."
         case .sleepingUntil(let at): return "Sleeping until \(time(at))"
         case .noneBeforeStop: return "No more passes before it stops"
         case .starting: return "Starting its first pass"
         }
+    }
+}
+
+extension HeadsDownState {
+    /// No pass runs until midnight once today's limit is reached.
+    public var dailyLimitReached: Bool {
+        maxPassesPerDay.map { passesToday >= $0 } ?? false
+    }
+
+    /// The header's count of today's passes, with the limit when there is one.
+    public var passesTodayLine: String {
+        "Passes today: \(passesToday)" + (maxPassesPerDay.map { " of \($0)" } ?? "")
     }
 }
 
@@ -707,4 +735,41 @@ extension WorkingHours {
 public func denialDirections(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
+}
+
+// MARK: - Review stream
+
+extension ReviewStream.Slot {
+    /// What review prep is doing with the PR, as `ReviewStream.tsx` words it.
+    public var stateLabel: String {
+        switch state {
+        case "queued": return "waiting for a check slot"
+        case "verifying": return "being verified"
+        case "ready": return "ready for review"
+        case "needs-go-ahead": return "needs your go-ahead"
+        default: return state
+        }
+    }
+
+    /// The verification report's risk, in words as the web's `RiskBadge` has it.
+    public var riskLabel: String? {
+        switch risk {
+        case "high": return "High risk"
+        case "medium": return "Medium risk"
+        case "low": return "Low risk"
+        default: return nil
+        }
+    }
+}
+
+extension ReviewStream {
+    /// The Overview shows the stream only when something is in it.
+    public var isEmpty: Bool { slots.isEmpty && backlog.isEmpty }
+
+    /// The stream's first line: how full the slots are and what waits behind them.
+    public var summary: String {
+        "\(slots.count) of \(maxReady) prepared"
+            + (slots.count > maxReady ? " (a stack started past the limit)" : "")
+            + " · \(backlog.count) in the backlog"
+    }
 }

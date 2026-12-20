@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { requestOpenPr } from "../../lib/nav";
+import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { PrSummary } from "../../lib/pr/types";
 import { hasConflicts } from "../../lib/prGlance";
 import { repoPrRef } from "../../lib/repos";
@@ -61,29 +62,18 @@ function useRepoSync(workspaceId: string, workspaceRepoId: string): WorkspaceRep
 
   useEffect(() => {
     let live = true;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const tick = async () => {
+    setSync(null);
+    const stop = pollWhileVisible(async () => {
       try {
         const next = await workspaceRepoSync(workspaceId, workspaceRepoId);
         if (live) setSync(next);
       } catch {
         // Leave the last-known counts in place on a transient failure.
-      } finally {
-        if (live && !document.hidden) timer = setTimeout(tick, SYNC_REFRESH_INTERVAL_MS);
       }
-    };
-    const onVisibility = () => {
-      if (!document.hidden && live && timer === null) void tick();
-    };
-
-    setSync(null);
-    void tick();
-    document.addEventListener("visibilitychange", onVisibility);
+    }, SYNC_REFRESH_INTERVAL_MS);
     return () => {
       live = false;
-      if (timer !== null) clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
     };
   }, [workspaceId, workspaceRepoId]);
 

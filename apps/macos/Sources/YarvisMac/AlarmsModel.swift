@@ -22,6 +22,11 @@ final class AlarmsModel {
     var scheduled: [Alarm] { book.scheduled }
     /// The page's last failed action.
     var error: String?
+    /// False until a list read answers, so the page can tell "none" from
+    /// "not read yet".
+    private(set) var loaded = false
+    /// Why the last list read failed, until one succeeds.
+    private(set) var loadError: String?
     /// Alarms answered on the takeover, until the list stops showing them as
     /// fired or they fire again.
     private var answeredHere: Set<String> = []
@@ -98,13 +103,24 @@ final class AlarmsModel {
         Task { await refresh() }
     }
 
-    /// Reads the list. A failure keeps the last list; the next poll retries.
+    /// Reads the list. A failure keeps the last list and is recorded for the
+    /// page; the next poll retries.
     func refresh() async {
         guard !stopped else { return }
         listGeneration += 1
         let generation = listGeneration
-        guard let list = try? await client.alarms(), generation == listGeneration, !stopped else { return }
-        update { $0.load(list) }
+        do {
+            let list = try await client.alarms()
+            guard generation == listGeneration, !stopped else { return }
+            // Assigned only on a change, as `book` is, so a poll doesn't redraw.
+            if !loaded { loaded = true }
+            if loadError != nil { loadError = nil }
+            update { $0.load(list) }
+        } catch {
+            guard generation == listGeneration, !stopped else { return }
+            let message = error.localizedDescription
+            if loadError != message { loadError = message }
+        }
     }
 
     private func update(_ change: (inout AlarmBook) -> Bool) {

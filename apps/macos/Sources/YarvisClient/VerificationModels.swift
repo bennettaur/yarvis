@@ -94,6 +94,8 @@ public struct VerificationMustRead: Codable, Sendable, Equatable, Hashable {
     }
 
     public var path: String
+    /// What the file's change does or is trying to do. Older reports lack it.
+    public var purpose: String?
     public var reason: String
     public var lines: LineRange?
     public var flags: [Flag]?

@@ -31,12 +31,23 @@ use super::shapes::{
     to_review_thread, to_stack_entry, variables,
 };
 use super::transport::{HttpRequest, HttpResponse};
-use crate::types::issues::{IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary};
+use crate::types::issues::{
+    FeedCandidate, FeedPage, IssueDetail, IssueRepoMeta, IssueRepoMetaTruncated, IssueSummary,
+    RecentIssue,
+};
 pub use crate::types::pr::AllPrFiles;
 use crate::types::pr::{
     AnnotationLevel, CheckAnnotation, CheckRunOutput, CommitsSince, DiffSide, MergeMethod,
-    NewComment, PrDetail, PrFile, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
+    NewComment, PrDetail, PrFile, PrHead, PrInvolvement, PrRef, PrStack, PrStatus, PrSummary,
     ReviewDecision, ReviewThread, ReviewerState, ScanAlert, StackEntry, Viewer, ViewerReview,
+    is_commit_sha,
+};
+
+mod factory_calls;
+
+pub use factory_calls::{
+    ApprovalReview, CheckOutcome, CommitOnBranch, CreatedPr, FactoryPrState, GitCommit,
+    NewPullRequest, PrReviewState,
 };
 
 const API_VERSION: &str = "2022-11-28";
@@ -49,6 +60,10 @@ const VIEWER_LOGIN_TTL_MS: i64 = 10 * 60_000;
 /// How long the PR lists wait for branch names before rendering without them.
 /// Nesting is a nicety, so it must not hold the list itself hostage.
 const BRANCH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A caller that acts on a PR's exact head (the factory's PR reviewer) waits
+/// this long for it, so a stalled GitHub can't hold up its tick.
+const PR_HEAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// `contributionsCollection` is an expensive query; a stalled one shouldn't hold up the job tick.
 const CONTRIBUTIONS_TIMEOUT: Duration = Duration::from_secs(20);
@@ -1075,6 +1090,49 @@ impl GithubClient {
             || self.pr_status_via_rest(&path, number),
         )
         .await
+    }
+
+    /// A PR's head commit, base branch and state, from one REST read. For a
+    /// caller that has to act on exactly the commit the PR holds now. A head
+    /// that isn't a full commit SHA is an error rather than a guess.
+    pub async fn pr_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: i64,
+    ) -> Result<PrHead, ClientError> {
+        let path = repo_path(owner, repo)?;
+        let request_path = format!("{path}/pulls/{number}");
+        let request = self
+            .rest_request(
+                Method::GET,
+                format!("{}{request_path}", self.api_base()),
+                JSON_MEDIA_TYPE,
+            )
+            .timeout(PR_HEAD_TIMEOUT);
+        let response = self.rest_send(request).await?;
+        if !response.ok() {
+            return Err(self.error_from(&response, &request_path));
+        }
+        let pr = Self::parse_json(&response, &request_path)?;
+        let head_sha = str_or(&pr["head"]["sha"], "");
+        if !is_commit_sha(&head_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s head commit")));
+        }
+        let base_sha = str_or(&pr["base"]["sha"], "");
+        if !is_commit_sha(&base_sha) {
+            return Err(not_found(&format!("{owner}/{repo}#{number}'s base commit")));
+        }
+        Ok(PrHead {
+            head_sha,
+            base_sha,
+            node_id: str_or(&pr["node_id"], ""),
+            base_ref: str_or(&pr["base"]["ref"], ""),
+            state: str_or(&pr["state"], "open"),
+            merged: truthy(&pr["merged"]),
+            title: str_or(&pr["title"], ""),
+            body: str_or(&pr["body"], ""),
+        })
     }
 
     async fn pr_status_via_rest(&self, path: &str, number: i64) -> Result<PrStatus, ClientError> {
@@ -2263,6 +2321,111 @@ impl GithubClient {
         Ok(str_or(&data["default_branch"], "main"))
     }
 
+    /// Whether the repo is private, or `None` when GitHub's answer doesn't say.
+    pub async fn repo_is_private(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<bool>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["private"].as_bool())
+    }
+
+    /// One page of open issues, oldest first, with who opened and changed
+    /// each, for a factory feeder. Only issues carrying every label in
+    /// `labels` come back. GraphQL only: REST has no record of body edits,
+    /// and a feeder that can't read one must not guess.
+    pub async fn feed_candidates(
+        &self,
+        owner: &str,
+        repo: &str,
+        labels: &[String],
+        cursor: Option<&str>,
+    ) -> Result<FeedPage, ClientError> {
+        repo_path(owner, repo)?;
+        let wanted = (!labels.is_empty()).then_some(labels);
+        let data = self
+            .graphql_strict(
+                FEED_CANDIDATES_QUERY,
+                json!({ "owner": owner, "repo": repo, "labels": wanted, "cursor": cursor }),
+            )
+            .await?;
+        let issues = &data["repository"]["issues"];
+        if !truthy(&data["repository"]) {
+            return Err(not_found(&format!("{owner}/{repo}")));
+        }
+        let candidates = arr(&issues["nodes"])
+            .iter()
+            .map(feed_candidate)
+            // GraphQL matches any listed label; the feeder wants every one. An
+            // issue with more labels than were read is kept for the feeder to
+            // refuse, rather than dropped unseen.
+            .filter(|c| !c.labels_complete || has_every_label(&c.labels, labels))
+            .collect();
+        let next = issues["pageInfo"]["hasNextPage"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| opt_str(&issues["pageInfo"]["endCursor"]))
+            .flatten();
+        Ok(FeedPage {
+            candidates,
+            next,
+            repo_database_id: data["repository"]["databaseId"].as_i64(),
+        })
+    }
+
+    /// GitHub's id for a repo, which a rename doesn't change.
+    pub async fn repo_database_id(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> Result<Option<i64>, ClientError> {
+        let data = self.api(&repo_path(owner, repo)?).await?;
+        Ok(data["id"].as_i64())
+    }
+
+    /// The newest issues `creator` opened on the repo, newest first, open or
+    /// closed. Pull requests are left out.
+    pub async fn recent_issues_by(
+        &self,
+        owner: &str,
+        repo: &str,
+        creator: &str,
+    ) -> Result<Vec<RecentIssue>, ClientError> {
+        let path = format!(
+            "{}/issues?state=all&sort=created&direction=desc&per_page=30&creator={}",
+            repo_path(owner, repo)?,
+            encode_uri_component(creator)
+        );
+        let data = self.api(&path).await?;
+        Ok(arr(&data)
+            .iter()
+            .filter(|i| i["pull_request"].is_null())
+            .map(|i| RecentIssue {
+                number: i64_or(&i["number"], 0),
+                title: str_or(&i["title"], ""),
+                created_at: str_or(&i["created_at"], ""),
+            })
+            .collect())
+    }
+
+    /// A GitHub login's numeric user id.
+    pub async fn user_id(&self, login: &str) -> Result<u64, ClientError> {
+        let valid = !login.is_empty()
+            && login.len() <= 39
+            && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !valid {
+            return Err(ClientError::Other(format!(
+                "\"{login}\" isn't a GitHub login"
+            )));
+        }
+        let user = self.api(&format!("/users/{login}")).await?;
+        user["id"]
+            .as_u64()
+            .filter(|id| *id > 0)
+            .ok_or_else(|| not_found(login))
+    }
+
     /// The reviews the viewer submitted between `from` and `to`, wherever they
     /// submitted them. GitHub caps one contributions window at a year.
     pub async fn review_contributions(
@@ -2838,4 +3001,62 @@ fn logins(users: &Value) -> Vec<String> {
                 .map(str::to_string)
         })
         .collect()
+}
+
+/// A GraphQL actor's numeric id; `None` for one GitHub no longer names.
+fn actor_id(actor: &Value) -> Option<u64> {
+    actor["databaseId"].as_u64()
+}
+
+fn feed_candidate(node: &Value) -> FeedCandidate {
+    let edits = &node["userContentEdits"];
+    let timeline = &node["timelineItems"];
+    let labels = &node["labels"];
+    let editor_ids: Vec<Option<u64>> = arr(&edits["nodes"])
+        .iter()
+        .map(|e| actor_id(&e["editor"]))
+        .collect();
+    let events = arr(&timeline["nodes"]);
+    let of_type = |name: &'static str| {
+        events
+            .iter()
+            .filter(move |e| e["__typename"].as_str() == Some(name))
+    };
+    let label_names: Vec<String> = arr(&labels["nodes"])
+        .iter()
+        .filter_map(|l| opt_str(&l["name"]))
+        .collect();
+    FeedCandidate {
+        number: i64_or(&node["number"], 0),
+        title: str_or(&node["title"], ""),
+        body: str_or(&node["body"], ""),
+        url: str_or(&node["url"], ""),
+        created_at: str_or(&node["createdAt"], ""),
+        last_edited_at: opt_str(&node["lastEditedAt"]),
+        labels_complete: i64_or(&labels["totalCount"], i64::MAX) <= label_names.len() as i64,
+        labels: label_names,
+        author_id: actor_id(&node["author"]),
+        author_login: str_or(&node["author"]["login"], ""),
+        edits_complete: i64_or(&edits["totalCount"], i64::MAX) <= editor_ids.len() as i64,
+        editor_ids,
+        renamer_ids: of_type("RenamedTitleEvent")
+            .map(|e| actor_id(&e["actor"]))
+            .collect(),
+        label_events: of_type("LabeledEvent")
+            .map(|e| (str_or(&e["label"]["name"], ""), actor_id(&e["actor"])))
+            .collect(),
+        transferred: of_type("TransferredEvent").next().is_some(),
+        converted: of_type("ConvertedFromDraftEvent")
+            .chain(of_type("ConvertedNoteToIssueEvent"))
+            .next()
+            .is_some(),
+        timeline_complete: i64_or(&timeline["totalCount"], i64::MAX) <= events.len() as i64,
+    }
+}
+
+/// Whether `have` carries every label in `want`. GitHub's label names are
+/// case-insensitive.
+pub fn has_every_label(have: &[String], want: &[String]) -> bool {
+    want.iter()
+        .all(|w| have.iter().any(|h| h.eq_ignore_ascii_case(w)))
 }
