@@ -184,6 +184,17 @@ final class AttentionModel {
         navigate(item.navTarget)
     }
 
+    /// Closes the answer sheet and jumps to the session that asked, without
+    /// answering. A permission prompt is marked read on the way, as on the web.
+    func goToSession(_ item: AttentionItem) {
+        answering = nil
+        if item.isHookPermission {
+            inbox.remove(itemId: item.id)
+            perform { [client] in try await client.setAttentionStatus(id: item.id, "read") }
+        }
+        navigate(item.navTarget)
+    }
+
     private func navigate(_ target: JSONValue?) {
         switch target?["type"]?.stringValue {
         case "chat":

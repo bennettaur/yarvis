@@ -233,7 +233,8 @@ Native:
   colour theme repaints the terminals through `TerminalAppearance`, and
   the attention animation drives the toolbar bell.
 - Attention: items grouped by workspace or session, server approvals,
-  answering `ask_user` questions and permission prompts, dismissing an
+  answering `ask_user` questions and permission prompts (the web's
+  "every question answered" rule is `QuestionDraft.allAnswered`), dismissing an
   item or a group, and opening. Viewing a workspace marks its items read,
   except questions and permission prompts. New attention items
   post a macOS notification when the app runs as `Yarvis.app`.
