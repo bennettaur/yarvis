@@ -651,16 +651,13 @@ What it loads:
   isn't valid YAML. Lines holding a `` !` `` command, which a skill runs as
   it loads, are dropped. The workspace's own `.claude/skills` never load
   directly, only this copy.
-- The workspace's own `CLAUDE.md`, with the files it imports (the
-  workspace's `AGENTS.md` among them). Claude Code follows an `@` import to
-  a file outside the workspace too, even one the builder's tools can't
-  read, and the builder can write that `CLAUDE.md`.
-- The `AGENTS.md` at the top of each repo folder, or its `CLAUDE.md` when it
-  has no `AGENTS.md`, which Yarvis adds to the system prompt at each start.
-  The workspace root's `AGENTS.md` is added too, unless its `CLAUDE.md`
-  already imports it with an `@AGENTS.md` line. Only regular files are
-  read, up to 256 KB each, and they go in as written: an `@` import in
-  one isn't followed.
+- The workspace root's `CLAUDE.md` and `AGENTS.md`, then the `AGENTS.md` at
+  the top of each repo folder, or its `CLAUDE.md` when it has no
+  `AGENTS.md`. Yarvis adds these to the system prompt at each start; Claude
+  Code loads none of them itself, since it would follow an `@` import to
+  any file on the Mac. Only regular files are read, up to 256 KB each, and
+  they go in as written: an `@` import in one isn't followed, so a
+  workspace `CLAUDE.md` that imports another file doesn't bring it in.
 - Not a repo's `CLAUDE.md` when it has an `AGENTS.md`, nor any `CLAUDE.md`
   or `AGENTS.md` deeper in a repo. Claude Code loads those only along with
   a project's settings, and a locked builder loads no settings from the

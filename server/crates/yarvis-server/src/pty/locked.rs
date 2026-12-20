@@ -291,7 +291,6 @@ pub(crate) fn write_locked_launch(
     let files = LockedBuilderFiles {
         settings: &settings_file,
         mcp_config: &mcp_file,
-        workspace: launch.workspace,
         plugin_dir: &plugin_dir,
         instructions: instructions.as_deref(),
     };
@@ -798,14 +797,14 @@ mod tests {
         );
         assert!(!script.contains("GH_TOKEN"));
         assert!(script.contains(" 'CLAUDE_CODE_DISABLE_AUTO_MEMORY=1' "));
-        assert!(script.contains(" 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1' "));
+        assert!(script.contains(" 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=0' "));
         assert!(script.contains(" 'CARGO_HOME=/Users/someone/w/ws1/.yarvis-cache/cargo' "));
         assert!(script.contains(&format!(
             " 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' '{}' ",
             real.display()
         )));
         assert!(script.contains("'--setting-sources' '' "));
-        assert!(script.contains("'--add-dir' '/Users/someone/w/ws1'"));
+        assert!(!script.contains("--add-dir"));
         assert!(script.contains("'--permission-mode' 'auto'"));
         assert!(!script.contains("bypassPermissions"));
         // The brief is one quoted argument.

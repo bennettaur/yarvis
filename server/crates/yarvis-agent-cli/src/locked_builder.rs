@@ -10,8 +10,8 @@
 //! - No setting source: every settings file in the workspace is one the
 //!   builder can write. Yarvis's hooks and grants go in the flag file, the
 //!   workspace's skills and agents in a plugin copied from it
-//!   ([`write_workspace_plugin`]), its CLAUDE.md through `--add-dir` and its
-//!   AGENTS.md through `--append-system-prompt-file`. The user's settings,
+//!   ([`write_workspace_plugin`]), and its CLAUDE.md and AGENTS.md through
+//!   `--append-system-prompt-file` ([`workspace_instructions`]). The user's settings,
 //!   hooks, plugins, MCP servers and `~/.claude/CLAUDE.md` don't load.
 //! - Package caches of its own, in the workspace ([`LOCKED_BUILDER_CACHE_DIR`]).
 //! - Bash in a sandbox that must start, with no unsandboxed escape, reaching
@@ -54,11 +54,12 @@ const LOCKED_BUILDER_DOMAINS: [&str; 8] = [
 
 /// Environment the builder's Claude Code starts with. Auto memory is read
 /// whatever the setting sources say, so it is switched off here as well as in
-/// the settings. The second loads the CLAUDE.md of a folder given with
-/// `--add-dir`, which is how the workspace's own loads.
+/// the settings. Claude Code loads no CLAUDE.md of its own from the
+/// workspace: it follows an `@` import anywhere on disk, so Yarvis reads the
+/// workspace's into [`workspace_instructions`] instead.
 pub const LOCKED_BUILDER_ENV: [(&str, &str); 2] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
-    ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
+    ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "0"),
 ];
 
 /// The permission mode a locked builder runs in: the same as a host builder.
@@ -365,11 +366,10 @@ pub struct LockedBuilderFiles<'a> {
     pub settings: &'a Path,
     /// Names Yarvis's MCP endpoint and nothing else.
     pub mcp_config: &'a Path,
-    /// The workspace root, added so its CLAUDE.md loads.
-    pub workspace: &'a Path,
     /// From [`write_workspace_plugin`].
     pub plugin_dir: &'a Path,
-    /// The workspace's AGENTS.md, from [`workspace_instructions`], if it has one.
+    /// The workspace's instruction files, from [`workspace_instructions`], if
+    /// it has any.
     pub instructions: Option<&'a Path>,
 }
 
@@ -383,10 +383,6 @@ pub fn locked_builder_args(files: &LockedBuilderFiles<'_>) -> Vec<String> {
         String::new(),
         "--settings".into(),
         path(files.settings),
-        // With CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, the one way the
-        // workspace's CLAUDE.md loads without the `project` source.
-        "--add-dir".into(),
-        path(files.workspace),
         "--plugin-dir".into(),
         path(files.plugin_dir),
     ];
@@ -767,22 +763,23 @@ const MAX_INSTRUCTION_REPOS: usize = 32;
 /// The most text all the instruction files together add to the system prompt.
 const MAX_ALL_INSTRUCTIONS_BYTES: usize = 1024 * 1024;
 
-/// The AGENTS.md files a locked builder gets through
-/// `--append-system-prompt-file`: the workspace root's, then each repo
-/// folder's in name order, each under a heading naming its path. Claude Code
-/// loads these, and a repo's nested CLAUDE.md, only with the `project`
-/// source. Links, files past the size cap, and dot folders are skipped.
-/// `None` when there are none.
+/// The instruction files a locked builder gets through
+/// `--append-system-prompt-file`, each under a heading naming its path: the
+/// workspace root's `CLAUDE.md` and `AGENTS.md`, then each repo folder's
+/// `AGENTS.md`, or its `CLAUDE.md` when it has none, in name order. Claude
+/// Code loads none of these itself. Each goes in as written: an `@` import in
+/// one isn't followed. Links, files past the size cap, and dot folders are
+/// skipped. `None` when there are none.
 pub fn workspace_instructions(workspace: &Path) -> Option<String> {
-    // The workspace's `CLAUDE.md` loads by itself, with what it imports. Its
-    // `AGENTS.md` goes in only when that file doesn't import it.
-    let mut folders = Vec::new();
-    if !imports_agents_md(&workspace.join("CLAUDE.md")) {
-        folders.push((
-            workspace.to_path_buf(),
-            "the workspace's instructions".to_string(),
-        ));
-    }
+    let mut files: Vec<(PathBuf, String)> = ["CLAUDE.md", "AGENTS.md"]
+        .iter()
+        .map(|name| {
+            (
+                workspace.join(name),
+                "the workspace's instructions".to_string(),
+            )
+        })
+        .collect();
     let mut repos: Vec<(PathBuf, String)> = std::fs::read_dir(workspace)
         .into_iter()
         .flatten()
@@ -795,18 +792,21 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
         })
         .collect();
     repos.sort();
-    folders.extend(repos.into_iter().take(MAX_INSTRUCTION_REPOS));
+    for (folder, label) in repos.into_iter().take(MAX_INSTRUCTION_REPOS) {
+        // A repo with no `AGENTS.md` may keep its instructions in `CLAUDE.md`.
+        let agents = folder.join("AGENTS.md");
+        let path = if open_regular(&agents).is_some() {
+            agents
+        } else {
+            folder.join("CLAUDE.md")
+        };
+        files.push((path, label));
+    }
 
     let mut sections = Vec::new();
     let mut total = 0;
-    for (folder, label) in folders {
-        // A repo with no `AGENTS.md` may keep its instructions in `CLAUDE.md`.
-        // Either is included as written: an `@` import in it isn't followed.
-        let found = ["AGENTS.md", "CLAUDE.md"].iter().find_map(|name| {
-            let path = folder.join(name);
-            read_instruction_file(&path).map(|text| (path, text))
-        });
-        let Some((path, text)) = found else {
+    for (path, label) in files {
+        let Some(text) = read_instruction_file(&path) else {
             continue;
         };
         let section = format!("Contents of {} ({label}):\n\n{text}", path.display());
@@ -821,13 +821,6 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
         sections.push(section);
     }
     (!sections.is_empty()).then(|| sections.join("\n\n"))
-}
-
-/// Whether the instruction file at `path` imports the `AGENTS.md` beside it
-/// with a line of its own, as a Yarvis workspace's `CLAUDE.md` does.
-fn imports_agents_md(path: &Path) -> bool {
-    read_instruction_file(path)
-        .is_some_and(|text| text.lines().any(|line| line.trim() == "@AGENTS.md"))
 }
 
 /// A regular instruction file's text. `None` when it is missing, a link, or
@@ -1066,7 +1059,6 @@ mod tests {
         let args = locked_builder_args(&LockedBuilderFiles {
             settings: Path::new("/s/settings.json"),
             mcp_config: Path::new("/s/mcp.json"),
-            workspace: Path::new("/w/ws1"),
             plugin_dir: Path::new("/s/plugin"),
             instructions: Some(Path::new("/s/agents.md")),
         });
@@ -1077,8 +1069,6 @@ mod tests {
                 "",
                 "--settings",
                 "/s/settings.json",
-                "--add-dir",
-                "/w/ws1",
                 "--plugin-dir",
                 "/s/plugin",
                 "--append-system-prompt-file",
@@ -1225,14 +1215,25 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_agents_md_is_left_to_a_claude_md_that_imports_it() {
+    fn the_workspace_claude_md_goes_in_as_written_with_its_agents_md() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(dir.path().join("outside.md"), "OUTSIDE").unwrap();
+        std::fs::write(
+            ws.join("CLAUDE.md"),
+            format!(
+                "WS-CLAUDE\n@AGENTS.md\n@{}\n",
+                dir.path().join("outside.md").display()
+            ),
+        )
+        .unwrap();
         std::fs::write(ws.join("AGENTS.md"), "WS-AGENTS").unwrap();
-        assert!(workspace_instructions(&ws).unwrap().contains("WS-AGENTS"));
-        std::fs::write(ws.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
-        assert_eq!(workspace_instructions(&ws), None);
+        let text = workspace_instructions(&ws).unwrap();
+        let claude = text.find("WS-CLAUDE").unwrap();
+        assert!(text.find("WS-AGENTS").unwrap() > claude, "{text}");
+        assert_eq!(text.matches("WS-AGENTS").count(), 1, "{text}");
+        assert!(!text.contains("OUTSIDE"), "{text}");
     }
 
     #[test]
