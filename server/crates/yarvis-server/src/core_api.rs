@@ -28,6 +28,7 @@ use crate::auth::fresh::Fresh;
 use crate::auth::{Admin, Authed, Read, Scope, Terminal};
 use crate::error::ApiError;
 use crate::factory_lines::{self, FactoryLine};
+use crate::features::factory::containers::launch;
 use crate::features::factory::lines::check_repos_registered;
 use crate::harness::AgentHarness;
 use crate::settings::{BackendSwitchError, TextField};
@@ -169,12 +170,48 @@ async fn pty_command(
         }
     }
     let args = read_args(body).await?;
+    // A container build's agent tab is the core's: stopping it is recorded so
+    // the factory doesn't bring it straight back, and starting it resumes the
+    // session in the container, never a host one.
+    if let Some(workspace_id) = container_tab_workspace(&command, &args) {
+        let outcome = if command == "pty_kill" {
+            launch::user_stopped(&state, workspace_id).await
+        } else {
+            launch::user_resumed(&state, workspace_id).await
+        };
+        let handled = match outcome {
+            Ok(handled) => handled,
+            // Killing is always safe, so a stop the database can't record
+            // still kills the session. A start fails closed.
+            Err(launch::TabError::Failed(cause)) if command == "pty_kill" => {
+                tracing::warn!(
+                    "[core] couldn't record the stop of {workspace_id}'s session: {cause}"
+                );
+                false
+            }
+            Err(launch::TabError::Refused(why)) => return Err(ApiError::bad_request(why)),
+            Err(launch::TabError::Failed(cause)) => return Err(ApiError::internal(cause)),
+        };
+        if handled {
+            return Ok(None);
+        }
+    }
     let app_builder = if command == "pty_start_claude" {
         Some(starts_app_builder(&state, &args).await?)
     } else {
         None
     };
     pty::core::run(&state.pty, &command, args, app_builder).await
+}
+
+/// The workspace whose agent tab a `pty_kill` or `pty_start_claude` names.
+fn container_tab_workspace(command: &str, args: &Value) -> Option<uuid::Uuid> {
+    let raw = match command {
+        "pty_kill" => args.get("id")?.as_str()?.strip_prefix("ws-claude:")?,
+        "pty_start_claude" => args.get("workspaceId")?.as_str()?,
+        _ => return None,
+    };
+    uuid::Uuid::parse_str(raw).ok()
 }
 
 /// Whether the workspace a `pty_start_claude` names builds as the factory's

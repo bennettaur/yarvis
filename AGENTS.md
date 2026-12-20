@@ -38,7 +38,8 @@ the design):
   over the `/api/pty/{id}` WebSocket (`docs/client-server.md`). The features
   reach them only through `Core` in `src/features/core/mod.rs`, a fixed list of
   narrow methods (`spawn_agent_session`, `resume_agent_session`,
-  `kill_agent_session`, `spawn_review_session`, `kill_review_session`,
+  `spawn_container_agent_session`, `kill_agent_session`,
+  `spawn_review_session`, `kill_review_session`,
   `send_instruction`, `send_slash_command`, `save_mcp_oauth`,
   `save_github_token`, `harness_run_env`). New ways to act on a session
   belong there, as another narrow method — not as a route that writes to
@@ -587,11 +588,36 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   container end runs as its own user, not the builder. `Cargo.image.lock`
   is the workspace lock cut to the bridge, and a test fails when they
   drift.
-  Each run built that way gets its own container (`containers/builder.rs`;
-  nothing starts one yet, until the build is wired to it), started with
-  `--network none` and an init that reaps, and every command in it runs as
-  the builder's numeric id under a deadline inside the container too, since
-  killing `container exec` on the host leaves the command running there.
+  Each run built that way gets its own container (`containers/builder.rs`,
+  started by `containers/launch.rs`), with `--network none` and an init
+  that reaps. Its idle process runs as root, by absolute path with only
+  the system folders in `PATH` (the image's `PATH` is the same; the
+  builder's toolchain folders, which it can write, go only in its own
+  execs and the layer's setup script), and every exec names its own
+  numeric user and `PATH`, so ending a session or a bridge kills that
+  user's processes in the container with one `kill -1`
+  (`builder::kill_user`), done whenever the host ends or replaces one,
+  since killing `container exec` on the host leaves the command running
+  there. Every other command in it runs under a deadline inside the
+  container too.
+  The session is `Core::spawn_container_agent_session`: `container exec`
+  by absolute path, as the PTY's own child with no shell and only the
+  bridge's placeholder environment (`containers/session.rs`). Its
+  foreground check is weaker, since the host sees only `container exec`.
+  Its workspace has `code_in_container`, set only by the engine at create:
+  it keeps the repo row for the branch and PRs but has no checkout, so
+  provisioning, the integrity checks, archive's teardown, the worktree
+  routes, `add_extra_worktree` (and `add_worktree`, left off its MCP tool
+  list), the host settings and `.mcp.json` writers and host sessions all
+  skip or refuse it. Its agent tab's stop is recorded
+  (`container_session_stopped_at`), so the keep-alive leaves it and a
+  recovery already under way starts no session, and its Start hands the
+  run back to the keep-alive's recovery (`launch::user_stopped` and
+  `user_resumed`). The tick keeps a build going (`launch::keep_alive`):
+  only the instance that started it (`factory_runs.builder_instance`)
+  restarts a stopped container, a dead bridge or session, or recreates a
+  missing container from the last published commit, at most three times
+  an hour.
   Git crosses only as bundles. A container run's
   publish reads nothing from the clone: the base and the published head
   come from the snapshot repo, and the builder's work from a bundle it

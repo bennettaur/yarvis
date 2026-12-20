@@ -26,24 +26,24 @@ async fn recorded_isolation(api: &Api, run_id: Uuid) -> Option<String> {
 }
 
 #[tokio::test]
-async fn a_line_can_only_ask_for_the_host_builder_yet() {
+async fn a_line_can_ask_for_the_host_or_a_container_but_not_locked_yet() {
     let api = Api::new().await;
     let repo = add_repo(&api).await;
-    for mode in ["locked", "container"] {
+    let mut line = line_json("main", &[repo], "hold", 1);
+    line["builderIsolation"] = json!("locked");
+    let (status, body) = api
+        .core("set_factory_lines", json!({ "lines": [line] }))
+        .await;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert!(body.to_string().contains("isn't available yet"), "{body}");
+    for mode in ["host", "container"] {
         let mut line = line_json("main", &[repo], "hold", 1);
         line["builderIsolation"] = json!(mode);
         let (status, body) = api
             .core("set_factory_lines", json!({ "lines": [line] }))
             .await;
-        assert!(status.is_client_error(), "{mode}: {status} {body}");
-        assert!(body.to_string().contains("isn't available yet"), "{body}");
+        assert_eq!(status, StatusCode::OK, "{mode}: {body}");
     }
-    let mut line = line_json("main", &[repo], "hold", 1);
-    line["builderIsolation"] = json!("host");
-    let (status, body) = api
-        .core("set_factory_lines", json!({ "lines": [line] }))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]

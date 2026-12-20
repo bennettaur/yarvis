@@ -103,6 +103,7 @@ private struct WorkspaceRow: View {
             ForEach(Array((ws.prs ?? []).enumerated()), id: \.offset) { _, pr in
                 PrGlanceBadge(pr: pr)
             }
+            if ws.codeInContainer == true { InContainerChip() }
             WorkspaceStatusChip(status: ws.status)
         }
         .help(needsYou ? "\(ws.name) — needs you" : ws.name)

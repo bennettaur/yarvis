@@ -128,6 +128,10 @@ pub struct Workspace {
     #[serde(skip)]
     #[sqlx(default)]
     pub denied_tools: Vec<String>,
+    /// A container-built factory run's workspace: the code lives in the
+    /// run's container, and there is no checkout on the host to open.
+    #[sqlx(default)]
+    pub code_in_container: bool,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -287,6 +291,8 @@ pub struct WorkspaceSummary {
     /// to its transcript, falling back to when it was created. `None` for an
     /// archived workspace, and unless the list was asked `with_activity`.
     pub last_active_at: Option<Timestamp>,
+    /// See [`Workspace::code_in_container`].
+    pub code_in_container: bool,
 }
 
 /// A workspace the PR view can link back to, keyed by a cached PR match.

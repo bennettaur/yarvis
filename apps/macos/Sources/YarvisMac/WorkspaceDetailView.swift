@@ -39,6 +39,7 @@ private struct WorkspaceHeader: View {
             HStack(spacing: 8) {
                 WorkspaceNameHeading(name: detail.name, rename: model.rename)
                 WorkspaceStatusChip(status: detail.status)
+                if detail.codeInContainer { InContainerChip() }
                 Spacer(minLength: 8)
                 Text(detail.rootPath)
                     .font(.caption.monospaced())
@@ -77,7 +78,7 @@ private struct WorkspaceHeader: View {
             if !detail.repos.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(detail.repos) { RepoChip(model: model, repo: $0) }
+                        ForEach(detail.repos) { RepoChip(model: model, repo: $0, hasCheckout: !detail.codeInContainer) }
                     }
                 }
             }
@@ -156,18 +157,22 @@ private struct WorkspaceNameHeading: View {
 private struct RepoChip: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
+    /// False for a build whose code lives in a container: there is no worktree here to copy or run in.
+    let hasCheckout: Bool
 
     var body: some View {
         HStack(spacing: 5) {
             Text(repo.repo.name).font(.caption.weight(.medium))
             Text(repo.branch).font(.caption.monospaced()).foregroundStyle(.secondary)
             RepoStatusChip(status: repo.status)
-            CopyButton(text: repo.worktreePath, help: "Copy the worktree's path")
-            if let script = runScript(repo) {
-                Button("Run") { model.openTab(.run(repo: repo.id)) }
-                    .buttonStyle(.borderless)
-                    .controlSize(.small)
-                    .help(script)
+            if hasCheckout {
+                CopyButton(text: repo.worktreePath, help: "Copy the worktree's path")
+                if let script = runScript(repo) {
+                    Button("Run") { model.openTab(.run(repo: repo.id)) }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help(script)
+                }
             }
             if repo.status == "error" {
                 Button("Setup log") { model.openTab(.setupLog(repo: repo.id)) }
@@ -434,7 +439,13 @@ private struct WorkspaceBody: View {
                 WorkspaceMainTabs(model: model)
                     .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
                 Group {
-                    if detail.isTearingDown {
+                    if detail.codeInContainer {
+                        Text("The code lives in this build's container.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else if detail.isTearingDown {
                         Text("Removing worktrees…")
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

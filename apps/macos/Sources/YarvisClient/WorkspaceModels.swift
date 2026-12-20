@@ -123,13 +123,16 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
     public var mergedPrUrl: String?
     public var error: String?
     public var archivedAt: String?
+    /// The build's code lives in a container: repo rows, but no checkout on this Mac.
+    public var codeInContainer: Bool
     public var repos: [WorkspaceRepoDetail]
     public var tasks: [WorkspaceTask]
     public var issues: [IssueLink]
 
     public init(id: String, name: String, slug: String? = nil, status: String, rootPath: String,
                 summary: String? = nil, mergedPrUrl: String? = nil, error: String? = nil,
-                archivedAt: String? = nil, repos: [WorkspaceRepoDetail] = [], tasks: [WorkspaceTask] = [],
+                archivedAt: String? = nil, codeInContainer: Bool = false,
+                repos: [WorkspaceRepoDetail] = [], tasks: [WorkspaceTask] = [],
                 issues: [IssueLink] = []) {
         self.id = id
         self.name = name
@@ -140,6 +143,7 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         self.mergedPrUrl = mergedPrUrl
         self.error = error
         self.archivedAt = archivedAt
+        self.codeInContainer = codeInContainer
         self.repos = repos
         self.tasks = tasks
         self.issues = issues
@@ -157,6 +161,8 @@ public struct WorkspaceDetail: Codable, Sendable, Identifiable, Equatable {
         mergedPrUrl = try c.decodeIfPresent(String.self, forKey: .mergedPrUrl)
         error = try c.decodeIfPresent(String.self, forKey: .error)
         archivedAt = try c.decodeIfPresent(String.self, forKey: .archivedAt)
+        // Older servers don't send it.
+        codeInContainer = try c.decodeIfPresent(Bool.self, forKey: .codeInContainer) ?? false
         repos = try c.decodeIfPresent([WorkspaceRepoDetail].self, forKey: .repos) ?? []
         tasks = try c.decodeIfPresent([WorkspaceTask].self, forKey: .tasks) ?? []
         issues = try c.decodeIfPresent([IssueLink].self, forKey: .issues) ?? []

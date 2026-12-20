@@ -357,6 +357,8 @@ pub struct WorkspaceForSettings {
     /// Claude Code tools the sessions start without, merged into the
     /// settings' `permissions.deny`.
     pub denied_tools: Vec<String>,
+    /// A container build's, which gets no host settings.
+    pub code_in_container: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,6 +460,15 @@ pub(crate) fn write_json_file(file: &Path, value: &Map<String, Value>) -> std::i
 /// settings file here covers them. Best-effort: a corrupt existing file is
 /// overwritten and any failure is logged, never fatal to provisioning.
 pub fn write_claude_settings(detail: &WorkspaceForSettings) {
+    // A container build has no host session: settings here would grant a
+    // sandbox for worktrees it doesn't have.
+    if detail.code_in_container {
+        tracing::debug!(
+            "[workspaces] not writing host settings for container build {}",
+            detail.id
+        );
+        return;
+    }
     if let Err(e) = try_write_claude_settings(detail) {
         tracing::error!("[workspaces] failed to write .claude/settings.json: {e}");
     }

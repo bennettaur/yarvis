@@ -74,6 +74,8 @@ pub struct Caller {
     /// The workspace the session's `.mcp.json` names. A malformed id is
     /// dropped rather than refused, so the memory tools still work.
     pub workspace_id: Option<Uuid>,
+    /// Whether that workspace is a container build's.
+    pub code_in_container: bool,
     /// One of that workspace's own terminals, proven by its session token.
     /// The header alone is anyone's claim, and `add_worktree` widens the
     /// workspace's sandbox.
@@ -90,6 +92,7 @@ impl Caller {
     fn access(&self) -> Access {
         Access {
             workspace: self.workspace_id.is_some(),
+            code_in_container: self.code_in_container,
             proven_terminal: self.proven_terminal,
             factory_run: self
                 .factory_run_private
@@ -104,7 +107,7 @@ impl Caller {
         let mut parts = vec![INSTRUCTIONS];
         if self.workspace_id.is_some() {
             parts.push(WORKSPACE_INSTRUCTIONS);
-            if self.proven_terminal {
+            if self.proven_terminal && !self.code_in_container {
                 parts.push(WORKTREE_INSTRUCTIONS);
             }
         }

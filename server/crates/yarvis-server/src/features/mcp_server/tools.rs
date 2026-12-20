@@ -214,6 +214,8 @@ pub struct FactoryAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Access {
     pub workspace: bool,
+    /// The workspace is a container build's, whose code isn't on the host.
+    pub code_in_container: bool,
     pub proven_terminal: bool,
     /// The terminal is bound to a live (running or waiting) factory step.
     pub factory_step: Option<FactoryAccess>,
@@ -493,7 +495,11 @@ pub fn offered(access: Access) -> impl Iterator<Item = &'static ToolDef> {
         match t.needs {
             Needs::Nothing => true,
             Needs::Workspace => access.workspace,
-            Needs::WorkspaceTerminal => access.workspace && access.proven_terminal,
+            // `add_worktree` checks out on the host, which a container
+            // build's session must never reach.
+            Needs::WorkspaceTerminal => {
+                access.workspace && access.proven_terminal && !access.code_in_container
+            }
             Needs::FactoryStep => access.factory_step.is_some(),
         }
     })
