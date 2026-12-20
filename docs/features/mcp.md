@@ -219,7 +219,7 @@ Not exposed, on purpose:
 | Tool | What it does |
 | --- | --- |
 | `ask_user` | Asks one to four questions, each with optional choices, and waits for your answer. The agent must say what it is working on (`task`) and may say why it is asking (`reason`) |
-| `wait_for_answer` | Keeps waiting on an `ask_user` call that came back `pending` |
+| `wait_for_answer` | Keeps waiting on an `ask_user` call that came back `pending`, or picks up the answer to one asked with `wait: false` by a client Yarvis didn't launch |
 | `list_questions` | Lists the questions this terminal asked, newest first (up to 20), with each one's status and your answers |
 
 A question rings the attention bell. Its row opens a dialog over whatever page
@@ -256,7 +256,8 @@ waiting, and picks the answer up with `wait_for_answer` and the
 
 At most 20 questions can wait for an answer at once: per terminal for a
 session Yarvis launched, and per workspace for clients it didn't (all of them
-together, since Yarvis can't tell them apart). Past that, `ask_user` refuses
+together, since Yarvis can't tell them apart; a client that names no workspace,
+or one that doesn't exist, shares one allowance with the others like it). Past that, `ask_user` refuses
 a new question until you answer or decline some. Answered and declined
 questions don't count.
 
@@ -353,7 +354,8 @@ is always the app's.
 
 While the run is in flight, building or shipping its PR, that terminal
 doesn't get `remember`,
-`take_note`, `forget`, `ask_user` or `wait_for_answer`, even between steps:
+`take_note`, `forget`, `ask_user`, `wait_for_answer` or `list_questions`,
+even between steps:
 a planner keeps its session while its criteria are reviewed and while they
 wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
 when the run was queued, it doesn't get `recall` or `list_memories` either,

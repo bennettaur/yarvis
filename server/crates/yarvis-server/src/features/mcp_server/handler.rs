@@ -43,8 +43,8 @@ use crate::features::questions::contract::{
     PENDING_MESSAGE, WaitInput, may_wait_on, question_summary, reply_payload,
 };
 use crate::features::questions::service::{
-    AgentQuestion, AskQuestions, Asker, ask_questions, count_open_questions, get_question,
-    list_recent_questions, wait_for_reply,
+    AgentQuestion, AskQuestions, Asker, ask_questions_capped, get_question, list_recent_questions,
+    wait_for_reply,
 };
 use crate::features::workspaces::review_comments::{
     list_located_review_comments, update_review_comment,
@@ -65,10 +65,10 @@ pub const LONG_ANSWER_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Most questions one `list_questions` call returns.
 const MAX_LISTED_QUESTIONS: i64 = 20;
 
-/// Most unanswered questions a verified session may have open at once, or,
-/// for clients Yarvis didn't launch, one workspace's sessionless questions.
-/// Far more than an agent working normally asks; it only stops a runaway
-/// loop ringing the bell, which `wait: false` makes cheap.
+/// Most unanswered questions a verified terminal may have open at once, or
+/// per workspace for clients Yarvis didn't launch. Far more than an agent
+/// working normally asks; it only stops a runaway loop ringing the bell,
+/// which `wait: false` makes cheap.
 const MAX_OPEN_QUESTIONS: i64 = 20;
 
 const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarvis launched, which proves its session. Check a question you asked with wait_for_answer and its questionId instead.";
@@ -244,11 +244,11 @@ fn take_wait(mut args: Value) -> (bool, Value) {
 fn too_many_open_questions(verified: bool) -> String {
     if verified {
         format!(
-            "This session already has {MAX_OPEN_QUESTIONS} unanswered questions open, the most Yarvis holds per session. Don't ask more until the user answers some: call list_questions to pick up answers, or wait_for_answer with a questionId."
+            "This terminal already has {MAX_OPEN_QUESTIONS} unanswered questions open, the most Yarvis holds per terminal. Don't ask more until the user answers some: call list_questions to pick up answers, or wait_for_answer with a questionId."
         )
     } else {
         format!(
-            "This workspace already has {MAX_OPEN_QUESTIONS} unanswered questions open from clients Yarvis didn't launch, the most Yarvis holds for them. Don't ask more until the user answers some: call wait_for_answer with the questionIds you were given."
+            "This workspace already has {MAX_OPEN_QUESTIONS} unanswered questions open from clients Yarvis didn't launch, the most Yarvis holds for them. Don't ask more until the user answers some: call wait_for_answer with the questionIds from your earlier ask_user calls."
         )
     }
 }
@@ -544,37 +544,32 @@ impl Call {
     async fn ask_user(&self, args: AskInput, wait: bool) -> Outcome {
         args.validate().map_err(Failure::Caller)?;
         let origin = &self.caller.origin;
-        let workspace_id = origin
-            .workspace_id
-            .as_deref()
-            .and_then(|id| Uuid::parse_str(id).ok());
+        let verified = origin.session_key.is_some();
         // A question that doesn't wait holds no connection, so nothing else
         // limits how many a client can leave ringing the bell. A client
         // Yarvis didn't launch is known only by headers it sets itself, so
-        // its questions are counted by the workspace they are stored under,
-        // which it can't multiply past the workspaces that exist.
-        let open = count_open_questions(self.db()?, origin.session_key.as_deref(), workspace_id)
-            .await
-            .map_err(internal)?;
-        if open >= MAX_OPEN_QUESTIONS {
-            return Err(Failure::Caller(too_many_open_questions(
-                origin.session_key.is_some(),
-            )));
-        }
-        let row = ask_questions(
+        // its questions are counted by the workspace they are stored under
+        // (none, for one that doesn't exist), which it can't multiply past
+        // the workspaces that exist.
+        let row = ask_questions_capped(
             self.db()?,
             AskQuestions {
                 from: Asker::CodingAgent,
                 session_key: origin.session_key.clone(),
-                workspace_id,
+                workspace_id: origin
+                    .workspace_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id).ok()),
                 context: args.context(),
                 questions: args.questions,
             },
+            MAX_OPEN_QUESTIONS,
         )
         .await
-        .map_err(internal)?;
+        .map_err(internal)?
+        .ok_or_else(|| Failure::Caller(too_many_open_questions(verified)))?;
         if !wait {
-            let message = if origin.session_key.is_some() {
+            let message = if verified {
                 NOT_WAITING_MESSAGE
             } else {
                 NOT_WAITING_UNVERIFIED_MESSAGE

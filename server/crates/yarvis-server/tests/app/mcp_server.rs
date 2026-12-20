@@ -1626,13 +1626,23 @@ mod ask_user {
         }
         let refused = mcp.call("ask_user", ask_without_waiting(), &terminal).await;
         assert!(refused.is_error());
-        assert!(refused.text().starts_with("This session already has 20"));
+        assert!(refused.text().starts_with("This terminal already has 20"));
         assert!(refused.text().contains("list_questions"));
 
-        // An answered question no longer counts.
+        // An answered or declined question no longer counts.
         answer_first_pending(&mcp.api.state).await;
         mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
-        let refused = mcp.call("ask_user", ask_without_waiting(), &terminal).await;
+        reply_to_question(
+            mcp.api.db(),
+            &mcp.api.state.questions,
+            first_pending(&mcp.api.state).await,
+            QuestionReply::Declined,
+        )
+        .await
+        .unwrap();
+        mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
+        // A question that would wait is refused too, before it waits.
+        let refused = mcp.call("ask_user", ask_args(), &terminal).await;
         assert!(refused.is_error());
 
         // Another terminal has a cap of its own.
@@ -1650,6 +1660,25 @@ mod ask_user {
         .await
         .unwrap();
         assert_eq!(open, 20);
+    }
+
+    #[tokio::test]
+    async fn gives_each_real_workspace_its_own_cap_for_outside_clients() {
+        let mcp = Mcp::new().await;
+        let (a, _) = mcp.workspace_with_comment("alpha").await;
+        let (b, _) = mcp.workspace_with_comment("beta").await;
+        let claiming = |id: Uuid| vec![("X-Yarvis-Workspace", id.to_string())];
+        for _ in 0..20 {
+            mcp.ok("ask_user", ask_without_waiting(), &claiming(a))
+                .await;
+        }
+        let refused = mcp
+            .call("ask_user", ask_without_waiting(), &claiming(a))
+            .await;
+        assert!(refused.is_error());
+        mcp.ok("ask_user", ask_without_waiting(), &claiming(b))
+            .await;
+        mcp.ok("ask_user", ask_without_waiting(), &[]).await;
     }
 
     #[tokio::test]

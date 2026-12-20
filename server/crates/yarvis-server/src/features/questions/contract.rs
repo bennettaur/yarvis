@@ -268,7 +268,7 @@ pub const NOT_WAITING_MESSAGE: &str = "Asked without waiting: the question is in
 
 /// [`NOT_WAITING_MESSAGE`] for a client Yarvis didn't launch, which can't
 /// call `list_questions` and picks the answer up by its questionId instead.
-pub const NOT_WAITING_UNVERIFIED_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call wait_for_answer with this questionId when you need the answer; it returns the answer once there is one, or 'pending' again. Before you finish or open a pull request, check it again and act on the answer; if it is still unanswered, list it as open rather than deciding it yourself.";
+pub const NOT_WAITING_UNVERIFIED_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call wait_for_answer with this questionId when you need the answer; it returns the answer once there is one, or 'pending' again. Before you finish or open a pull request, check with wait_for_answer again and act on the answer; if it is still unanswered, list it as open rather than deciding it yourself.";
 
 /// What the agent gets back: the answers, a decline, or a pointer to keep
 /// waiting. The answers are not fenced as untrusted text: only the user can
