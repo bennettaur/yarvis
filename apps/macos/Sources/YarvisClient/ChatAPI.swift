@@ -8,6 +8,8 @@ public struct ChatTurn: Sendable {
     public var model: String
     /// Asks a capable model for its reasoning, sent back as `reasoning` events.
     public var reasoning: Bool
+    /// How hard the model should think, for a model tagged `reasoning`.
+    public var effort: ReasoningEffort?
     /// A saved user message to restart from: it and everything after it are
     /// dropped before this turn runs.
     public var rewindTo: String?
@@ -16,12 +18,14 @@ public struct ChatTurn: Sendable {
     public var context: String?
 
     public init(sessionId: String, message: String, provider: String, model: String,
-                reasoning: Bool = false, rewindTo: String? = nil, context: String? = nil) {
+                reasoning: Bool = false, effort: ReasoningEffort? = nil, rewindTo: String? = nil,
+                context: String? = nil) {
         self.sessionId = sessionId
         self.message = message
         self.provider = provider
         self.model = model
         self.reasoning = reasoning
+        self.effort = effort
         self.rewindTo = rewindTo
         self.context = context
     }
@@ -56,6 +60,7 @@ extension YarvisClient {
             "model": .string(turn.model),
         ]
         if turn.reasoning { body["reasoning"] = .bool(true) }
+        if let effort = turn.effort { body["effort"] = .string(effort.rawValue) }
         if let rewindTo = turn.rewindTo { body["rewindTo"] = .string(rewindTo) }
         if let context = turn.context, !context.isEmpty { body["context"] = .string(context) }
         let req = try request("POST", Self.sidecar("/api/chat"), body: .object(body))

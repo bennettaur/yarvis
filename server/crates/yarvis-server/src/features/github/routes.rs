@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,8 +19,10 @@ use super::config::{GithubPrConfig, get_github_pr_config, save_github_pr_config}
 use super::reviewing::{ReviewingError, get_reviewing_list};
 use super::service::{self, StarInput};
 use crate::AppState;
+use crate::auth::{DeviceContext, Scope};
 use crate::error::{ApiError, ApiResult};
 use crate::features::events::{EventType, NewEvent, emit_event};
+use crate::features::factory::ship::factory_merge;
 use crate::features::pr::guides::retire_guide;
 use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
 use crate::features::review_workspaces::review_marks::mark_reviewed;
@@ -559,18 +561,44 @@ fn method_name(method: MergeMethod) -> &'static str {
     }
 }
 
+/// Refuses a merge or auto-merge of a factory PR Yarvis shouldn't merge
+/// ([`factory_merge`]), and of any factory PR from a device without the
+/// approve scope: merging one is the user's sign-off, as answering its
+/// requests is.
+async fn refuse_factory_merge(
+    state: &AppState,
+    device: Option<&DeviceContext>,
+    pr: &Pr,
+    head_sha: &str,
+) -> Result<(), Failure> {
+    let check = factory_merge(&db(state)?, &pr.owner, &pr.repo, pr.number, head_sha)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    if check.belongs && !device.is_some_and(|d| d.has(Scope::Approve)) {
+        return Err(Failure::Api(ApiError::forbidden(
+            "merging a factory PR needs a device with the approve scope",
+        )));
+    }
+    if let Some(why) = check.refusal {
+        return Err(Failure::Api(ApiError::conflict(why)));
+    }
+    Ok(())
+}
+
 /// Merges the PR now with the given strategy, a merge commit by default.
 async fn merge(
     State(state): State<AppState>,
     path: PrPath,
     method: Method,
     uri: Uri,
+    device: Option<Extension<DeviceContext>>,
     body: Bytes,
 ) -> Response {
     let result = async {
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
         let merge = merge_body(&body)?;
+        refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &merge.head_sha).await?;
         let db = db(&state)?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         gh.merge_pull_request(&pr.owner, &pr.repo, pr.number, strategy, &merge.head_sha)
@@ -591,12 +619,14 @@ async fn enable_auto_merge(
     path: PrPath,
     method: Method,
     uri: Uri,
+    device: Option<Extension<DeviceContext>>,
     body: Bytes,
 ) -> Response {
     let result = async {
         let gh = client(&state).await?;
         let pr = pr_from(path)?;
         let merge = merge_body(&body)?;
+        refuse_factory_merge(&state, device.as_ref().map(|d| &d.0), &pr, &merge.head_sha).await?;
         let strategy = merge.method.unwrap_or(MergeMethod::Merge);
         gh.enable_auto_merge(&pr.owner, &pr.repo, pr.number, strategy, &merge.head_sha)
             .await?;

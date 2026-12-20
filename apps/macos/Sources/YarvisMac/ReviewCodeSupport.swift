@@ -105,10 +105,12 @@ func reviewCodeSymbols(_ context: ReviewTabContext, path: String) -> CodeSymbols
     let pr = context.pr
     guard pr.pr.headSha != nil else { return nil }
     let client = context.client
-    let targets = { () async -> (changed: Set<String>, tree: Set<String>) in
+    // Throws rather than fall back to an empty tree, which would drop every
+    // match outside the changed files and read as "No definition found".
+    let targets = { () async throws -> (changed: Set<String>, tree: Set<String>) in
         let changed = Set(pr.changedFiles.value?.files.map(\.path) ?? [])
         if let tree = pr.tree.value?.paths { return (changed, Set(tree)) }
-        let tree = (try? await client.reviewTree(workspaceId: pr.workspaceId, prId: pr.prId).paths) ?? []
+        let tree = try await client.reviewTree(workspaceId: pr.workspaceId, prId: pr.prId).paths
         return (changed, Set(tree))
     }
     return CodeSymbols(
@@ -116,7 +118,7 @@ func reviewCodeSymbols(_ context: ReviewTabContext, path: String) -> CodeSymbols
             do {
                 let result = try await client.reviewSymbolSearch(
                     workspaceId: pr.workspaceId, prId: pr.prId, kind: kind, path: path, symbol: word, line: line)
-                let (changed, tree) = await targets()
+                let (changed, tree) = try await targets()
                 let matches = result.matches.filter {
                     navigationTab(prId: pr.prId, path: $0.path, line: $0.line, changed: changed, tree: tree) != nil
                 }
@@ -183,9 +185,11 @@ struct ReviewFindBar: View {
             Text(state.countText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             Button { state.index -= 1 } label: { Image(systemName: "chevron.up") }
                 .help("Previous match (Shift-Return)")
+                .accessibilityLabel("Previous match")
                 .disabled(state.count == 0)
             Button { state.index += 1 } label: { Image(systemName: "chevron.down") }
                 .help("Next match (Return)")
+                .accessibilityLabel("Next match")
                 .disabled(state.count == 0)
             Spacer()
             Button("Done") { state.shown = false }

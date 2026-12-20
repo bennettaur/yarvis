@@ -111,6 +111,9 @@ async fn workspace_service(api: &Api, name: &str, repo_ids: Vec<Uuid>) -> servic
             task_id: None,
             brief: None,
             harness: None,
+            denied_tools: Vec::new(),
+            factory_app_builder: false,
+            code_in_container: false,
         },
     )
     .await
@@ -1030,6 +1033,9 @@ async fn create_err(api: &Api, name: &str, repo_ids: Vec<Uuid>) -> String {
             task_id: None,
             brief: None,
             harness: None,
+            denied_tools: Vec::new(),
+            factory_app_builder: false,
+            code_in_container: false,
         },
     )
     .await

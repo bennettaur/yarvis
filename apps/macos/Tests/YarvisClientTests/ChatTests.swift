@@ -40,6 +40,61 @@ import Testing
         #expect(s == .single("x"))
     }
 
+    @Test func closeOthersKeepsOneTabInFrontAndReportsTheRest() {
+        var s = ChatTabsState(tabs: [.init(id: "a"), .init(id: "b", sessionId: "s1"), .init(id: "c")], activeId: "a")
+        #expect(s.closeOthers("b") == ["a", "c"])
+        #expect(s.tabs == [.init(id: "b", sessionId: "s1")])
+        #expect(s.activeId == "b")
+        #expect(s.closeOthers("gone") == [])
+        #expect(s.tabs.map(\.id) == ["b"])
+    }
+
+    @Test func aDraggedTabLandsBeforeOrAfterItsTarget() {
+        var s = ChatTabsState(tabs: [.init(id: "a"), .init(id: "b"), .init(id: "c")], activeId: "a")
+        s.move("a", onto: "c", after: true)
+        #expect(s.tabs.map(\.id) == ["b", "c", "a"])
+        s.move("a", onto: "b", after: false)
+        #expect(s.tabs.map(\.id) == ["a", "b", "c"])
+        s.move("c", onto: "a", after: true)
+        #expect(s.tabs.map(\.id) == ["a", "c", "b"])
+        s.move("b", onto: "b", after: true)
+        s.move("b", onto: "gone", after: true)
+        #expect(s.tabs.map(\.id) == ["a", "c", "b"])
+        #expect(s.activeId == "a")
+    }
+
+    @Test func cyclingWrapsAroundTheEnds() {
+        var s = ChatTabsState(tabs: [.init(id: "a"), .init(id: "b"), .init(id: "c")], activeId: "c")
+        s.cycle(by: 1)
+        #expect(s.activeId == "a")
+        s.cycle(by: -1)
+        #expect(s.activeId == "c")
+        s.cycle(by: -1)
+        #expect(s.activeId == "b")
+        s.cycle(by: 5)
+        #expect(s.activeId == "a")
+    }
+
+    @Test func cyclingOneTabOrAStaleActiveIdChangesNothing() {
+        var one = ChatTabsState.single("a")
+        one.cycle(by: 1)
+        #expect(one.activeId == "a")
+        // `init` doesn't repair the active id the way `restore` does.
+        var stale = ChatTabsState(tabs: [.init(id: "a"), .init(id: "b")], activeId: "gone")
+        stale.cycle(by: 1)
+        #expect(stale.activeId == "gone")
+    }
+
+    @Test func sessionSearchMatchesEveryWordOfTheTitle() {
+        let sessions = [ChatSession(id: "s1", title: "Trip to Lisbon", createdAt: "", updatedAt: ""),
+                        ChatSession(id: "s2", title: "Lisbon budget", createdAt: "", updatedAt: ""),
+                        ChatSession(id: "s3", title: nil, createdAt: "", updatedAt: "")]
+        #expect(filterChatSessions(sessions, query: "  ").map(\.id) == ["s1", "s2", "s3"])
+        #expect(filterChatSessions(sessions, query: "lisbon").map(\.id) == ["s1", "s2"])
+        #expect(filterChatSessions(sessions, query: "LISBON trip").map(\.id) == ["s1"])
+        #expect(filterChatSessions(sessions, query: "untitled").map(\.id) == ["s3"])
+    }
+
     @Test func restoresWhatWasSavedAndRepairsTheActiveId() throws {
         let saved = ChatTabsState(tabs: [.init(id: "a", sessionId: "s1"), .init(id: "b")], activeId: "b")
         #expect(ChatTabsState.restore(try JSONEncoder().encode(saved)) == saved)
@@ -55,6 +110,26 @@ import Testing
         #expect(chatTabLabel(sessionId: "s1", sessions: sessions) == "Trip")
         #expect(chatTabLabel(sessionId: "s2", sessions: sessions) == "Untitled chat")
         #expect(chatTabLabel(sessionId: "unlisted", sessions: sessions) == "Untitled chat")
+    }
+}
+
+@Suite struct ReasoningEffortTests {
+    let providers = [
+        ProviderInfo(id: "a", label: "A", models: [ModelInfo(id: "think", capabilities: ["chat", "reasoning"]),
+                                                   ModelInfo(id: "plain", capabilities: ["chat"])], available: true),
+    ]
+
+    @Test func onlyAModelTaggedReasoningTakesEffort() {
+        #expect(modelTakesEffort(providers, provider: "a", model: "think"))
+        #expect(!modelTakesEffort(providers, provider: "a", model: "plain"))
+        #expect(!modelTakesEffort(providers, provider: "b", model: "think"))
+        #expect(!modelTakesEffort(providers, provider: "a", model: "missing"))
+        #expect(!modelTakesEffort(providers, provider: nil, model: nil))
+    }
+
+    @Test func levelsAndLabelsMatchTheWeb() {
+        #expect(ReasoningEffort.allCases.map(\.rawValue) == ["minimal", "low", "medium", "high", "xhigh"])
+        #expect(ReasoningEffort.allCases.map(\.label) == ["Minimal", "Low", "Medium", "High", "Extra high"])
     }
 }
 
@@ -255,6 +330,18 @@ import Testing
             .object(["sessionId": .string("s1"), "message": .string("hi"), "provider": .string("p"),
                      "model": .string("m")]),
         ])
+    }
+
+    @Test func aTurnSendsEffortOnlyWhenSet() async throws {
+        let (session, id) = StubProtocol.session { _, _ in (200, json("data: {\"type\":\"done\"}\n\n")) }
+        let client = YarvisClient(baseURL: base, token: "t", session: session)
+        for try await _ in try client.sendChat(ChatTurn(sessionId: "s1", message: "hi", provider: "p", model: "m",
+                                                        effort: .xhigh)) {}
+        for try await _ in try client.sendChat(ChatTurn(sessionId: "s1", message: "hi", provider: "p", model: "m")) {}
+        let recorded = StubProtocol.recorded(id)
+        try #require(recorded.count == 2)
+        #expect(bodyJSON(recorded[0].1)?["effort"] == .string("xhigh"))
+        #expect(bodyJSON(recorded[1].1)?["effort"] == nil)
     }
 
     @Test func alwaysAllowPatchesTheEncodedToolId() async throws {

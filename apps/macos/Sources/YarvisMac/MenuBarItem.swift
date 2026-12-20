@@ -9,7 +9,7 @@ struct MenuBarMenu: View {
     @Bindable var quickChat: QuickChatController
 
     var body: some View {
-        let count = attentionCount(app)
+        let count = app.waitingCount
         Button("Open Yarvis") { openMain() }
         Button("Omni Chat") { quickChat.show() }
             .disabled(app.client == nil)
@@ -41,14 +41,9 @@ struct MenuBarLabel: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let count = attentionCount(app)
+        let count = app.waitingCount
         Image(systemName: count > 0 ? "bell.badge.fill" : "bell")
         if count > 0 { Text("\(count)") }
     }
 }
 
-/// What the toolbar bell counts: attention items and ringing alarms.
-@MainActor
-func attentionCount(_ app: AppModel) -> Int {
-    (app.attention?.count ?? 0) + (app.alarms?.ringing.count ?? 0)
-}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import {
+  SHIP_STAGE_LABEL,
   SHIP_STAGES,
-  type ShipStage,
   updateWorkStream,
   type WorkStream,
   type WorkStreamLink,
@@ -27,20 +27,6 @@ const STATUS_STYLE: Record<WorkStream["status"], string> = {
   "waiting-on-others": "bg-zinc-700/60 text-zinc-300",
   done: "bg-zinc-800 text-zinc-500",
   dropped: "bg-zinc-800 text-zinc-500",
-};
-
-/** Mirrors `stage_label` in the server's `features/work_streams/ship.rs`, which titles its attention items. */
-const SHIP_STAGE_LABEL: Record<ShipStage, string> = {
-  ci: "CI",
-  reviewer: "Reviewer",
-  feedback: "Review feedback",
-  staging_test: "Staging test",
-  merge: "Merge",
-  deploy: "Deploy",
-  monitor_deploy: "Watch deploy",
-  monitor_production: "Watch production",
-  test_production: "Production test",
-  done: "Done",
 };
 
 const STAGE_STYLE: Record<"done" | "skipped" | "failed" | "current" | "pending", string> = {

@@ -17,7 +17,7 @@ struct MemoryEventsView: View {
                 .fixedSize()
                 TextField("Search events", text: $model.query, prompt: Text("Search events…"))
                     .labelsHidden()
-                    .frame(width: 260)
+                    .frame(minWidth: 140, idealWidth: 260, maxWidth: 320)
                     .onSubmit { model.apply() }
                 Spacer()
                 Button("Search") { model.apply() }
@@ -90,6 +90,7 @@ private struct EventRow: View {
 
 struct AgentTodosView: View {
     let model: AgentTodosModel
+    @State private var pendingDelete: AgentTodo?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -107,7 +108,7 @@ struct AgentTodosView: View {
                     } else if let todos = model.todos, !todos.isEmpty {
                         VStack(spacing: 0) {
                             ForEach(todos) { todo in
-                                TodoRow(todo: todo, model: model)
+                                TodoRow(todo: todo, model: model) { pendingDelete = todo }
                                 if todo.id != todos.last?.id { Divider() }
                             }
                         }
@@ -119,6 +120,9 @@ struct AgentTodosView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
+        .confirmDeletion(of: $pendingDelete, title: "Delete this todo?", preview: \.title) { todo in
+            Task { await model.delete(todo.id) }
         }
     }
 }
@@ -145,6 +149,7 @@ private func priorityTextColor(_ priority: String) -> Color {
 private struct TodoRow: View {
     let todo: AgentTodo
     let model: AgentTodosModel
+    let delete: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -169,7 +174,7 @@ private struct TodoRow: View {
                     .font(.caption)
                     .help("Mark done")
             }
-            Button { Task { await model.delete(todo.id) } } label: { Image(systemName: "xmark") }
+            Button(action: delete) { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .help("Delete")
@@ -198,7 +203,7 @@ struct MemoryArtifactsView: View {
                 Text("The assistant hasn't written anything yet.").foregroundStyle(.secondary)
             } else if model.artifacts != nil {
                 HStack(alignment: .top, spacing: 12) {
-                    ArtifactList(model: model).frame(width: 290)
+                    ArtifactList(model: model).frame(minWidth: 220, idealWidth: 290, maxWidth: 360)
                     ArtifactReader(model: model)
                 }
             }
@@ -211,6 +216,7 @@ struct MemoryArtifactsView: View {
 
 private struct ArtifactList: View {
     let model: MemoryArtifactsModel
+    @State private var pendingDelete: ArtifactSummary?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -228,13 +234,16 @@ private struct ArtifactList: View {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(model.list) { artifact in
-                        ArtifactRow(artifact: artifact, model: model)
+                        ArtifactRow(artifact: artifact, model: model) { pendingDelete = artifact }
                         if artifact.id != model.list.last?.id { Divider() }
                     }
                 }
             }
         }
         .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .confirmDeletion(of: $pendingDelete, title: "Delete this artifact?", preview: \.title) { artifact in
+            Task { await model.removeOne(artifact.id) }
+        }
     }
 
     @ViewBuilder private var bulkBar: some View {
@@ -267,6 +276,7 @@ private struct ArtifactList: View {
 private struct ArtifactRow: View {
     let artifact: ArtifactSummary
     let model: MemoryArtifactsModel
+    let delete: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -294,7 +304,7 @@ private struct ArtifactRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Button { Task { await model.removeOne(artifact.id) } } label: { Image(systemName: "xmark") }
+            Button(action: delete) { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .disabled(model.deleting)

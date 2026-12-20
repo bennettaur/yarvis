@@ -19,52 +19,20 @@ struct YarvisMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Yarvis", id: mainWindowId) {
+        // One main window, not a WindowGroup: every window shares the one
+        // connection, so a second one would only duplicate the first.
+        Window("Yarvis", id: mainWindowId) {
             RootView()
                 .environment(app)
                 .frame(minWidth: 820, minHeight: 520)
                 .task { app.restore() }
         }
-        .commands {
-            CommandGroup(after: .appInfo) {
-                Button("Open in Browser") { app.openInBrowser() }
-                    .disabled(app.server == nil)
-                Button("Show Web UI") { app.showWebUI() }
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
-                    .disabled(app.server == nil)
-                Divider()
-                Button("Sign Out") { Task { await app.signOut() } }
-                    .disabled(app.server == nil || app.signingOut)
-            }
-            CommandGroup(replacing: .appSettings) {
-                Button("Settings…") { app.openSettings() }
-                    .keyboardShortcut(",", modifiers: .command)
-                    .disabled(app.client == nil)
-            }
-            // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
-            // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
-            // are listed without a shortcut.
-            CommandMenu("Go") {
-                ForEach(Section.top, id: \.self) { page in
-                    if let index = Section.digitPages.firstIndex(of: page) {
-                        Button(page.title) { app.section = page }
-                            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
-                    } else {
-                        Button(page.title) { app.section = page }
-                    }
-                }
-                Divider()
-                Button("Next Page") { app.cycleSection(by: 1) }
-                    .keyboardShortcut("]", modifiers: [.command, .shift])
-                Button("Previous Page") { app.cycleSection(by: -1) }
-                    .keyboardShortcut("[", modifiers: [.command, .shift])
-                Divider()
-                Button("Attention") { app.attentionOpen.toggle() }
-                    .keyboardShortcut("a", modifiers: [.command, .shift])
-                Button("Omni Chat") { quickChat.toggle() }
-                    .disabled(app.client == nil)
-            }
+        .commands { AppCommands(app: app, quickChat: quickChat) }
+
+        Window("Keyboard Shortcuts", id: "shortcuts") {
+            KeyboardShortcutsView()
         }
+        .windowResizability(.contentSize)
 
         MenuBarExtra {
             MenuBarMenu(quickChat: quickChat)
@@ -116,9 +84,18 @@ struct MainView: View {
     var body: some View {
         @Bindable var app = app
         NavigationSplitView {
+            // Dashboard and Settings are rows of the same list, so arrow keys
+            // and the selection highlight reach them too.
             List(selection: Binding($app.section)) {
-                ForEach(Section.top, id: \.self) { page in
-                    Label(page.title, systemImage: page.symbol)
+                SwiftUI.Section {
+                    ForEach(Section.top, id: \.self) { page in
+                        Label(page.title, systemImage: page.symbol)
+                    }
+                }
+                SwiftUI.Section {
+                    ForEach(Section.pinned, id: \.self) { page in
+                        Label(page.title, systemImage: page.symbol)
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
@@ -166,32 +143,14 @@ struct MainView: View {
         }
     }
 
-    /// Dashboard and Settings sit at the bottom of the sidebar, as in the web
-    /// UI's rail, over who and where this device is signed in.
+    /// Who and where this device is signed in.
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            pinnedButton(.dashboard) { app.section = .dashboard }
-            pinnedButton(.settings) { app.openSettings() }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(app.device?.name ?? "").font(.caption)
-                Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(app.device?.name ?? "").font(.caption)
+            Text(app.server?.host ?? "").font(.caption2).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-    }
-
-    private func pinnedButton(_ page: Section, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(page.title, systemImage: page.symbol)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 6)
-        .background(app.section == page ? Color.accentColor.opacity(0.2) : .clear,
-                    in: RoundedRectangle(cornerRadius: 5))
     }
 }
 
@@ -201,7 +160,7 @@ struct AttentionBell: View {
     @State private var bounce = 0
 
     var body: some View {
-        let count = attentionCount(app)
+        let count = app.waitingCount
         Button { app.attentionOpen.toggle() } label: {
             Label("Attention", systemImage: count > 0 ? "bell.badge.fill" : "bell")
                 .foregroundStyle(count > 0 ? .orange : .primary)
@@ -218,6 +177,8 @@ struct AttentionBell: View {
                 }
         }
         .help(count > 0 ? "\(count) waiting for you" : "Nothing is waiting")
+        // As the web bell's aria-label; the badge alone would be read as a bare number.
+        .accessibilityLabel(count > 0 ? "Attention: \(count) pending" : "Attention")
         // Settings → Appearance can turn this off; the count shows either way.
         .task(id: count > 0 && AppearancePrefs.shared.attentionAnimation) {
             guard count > 0, AppearancePrefs.shared.attentionAnimation else { return }
@@ -236,6 +197,10 @@ struct AttentionBell: View {
 struct CodePromptView: View {
     @Environment(AppModel.self) private var app
     @State private var code = ""
+    @State private var appeared = ContinuousClock.now
+    /// Long enough that a click or Return meant for whatever was in front
+    /// when the prompt opened can't confirm or cancel it.
+    private static let armingDelay: Duration = .seconds(1)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -254,14 +219,17 @@ struct CodePromptView: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            .armedAfterAppearing(id: "code-prompt", delay: Self.armingDelay)
         }
         .padding(20)
         .frame(width: 320)
+        .onAppear { appeared = .now }
     }
 
     private func submit() {
         let trimmed = code.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return }
+        // The field's Return isn't covered by the buttons being disabled.
+        guard !trimmed.isEmpty, ContinuousClock.now - appeared >= Self.armingDelay else { return }
         app.answerCode(trimmed)
     }
 }
@@ -278,6 +246,67 @@ func showMainWindow() -> Bool {
     return main != nil
 }
 
-/// The `WindowGroup` id of the main window. SwiftUI gives its windows
-/// identifiers that start with it.
+/// The id of the main window; its AppKit identifier starts with it.
 let mainWindowId = "main"
+
+/// The menu bar. Items that show something in the main window open it
+/// first, since closing it leaves the app signed in with nothing on screen.
+struct AppCommands: Commands {
+    let app: AppModel
+    let quickChat: QuickChatController
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Open in Browser") { app.openInBrowser() }
+                .disabled(app.server == nil)
+            Button("Show Web UI") { openWindow(id: "web") }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .disabled(app.server == nil)
+            Divider()
+            Button("Sign Out") { Task { await app.signOut() } }
+                .disabled(app.server == nil || app.signingOut)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { inMainWindow { app.openSettings() } }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(app.client == nil)
+        }
+        // The web UI's page shortcuts: Cmd-1 to Cmd-9 for `Section.digitPages`,
+        // and Cmd-Shift-] / Cmd-Shift-[ to cycle through every page. The rest
+        // are listed without a shortcut.
+        CommandMenu("Go") {
+            ForEach(Section.top, id: \.self) { page in
+                if let index = Section.digitPages.firstIndex(of: page) {
+                    Button(page.title) { inMainWindow { app.section = page } }
+                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                } else {
+                    Button(page.title) { inMainWindow { app.section = page } }
+                }
+            }
+            Button(Section.dashboard.title) { inMainWindow { app.section = .dashboard } }
+            Divider()
+            Button("Next Page") { inMainWindow { app.cycleSection(by: 1) } }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Page") { inMainWindow { app.cycleSection(by: -1) } }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+            Divider()
+            Button("Attention") { inMainWindow { app.attentionOpen.toggle() } }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("Omni Chat") { quickChat.toggle() }
+                .disabled(app.client == nil)
+        }
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts") { openWindow(id: "shortcuts") }
+                .keyboardShortcut("/", modifiers: .command)
+            Button("Show Web UI") { openWindow(id: "web") }
+                .disabled(app.server == nil)
+        }
+    }
+
+    /// Brings the main window forward (reopening it if closed), then acts.
+    private func inMainWindow(_ action: () -> Void) {
+        openWindow(id: mainWindowId)
+        action()
+    }
+}
