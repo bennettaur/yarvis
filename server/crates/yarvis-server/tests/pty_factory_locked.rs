@@ -134,6 +134,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         "PATH",
         "SHELL",
         "ZDOTDIR",
+        "CLAUDE_CODE_TMPDIR",
         "GH_CONFIG_DIR",
         "GIT_TERMINAL_PROMPT",
         "GIT_SSH_COMMAND",
@@ -170,10 +171,9 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
     assert_eq!(
         args,
         format!(
-            "--setting-sources  --settings {} --add-dir {} --plugin-dir {} --strict-mcp-config \
+            "--setting-sources  --settings {} --plugin-dir {} --strict-mcp-config \
              --mcp-config {} --no-chrome --permission-mode auto Build the thing",
             files.join("settings.json").display(),
-            workspace.display(),
             files.join("plugin").display(),
             files.join("mcp.json").display(),
         )

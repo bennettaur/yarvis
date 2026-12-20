@@ -10,8 +10,8 @@
 //! - No setting source: every settings file in the workspace is one the
 //!   builder can write. Yarvis's hooks and grants go in the flag file, the
 //!   workspace's skills and agents in a plugin copied from it
-//!   ([`write_workspace_plugin`]), its CLAUDE.md through `--add-dir` and its
-//!   AGENTS.md through `--append-system-prompt-file`. The user's settings,
+//!   ([`write_workspace_plugin`]), and its CLAUDE.md and AGENTS.md through
+//!   `--append-system-prompt-file` ([`workspace_instructions`]). The user's settings,
 //!   hooks, plugins, MCP servers and `~/.claude/CLAUDE.md` don't load.
 //! - Package caches of its own, in the workspace ([`LOCKED_BUILDER_CACHE_DIR`]).
 //! - Bash in a sandbox that must start, with no unsandboxed escape, reaching
@@ -54,11 +54,12 @@ const LOCKED_BUILDER_DOMAINS: [&str; 8] = [
 
 /// Environment the builder's Claude Code starts with. Auto memory is read
 /// whatever the setting sources say, so it is switched off here as well as in
-/// the settings. The second loads the CLAUDE.md of a folder given with
-/// `--add-dir`, which is how the workspace's own loads.
+/// the settings. Claude Code loads no CLAUDE.md of its own from the
+/// workspace: it follows an `@` import anywhere on disk, so Yarvis reads the
+/// workspace's into [`workspace_instructions`] instead.
 pub const LOCKED_BUILDER_ENV: [(&str, &str); 2] = [
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
-    ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
+    ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "0"),
 ];
 
 /// The permission mode a locked builder runs in: the same as a host builder.
@@ -182,8 +183,23 @@ fn claude_code_tmp() -> String {
 /// points every Bash command's `$TMPDIR` at `/private/tmp/claude-<uid>` and
 /// writes its cwd file there through the command's own shell, so denying it
 /// breaks every Bash call. That folder is shared with the user's other Claude
-/// Code sessions, and is the one shared folder its commands can read and write.
+/// Code sessions, and is the one shared folder its commands can read and write,
+/// bar [`OTHER_SESSIONS_TMP`].
 const UNWRITABLE_SHARED_FOLDERS: [&str; 2] = ["/private/var/folders", "/Volumes"];
+
+/// What the user's other sessions keep in [`claude_code_tmp`] that a builder's
+/// commands are denied: each project's task output (`-<project path>`) and
+/// session scratchpads (`s`), and Claude Code's own edit diffs and plugin
+/// staging, which its sandbox denies to the user's sessions too. Their caches
+/// and build folders there have arbitrary names, so they stay open. Denying these is only safe with
+/// [`CLAUDE_CODE_TMPDIR_ENV`] set, or the builder's own task output lands in
+/// a `-*` folder and every command fails (checked against 2.1.353).
+const OTHER_SESSIONS_TMP: [&str; 4] = ["-*", "s", "bash-edit-diff", "plugin-tool-staging"];
+
+/// Moves Claude Code's own temp files (task output, notes, its messaging
+/// socket) to [`LockedBuilderPaths::claude_tmp`]. It doesn't move the
+/// `$TMPDIR` sandboxed commands get (checked against 2.1.353).
+pub const CLAUDE_CODE_TMPDIR_ENV: &str = "CLAUDE_CODE_TMPDIR";
 
 /// Files outside its workspace a locked builder's Edit and Write tools are
 /// refused even if the edit guard fails: the user's shell and git startup
@@ -212,6 +228,10 @@ pub struct LockedBuilderPaths<'a> {
     /// worktrees' git reads, the `gh` shim and its config, and the server
     /// binary the shim runs.
     pub readable: &'a [PathBuf],
+    /// The builder's own folder for Claude Code's temp files, given to it as
+    /// [`CLAUDE_CODE_TMPDIR_ENV`]. Its commands must read it: their output
+    /// goes to a file there.
+    pub claude_tmp: &'a Path,
 }
 
 /// The settings file a locked builder gets (`--settings`). Every socket but
@@ -239,12 +259,22 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
         )
         .chain(edit_denies)
         .collect();
+    let other_sessions_tmp: Vec<String> = OTHER_SESSIONS_TMP
+        .iter()
+        .map(|name| format!("{}/{name}", claude_code_tmp()))
+        .collect();
     // The home folder is denied as a whole, and the credential folders again
     // by name, so an allowed folder above one never re-opens it.
     let deny_read: Vec<String> = std::iter::once(home.to_path_buf())
         .chain(SECRET_HOME_PATHS.iter().map(|p| home.join(p)))
         .chain(SHARED_FOLDERS.iter().map(PathBuf::from))
         .map(|p| p.to_string_lossy().into_owned())
+        .chain(other_sessions_tmp.iter().cloned())
+        .collect();
+    let deny_write: Vec<String> = UNWRITABLE_SHARED_FOLDERS
+        .iter()
+        .map(|p| p.to_string())
+        .chain(other_sessions_tmp)
         .collect();
     let allow_read: Vec<String> = workspaces
         .iter()
@@ -259,7 +289,10 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
     let sandbox_allow_read: Vec<String> = allow_read
         .iter()
         .cloned()
-        .chain([claude_code_tmp()])
+        .chain([
+            claude_code_tmp(),
+            paths.claude_tmp.to_string_lossy().into_owned(),
+        ])
         .collect();
     let guard = format!(
         "{} {} {} || exit 2",
@@ -315,7 +348,7 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
             "filesystem": {
                 "denyRead": deny_read,
                 "allowRead": sandbox_allow_read,
-                "denyWrite": UNWRITABLE_SHARED_FOLDERS,
+                "denyWrite": deny_write,
             },
         },
     })
@@ -333,11 +366,10 @@ pub struct LockedBuilderFiles<'a> {
     pub settings: &'a Path,
     /// Names Yarvis's MCP endpoint and nothing else.
     pub mcp_config: &'a Path,
-    /// The workspace root, added so its CLAUDE.md loads.
-    pub workspace: &'a Path,
     /// From [`write_workspace_plugin`].
     pub plugin_dir: &'a Path,
-    /// The workspace's AGENTS.md, from [`workspace_instructions`], if it has one.
+    /// The workspace's instruction files, from [`workspace_instructions`], if
+    /// it has any.
     pub instructions: Option<&'a Path>,
 }
 
@@ -351,10 +383,6 @@ pub fn locked_builder_args(files: &LockedBuilderFiles<'_>) -> Vec<String> {
         String::new(),
         "--settings".into(),
         path(files.settings),
-        // With CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD, the one way the
-        // workspace's CLAUDE.md loads without the `project` source.
-        "--add-dir".into(),
-        path(files.workspace),
         "--plugin-dir".into(),
         path(files.plugin_dir),
     ];
@@ -735,22 +763,23 @@ const MAX_INSTRUCTION_REPOS: usize = 32;
 /// The most text all the instruction files together add to the system prompt.
 const MAX_ALL_INSTRUCTIONS_BYTES: usize = 1024 * 1024;
 
-/// The AGENTS.md files a locked builder gets through
-/// `--append-system-prompt-file`: the workspace root's, then each repo
-/// folder's in name order, each under a heading naming its path. Claude Code
-/// loads these, and a repo's nested CLAUDE.md, only with the `project`
-/// source. Links, files past the size cap, and dot folders are skipped.
-/// `None` when there are none.
+/// The instruction files a locked builder gets through
+/// `--append-system-prompt-file`, each under a heading naming its path: the
+/// workspace root's `CLAUDE.md` and `AGENTS.md`, then each repo folder's
+/// `AGENTS.md`, or its `CLAUDE.md` when it has none, in name order. Claude
+/// Code loads none of these itself. Each goes in as written: an `@` import in
+/// one isn't followed. Links, files past the size cap, and dot folders are
+/// skipped. `None` when there are none.
 pub fn workspace_instructions(workspace: &Path) -> Option<String> {
-    // The workspace's `CLAUDE.md` loads by itself, with what it imports. Its
-    // `AGENTS.md` goes in only when that file doesn't import it.
-    let mut folders = Vec::new();
-    if !imports_agents_md(&workspace.join("CLAUDE.md")) {
-        folders.push((
-            workspace.to_path_buf(),
-            "the workspace's instructions".to_string(),
-        ));
-    }
+    let mut files: Vec<(PathBuf, String)> = ["CLAUDE.md", "AGENTS.md"]
+        .iter()
+        .map(|name| {
+            (
+                workspace.join(name),
+                "the workspace's instructions".to_string(),
+            )
+        })
+        .collect();
     let mut repos: Vec<(PathBuf, String)> = std::fs::read_dir(workspace)
         .into_iter()
         .flatten()
@@ -763,18 +792,21 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
         })
         .collect();
     repos.sort();
-    folders.extend(repos.into_iter().take(MAX_INSTRUCTION_REPOS));
+    for (folder, label) in repos.into_iter().take(MAX_INSTRUCTION_REPOS) {
+        // A repo with no `AGENTS.md` may keep its instructions in `CLAUDE.md`.
+        let agents = folder.join("AGENTS.md");
+        let path = if open_regular(&agents).is_some() {
+            agents
+        } else {
+            folder.join("CLAUDE.md")
+        };
+        files.push((path, label));
+    }
 
     let mut sections = Vec::new();
     let mut total = 0;
-    for (folder, label) in folders {
-        // A repo with no `AGENTS.md` may keep its instructions in `CLAUDE.md`.
-        // Either is included as written: an `@` import in it isn't followed.
-        let found = ["AGENTS.md", "CLAUDE.md"].iter().find_map(|name| {
-            let path = folder.join(name);
-            read_instruction_file(&path).map(|text| (path, text))
-        });
-        let Some((path, text)) = found else {
+    for (path, label) in files {
+        let Some(text) = read_instruction_file(&path) else {
             continue;
         };
         let section = format!("Contents of {} ({label}):\n\n{text}", path.display());
@@ -789,13 +821,6 @@ pub fn workspace_instructions(workspace: &Path) -> Option<String> {
         sections.push(section);
     }
     (!sections.is_empty()).then(|| sections.join("\n\n"))
-}
-
-/// Whether the instruction file at `path` imports the `AGENTS.md` beside it
-/// with a line of its own, as a Yarvis workspace's `CLAUDE.md` does.
-fn imports_agents_md(path: &Path) -> bool {
-    read_instruction_file(path)
-        .is_some_and(|text| text.lines().any(|line| line.trim() == "@AGENTS.md"))
 }
 
 /// A regular instruction file's text. `None` when it is missing, a link, or
@@ -827,8 +852,11 @@ mod tests {
             gh_socket: Path::new("/tmp/yarvis-gh/a.sock"),
             server_program: Path::new("/Applications/Yarvis.app/yarvis-server"),
             readable,
+            claude_tmp: Path::new(CLAUDE_TMP),
         })
     }
+
+    const CLAUDE_TMP: &str = "/Users/someone/.yarvis/factory-locked/ws1/tmp";
 
     fn strings(value: &Value) -> Vec<&str> {
         value
@@ -897,6 +925,28 @@ mod tests {
     }
 
     #[test]
+    fn commands_get_their_own_temp_folder_and_not_other_sessions_output() {
+        let settings = settings_for(Path::new("/Users/someone/w/ws1"), &[]);
+        let filesystem = &settings["sandbox"]["filesystem"];
+        let shared = claude_code_tmp();
+        assert!(strings(&filesystem["allowRead"]).contains(&CLAUDE_TMP));
+        for list in ["denyRead", "denyWrite"] {
+            let denied = strings(&filesystem[list]);
+            for name in ["-*", "s", "bash-edit-diff", "plugin-tool-staging"] {
+                let path = format!("{shared}/{name}");
+                assert!(denied.contains(&path.as_str()), "{list} {path}: {denied:?}");
+            }
+            // Denying either breaks every Bash call.
+            assert!(!denied.contains(&shared.as_str()), "{list}: {denied:?}");
+            assert!(!denied.contains(&CLAUDE_TMP), "{list}: {denied:?}");
+        }
+        let deny_write = strings(&filesystem["denyWrite"]);
+        for path in ["/private/var/folders", "/Volumes"] {
+            assert!(deny_write.contains(&path), "{path}: {deny_write:?}");
+        }
+    }
+
+    #[test]
     fn the_file_tools_are_guarded_and_kept_off_the_users_config() {
         let settings = settings_for(Path::new("/Users/someone/w/it's"), &[]);
         let deny = strings(&settings["permissions"]["deny"]);
@@ -916,7 +966,7 @@ mod tests {
             r"'/Applications/Yarvis.app/yarvis-server' locked-edit-guard '/Users/someone/w/it'\''s' || exit 2"
         );
         // The read tools get the roots Bash's sandbox may read, and no more,
-        // bar Claude Code's shared temp folder.
+        // bar Claude Code's temp folders.
         assert_eq!(hook["hooks"][0]["timeout"], GUARD_TIMEOUT_SECS);
         let read_hook = &settings["hooks"]["PreToolUse"][1];
         assert_eq!(read_hook["hooks"][0]["timeout"], GUARD_TIMEOUT_SECS);
@@ -927,11 +977,11 @@ mod tests {
             .unwrap()
             .iter()
             .map(|root| root.as_str().unwrap())
-            .filter(|root| *root != claude_code_tmp())
+            .filter(|root| *root != claude_code_tmp() && *root != CLAUDE_TMP)
             .map(shell_quote)
             .collect();
         assert_eq!(
-            roots.len() + 1,
+            roots.len() + 2,
             settings["sandbox"]["filesystem"]["allowRead"]
                 .as_array()
                 .unwrap()
@@ -1009,7 +1059,6 @@ mod tests {
         let args = locked_builder_args(&LockedBuilderFiles {
             settings: Path::new("/s/settings.json"),
             mcp_config: Path::new("/s/mcp.json"),
-            workspace: Path::new("/w/ws1"),
             plugin_dir: Path::new("/s/plugin"),
             instructions: Some(Path::new("/s/agents.md")),
         });
@@ -1020,8 +1069,6 @@ mod tests {
                 "",
                 "--settings",
                 "/s/settings.json",
-                "--add-dir",
-                "/w/ws1",
                 "--plugin-dir",
                 "/s/plugin",
                 "--append-system-prompt-file",
@@ -1168,14 +1215,25 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_agents_md_is_left_to_a_claude_md_that_imports_it() {
+    fn the_workspace_claude_md_goes_in_as_written_with_its_agents_md() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().join("ws");
         std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(dir.path().join("outside.md"), "OUTSIDE").unwrap();
+        std::fs::write(
+            ws.join("CLAUDE.md"),
+            format!(
+                "WS-CLAUDE\n@AGENTS.md\n@{}\n",
+                dir.path().join("outside.md").display()
+            ),
+        )
+        .unwrap();
         std::fs::write(ws.join("AGENTS.md"), "WS-AGENTS").unwrap();
-        assert!(workspace_instructions(&ws).unwrap().contains("WS-AGENTS"));
-        std::fs::write(ws.join("CLAUDE.md"), "@AGENTS.md\n").unwrap();
-        assert_eq!(workspace_instructions(&ws), None);
+        let text = workspace_instructions(&ws).unwrap();
+        let claude = text.find("WS-CLAUDE").unwrap();
+        assert!(text.find("WS-AGENTS").unwrap() > claude, "{text}");
+        assert_eq!(text.matches("WS-AGENTS").count(), 1, "{text}");
+        assert!(!text.contains("OUTSIDE"), "{text}");
     }
 
     #[test]

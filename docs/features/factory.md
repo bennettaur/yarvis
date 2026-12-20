@@ -651,14 +651,13 @@ What it loads:
   isn't valid YAML. Lines holding a `` !` `` command, which a skill runs as
   it loads, are dropped. The workspace's own `.claude/skills` never load
   directly, only this copy.
-- The workspace's own `CLAUDE.md`, with the files it imports (the
-  workspace's `AGENTS.md` among them).
-- The `AGENTS.md` at the top of each repo folder, or its `CLAUDE.md` when it
-  has no `AGENTS.md`, which Yarvis adds to the system prompt at each start.
-  The workspace root's `AGENTS.md` is added too, unless its `CLAUDE.md`
-  already imports it with an `@AGENTS.md` line. Only regular files are
-  read, up to 256 KB each, and they go in as written: an `@` import in
-  one isn't followed.
+- The workspace root's `CLAUDE.md` and `AGENTS.md`, then the `AGENTS.md` at
+  the top of each repo folder, or its `CLAUDE.md` when it has no
+  `AGENTS.md`. Yarvis adds these to the system prompt at each start; Claude
+  Code loads none of them itself, since it would follow an `@` import to
+  any file on the Mac. Only regular files are read, up to 256 KB each, and
+  they go in as written: an `@` import in one isn't followed, so a
+  workspace `CLAUDE.md` that imports another file doesn't bring it in.
 - Not a repo's `CLAUDE.md` when it has an `AGENTS.md`, nor any `CLAUDE.md`
   or `AGENTS.md` deeper in a repo. Claude Code loads those only along with
   a project's settings, and a locked builder loads no settings from the
@@ -702,8 +701,15 @@ What its sandbox allows:
   (`/private/tmp/claude-<uid>`, whatever `$TMPDIR` says). The rest of
   `/private/tmp`, `/private/var/folders` and `/Volumes` are closed to its
   commands' reads, and the last two to writes too. That one temp folder is
-  shared with your other Claude Code sessions, so a builder can read and
-  write their temp files there.
+  shared with your other Claude Code sessions. Four kinds of folder there
+  are closed to the builder's commands: each project's task output (the
+  folders named `-<project path>`), the `s` scratchpads, and Claude Code's
+  `bash-edit-diff` and `plugin-tool-staging`. Everything else there stays
+  open, such as the caches and build folders your sessions' commands leave.
+  Claude Code's own temp files for the builder (its command output and
+  notes) go in a `tmp` folder of Yarvis's instead, beside its settings in
+  `~/.yarvis`. Its commands can read that one folder, which they need for
+  their own output; its file tools can't.
 - Its package downloads go to caches of its own in the workspace's
   `.yarvis-cache` folder (cargo's registry, bun, npm and uv), never the
   shared ones in your home folder, which your own builds read. Rust
@@ -737,7 +743,7 @@ What its sandbox allows:
   `PATH` minus relative folders and any in the workspace), the app
   builder's `gh` and git setup, with git's fsmonitor off (a repo's
   pre-commit hooks still run on the builder's commits, inside the sandbox),
-  and
+  `CLAUDE_CODE_TMPDIR` pointing at that `tmp` folder, and
   `ZDOTDIR` pointing at an empty folder. Claude Code runs Bash in zsh, and
   zsh reads its startup files from there, so none of yours run. Nothing
   else your shell or Yarvis's own process exports reaches it. A harness
@@ -761,11 +767,21 @@ It still can't be trusted the way a container can. The sandbox doesn't block
 the login Keychain, so a command can read what's in it, such as `gh`'s GitHub
 login. With GitHub's hosts blocked it can't use a GitHub token directly, but
 anything a registry accepts on upload (a published package) is a way out.
+The guard on its Read, Grep, Glob and LSP tools checks a path before the tool
+opens it, so a link the builder swaps in between can let it read a file
+outside what it may. The canary shows this for the Read tool, winning about
+one read in ten. A hook can't close it, since Claude Code opens the file
+itself after the hook answers. Closing it would mean taking those tools
+away (Edit then refuses, since it needs a Read first) or running the whole
+builder under a sandbox of Yarvis's own, which macOS won't nest Claude
+Code's Bash sandbox inside. So a locked builder is for tickets you or
+people you trust wrote; use containers for anything else.
 
 `yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
 against the real Claude Code CLI, in the builder's auto mode. It is ignored by default; run it from the
 repo root with
-`cargo test --manifest-path server/Cargo.toml -p yarvis-server --test locked_builder_canary -- --ignored`.
+`cargo test --manifest-path server/Cargo.toml -p yarvis-server --test locked_builder_canary -- --ignored --nocapture`,
+which also prints what it found of the known gaps above.
 
 Shortly after a run ends, the factory records its numbers once, so the modes
 can be compared later, and the run's page shows them under **Metrics**:
