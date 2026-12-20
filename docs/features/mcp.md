@@ -182,7 +182,8 @@ YARVIS_DEBUG_MCP=1 bun run tauri dev
 
 Yarvis serves an MCP endpoint with two families of tools: memory, over the
 same pgvector store the in-app chat uses, and questions, which let a coding
-session ask you something and wait for the answer.
+session ask you something and wait for the answer. Sessions Yarvis launched get
+more: workspace tools, and the factory's tools for a factory build.
 
 Memory tools:
 
@@ -194,9 +195,11 @@ Memory tools:
 | `list_memories` | Lists memories, newest first, optionally by `kind` (`fact`, `note`, `session-summary`, …), with the same validity fields |
 | `forget` | Deletes a memory |
 
-A session that Yarvis launched in a workspace gets three more tools. See
-[Workspace review comments](#workspace-review-comments) and
-[Adding a worktree](#adding-a-worktree).
+A session that Yarvis launched in a workspace gets more tools. See
+[Workspace review comments](#workspace-review-comments),
+[Adding a worktree](#adding-a-worktree),
+[Linking a pull request](#linking-a-pull-request) and
+[Factory steps](#factory-steps).
 
 Confirming or correcting a memory is in-app only for now, so a coding session
 can see that a memory has expired but can't re-validate it. It can tell you, or
@@ -298,6 +301,42 @@ workspace's own terminals, so a client holding only the MCP token, or a session
 in another workspace, doesn't get it. A session started from a terminal Yarvis
 didn't open has no session token, so it doesn't get the tool either.
 
+### Factory steps
+
+The agent terminal of a [factory](factory.md#steps-and-reports) step that is
+running or waiting on you also gets `factory_get_context`,
+`factory_complete_step` and `factory_ask_human`. Two kinds of session use
+them: a run's planner, refining the ticket in its planning workspace, and its
+builder. The step comes from the terminal's session token, so no other
+session can report for it. While the step waits on you, the tools stay listed
+but refuse calls until the session works again or you answer.
+
+`factory_complete_step` takes an `outcome` (`done`, `waiting_for_human`,
+`blocked` or `failed`), a `summary`, and with `done` a `data` object whose
+shape depends on the step:
+
+| Step | `data` |
+| --- | --- |
+| Refine (the planner) | `verdict`: `complete`, `gaps`, `vague` or `too_big`; `criteria`: up to 20 acceptance criteria, each one line of at most 500 characters, required unless the verdict is `vague`; `notes`: optional, at most 2000 characters, required for `vague` |
+| Build | `prNumber`: optional, the pull request it opened. In a fix round, after the PR reviewer sent findings back, the report has to be on the run's own PR: naming another one, or reporting while the run's PR is closed or unlinked, is refused |
+
+A refine step can't report `done` while its question is unanswered.
+`factory_ask_human` takes a `question` and up to three `options`. An option
+can't use one of the factory's own labels (`Approve`, `Send back`, `Fail the
+run`, `Continue the build`, `Answer and refine again`, `Review again`, `Fix
+again`, `Ship it as is`, `Keep waiting`, `Stop the run`, `Accept the close`,
+`Queue it again`, `Leave the PR to me`), so a button with one of those labels
+is always the app's.
+
+While the run is in flight, building or shipping its PR, that terminal
+doesn't get `remember`,
+`take_note`, `forget`, `ask_user` or `wait_for_answer`, even between steps:
+a planner keeps its session while its criteria are reviewed and while they
+wait at gate A. On a public repo, or one whose visibility Yarvis couldn't read
+when the run was queued, it doesn't get `recall` or `list_memories` either,
+since anyone can write the ticket it acts on. It gets them all back once the
+run ends.
+
 ### Linking a pull request
 
 A workspace session also gets `link_pull_request`, for telling Yarvis about a
@@ -365,7 +404,8 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-review comment, question, `add_worktree` and `link_pull_request` tools, and it
+review comment, question, `add_worktree`, `link_pull_request` and factory
+step tools, and it
 changes every time
 the server restarts.
 
@@ -378,7 +418,7 @@ after a restart.
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, review comment, question,
-  `add_worktree` and `link_pull_request` tools and nothing else. The rest of
+  `add_worktree`, `link_pull_request` and factory step tools and nothing else. The rest of
   the server's API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust
   attention hooks get. They decide where a question is shown, and

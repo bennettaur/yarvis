@@ -249,3 +249,19 @@ public struct MeetingArming: Sendable, Equatable {
         if let key = Self.key(event) { pending.remove(key) }
     }
 }
+
+/// What the Alarms page's Upcoming list shows. A list on screen stays up
+/// through a failed read; with nothing to show, a failed read says so rather
+/// than "No alarms set.", which would claim the user has none.
+public enum AlarmListState: Equatable, Sendable {
+    case loading
+    case failed(String)
+    case empty
+    case list
+}
+
+public func alarmListState(loaded: Bool, loadError: String?, count: Int) -> AlarmListState {
+    if count > 0 { return .list }
+    if let loadError { return .failed(loadError) }
+    return loaded ? .empty : .loading
+}

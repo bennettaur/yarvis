@@ -88,6 +88,21 @@ struct MemoryRefreshing: View {
     }
 }
 
+extension View {
+    /// Asks before a delete, since none of these can be undone. `item` is
+    /// what is waiting on the answer; nil when nothing is.
+    func confirmDeletion<Item>(of item: Binding<Item?>, title: String, preview: KeyPath<Item, String>,
+                               delete: @escaping (Item) -> Void) -> some View {
+        confirmationDialog(title, isPresented: Binding(get: { item.wrappedValue != nil },
+                                                       set: { if !$0 { item.wrappedValue = nil } }),
+                           presenting: item.wrappedValue) { value in
+            Button("Delete", role: .destructive) { delete(value) }
+        } message: { value in
+            Text("“\(String(value[keyPath: preview].prefix(140)))”\n\nThis can't be undone.")
+        }
+    }
+}
+
 struct MemoryError: View {
     let text: String?
 
@@ -108,6 +123,7 @@ func memoryKindColor(_ kind: String) -> Color {
 
 private struct MemoryLibraryView: View {
     @Bindable var model: MemoryLibraryModel
+    @State private var pendingDelete: MemoryRecord?
 
     var body: some View {
         ScrollView {
@@ -119,6 +135,9 @@ private struct MemoryLibraryView: View {
                 MemoryError(text: model.error)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .confirmDeletion(of: $pendingDelete, title: "Delete this memory?", preview: \.content) { memory in
+            Task { await model.delete(memory.id) }
         }
     }
 
@@ -133,7 +152,7 @@ private struct MemoryLibraryView: View {
             }
             .disabled(model.recapBusy)
             if model.recapBusy {
-                Text("Summarizing…").foregroundStyle(.secondary)
+                MemoryLoading(label: "Summarizing…")
             } else if let recap = model.recap {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(recap.header.uppercased()).font(.caption).foregroundStyle(.secondary)
@@ -154,6 +173,7 @@ private struct MemoryLibraryView: View {
                     .labelsHidden()
                     .onSubmit { Task { await model.addNote() } }
                 Button("Add note") { Task { await model.addNote() } }
+                    .disabled(model.addingNote)
             }
         }
     }
@@ -166,8 +186,15 @@ private struct MemoryLibraryView: View {
             TextField("Text", text: $model.ingestText, prompt: Text("…or paste text to ingest"), axis: .vertical)
                 .labelsHidden()
                 .lineLimit(3...8)
-            Button("Ingest") { Task { await model.ingest() } }
-            if let status = model.status { Text(status).foregroundStyle(.secondary) }
+            HStack(spacing: 8) {
+                Button("Ingest") { Task { await model.ingest() } }
+                    .disabled(model.ingesting)
+                if model.ingesting {
+                    MemoryLoading(label: "Ingesting…")
+                } else if let status = model.status {
+                    Text(status).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -187,9 +214,11 @@ private struct MemoryLibraryView: View {
                 Spacer()
                 TextField("Search memories", text: $model.query, prompt: Text("Search memories…"))
                     .labelsHidden()
-                    .frame(width: 200)
+                    .frame(minWidth: 120, idealWidth: 200, maxWidth: 280)
                     .onSubmit { Task { await model.runSearch() } }
                 Button("Search") { Task { await model.runSearch() } }
+                    .disabled(model.searchBusy)
+                if model.searchBusy { ProgressView().controlSize(.small) }
                 if model.searching {
                     Button("Clear") { model.clearSearch() }.buttonStyle(.link)
                 }
@@ -197,11 +226,14 @@ private struct MemoryLibraryView: View {
             if model.loading {
                 MemoryLoading(label: "Loading memories…")
             } else if model.items.isEmpty {
-                Text("Nothing stored yet.").foregroundStyle(.secondary)
+                // A failed first load has nothing to say about what is stored.
+                if model.searching || model.page != nil {
+                    Text("Nothing stored yet.").foregroundStyle(.secondary)
+                }
             } else {
                 VStack(spacing: 0) {
                     ForEach(model.items) { m in
-                        MemoryRow(memory: m) { Task { await model.delete(m.id) } }
+                        MemoryRow(memory: m) { pendingDelete = m }
                         if m.id != model.items.last?.id { Divider() }
                     }
                 }

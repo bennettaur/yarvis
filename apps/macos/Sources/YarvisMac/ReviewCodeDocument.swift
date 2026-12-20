@@ -19,6 +19,14 @@ final class CodeLines: Sendable {
         self.language = language
     }
 
+    init(key: String, lines: [String], language: String?) {
+        self.key = key
+        text = lines.joined(separator: "\n")
+        self.lines = lines
+        columns = lines.map(displayColumns)
+        self.language = language
+    }
+
     /// The 1-based line, if the file has it.
     func line(_ n: Int?) -> String? {
         guard let n, n >= 1, n <= lines.count else { return nil }
@@ -48,7 +56,7 @@ struct ReviewCodeDocument: Sendable {
     let oldIndex: [Int: Int]
     let newIndex: [Int: Int]
 
-    private init(id: String, mode: CodeViewMode, old: CodeLines?, new: CodeLines, pairs: [DiffPair]) {
+    init(id: String, mode: CodeViewMode, old: CodeLines?, new: CodeLines, pairs: [DiffPair]) {
         self.id = id
         self.mode = mode
         self.old = old
@@ -210,6 +218,7 @@ final class ReviewCodeCache {
             return (diff.original?.content.utf8.count ?? 0) + (diff.modified?.content.utf8.count ?? 0)
                 + diff.patch.utf8.count + 256
         case let files as CommitFiles: return files.files.count * 200 + 256
+        case let text as String: return text.utf8.count + 64
         // Text twice per side (whole and split into lines), plus the rows.
         case let doc as ReviewCodeDocument:
             return 2 * ((doc.old?.text.utf8.count ?? 0) + doc.new.text.utf8.count) + doc.pairs.count * 40

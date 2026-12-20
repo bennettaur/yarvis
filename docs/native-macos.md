@@ -19,6 +19,11 @@ web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Issues, Memory, Calendar, Alarms, Jobs, Sessions, Heads down, Voice and
 Agent Field), Dashboard and Settings at the bottom, and the attention
 bell as a panel.
+`AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
+returns nothing while a client exists, and `connect` stops the old
+connection's sockets and tasks before replacing its models. The shortcut
+list behind Help › Keyboard Shortcuts is `macShortcutGroups`, beside the
+Cmd-digit rule in `PageShortcuts.swift`.
 `AppModel` routes between pages as the web's `App.tsx` does: an
 attention item, a `yarvis://` link or a workspace mention opens the
 chat thread, workspace, review workspace or terminal pane it names
@@ -30,7 +35,7 @@ Native:
 
 - Sign-in and sign-out, the code prompt for `reauth_required`, the
   events socket and the vault unlock screen.
-- Chat: tabs with concurrent turns, queued messages, reasoning, tool
+- Chat: tabs with concurrent turns, queued messages, reasoning, effort, tool
   cards, edit and resend, the approval bar, artifacts and the MCP
   connection bar.
 - Omni: the canvas, the Builder and saved layouts. The model's prose and
@@ -54,7 +59,14 @@ Native:
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as
   text or the patch doesn't match it, the tab draws the patch as rows. The
-  web's `ReviewDiffBody` draws the patch rows in every case.
+  web's `ReviewDiffBody` draws the patch rows in every case. The PR checks
+  tab reads the PR's live detail and hands failing checks to the agent
+  (`POST /api/pr/fix-checks`, the same `AgentHandOff` as conflicts); the
+  Stack tab reads and merges through
+  `/api/workspaces/{id}/repos/{repoId}/stack` (`WorkspaceStack`,
+  `stackMergePlan`). A repo's Run button attaches `ws-run:<repoId>` and
+  types its run script only when `pty_exists` says the attach will spawn
+  the shell, as the web's `initialCommand` does.
 - Tasks: the open tasks (`/api/tasks?status=open`) grouped as
   `TasksPanel.tsx`'s `groupTasks` does (`TaskGroups`), with its date
   chips (`describeTaskDate`), adding, completing, deleting, and opening
@@ -73,15 +85,24 @@ Native:
   through `PrProviderSource`, which both a review workspace's
   `ReviewPrModel` and the PRs page's `PrsDetailModel` implement. Its
   diffs are the provider's patches (`{PR}/files`, and `{PR}/file` per
-  file on Azure) drawn as unified rows; the place (provider, list, open
-  PR) is kept per server.
+  file on Azure), drawn in the Review page's code view sized to its rows
+  (`fitsContent`) so the page scrolls through every file. `patchDiff`
+  turns a patch into rows, and with the file's text at the head
+  (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
+  hunks can be unfolded; without it only the patch's lines show. The
+  place (provider, list, open PR) is kept per server.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
   text search only. The verification Flow diagram is Mermaid in a
   locked-down `WKWebView` (bundled by `make-app.sh` from
   `node_modules`); the guide's flow graph is drawn natively. Azure's
-  viewed files are kept on this Mac per server.
+  viewed files are kept on this Mac per server. Merge and auto-merge
+  send the `headSha` the PR bar is showing (`resolveMergePin`), and
+  ask first. While `GET {PR}` reads `mergeable: UNKNOWN` the conflict
+  banner reads it again on `mergeabilityRecheckDelay`'s schedule
+  (3s doubling to a minute, six reads) rather than the web's single
+  recheck.
 - Issues: the GitHub, JIRA and Azure Boards views, their detail views
   and Start work, over the shared `/api/issues/:provider` routes,
   `/api/jira` and `/api/azure-boards` (`IssuesAPI.swift`). Detail
@@ -96,34 +117,58 @@ Native:
 - Memory: the web's Memories, Activity, Agent todos, Artifacts and
   Projects tabs (`MemoryAPI.swift`). The recap uses the chat's last
   model pick. An activity row's payload line lists its keys sorted,
-  since `JSONDecoder` doesn't keep the server's order.
+  since `JSONDecoder` doesn't keep the server's order. Deleting a
+  memory, an agent todo or one artifact asks first; the web deletes
+  those on the first click.
 - Calendar: agenda, week, month and day views, and meeting alarms.
+  `CalendarEvent` also decodes `location` and `htmlLink` for the
+  event popover. `/api/calendar/events` sends no guest list or
+  description, so the popover can't show them. A month cell's "+N more"
+  (`CalendarGrid.monthCell`) opens that day, which loads only
+  `dayRange`; in an Omni widget it lists the day in a popover instead.
+  The popover, "+N more" and the Disconnect confirm are Mac only for
+  now; the web's month view shows "+N more" as plain text.
 - Alarms: the list, and a takeover driven by `alarm.fire` and
   `alarm.release` events and the `/api/alarms/stream` SSE. The takeover
-  is a non-activating panel on every screen.
+  is a non-activating panel on every screen. A failed list read is kept
+  for the page (`alarmListState`), so an empty list it couldn't read
+  isn't shown as "No alarms set.".
 - Jobs: the user's scheduled agent jobs (`/api/jobs/agent-jobs`), with
   the editor, Run now and each job's run history. Run now answers only
   when the run ends, so its request waits up to 16 minutes, and the 409
   the server sends for a job already running is read as the `busy`
   outcome and shown as "Already running."; the web treats that 409 as
   an error and shows it raw. The specialist picker reads `/api/specialists` and offers only
-  enabled task specialists.
+  enabled task specialists. Run now is off while the job's status says
+  it is running or a Run now from this app is still waiting
+  (`canRunJobNow`), and switching away from an edited draft asks first
+  (`jobDraftIsDirty`, against what the editor opened with). The list's
+  search (`filterJobs`) is client-side.
 - Sessions: the read-only `/api/cc` routes, projects and their sessions,
-  a session's transcript, and the plans.
+  a session's transcript, and the plans. Rows are keyed by session id
+  (`ccSessionRows`, which also does the client-side search), so a reload
+  that adds a session doesn't shift the rows below it.
 - Heads-down mode: the run and the model it uses, questions and
   approvals, then the web's Overview, Routines, History and Settings
   tabs, and the merge pop-ups. The live pass comes from
   `/api/heads-down/stream`, which only sends what happens after it
-  connects, so the lists are read again on each connect. Every routine
+  connects, so the lists are read again on each connect. A drop keeps
+  the live pass; the read after the reconnect drops it once the pass
+  list shows it finished or the run is gone (`HeadsDownLive.reconcile`).
+  Reconnects back off from 1 to 30 seconds (`Backoff`). Every routine
   route (`GET`, `POST /routines`, `POST /routines/reload`,
   `PUT /routines/:name/enabled`, `DELETE /routines/:name`) answers with
   the whole list, which replaces the one shown. A routine's status
   label (`routineStatus`), cadence and the summary line follow
   `RoutineList.tsx` in `YarvisClient`. Turning one on or off is a
   switch in the heads-down settings, not a file write, and the settings
-  form doesn't send those switches. The review stream and the newer
-  settings (always on, night shift, the pass limit, ship watching) are
-  still web only.
+  form doesn't send those switches. The form does send night shift
+  and the pass limit as `null` to clear them, and `alwaysOn` only
+  when it differs from the config the form opened with, since Stop
+  turns it off on the server (`HeadsDownConfig.body(saved:)`, as the
+  web's `HeadsDownSettings.tsx`). The header's `passesToday` and
+  `maxPassesPerDay` come from the state. The Overview's review stream
+  reads `/api/review-prep/stream` with the lists.
 - Voice: the web's Voice page (the local speech server, saved voices
   and the studio) over the server's `/api/voice/server*`,
   `/api/voice/voices*`, `/api/voice/studio/*`, `/api/voice/config` and
@@ -132,7 +177,11 @@ Native:
   a clip, a test phrase or a take comes back in whatever format the
   provider sent. Recording is `AVAudioEngine`; `ClipRecording`, the
   16 kHz mono WAV encoder and the page's rules live in `YarvisClient`,
-  so they're tested without a microphone. Voice in chat (the mic,
+  so they're tested without a microphone. A failed status read keeps
+  the last status for the port but labels it Unknown and holds back Use
+  for voice (`SpeechServerCheck`), so a server that died doesn't stay
+  Running. The web page keeps showing the last status.
+  Voice in chat (the mic,
   Speak replies, Continuous and the turn detector socket) is still web
   only.
 - Agent Field: the visualizer and its chiptune, from the
@@ -144,7 +193,8 @@ Native:
   compressor's place. F makes the window full screen rather than only the
   field.
 - Dashboard: the System card from `/health`, `/api/status` and
-  `/api/db/health`, polled every 5 seconds while it shows.
+  `/api/db/health`, polled every 5 seconds while it shows, with a
+  spinner until the first read answers.
 - Settings: every web tab, plus devices, pairing tokens and the account.
   The core commands (`get_settings`, the `set_*` and secret commands)
   are typed in `CoreSettingsAPI.swift`, and the feature routes the
@@ -248,7 +298,9 @@ a second sign-in and a second row on the devices page.
 **Chat and attention.** These are feature routes under `/api/sidecar/api`.
 A chat turn is `POST /api/chat` answered as SSE (`delta`, `tool_call`,
 `tool_result`, `tool_approval_request`, `error`, `done`), read through
-`URLSession.bytes`; cancelling the request stops the turn. The attention
+`URLSession.bytes`; cancelling the request stops the turn. The body
+carries `reasoning` and `effort` only when set, and `effort` only for a
+model the catalogue tags `reasoning` (`modelTakesEffort`). The attention
 stream (`/api/attention/stream`) replays nothing, so the list is reloaded
 each time it reconnects, and every 30 seconds for anything it missed.
 

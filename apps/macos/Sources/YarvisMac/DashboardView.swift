@@ -6,8 +6,29 @@ import YarvisClient
 struct DashboardView: View {
     let client: YarvisClient
     @State private var system = SystemStatus()
+    /// False until the first read answers, so the page doesn't show a row of
+    /// grey dots and "unknown" as if they were the answer.
+    @State private var loaded = false
 
     var body: some View {
+        Group {
+            if loaded {
+                form
+            } else {
+                ProgressView("Checking the server…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                system = await client.systemStatus()
+                loaded = true
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+    }
+
+    private var form: some View {
         Form {
             SwiftUI.Section("System") {
                 row("Server") {
@@ -29,12 +50,6 @@ struct DashboardView: View {
             }
         }
         .formStyle(.grouped)
-        .task {
-            while !Task.isCancelled {
-                system = await client.systemStatus()
-                try? await Task.sleep(for: .seconds(5))
-            }
-        }
     }
 
     private func row(_ label: String, @ViewBuilder _ value: () -> some View) -> some View {

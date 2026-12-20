@@ -76,6 +76,11 @@ async fn main() {
     {
         std::process::exit(yarvis_server::features::channel::relay::run().await);
     }
+    // A factory builder's `gh` runs this on every call. Its output is the
+    // caller's, so nothing may log first.
+    if std::env::args().nth(1).as_deref() == Some(yarvis_server::pty::GITHUB_READ_ARG) {
+        std::process::exit(yarvis_server::features::factory::gh_read::client::run().await);
+    }
     let (command, config_path) = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
