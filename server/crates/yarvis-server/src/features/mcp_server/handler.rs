@@ -405,11 +405,15 @@ impl Call {
         match task.status {
             TaskStatus::Queued => {
                 let db = self.db()?;
-                let position = offload_store::queue_position(db, task)
-                    .await
-                    .map_err(internal)?;
-                let running = offload_store::running_count(db).await.map_err(internal)?;
-                let config = get_offload_config(self.state()).await.map_err(internal)?;
+                let (position, running, config) = tokio::try_join!(
+                    async {
+                        offload_store::queue_position(db, task)
+                            .await
+                            .map_err(internal)
+                    },
+                    async { offload_store::running_count(db).await.map_err(internal) },
+                    async { get_offload_config(self.state()).await.map_err(internal) },
+                )?;
                 out.insert("position".into(), json!(position));
                 out.insert("running".into(), json!(running));
                 out.insert("maxConcurrent".into(), json!(config.max_concurrent));

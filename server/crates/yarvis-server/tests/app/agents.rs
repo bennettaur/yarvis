@@ -545,6 +545,31 @@ mod the_catalogue {
         assert!(catalog.problems.is_empty(), "{:#?}", catalog.problems);
         assert_eq!(catalog.specialists.len(), BUILTIN_COUNT);
     }
+
+    /// The MCP token's holder writes offloaded tasks, so the shipped agent
+    /// must stay read-only.
+    #[tokio::test]
+    async fn ships_the_offload_agent_with_no_tool_that_acts_or_asks() {
+        use yarvis_server::features::chat::builtin_tools::builtin_tool_families;
+        use yarvis_server::features::chat::destructive_tools::{always_confirm, destructive};
+        use yarvis_server::features::chat::tool_family::ToolDeps;
+
+        let agents = Agents::new().await;
+        let offload = agents.find("offload-agent").await.unwrap();
+        assert!(offload.unattended.is_empty());
+        let api = Api::without_db().await;
+        let families = builtin_tool_families(&ToolDeps::for_metadata(&api.state));
+        let acting: HashSet<String> = destructive(&families)
+            .into_iter()
+            .chain(always_confirm(&families))
+            .collect();
+        let offending: Vec<&String> = offload
+            .tools
+            .iter()
+            .filter(|t| acting.contains(*t))
+            .collect();
+        assert!(offending.is_empty(), "{offending:?}");
+    }
 }
 
 mod a_file_that_extends_a_built_in {

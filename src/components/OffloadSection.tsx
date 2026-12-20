@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { COMPLEXITY_TIERS } from "../lib/complexityModels";
+import { COMPLEXITY_TIERS, type ComplexityTier } from "../lib/complexityModels";
 import { type DisplayError, formatError } from "../lib/errors";
 import {
   getOffloadConfig,
@@ -29,6 +29,13 @@ export default function OffloadSection() {
       .then(setConfig)
       .catch((e) => setError(formatError(e)));
   }, []);
+
+  // An edit after a save makes "Saved" stale.
+  const update = (patch: Partial<OffloadConfig>) => {
+    if (!config) return;
+    setConfig({ ...config, ...patch });
+    setSaved(false);
+  };
 
   const save = async () => {
     if (!config) return;
@@ -69,7 +76,7 @@ export default function OffloadSection() {
               min={1}
               max={MAX_CONCURRENT_LIMIT}
               value={config.maxConcurrent}
-              onChange={(e) => setConfig({ ...config, maxConcurrent: Number(e.target.value) })}
+              onChange={(e) => update({ maxConcurrent: Number(e.target.value) })}
               className={FIELD}
             />
           </label>
@@ -84,7 +91,7 @@ export default function OffloadSection() {
               min={1}
               max={MAX_TIMEOUT_MINUTES}
               value={config.timeoutMinutes}
-              onChange={(e) => setConfig({ ...config, timeoutMinutes: Number(e.target.value) })}
+              onChange={(e) => update({ timeoutMinutes: Number(e.target.value) })}
               className={FIELD}
             />
           </label>
@@ -97,9 +104,7 @@ export default function OffloadSection() {
             </span>
             <select
               value={config.yarvisTier}
-              onChange={(e) =>
-                setConfig({ ...config, yarvisTier: e.target.value as OffloadConfig["yarvisTier"] })
-              }
+              onChange={(e) => update({ yarvisTier: e.target.value as ComplexityTier })}
               className={FIELD}
             >
               {COMPLEXITY_TIERS.map((tier) => (

@@ -147,7 +147,8 @@ const MAX_OFFLOAD_CONTEXT_CHARS: u32 = MAX_MATERIAL_CHARS as u32;
 /// polls, short enough that a client's own tool timeout doesn't cut it off.
 pub const MAX_OFFLOAD_WAIT_SECS: u32 = 120;
 
-/// Who does an offloaded task's work.
+/// Who does an offloaded task's work. Only the Yarvis agent so far; a coding
+/// harness that can write in a worktree is planned as a second one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OffloadAssistant {

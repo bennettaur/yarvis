@@ -34,6 +34,9 @@ pub fn router() -> Router<AppState> {
 pub struct State {
     running: Arc<Mutex<HashMap<Uuid, CancellationToken>>>,
     pub executor: Arc<dyn Executor>,
+    heartbeat: Duration,
+    /// Replaces `offload.timeoutMinutes` when set.
+    timeout: Option<Duration>,
 }
 
 impl Default for State {
@@ -48,6 +51,18 @@ impl State {
         Self {
             running: Arc::default(),
             executor,
+            heartbeat: runner::HEARTBEAT,
+            timeout: None,
+        }
+    }
+
+    /// For tests, which can't wait out a real heartbeat or a timeout of
+    /// at least a minute.
+    pub fn with_timings(self, heartbeat: Duration, timeout: Duration) -> Self {
+        Self {
+            heartbeat,
+            timeout: Some(timeout),
+            ..self
         }
     }
 
@@ -82,11 +97,12 @@ pub fn jobs() -> Vec<JobDefinition> {
         schedule: JobSchedule::Interval(Duration::from_secs(60)),
         run: Arc::new(|ctx| {
             async move {
-                let started = runner::pump(&ctx.state).await?;
-                let pruned = match ctx.state.db.pool() {
-                    Ok(db) => store::prune_finished(db).await.map_err(|e| e.to_string())?,
-                    Err(_) => 0,
-                };
+                let db = ctx.state.db.pool().map_err(|e| e.to_string())?;
+                // Prune even when starting tasks failed, so one bad tick
+                // doesn't hold old rows back.
+                let pumped = runner::pump(&ctx.state).await;
+                let pruned = store::prune_finished(db).await.map_err(|e| e.to_string())?;
+                let started = pumped?;
                 Ok(JobResult {
                     cursor: None,
                     skipped: started == 0 && pruned == 0,

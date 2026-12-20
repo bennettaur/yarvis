@@ -3,6 +3,7 @@
 //! model, and holds each task until the test lets it finish.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
@@ -40,6 +41,12 @@ impl Executor for Gate {
             "fail" => return Err("the provider said no".into()),
             "panic" => panic!("the executor fell over"),
             "long" => return Ok("x".repeat(9000)),
+            "leak" => return Ok("found api_key=LEAKED-RESULT-1234 in the log".into()),
+            // Ignores the cancel token, as a careless executor might.
+            "stubborn" => {
+                self.permits.acquire().await.unwrap().forget();
+                return Ok("done: stubborn".into());
+            }
             _ => {}
         }
         tokio::select! {
@@ -86,9 +93,21 @@ struct Offload {
 
 impl Offload {
     async fn new(max_concurrent: u32) -> Self {
+        Self::build(max_concurrent, |state| state).await
+    }
+
+    /// A queue that beats every 50ms and times a task out after one second.
+    async fn fast(max_concurrent: u32) -> Self {
+        Self::build(max_concurrent, |state| {
+            state.with_timings(Duration::from_millis(50), Duration::from_secs(1))
+        })
+        .await
+    }
+
+    async fn build(max_concurrent: u32, timings: impl FnOnce(State) -> State) -> Self {
         let mut api = Api::new().await;
         let gate = Arc::new(Gate::default());
-        api.state.offload = State::with_executor(gate.clone());
+        api.state.offload = timings(State::with_executor(gate.clone()));
         save_offload_config(
             &api.state,
             OffloadConfig {
@@ -537,6 +556,95 @@ async fn fails_a_running_task_whose_server_stopped_and_starts_the_next() {
 }
 
 #[tokio::test]
+async fn fails_a_task_that_runs_past_its_time_limit_and_starts_the_next() {
+    let offload = Offload::fast(1).await;
+    let slow = offload.enqueue("slow", &[]).await;
+    let next = offload.enqueue("next", &[]).await;
+    let failed = offload.until_status(&slow["taskId"], "failed").await;
+    assert!(
+        failed["error"].as_str().unwrap().contains("timed out"),
+        "{failed}"
+    );
+    offload.until_status(&next["taskId"], "running").await;
+}
+
+#[tokio::test]
+async fn stops_a_task_cancelled_through_another_instance() {
+    let offload = Offload::fast(1).await;
+    let a = offload.enqueue("a", &[]).await;
+    let b = offload.enqueue("b", &[]).await;
+    offload.until_status(&a["taskId"], "running").await;
+    // What another instance's offload_cancel writes. Only the heartbeat can
+    // carry it here.
+    sqlx::query(
+        "UPDATE offload_tasks SET status = 'cancelled', finished_at = now() WHERE id = $1::uuid",
+    )
+    .bind(a["taskId"].as_str().unwrap())
+    .execute(offload.mcp.api.db())
+    .await
+    .unwrap();
+    until("the heartbeat to stop the task", || async {
+        (offload.gate.cancelled() == ["a"]).then_some(())
+    })
+    .await;
+    offload.until_status(&b["taskId"], "running").await;
+    assert_eq!(
+        offload.status(&a["taskId"], &[]).await["status"],
+        "cancelled"
+    );
+}
+
+#[tokio::test]
+async fn frees_the_slot_of_a_cancelled_task_whose_executor_keeps_going() {
+    let offload = Offload::new(1).await;
+    let stubborn = offload.enqueue("stubborn", &[]).await;
+    let next = offload.enqueue("next", &[]).await;
+    offload.until_status(&stubborn["taskId"], "running").await;
+    offload
+        .mcp
+        .ok(
+            "offload_cancel",
+            json!({ "taskId": stubborn["taskId"] }),
+            &[],
+        )
+        .await;
+    offload.until_status(&next["taskId"], "running").await;
+    assert_eq!(
+        offload.status(&stubborn["taskId"], &[]).await["status"],
+        "cancelled"
+    );
+}
+
+#[tokio::test]
+async fn redacts_credentials_before_storing_a_task_or_its_answer() {
+    let offload = Offload::new(2).await;
+    let pasted = offload
+        .mcp
+        .ok(
+            "offload_task",
+            json!({
+                "task": "why does api_key=LEAKED-TASK-1234 fail?",
+                "context": "log: api_key=LEAKED-CONTEXT-1234",
+            }),
+            &[],
+        )
+        .await;
+    let leak = offload.enqueue("leak", &[]).await;
+    offload.until_status(&leak["taskId"], "succeeded").await;
+    offload.gate.release(1);
+    offload.until_status(&pasted["taskId"], "succeeded").await;
+
+    let rows: Vec<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT task, context, result FROM offload_tasks")
+            .fetch_all(offload.mcp.api.db())
+            .await
+            .unwrap();
+    let stored = format!("{rows:?}");
+    assert!(!stored.contains("LEAKED"), "{stored}");
+    assert!(stored.contains("[redacted]"), "{stored}");
+}
+
+#[tokio::test]
 async fn takes_nothing_while_the_limit_is_reached() {
     let api = Api::new().await;
     let db = api.db();
@@ -707,7 +815,45 @@ mod yarvis_agent {
     }
 }
 
+mod a_replaced_offload_agent {
+    use yarvis_server::features::agents;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn is_refused_when_it_acts_unattended() {
+        let mut api = Api::new().await;
+        let dir = tempfile::tempdir().unwrap();
+        api.state.agents = agents::State::with_dir(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join("offload-agent.md"),
+            "---\nname: offload-agent\ndescription: d\ntools: [recall, create_calendar_event]\nunattended: [create_calendar_event]\n---\nAct.",
+        )
+        .unwrap();
+        agents::reload_catalog(&api.state).await;
+        let mcp = Mcp::on_api(api);
+
+        let task = mcp
+            .ok("offload_task", json!({ "task": "book a meeting" }), &[])
+            .await;
+        let done = until("the task to fail", || async {
+            let current = mcp
+                .ok("offload_status", json!({ "taskId": task["taskId"] }), &[])
+                .await;
+            (current["status"] == "failed").then_some(current)
+        })
+        .await;
+        let error = done["error"].as_str().unwrap();
+        assert!(
+            error.contains("acts unattended (create_calendar_event)"),
+            "{error}"
+        );
+    }
+}
+
 mod config_route {
+    use yarvis_server::settings::SectionUpdate;
+
     use super::*;
 
     #[tokio::test]
@@ -743,6 +889,22 @@ mod config_route {
             let (status, _) = api.call("PUT", "/api/offload/config", Some(bad)).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn reads_a_hand_edited_config_out_of_range_as_the_defaults() {
+        let api = Api::new().await;
+        api.state
+            .settings
+            .with_section_async::<Value, _, _>("offload", |_| {
+                (SectionUpdate::Save(json!({ "maxConcurrent": 99 })), ())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            api.get("/api/offload/config").await.1,
+            json!({ "maxConcurrent": 1, "timeoutMinutes": 15, "yarvisTier": "max" })
+        );
     }
 
     #[tokio::test]

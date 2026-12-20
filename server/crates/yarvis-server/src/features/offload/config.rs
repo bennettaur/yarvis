@@ -10,9 +10,12 @@ use crate::settings::{SectionError, SectionUpdate};
 
 const SETTINGS_KEY: &str = "offload";
 
+// Both limits are mirrored by hand in `src/lib/offload.ts`.
+
 /// A local model slows down for everyone past a few requests at once, and
 /// each task is a whole agent run.
 pub const MAX_CONCURRENT_LIMIT: u32 = 8;
+/// Two hours: a task still running past that is stuck, not slow.
 pub const MAX_TIMEOUT_MINUTES: u32 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,9 +66,17 @@ pub async fn get_offload_config(state: &AppState) -> Result<OffloadConfig, Strin
         .read_section_async::<OffloadConfig>(SETTINGS_KEY)
         .await
     {
-        Ok(Some(stored)) if stored.validate().is_ok() => Ok(stored),
+        Ok(Some(stored)) => match stored.validate() {
+            Ok(()) => Ok(stored),
+            Err(e) => {
+                tracing::warn!(
+                    "[offload] the saved config is out of range ({e}); using the defaults"
+                );
+                Ok(OffloadConfig::default())
+            }
+        },
         Ok(None) => Ok(OffloadConfig::default()),
-        Ok(Some(_)) | Err(SectionError::Mismatch { .. }) => {
+        Err(SectionError::Mismatch { .. }) => {
             tracing::warn!("[offload] the saved config doesn't fit; using the defaults");
             Ok(OffloadConfig::default())
         }

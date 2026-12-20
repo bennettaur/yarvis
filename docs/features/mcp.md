@@ -340,7 +340,7 @@ workspace sees only tasks queued without one. A workspace can have at most 20
 tasks waiting, and at most 50 wait across every workspace. If the server
 running a task stops, the task fails within a couple of minutes and the next
 one starts. Finished tasks are deleted after a week, and text shaped like a
-credential is redacted before a task's context or answer is stored.
+credential is redacted before a task, its context or its answer is stored.
 
 The workspace only tells the agent where to look first. The agent can read
 every workspace, ticket and memory, so any client holding the MCP token can

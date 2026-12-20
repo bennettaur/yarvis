@@ -124,7 +124,7 @@ pub async fn enqueue(db: &PgPool, input: NewTask<'_>) -> Result<OffloadTask, Enq
     ))
     .bind(input.workspace_id)
     .bind(input.assistant)
-    .bind(input.task)
+    .bind(redact_secrets(input.task))
     .bind(input.context.map(redact_secrets))
     .fetch_one(&mut *tx)
     .await
