@@ -90,7 +90,13 @@ Native:
   turns a patch into rows, and with the file's text at the head
   (`{PR}/content?path=&ref=`) rebuilds the old file so the code between
   hunks can be unfolded; without it only the patch's lines show. The
-  place (provider, list, open PR) is kept per server.
+  place (provider, list, open PR) is kept per server. The open PR
+  re-reads `{PR}` and `/api/pr/stack` every minute while the app is
+  active (the server sends no event for a provider's checks or
+  reviews), and `{PR}/files` plus the viewed set when the head moves.
+  The list filter, row order for the arrow keys (`filterPrs`,
+  `visiblePrOrder`, `stepSelection`) and N's next unviewed file
+  (`nextUnviewedFile`) are in `PrsLogic.swift`.
 - Review workspaces: every tab of the web's Review page. Diffs and files
   are an `NSTableView` with a Myers line diff and a small tokenizer for
   highlighting instead of Monaco, so code navigation is the server's
