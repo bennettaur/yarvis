@@ -415,6 +415,108 @@ async fn the_proxy_refuses_hosts_off_the_list_and_the_model_api() {
     }
 }
 
+/// TLS through the proxy to the read-only registry, trusting only the
+/// registry CA, as a builder with `NODE_EXTRA_CA_CERTS` does.
+async fn read_only_registry(
+    proxy: u16,
+    server_name: &str,
+) -> std::io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let (socket, head) = connect_through(proxy, "registry.npmjs.org:443").await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(
+            CertificateDer::from_pem_slice(RegistryCa::shared().unwrap().pem().as_bytes()).unwrap(),
+        )
+        .unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from(server_name.to_string()).unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(client))
+        .connect(name, socket)
+        .await
+}
+
+/// Sends one request and reads the response until the connection closes.
+async fn ask(tls: &mut tokio_rustls::client::TlsStream<TcpStream>, request: &str) -> String {
+    tls.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let _ = tls.read_to_end(&mut response).await;
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+#[tokio::test]
+async fn the_npm_registry_is_answered_read_only() {
+    let (address, mut received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["registry.npmjs.org".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    for (request, status, why) in [
+        (
+            "PUT /left-pad HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            "405",
+            "not publish",
+        ),
+        (
+            "POST /-/npm/v1/security/advisories/bulk HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            "405",
+            "not publish",
+        ),
+        (
+            "DELETE /-/user/token/x HTTP/1.1\r\nHost: registry.npmjs.org\r\nConnection: close\r\n\r\n",
+            "405",
+            "not publish",
+        ),
+        (
+            "GET /left-pad HTTP/1.1\r\nHost: registry.npmjs.org\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret",
+            "400",
+            "no body",
+        ),
+        (
+            "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n",
+            "400",
+            "no path",
+        ),
+    ] {
+        let mut tls = read_only_registry(bridge.proxy, "registry.npmjs.org")
+            .await
+            .unwrap();
+        let response = ask(&mut tls, request).await;
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{request}: {response}"
+        );
+        assert!(response.contains(why), "{request}: {response}");
+    }
+    // Nothing reached the registry: not a connection, let alone a byte.
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_read_only_connection_whose_tls_names_another_host_is_cut() {
+    let (address, mut received) = registry().await;
+    let egress = EgressPolicy {
+        allowed_hosts: vec!["registry.npmjs.org".into()],
+        resolver: Arc::new(To(address)),
+    };
+    let bridge = bridge(config(1, no_model(), egress)).await;
+    assert!(
+        read_only_registry(bridge.proxy, "example.com")
+            .await
+            .is_err()
+    );
+    assert!(received.try_recv().is_err());
+}
+
 async fn model_bridge() -> (Bridge, Log) {
     let (upstream, log) = stub("{}").await;
     let model = ModelUpstream {

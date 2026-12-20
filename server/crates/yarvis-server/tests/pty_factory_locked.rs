@@ -148,6 +148,7 @@ async fn a_locked_builder_starts_with_the_locked_flags_and_only_the_passed_varia
         "GIT_CONFIG_KEY_2",
         "GIT_CONFIG_VALUE_2",
         "YARVIS_GH_SOCKET",
+        "NODE_EXTRA_CA_CERTS",
         "CARGO_HOME",
         "BUN_INSTALL_CACHE_DIR",
         "npm_config_cache",

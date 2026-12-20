@@ -600,7 +600,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   hostile, adds the build terminal's tokens and the line's model credential
   itself, so neither is in the container, and allows only a fixed list of
   session routes, the Messages API and `CONNECT` to the package registries
-  with the TLS server name held to the host. On a keyed line it parses each
+  with the TLS server name held to the host. npm's registry, whose uploads
+  share its host, is answered by the bridge itself (`host/read_only.rs`)
+  with a certificate from a per-process CA name-constrained to that host,
+  and only body-less `GET` and `HEAD` go on; a locked builder's commands use
+  the same proxy on loopback (`pty/egress_proxy.rs`, its `httpProxyPort`). On a keyed line it parses each
   Messages body as it streams (`host/inspect.rs`) and refuses anything that
   makes Anthropic fetch for the builder (URL or file sources, server tools,
   MCP servers), since that would carry the repo out on the user's key;

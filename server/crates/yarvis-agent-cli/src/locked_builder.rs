@@ -35,11 +35,13 @@ use serde_json::{Map, Value, json};
 use crate::args::{DISABLED_BUILTIN_PLUGINS, SECRET_HOME_PATHS};
 use crate::locked_edit_guard::{LOCKED_EDIT_GUARD_ARG, LOCKED_READ_GUARD_ARG};
 
-/// The package registries a locked builder's commands may reach. No GitHub
-/// host: the builder's `gh` goes through Yarvis, and the engine publishes.
-/// Not `crates.io` itself: that is the API host, which takes uploads, and
-/// cargo downloads only from the index and `static.crates.io`.
-const LOCKED_BUILDER_DOMAINS: [&str; 8] = [
+/// The package registries a locked builder's commands may reach, through
+/// Yarvis's proxy ([`LockedBuilderPaths::proxy_port`]), which answers npm's
+/// read-only. No GitHub host: the builder's `gh` goes through Yarvis, and
+/// the engine publishes. Not `crates.io` itself: that is the API host, which
+/// takes uploads, and cargo downloads only from the index and
+/// `static.crates.io`.
+pub const LOCKED_BUILDER_DOMAINS: [&str; 8] = [
     // Cargo's sparse index, which `cargo` reads before any download.
     "index.crates.io",
     "static.crates.io",
@@ -232,6 +234,11 @@ pub struct LockedBuilderPaths<'a> {
     /// [`CLAUDE_CODE_TMPDIR_ENV`]. Its commands must read it: their output
     /// goes to a file there.
     pub claude_tmp: &'a Path,
+    /// The loopback port of Yarvis's proxy for this session. Its commands'
+    /// traffic all goes there in place of Claude Code's own proxy, so npm's
+    /// registry can be read-only: Claude Code's proxy only tunnels, and
+    /// can't tell an install from a publish.
+    pub proxy_port: u16,
 }
 
 /// The settings file a locked builder gets (`--settings`). Every socket but
@@ -343,6 +350,7 @@ pub fn locked_builder_settings(paths: &LockedBuilderPaths<'_>) -> Value {
             "excludedCommands": [],
             "network": {
                 "allowedDomains": LOCKED_BUILDER_DOMAINS,
+                "httpProxyPort": paths.proxy_port,
                 "allowUnixSockets": [paths.gh_socket.to_string_lossy()],
             },
             "filesystem": {
@@ -853,6 +861,7 @@ mod tests {
             server_program: Path::new("/Applications/Yarvis.app/yarvis-server"),
             readable,
             claude_tmp: Path::new(CLAUDE_TMP),
+            proxy_port: 41234,
         })
     }
 
@@ -880,6 +889,9 @@ mod tests {
         let domains = strings(&sandbox["network"]["allowedDomains"]);
         assert!(domains.iter().all(|d| !d.contains("github")));
         assert!(sandbox["network"].get("allowLocalBinding").is_none());
+        // Every command's traffic goes through Yarvis's proxy, which holds
+        // npm's registry to reads.
+        assert_eq!(sandbox["network"]["httpProxyPort"], 41234);
         let deny = strings(&settings["permissions"]["deny"]);
         for rule in [
             "WebFetch",

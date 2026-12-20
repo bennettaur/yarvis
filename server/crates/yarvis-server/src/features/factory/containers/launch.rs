@@ -418,10 +418,29 @@ async fn start_bridge(state: &AppState, db: &PgPool, run: &FactoryRun) -> Result
     }
     builder::kill_user(state.factory_containers.runner(), run.id, BRIDGE_ID).await?;
     let handle = bridge::start(state, &container_name(run.id), run, &step).await?;
+    write_registry_ca(state, run.id).await?;
     if let Some(stray) = live.bridges.lock().await.insert(run.id, handle) {
         stray.stop().await;
     }
     Ok(())
+}
+
+/// Writes the CA the bridge's read-only npm registry answers with where the
+/// session's `NODE_EXTRA_CA_CERTS` points. The server makes a new one each
+/// time it starts, so it is written with every bridge. The builder can
+/// overwrite it, which only breaks its own installs.
+async fn write_registry_ca(state: &AppState, run_id: Uuid) -> Result<(), String> {
+    let ca = yarvis_bridge::host::RegistryCa::shared()?;
+    let folder = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let file = folder.path().join("registry-ca.pem");
+    std::fs::write(&file, ca.pem()).map_err(|e| e.to_string())?;
+    builder::write_file(
+        state.factory_containers.runner(),
+        run_id,
+        yarvis_bridge::container::REGISTRY_CA_PATH,
+        &file,
+    )
+    .await
 }
 
 /// Starts the run's session, after ending whatever an earlier one left in

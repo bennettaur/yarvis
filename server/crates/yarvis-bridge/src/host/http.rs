@@ -23,7 +23,7 @@ use super::{HostConfig, inspect};
 use crate::frame::Channel;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
-type Body = UnsyncBoxBody<Bytes, BoxError>;
+pub(super) type Body = UnsyncBoxBody<Bytes, BoxError>;
 
 /// Hook posts, MCP calls and gh reads are small.
 const MAX_SESSION_BODY: usize = 1024 * 1024;
@@ -231,7 +231,7 @@ pub(super) async fn serve(
         .await;
 }
 
-fn text(status: StatusCode, message: impl Into<String>) -> Response<Body> {
+pub(super) fn text(status: StatusCode, message: impl Into<String>) -> Response<Body> {
     let mut response = Response::new(
         Full::new(Bytes::from(message.into() + "\n"))
             .map_err(|never| match never {})
@@ -740,7 +740,10 @@ async fn model(
 }
 
 /// The upstream response, streamed back with the headers `keep` passes.
-fn relay(sent: reqwest::Result<reqwest::Response>, keep: fn(&str) -> bool) -> Response<Body> {
+pub(super) fn relay(
+    sent: reqwest::Result<reqwest::Response>,
+    keep: fn(&str) -> bool,
+) -> Response<Body> {
     let upstream = match sent {
         Ok(upstream) => upstream,
         // The error can name the URL, which is ours, not a secret, but it

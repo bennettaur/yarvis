@@ -4,6 +4,7 @@
 mod egress;
 mod http;
 mod inspect;
+mod read_only;
 mod sni;
 #[cfg(test)]
 mod tests;
@@ -14,8 +15,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::oneshot;
 use tokio::task::{AbortHandle, JoinHandle};
 
-pub use egress::{EgressPolicy, PublicDns, REGISTRY_HOSTS, Resolve, ResolveFuture};
+pub use egress::{
+    EgressPolicy, PublicDns, REGISTRY_HOSTS, Resolve, ResolveFuture, serve as serve_egress,
+};
 pub use http::{ALLOWED_BETAS, ModelCredential, ModelUpstream, SessionUpstream};
+pub use read_only::{READ_ONLY_HOST, RegistryCa};
 
 /// Whether the bridge would pass this Messages API body on a line with a
 /// credential.
@@ -74,7 +78,7 @@ where
                     tokio::spawn(http::serve(stream.stream, stream.channel, config, clients));
                 }
                 Channel::Egress => {
-                    tokio::spawn(egress::serve(stream.stream, config));
+                    tokio::spawn(async move { egress::serve(stream.stream, &config.egress).await });
                 }
             }
         }

@@ -18,6 +18,8 @@ use yarvis_agent_cli::locked_builder::{
     write_workspace_plugin,
 };
 
+use yarvis_bridge::container::REGISTRY_CA_ENV;
+
 use super::gh_socket::GH_SOCKET_ENV;
 use super::guards::{agent_launch_command, shell_single_quote};
 use super::review::write_review_file;
@@ -78,6 +80,9 @@ const GITCONFIG_FILE: &str = "gitconfig";
 const LAUNCH_FILE: &str = "launch.sh";
 const PLUGIN_DIR: &str = "plugin";
 const INSTRUCTIONS_FILE: &str = "agents.md";
+/// The CA its proxy's read-only npm registry answers with
+/// ([`REGISTRY_CA_ENV`]), beside its start folder.
+const REGISTRY_CA_FILE: &str = "registry-ca.pem";
 const START_DIR: &str = "start";
 /// Claude Code's own temp files ([`CLAUDE_CODE_TMPDIR_ENV`]), beside its start
 /// folder. Kept short: Claude Code binds its messaging socket in it.
@@ -174,6 +179,9 @@ pub(crate) struct LockedLaunch<'a> {
     /// The Unix socket its `gh` reaches Yarvis through: the one socket its
     /// sandbox lets it connect to.
     pub gh_socket: &'a Path,
+    /// The loopback port of its proxy (`super::egress_proxy`), the only way
+    /// its commands reach the network.
+    pub proxy_port: u16,
     /// The `gh` shim's folder, first on its `PATH`, and the empty config
     /// folder the real `gh` finds no login in.
     pub gh_shim_dir: &'a Path,
@@ -260,13 +268,19 @@ pub(crate) fn write_locked_launch(
     let claude_tmp = dir.join(CLAUDE_TMP_DIR);
     create_private_dir(&claude_tmp)?;
     let gitconfig = write_review_file(&dir, GITCONFIG_FILE, LOCKED_BUILDER_GITCONFIG_FILE)?;
+    // Written at every start: the server makes a new CA each time it starts.
+    let registry_ca = write_review_file(
+        &dir,
+        REGISTRY_CA_FILE,
+        yarvis_bridge::host::RegistryCa::shared()?.pem(),
+    )?;
     let plugin_dir = dir.join(PLUGIN_DIR);
     // The model may read a skill's files, which are only in the copy.
     let readable: Vec<PathBuf> = launch
         .readable
         .iter()
         .cloned()
-        .chain([plugin_dir.clone(), gitconfig])
+        .chain([plugin_dir.clone(), gitconfig, registry_ca])
         .collect();
     let mut settings = locked_builder_settings(&LockedBuilderPaths {
         home: launch.home,
@@ -275,6 +289,7 @@ pub(crate) fn write_locked_launch(
         server_program: launch.server_program,
         readable: &readable,
         claude_tmp: &claude_tmp,
+        proxy_port: launch.proxy_port,
     });
     merge_workspace_settings(
         &mut settings,
@@ -436,6 +451,10 @@ fn locked_env(path: &str, start_dir: &Path, launch: &LockedLaunch<'_>) -> Vec<(S
             .map(|(name, path)| (name.to_string(), display(&path))),
     );
     env.push((GH_SOCKET_ENV.into(), display(launch.gh_socket)));
+    env.push((
+        REGISTRY_CA_ENV.into(),
+        display(&start_dir.with_file_name(REGISTRY_CA_FILE)),
+    ));
     env
 }
 
@@ -624,6 +643,7 @@ mod tests {
             home: Path::new("/Users/someone"),
             workspace,
             gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+            proxy_port: 41234,
             server_program: Path::new("/opt/yarvis-server"),
             gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
             gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -737,6 +757,7 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                proxy_port: 41234,
                 server_program: Path::new("/opt/yarvis-server"),
                 gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
                 gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -800,9 +821,17 @@ mod tests {
         assert!(script.contains(" 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=0' "));
         assert!(script.contains(" 'CARGO_HOME=/Users/someone/w/ws1/.yarvis-cache/cargo' "));
         assert!(script.contains(&format!(
-            " 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' '{}' ",
+            " 'YARVIS_GH_SOCKET=/Users/someone/.yarvis/gh/0123.sock' 'NODE_EXTRA_CA_CERTS={}' '{}' ",
+            script_file.start_dir.with_file_name(REGISTRY_CA_FILE).display(),
             real.display()
         )));
+        // The CA it names is the one the proxy answers npm's registry with,
+        // and its commands may read it.
+        let ca = script_file.start_dir.with_file_name(REGISTRY_CA_FILE);
+        assert_eq!(
+            std::fs::read_to_string(&ca).unwrap(),
+            yarvis_bridge::host::RegistryCa::shared().unwrap().pem()
+        );
         assert!(script.contains("'--setting-sources' '' "));
         assert!(!script.contains("--add-dir"));
         assert!(script.contains("'--permission-mode' 'auto'"));
@@ -837,6 +866,7 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                proxy_port: 41234,
                 server_program: Path::new("/opt/yarvis-server"),
                 gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
                 gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -872,6 +902,7 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                proxy_port: 41234,
                 server_program: Path::new("/opt/yarvis-server"),
                 gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
                 gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -930,6 +961,7 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                proxy_port: 41234,
                 server_program: Path::new("/opt/yarvis-server"),
                 gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
                 gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -978,6 +1010,7 @@ mod tests {
                 home: Path::new("/Users/someone"),
                 workspace: Path::new("/Users/someone/w/ws1"),
                 gh_socket: Path::new("/Users/someone/.yarvis/gh/0123.sock"),
+                proxy_port: 41234,
                 server_program: Path::new("/opt/yarvis-server"),
                 gh_shim_dir: Path::new("/Users/someone/.yarvis/gh-shim"),
                 gh_config_dir: Path::new("/Users/someone/.yarvis/gh-config"),
@@ -1005,6 +1038,7 @@ mod tests {
                 server_program: Path::new("/opt/yarvis-server"),
                 readable: &[],
                 claude_tmp: Path::new("/Users/someone/.yarvis/factory-locked/ws1/tmp"),
+                proxy_port: 41234,
             });
         assert_eq!(settings["sandbox"]["network"], locked["sandbox"]["network"]);
         assert_eq!(settings["sandbox"]["enabled"], locked["sandbox"]["enabled"]);
