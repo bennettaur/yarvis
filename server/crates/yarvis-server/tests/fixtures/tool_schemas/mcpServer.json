@@ -1,6 +1,6 @@
 {
   "ask_user": {
-    "description": "Ask the user one or more questions and wait for their answers. The user sees them in the Yarvis app, with your task and reason beside them, and can answer from wherever they are instead of switching to this session. Use it when you need a decision you can't make from the code or the request and would otherwise stop and wait. Never ask for passwords, tokens, keys or other secrets. Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting. For a question that shouldn't hold up your work, pass wait: false: it returns at once with a questionId, the user answers from their inbox whenever they get to it, and list_questions returns the answer later. Ask that way instead of leaving an open question in a pull request description.",
+    "description": "Ask the user one or more questions and wait for their answers. The user sees them in the Yarvis app, with your task and reason beside them, and can answer from wherever they are instead of switching to this session. Use it when you need a decision you can't make from the code or the request and would otherwise stop and wait. Never ask for passwords, tokens, keys or other secrets. Usually blocks until the user answers, for up to a day. If it returns status 'pending' instead, pass the questionId to wait_for_answer to keep waiting. For a question that shouldn't hold up your work, pass wait: false: it returns at once with a questionId, the user answers from their inbox whenever they get to it, and list_questions (or wait_for_answer with the questionId) returns the answer later. Ask that way instead of leaving an open question in a pull request description.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -66,7 +66,7 @@
           "description": "The questions, asked together"
         },
         "wait": {
-          "description": "Wait for the answer (default true). false returns at once with a questionId, for a question you can carry on without; pick up the answer later with list_questions",
+          "description": "Wait for the answer (default true). false returns at once with a questionId, for a question you can carry on without; pick up the answer later with list_questions, or wait_for_answer with the questionId",
           "type": "boolean"
         }
       },
@@ -143,7 +143,7 @@
     }
   },
   "list_questions": {
-    "description": "List the questions this terminal's sessions asked the user with ask_user, newest first, up to 20: each one's questionId, task, status ('pending', 'answered' or 'declined'), when it was asked and answered, and the answers once there are some. Use it to pick up answers to questions asked with wait: false, and check it before finishing or opening a pull request. Only works from a terminal Yarvis launched.",
+    "description": "List the questions this terminal's sessions asked the user with ask_user, newest first, up to 20: each one's questionId, task, status ('pending', 'answered' or 'declined'), when it was asked and answered, and the answers once there are some. Use it to pick up answers to questions asked with wait: false, and check it before finishing or opening a pull request. Only works from a terminal Yarvis launched; elsewhere, check a question with wait_for_answer and its questionId.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object"

@@ -266,6 +266,10 @@ pub const PENDING_MESSAGE: &str = "The user hasn't answered yet. Call wait_for_a
 /// through the inbox, not buried in a pull request's description.
 pub const NOT_WAITING_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call list_questions later to pick up the answer. Before you finish or open a pull request, check list_questions again and act on any answers; list any question still unanswered as open rather than deciding it yourself.";
 
+/// [`NOT_WAITING_MESSAGE`] for a client Yarvis didn't launch, which can't
+/// call `list_questions` and picks the answer up by its questionId instead.
+pub const NOT_WAITING_UNVERIFIED_MESSAGE: &str = "Asked without waiting: the question is in the user's Yarvis inbox. Carry on with work that doesn't depend on it, and call wait_for_answer with this questionId when you need the answer; it returns the answer once there is one, or 'pending' again. Before you finish or open a pull request, check it again and act on the answer; if it is still unanswered, list it as open rather than deciding it yourself.";
+
 /// What the agent gets back: the answers, a decline, or a pointer to keep
 /// waiting. The answers are not fenced as untrusted text: only the user can
 /// write them (the answer route needs a device token), and they are the

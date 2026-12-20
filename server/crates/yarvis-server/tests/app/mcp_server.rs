@@ -1591,27 +1591,94 @@ mod ask_user {
     }
 
     #[tokio::test]
-    async fn wont_ask_without_waiting_for_a_caller_without_a_verified_session() {
+    async fn asks_without_waiting_for_a_client_yarvis_didnt_launch() {
         let mcp = Mcp::new().await;
         let key = format!("ws-claude:{WORKSPACE_ID}");
+        // A session key with no token, as an outside client could send.
         let reply = mcp
-            .call(
+            .ok(
                 "ask_user",
                 ask_without_waiting(),
                 &[("X-Yarvis-Session-Key", key)],
             )
             .await;
-        assert!(reply.is_error());
-        assert!(
-            reply
-                .text()
-                .starts_with("ask_user with wait: false only works")
-        );
-        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_questions")
-            .fetch_one(mcp.api.db())
-            .await
-            .unwrap();
-        assert_eq!(stored, 0);
+        assert_eq!(reply["status"], "pending");
+        // It can't list questions, so it is pointed at wait_for_answer.
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("wait_for_answer"));
+        assert!(!message.contains("list_questions"));
+        let id: Uuid = serde_json::from_value(reply["questionId"].clone()).unwrap();
+        let (status, session_key): (String, Option<String>) =
+            sqlx::query_as("SELECT status::text, session_key FROM agent_questions WHERE id = $1")
+                .bind(id)
+                .fetch_one(mcp.api.db())
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), session_key), ("pending", None));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_sessions_21st_open_question_but_not_once_one_is_answered() {
+        let mcp = Mcp::new().await;
+        let terminal = mcp.terminal_of(WORKSPACE_ID);
+        for _ in 0..20 {
+            mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
+        }
+        let refused = mcp.call("ask_user", ask_without_waiting(), &terminal).await;
+        assert!(refused.is_error());
+        assert!(refused.text().starts_with("This session already has 20"));
+        assert!(refused.text().contains("list_questions"));
+
+        // An answered question no longer counts.
+        answer_first_pending(&mcp.api.state).await;
+        mcp.ok("ask_user", ask_without_waiting(), &terminal).await;
+        let refused = mcp.call("ask_user", ask_without_waiting(), &terminal).await;
+        assert!(refused.is_error());
+
+        // Another terminal has a cap of its own.
+        mcp.ok(
+            "ask_user",
+            ask_without_waiting(),
+            &mcp.terminal_of("22222222-2222-4222-8222-222222222222"),
+        )
+        .await;
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM agent_questions WHERE status = 'pending' AND session_key = $1",
+        )
+        .bind(format!("ws-claude:{WORKSPACE_ID}"))
+        .fetch_one(mcp.api.db())
+        .await
+        .unwrap();
+        assert_eq!(open, 20);
+    }
+
+    #[tokio::test]
+    async fn caps_outside_clients_together_whatever_workspace_they_claim() {
+        let mcp = Mcp::new().await;
+        for _ in 0..20 {
+            mcp.ok("ask_user", ask_without_waiting(), &[]).await;
+        }
+        let refused = mcp.call("ask_user", ask_without_waiting(), &[]).await;
+        assert!(refused.is_error());
+        assert!(refused.text().contains("wait_for_answer"));
+        assert!(!refused.text().contains("list_questions"));
+        // A workspace that doesn't exist is stored as none, so claiming one
+        // doesn't open a fresh allowance.
+        let refused = mcp
+            .call(
+                "ask_user",
+                ask_without_waiting(),
+                &[("X-Yarvis-Workspace", WORKSPACE_ID.to_string())],
+            )
+            .await;
+        assert!(refused.is_error());
+        // A verified session isn't held up by them.
+        mcp.ok(
+            "ask_user",
+            ask_without_waiting(),
+            &mcp.terminal_of(WORKSPACE_ID),
+        )
+        .await;
     }
 
     #[tokio::test]

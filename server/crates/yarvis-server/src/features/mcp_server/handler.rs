@@ -39,12 +39,12 @@ use crate::features::memory::validity::{
     ValidityWindowRequest, parse_instant, resolve_validity_window,
 };
 use crate::features::questions::contract::{
-    ANSWER_WAIT, AskInput, NO_SUCH_QUESTION, NOT_WAITING_MESSAGE, PENDING_MESSAGE, WaitInput,
-    may_wait_on, question_summary, reply_payload,
+    ANSWER_WAIT, AskInput, NO_SUCH_QUESTION, NOT_WAITING_MESSAGE, NOT_WAITING_UNVERIFIED_MESSAGE,
+    PENDING_MESSAGE, WaitInput, may_wait_on, question_summary, reply_payload,
 };
 use crate::features::questions::service::{
-    AgentQuestion, AskQuestions, Asker, ask_questions, get_question, list_recent_questions,
-    wait_for_reply,
+    AgentQuestion, AskQuestions, Asker, ask_questions, count_open_questions, get_question,
+    list_recent_questions, wait_for_reply,
 };
 use crate::features::workspaces::review_comments::{
     list_located_review_comments, update_review_comment,
@@ -65,9 +65,13 @@ pub const LONG_ANSWER_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// Most questions one `list_questions` call returns.
 const MAX_LISTED_QUESTIONS: i64 = 20;
 
-const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarvis launched, which proves its session. Check a question you asked with wait_for_answer and its questionId instead.";
+/// Most unanswered questions a verified session may have open at once, or,
+/// for clients Yarvis didn't launch, one workspace's sessionless questions.
+/// Far more than an agent working normally asks; it only stops a runaway
+/// loop ringing the bell, which `wait: false` makes cheap.
+const MAX_OPEN_QUESTIONS: i64 = 20;
 
-const NOT_WAITING_NEEDS_SESSION: &str = "ask_user with wait: false only works from a terminal Yarvis launched, which proves its session. Ask with the default wait instead.";
+const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarvis launched, which proves its session. Check a question you asked with wait_for_answer and its questionId instead.";
 
 /// Marks memories written through this endpoint rather than by the user directly.
 const MCP_SOURCE: &str = "mcp";
@@ -233,6 +237,20 @@ fn take_wait(mut args: Value) -> (bool, Value) {
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     (wait, args)
+}
+
+/// Why a new question was refused at the cap, and where to look for answers
+/// instead: only a verified session can call `list_questions`.
+fn too_many_open_questions(verified: bool) -> String {
+    if verified {
+        format!(
+            "This session already has {MAX_OPEN_QUESTIONS} unanswered questions open, the most Yarvis holds per session. Don't ask more until the user answers some: call list_questions to pick up answers, or wait_for_answer with a questionId."
+        )
+    } else {
+        format!(
+            "This workspace already has {MAX_OPEN_QUESTIONS} unanswered questions open from clients Yarvis didn't launch, the most Yarvis holds for them. Don't ask more until the user answers some: call wait_for_answer with the questionIds you were given."
+        )
+    }
 }
 
 /// Arguments the schema accepted but the type didn't: a protocol error, since
@@ -526,22 +544,29 @@ impl Call {
     async fn ask_user(&self, args: AskInput, wait: bool) -> Outcome {
         args.validate().map_err(Failure::Caller)?;
         let origin = &self.caller.origin;
+        let workspace_id = origin
+            .workspace_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
         // A question that doesn't wait holds no connection, so nothing else
-        // limits how fast a client can ring the bell with them. A verified
-        // session's items coalesce into one, and only it can list the
-        // answers; an outside client would get an item per question.
-        if !wait && origin.session_key.is_none() {
-            return Err(Failure::Caller(NOT_WAITING_NEEDS_SESSION.into()));
+        // limits how many a client can leave ringing the bell. A client
+        // Yarvis didn't launch is known only by headers it sets itself, so
+        // its questions are counted by the workspace they are stored under,
+        // which it can't multiply past the workspaces that exist.
+        let open = count_open_questions(self.db()?, origin.session_key.as_deref(), workspace_id)
+            .await
+            .map_err(internal)?;
+        if open >= MAX_OPEN_QUESTIONS {
+            return Err(Failure::Caller(too_many_open_questions(
+                origin.session_key.is_some(),
+            )));
         }
         let row = ask_questions(
             self.db()?,
             AskQuestions {
                 from: Asker::CodingAgent,
                 session_key: origin.session_key.clone(),
-                workspace_id: origin
-                    .workspace_id
-                    .as_deref()
-                    .and_then(|id| Uuid::parse_str(id).ok()),
+                workspace_id,
                 context: args.context(),
                 questions: args.questions,
             },
@@ -549,7 +574,12 @@ impl Call {
         .await
         .map_err(internal)?;
         if !wait {
-            return Ok(reply_payload(&row, NOT_WAITING_MESSAGE));
+            let message = if origin.session_key.is_some() {
+                NOT_WAITING_MESSAGE
+            } else {
+                NOT_WAITING_UNVERIFIED_MESSAGE
+            };
+            return Ok(reply_payload(&row, message));
         }
         let answered = self.wait_with_progress(row.id).await?;
         Ok(reply_payload(

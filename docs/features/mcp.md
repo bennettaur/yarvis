@@ -246,11 +246,19 @@ up with `list_questions`. Agents are told to check it again before they finish
 or open a pull request, and to list a question still unanswered there as open
 rather than decide it themselves, so open questions reach you in the inbox
 instead of sitting in a PR description. Yarvis doesn't type the answer into the
-session: the agent sees it only when it asks. Asking without waiting and
-`list_questions` both work only from a terminal Yarvis launched, since the
-answers are listed by the terminal's verified session; the
-questions of every session that ran in that terminal show, so a restarted
-session can still pick up an answer its predecessor asked for.
+session: the agent sees it only when it asks. `list_questions` works only
+from a terminal Yarvis launched, since the answers are listed by the
+terminal's verified session; the questions of every session that ran in that
+terminal show, so a restarted session can still pick up an answer its
+predecessor asked for. A client Yarvis didn't launch can still ask without
+waiting, and picks the answer up with `wait_for_answer` and the
+`questionId` it was given.
+
+At most 20 questions can wait for an answer at once: per terminal for a
+session Yarvis launched, and per workspace for clients it didn't (all of them
+together, since Yarvis can't tell them apart). Past that, `ask_user` refuses
+a new question until you answer or decline some. Answered and declined
+questions don't count.
 
 The question is shown against the workspace and terminal it came from. The
 session tells Yarvis which ones through the `X-Yarvis-Workspace` and

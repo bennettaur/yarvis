@@ -211,6 +211,30 @@ pub async fn list_recent_questions(
     .await
 }
 
+/// How many unanswered questions are already in the scope a new question
+/// would join: a verified session's own, or, for a caller with no session,
+/// the sessionless questions of the workspace it would be stored under. The
+/// workspace is looked up as `ask_questions` does, so naming one that
+/// doesn't exist lands in the no-workspace scope rather than an empty one.
+pub async fn count_open_questions(
+    db: &PgPool,
+    session_key: Option<&str>,
+    workspace_id: Option<Uuid>,
+) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM agent_questions
+         WHERE status = 'pending' AND CASE
+             WHEN $1::text IS NOT NULL THEN session_key = $1
+             ELSE session_key IS NULL AND workspace_id IS NOT DISTINCT FROM
+                 (SELECT id FROM workspaces WHERE id = $2::uuid)
+         END",
+    )
+    .bind(session_key)
+    .bind(workspace_id)
+    .fetch_one(db)
+    .await
+}
+
 #[derive(Debug, Clone)]
 pub enum QuestionReply {
     Answered(Vec<QuestionAnswer>),
