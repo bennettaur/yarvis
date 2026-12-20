@@ -24,7 +24,8 @@ use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build,
 };
 use yarvis_server::features::factory::app_identity::{
-    BUILDER_DENIED_READS, builder_uses_app, workspace_factory_builder,
+    BUILDER_DENIED_READS, BuilderKind, builder_uses_app, workspace_builder_kind,
+    workspace_factory_builder,
 };
 use yarvis_server::features::factory::containers::State as Containers;
 use yarvis_server::features::factory::containers::builder::BUILDER_PATH;
@@ -893,6 +894,11 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
     // Yarvis's hooks travel in the builder's own settings, since it loads
     // none from the workspace.
     assert!(settings["hooks"]["SessionStart"].is_array(), "{settings:?}");
+    // The kind alone, for callers that don't launch, says the same.
+    assert_eq!(
+        workspace_builder_kind(&api.state.db, workspace_id).await,
+        Ok(BuilderKind::Locked)
+    );
 
     sqlx::query("UPDATE workspaces SET factory_builder_isolation = 'container' WHERE id = $1")
         .bind(workspace_id)
@@ -900,6 +906,10 @@ async fn a_locked_build_launches_every_session_in_its_workspace_locked() {
         .await
         .unwrap();
     let err = workspace_factory_builder(&api.state.db, workspace_id)
+        .await
+        .unwrap_err();
+    assert!(err.contains("\"container\""), "{err}");
+    let err = workspace_builder_kind(&api.state.db, workspace_id)
         .await
         .unwrap_err();
     assert!(err.contains("\"container\""), "{err}");

@@ -215,27 +215,33 @@ pub async fn snapshot_identity(db: &PgPool, run_id: Uuid) -> sqlx::Result<Github
 
 /// Whether `workspace_id` is the build workspace of a run that builds with
 /// the app identity, whatever the run's status, so every agent session in it
-/// gets the read-only `gh` and unsigned commits. See
-/// [`workspace_factory_builder`], which also says whether it is locked. An
-/// error when it can't be told, so the caller refuses to launch rather than
-/// hand a builder the user's `gh`.
+/// gets the read-only `gh` and unsigned commits. An error when it can't be
+/// told, so the caller refuses to launch rather than hand a builder the
+/// user's `gh`.
 pub async fn builder_uses_app(state: &AppState, workspace_id: Uuid) -> Result<bool, String> {
-    workspace_factory_builder(&state.db, workspace_id)
+    workspace_builder_kind(&state.db, workspace_id)
         .await
-        .map(|builder| builder.github_app())
+        .map(|kind| kind != BuilderKind::No)
 }
 
-/// How an agent session in `workspace_id` launches: as the user's own, as an
-/// app builder, or as a locked one. It reads both the workspace's own
+/// How an agent session in `workspace_id` launches, as [`FactoryBuilder`]
+/// says, without what a locked launch reads from the workspace's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderKind {
+    No,
+    App,
+    Locked,
+}
+
+/// The [`BuilderKind`] of `workspace_id`. It reads both the workspace's own
 /// columns, set when the factory creates it, and any run that built there,
-/// and refuses
-/// when it can't be told, or when the recorded isolation is one this build
-/// can't launch, rather than start a builder less isolated than its run.
-/// On the database alone, for the core, which holds no `AppState`.
-pub async fn workspace_factory_builder(
+/// and refuses when it can't be told, or when the recorded isolation is one
+/// this build can't launch, rather than start a builder less isolated than
+/// its run. On the database alone, for the core, which holds no `AppState`.
+pub async fn workspace_builder_kind(
     db: &yarvis_db::Db,
     workspace_id: Uuid,
-) -> Result<FactoryBuilder, String> {
+) -> Result<BuilderKind, String> {
     let refused =
         |e: String| format!("couldn't tell how this workspace's factory builder launches: {e}");
     let db = db.pool().map_err(|e| refused(e.to_string()))?;
@@ -254,19 +260,17 @@ pub async fn workspace_factory_builder(
     .fetch_one(db)
     .await
     .map_err(|e| refused(e.to_string()))?;
-    let mut builder = if app {
-        FactoryBuilder::App
+    let mut kind = if app {
+        BuilderKind::App
     } else {
-        FactoryBuilder::No
+        BuilderKind::No
     };
     for mode in &modes {
         match BuilderIsolation::parse(mode) {
             Some(BuilderIsolation::Host) => {}
             // Locked replaces App: `isolation::resolve` refuses a locked
             // build on a repo that doesn't build as the app.
-            Some(BuilderIsolation::Locked) => {
-                builder = FactoryBuilder::Locked(locked_workspace(db, workspace_id).await?);
-            }
+            Some(BuilderIsolation::Locked) => kind = BuilderKind::Locked,
             // A container build's session runs in its container, which the
             // core starts itself; it never gets one on this Mac.
             Some(BuilderIsolation::Container) => {
@@ -283,7 +287,26 @@ pub async fn workspace_factory_builder(
             }
         }
     }
-    Ok(builder)
+    Ok(kind)
+}
+
+/// How an agent session in `workspace_id` launches: as the user's own, as an
+/// app builder, or as a locked one, with what the locked launch reads from
+/// the workspace's rows. Refused as [`workspace_builder_kind`] refuses.
+pub async fn workspace_factory_builder(
+    db: &yarvis_db::Db,
+    workspace_id: Uuid,
+) -> Result<FactoryBuilder, String> {
+    Ok(match workspace_builder_kind(db, workspace_id).await? {
+        BuilderKind::No => FactoryBuilder::No,
+        BuilderKind::App => FactoryBuilder::App,
+        BuilderKind::Locked => {
+            let pool = db.pool().map_err(|e| {
+                format!("couldn't tell how this workspace's factory builder launches: {e}")
+            })?;
+            FactoryBuilder::Locked(locked_workspace(pool, workspace_id).await?)
+        }
+    })
 }
 
 /// What a locked launch needs from the workspace's rows: its repos' clones,
