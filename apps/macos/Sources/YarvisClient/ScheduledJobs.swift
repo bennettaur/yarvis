@@ -267,6 +267,32 @@ public func describeRunDuration(_ run: ScheduledJobRun) -> String {
     return "\(Int((Double(ms) / 60_000).rounded()))m"
 }
 
+/// Whether the editor holds edits a switch to another job would lose: a draft
+/// that differs from what it opened with, the saved job or a blank one. A
+/// draft with no baseline counts as edited, so nothing unknown is dropped.
+public func jobDraftIsDirty(_ draft: ScheduledJobInput?, baseline: ScheduledJobInput?) -> Bool {
+    guard let draft else { return false }
+    return draft != baseline
+}
+
+/// Running on its schedule, or a Run now from this app still waiting. The
+/// list's `running` only changes when it is read again, after the run.
+public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {
+    status.running || startedHere.contains(status.id)
+}
+
+/// Run now answers only when the run ends, so a job already running would
+/// only answer "Already running.".
+public func canRunJobNow(_ status: ScheduledJobStatus?, startedHere: Set<String>) -> Bool {
+    guard let status else { return false }
+    return !jobIsRunning(status, startedHere: startedHere)
+}
+
+/// The jobs whose name or description holds every word of `query`.
+public func filterJobs(_ jobs: [ScheduledJobStatus], query: String) -> [ScheduledJobStatus] {
+    jobs.filter { searchMatches(query, [$0.job.name, $0.job.description]) }
+}
+
 extension YarvisClient {
     private static func agentJobPath(_ rest: String = "") -> String { sidecar("/api/jobs/agent-jobs\(rest)") }
 

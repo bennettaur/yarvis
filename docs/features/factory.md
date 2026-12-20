@@ -784,6 +784,161 @@ A builder on another harness leaves no Claude Code transcript, and neither does
 one whose transcript was deleted before the run ended. Its token and command
 counts show as **not recorded** rather than zero.
 
+## Container builders
+
+A builder can run in a Linux VM through Apple's open-source `container` CLI,
+with none of your credentials inside it. Builders don't run there yet: this
+part sets up the runtime and the images they will run from.
+
+**Settings → Repositories → Container builders** shows whether this Mac can
+run them:
+
+- a Mac with Apple silicon and macOS 26 or later;
+- the `container` CLI, installed from
+  [github.com/apple/container](https://github.com/apple/container), and its
+  service running (`container system start`, from a terminal). Yarvis never
+  installs it or starts the service;
+- Rosetta, which `container` uses for builds by default. Install it with
+  `softwareupdate --install-rosetta`, or turn it off: set `rosetta = false`
+  under `[build]` in `~/.config/container/config.toml`, then run
+  `container system stop` and `container system start`. Settings says
+  so when `container` is set to use it and it isn't installed;
+- Claude Code on the Mac, whose version the image installs, so a builder in
+  the container behaves like one on the Mac.
+
+Builders run from two images, each with a **Rebuild** and a **Check** button.
+Rebuilds are only ever started from there.
+
+- **The base image**: Debian with git, ripgrep, Rust, Bun, Node, Python with
+  `uv`, and Claude Code at your Mac's version. It also holds the
+  [bridge](#the-bridge), built from Yarvis's source when the image builds. Its recipe ships with Yarvis,
+  with Debian's image and the Rust, Bun and `uv` installers pinned to fixed
+  versions; Debian's packages still come from its mirrors when it builds.
+  A new Claude Code version or a new Yarvis recipe gives it a new tag, so
+  **Check** shows it out of date.
+- **A layer per repo**, for each repo with **Builds on Linux** on. It is
+  built from the repo's default branch as fetched at the time: your
+  **Container setup** [playbook](workspaces.md#repo-playbooks) runs as root
+  (system packages, toolchain versions, a database for the tests), then
+  `cargo fetch --locked` runs for each `Cargo.lock` and `bun install
+  --frozen-lockfile --ignore-scripts` for each `bun.lock`, so builders start
+  with their dependencies downloaded. Package install scripts don't run
+  unless your setup script runs them. Links in the repo are left out. The
+  repo and the setup script are mounted only for those steps, never copied
+  in, so the image keeps what the script installed and the downloaded
+  dependencies, not the source. Don't put secrets in the setup script:
+  whatever it installs stays in the image. Settings shows the commit it was
+  built from. **Check** fetches the default branch and says the layer is out
+  of date when its lockfiles, manifests, Cargo, Bun or npm config
+  (`.cargo/config.toml`, `bunfig.toml`, `.npmrc`) or script changed, or the
+  base image did; a change to the rest of the source doesn't count.
+
+A layer build runs your own script with the network on, inside the build
+VM. Fetching dependencies can run code from your default branch too: a
+`.cargo/config` credential provider, a toolchain path in `rust-toolchain`,
+or what `bunfig.toml` or `.npmrc` sets up. That is your trunk, trusted as
+your own work is; a PR's code never reaches an image build.
+
+Builders never need to become root, so after the setup script the layer
+clears every setuid and setgid bit and file capability, removes
+`/etc/sudoers.d`'s entries, and puts the bridge back from the base image.
+A setup that leaves an `/etc/ld.so.preload`, a sudoers rule for the
+builder, or a device node outside `/dev`, that changes the builder's or
+the bridge's account or groups, or that lets anyone but root change `/`,
+`/etc`, the account files, `/opt`, `/usr`, `/usr/local` or `/usr/local/bin`
+fails the build and says which. Yarvis starts the builder and the bridge
+by their numeric ids, so the account files aren't read at run time.
+
+Only one build of an image runs at a time, across every app instance on the
+Mac. A build stops after 50 minutes, and one whose server stopped mid-build
+is given up after 75 minutes. A failed rebuild keeps the last image it had.
+**Show build output** shows the end of the last build's output, with
+anything shaped like a credential removed; reading it needs a device with
+the admin scope. Stopping a build also stops the work in the build VM.
+
+### The bridge
+
+A container builder's VM has no network. Its only way out is the bridge: a
+small program in the base image (built from Yarvis's own source, at a pinned
+Rust version), started inside the container with `container exec`, whose
+input and output are a pipe to Yarvis. Inside, it listens on three loopback
+ports and passes each connection over the pipe. Yarvis treats every byte
+from it as hostile and lets through only:
+
+- **Yarvis's hooks and MCP endpoint**, as the build's own terminal: the
+  attention, permission, activity and session hooks, the Yarvis MCP tools,
+  and GitHub reads. `gh` in the container is the bridge too, and reads
+  GitHub through Yarvis the same way a locked builder's `gh` does. The
+  container never holds a Yarvis token: it sends placeholders, and Yarvis
+  drops them and adds the terminal's own. A hook that names another
+  terminal, or an attention hook that names any workspace but the run's, is
+  refused, and so is every other route (the browser routes, the channel).
+  Request bodies are capped at 1 MB.
+- **The model API**, at `ANTHROPIC_BASE_URL`: only `POST /v1/messages` and
+  `/v1/messages/count_tokens`, with the credential the line picks under
+  **Container model credential**, added on the way out:
+  - **API key**: the `factory_anthropic_api_key` secret. Give the factory a
+    key of its own, with a spend limit on its workspace.
+  - **Claude subscription**: the `factory_claude_oauth_token` secret, a token
+    from `claude setup-token`, sent as a bearer token. This hasn't been
+    checked against the API yet; if calls fail, use an API key.
+  - **A model server on this Mac**: the line's **Local model URL**, which
+    must be `http` or `https` on `localhost`, `127.0.0.1` or `[::1]`. No
+    credential is added.
+
+  Request bodies are capped at 32 MB. A line set to a local server can't be
+  saved without its URL, and a build whose line names a secret that isn't set
+  fails to start its bridge, saying which secret to add.
+
+  On a line with an API key or subscription, a request that would have
+  Anthropic's servers reach out for the builder is refused with a 400: an
+  image or document given by URL or file id, a server tool (web search and
+  fetch, code execution, Anthropic's bash, editor and computer tools, MCP
+  toolsets), or MCP servers, a code execution container or skills. Each
+  would let a builder send your code anywhere on your key. The check is a
+  list of what Claude Code sends, so a request field or source type it
+  doesn't know is refused too, and the field is logged. Only the
+  `anthropic-beta` values the pinned Claude Code sends go through; others
+  are dropped and logged once each as `[factory] bridge dropped the
+  anthropic-beta value …`, so a Claude Code update that needs a new one
+  shows there. The answer comes back with only the headers Claude Code
+  reads. A local server gets the body as sent. At most 8 requests upload at
+  once per build (another gets a 429), and an upload that stalls for a
+  minute or takes over 10 minutes is cut off. When builders run in
+  containers, their Claude Code settings will also deny WebSearch and
+  WebFetch.
+- **The package registries**, through `HTTPS_PROXY`: crates.io's index and
+  downloads (`index.crates.io`, `static.crates.io`, not the `crates.io` API
+  that `cargo publish` uses), npm
+  (`registry.npmjs.org`), PyPI (`pypi.org`, `files.pythonhosted.org`),
+  rustup (`static.rust-lang.org`) and Bun (`bun.sh`), on port 443 only.
+  Each name must resolve to a public address, and the TLS server name the
+  builder sends must be the host it asked for, or the tunnel is cut. GitHub
+  isn't on the list: a builder reads GitHub through `gh`, and Yarvis
+  publishes its commits. `api.anthropic.com` is refused here, since model
+  calls go through the model channel. A tunnel with nothing moving for two
+  minutes is closed.
+
+What the bridge doesn't stop:
+
+- **Domain fronting.** Yarvis sees the host a tunnel names, not what is
+  sent inside the TLS. A registry on a shared CDN may serve another site on
+  the same edge to a request whose inner `Host` names it.
+- **Publishing.** A builder can publish to npm, whose uploads go to the
+  same host as its downloads, if it has an npm token, and it can put anything in what
+  it publishes through its PR. Neither holds a credential Yarvis didn't
+  give it, but its code and its PR text are still its own.
+- **The pipe and the VM.** The bridge runs as a user of its own in the
+  container, so the builder can't read or write its pipe through `/proc`
+  or signal it. The bridge's protocol, Yarvis's HTTP handling and Apple's
+  VM are code that could have bugs. A builder that broke out of
+  the VM would be running as you.
+- **Spend.** A builder can make as many model calls as its time limit
+  allows, so the API key's own spend limit is the cap.
+- **Bad code.** The bridge keeps your credentials out of the container; it
+  doesn't make the builder's code right. The PR review and your own review
+  still decide what merges.
+
 ## Steps and reports
 
 Each run is made of steps, each one agent session doing one job. A refine

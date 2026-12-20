@@ -151,6 +151,20 @@ impl BuilderIsolation {
     }
 }
 
+/// What a container builder's model calls are sent with. The credential
+/// stays on the host: the bridge adds it to each request on the way out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerCredential {
+    /// The `factory_anthropic_api_key` secret.
+    #[default]
+    ApiKey,
+    /// The `factory_claude_oauth_token` secret, from `claude setup-token`.
+    OauthToken,
+    /// A model server on this Mac, at the line's `localModelUrl`.
+    Local,
+}
+
 /// Run gate A: whether the user approves the criteria before the build.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -275,6 +289,13 @@ pub struct FactoryLine {
     /// `minBuilderIsolation` can raise it for that repo's runs.
     #[serde(default)]
     pub builder_isolation: BuilderIsolation,
+    /// What a container builder's model calls are sent with.
+    #[serde(default)]
+    pub container_credential: ContainerCredential,
+    /// The model server a `local` container credential sends to: plain or
+    /// TLS HTTP on this Mac's loopback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_model_url: Option<String>,
 }
 
 /// Parses `factoryLines` one entry at a time, dropping any that doesn't fit,
@@ -393,6 +414,7 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
         if let Some(feeder) = &line.feeder {
             validate_feeder(line, feeder)?;
         }
+        validate_local_model(line)?;
         if !line.builder_isolation.is_available() {
             return Err(format!(
                 "line \"{}\": {}",
@@ -402,6 +424,43 @@ pub fn validate_shape(lines: &mut [FactoryLine]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A `local` credential needs a loopback URL, since the bridge sends the
+/// builder's prompts there with no credential of its own.
+fn validate_local_model(line: &FactoryLine) -> Result<(), String> {
+    let id = &line.id;
+    if let Some(url) = &line.local_model_url
+        && !is_loopback_model_url(url)
+    {
+        return Err(format!(
+            "line \"{id}\": the local model URL must be http or https on localhost, \
+             127.0.0.1 or [::1], with no user, query or fragment"
+        ));
+    }
+    if line.container_credential == ContainerCredential::Local && line.local_model_url.is_none() {
+        return Err(format!(
+            "line \"{id}\": a local model credential needs the model server's URL"
+        ));
+    }
+    Ok(())
+}
+
+pub fn is_loopback_model_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && matches!(
+            url.host(),
+            Some(url::Host::Domain("localhost"))
+                | Some(url::Host::Ipv4(std::net::Ipv4Addr::LOCALHOST))
+                | Some(url::Host::Ipv6(std::net::Ipv6Addr::LOCALHOST))
+        )
 }
 
 fn validate_feeder(line: &FactoryLine, feeder: &Feeder) -> Result<(), String> {
@@ -498,6 +557,62 @@ mod tests {
         }))
         .unwrap();
         assert!(parsed.labels.is_empty());
+    }
+
+    #[test]
+    fn a_line_saved_before_container_credentials_uses_the_api_key() {
+        let line = line();
+        assert_eq!(line.container_credential, ContainerCredential::ApiKey);
+        assert_eq!(line.local_model_url, None);
+        let parsed: FactoryLine = serde_json::from_value(json!({
+            "id": "x", "name": "x", "priority": "low", "repos": [Uuid::nil()],
+            "harness": "claude", "merge": "ask",
+            "inFlight": { "limit": 1, "mode": "hold" },
+            "containerCredential": "oauthToken"
+        }))
+        .unwrap();
+        assert_eq!(parsed.container_credential, ContainerCredential::OauthToken);
+    }
+
+    #[test]
+    fn a_local_model_must_be_on_loopback() {
+        for url in [
+            "http://localhost:11434",
+            "http://127.0.0.1:1234/v1",
+            "https://[::1]:8443",
+        ] {
+            let mut good = line();
+            good.container_credential = ContainerCredential::Local;
+            good.local_model_url = Some(url.into());
+            validate_shape(&mut [good]).unwrap_or_else(|e| panic!("{url}: {e}"));
+        }
+        let mut missing = line();
+        missing.container_credential = ContainerCredential::Local;
+        assert!(
+            validate_shape(&mut [missing])
+                .unwrap_err()
+                .contains("needs the model server's URL")
+        );
+        for url in [
+            "http://192.168.1.10:11434",
+            "http://localhost.evil.example",
+            "http://127.0.0.2:1234",
+            "http://user:pw@localhost:1234",
+            "http://localhost:1234/?key=x",
+            "http://localhost:1234/#x",
+            "file:///tmp/socket",
+            "ftp://localhost",
+            "not a url",
+        ] {
+            let mut bad = line();
+            bad.container_credential = ContainerCredential::Local;
+            bad.local_model_url = Some(url.into());
+            let error = validate_shape(&mut [bad]).unwrap_err();
+            assert!(
+                error.contains("the local model URL must be"),
+                "{url}: {error}"
+            );
+        }
     }
 
     #[test]

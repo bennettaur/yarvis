@@ -171,8 +171,64 @@ describe("FactoryLinesSection", () => {
         feeder: null,
         confirmFed: true,
         builderIsolation: "host",
+        containerCredential: "apiKey",
       },
     ]);
+    unmount();
+  });
+
+  it("sends a container builder's model calls to a local server when the line says so", async () => {
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const credential = () =>
+      host.querySelector<HTMLSelectElement>("[aria-label='Container model credential']");
+    await waitFor(() => credential() !== null, "the credential picker");
+    expect(host.querySelector("[aria-label='Local model URL']")).toBeNull();
+    const select = credential();
+    if (!select) throw new Error("no credential picker");
+    select.value = "local";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(
+      () => host.querySelector("[aria-label='Local model URL']") !== null,
+      "the URL field",
+    );
+    const url = host.querySelector<HTMLInputElement>("[aria-label='Local model URL']");
+    if (!url) throw new Error("no URL field");
+    type(url, "http://127.0.0.1:11434");
+    await waitFor(() => url.value === "http://127.0.0.1:11434", "the typed URL");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]).toEqual({
+      ...SAVED,
+      containerCredential: "local",
+      localModelUrl: "http://127.0.0.1:11434",
+    });
+    unmount();
+  });
+
+  it("shows a saved local line's URL, and drops it when the credential changes", async () => {
+    stored.factoryLines = [
+      { ...SAVED, containerCredential: "local", localModelUrl: "http://localhost:1234" },
+    ];
+    const { host, unmount } = await mountForInteraction(createElement(FactoryLinesSection));
+    const url = () => host.querySelector<HTMLInputElement>("[aria-label='Local model URL']");
+    await waitFor(() => url()?.value === "http://localhost:1234", "the saved URL");
+    const select = host.querySelector<HTMLSelectElement>(
+      "[aria-label='Container model credential']",
+    );
+    if (!select) throw new Error("no credential picker");
+    select.value = "apiKey";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitFor(() => url() === null, "the URL field to go");
+    button(host, "Save lines").click();
+    await waitFor(() => host.textContent?.includes("Lines saved.") ?? false, "the save");
+    const saved = [...calls].reverse().find((c) => c.command === "set_factory_lines")?.args as {
+      lines: FactoryLine[];
+    };
+    expect(saved.lines[0]?.containerCredential).toBe("apiKey");
+    expect(saved.lines[0]?.localModelUrl ?? null).toBeNull();
     unmount();
   });
 

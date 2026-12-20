@@ -70,6 +70,9 @@ risk (it is the only proof a tricky behaviour works).
   have none. Order by importance.
 - `path` must be one of the changed files, exactly as listed in `index.md`; for a
   rename (`old -> new`), the new path. Anything else is dropped.
+- `purpose`: at most 25 words, what this file's change does or is trying to
+  do: "Caps each refund at the amount captured." Say what the code does, not
+  what the description claims, and don't repeat `reason` or `why`.
 - `reason`: at most 20 words, the question the reviewer should answer while
   reading, specific enough that they know when they have answered it. Name
   the input or case and the outcome to confirm: "Does a partial refund
@@ -104,6 +107,7 @@ Reply with one JSON object and nothing else:
   "mustRead": [
     {
       "path": "src/x.ts",
+      "purpose": "…",
       "reason": "…",
       "why": "…",
       "lines": { "start": 10, "end": 42 },
