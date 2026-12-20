@@ -77,6 +77,9 @@ pub struct SpawnRequest {
     pub args: Vec<String>,
     /// The child's whole environment; nothing is inherited.
     pub env: Vec<(String, String)>,
+    /// Where the child runs. Never the server's own working directory, which
+    /// can be deleted under it, and `uv` refuses to start in a missing one.
+    pub cwd: PathBuf,
     /// Keeps a pipe to the child's stdin open until it exits, so the child
     /// can treat its closing as the signal to stop.
     pub keep_stdin: bool,
@@ -102,6 +105,7 @@ pub fn spawn_child(request: SpawnRequest, sink: ChildSink) -> io::Result<Option<
         .args(&request.args)
         .env_clear()
         .envs(request.env)
+        .current_dir(&request.cwd)
         .process_group(0)
         .stdin(if request.keep_stdin {
             Stdio::piped()
@@ -260,4 +264,41 @@ fn install_exit_hook() {
             libc::atexit(kill_children_at_exit);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn runs_the_child_in_the_requested_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let done_tx = Mutex::new(Some(done_tx));
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let sink: ChildSink = {
+            let output = output.clone();
+            Arc::new(move |event| match event {
+                ChildEvent::Stdout(bytes) => output.lock().unwrap().extend(bytes),
+                ChildEvent::Close(_) => {
+                    if let Some(tx) = done_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+                _ => {}
+            })
+        };
+        let request = SpawnRequest {
+            program: "/bin/pwd".into(),
+            args: vec!["-P".into()],
+            env: Vec::new(),
+            cwd: cwd.clone(),
+            keep_stdin: false,
+        };
+        spawn_child(request, sink).unwrap();
+        done_rx.await.unwrap();
+        let printed = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(printed.trim(), cwd.to_string_lossy());
+    }
 }

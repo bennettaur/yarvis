@@ -255,6 +255,7 @@ impl TurnDetector {
                 path.to_string_lossy().into_owned(),
             ],
             env,
+            cwd: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             keep_stdin: true,
         };
 
