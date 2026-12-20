@@ -68,6 +68,8 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/questions", Methods::Writes, Scope::Approve),
     ("/api/heads-down/questions", Methods::Writes, Scope::Approve),
+    // Answering a factory request is answering an agent's question.
+    ("/api/factory/requests", Methods::Writes, Scope::Approve),
     (
         "/api/review-workspaces/*/prs/*/setup",
         Methods::Writes,
@@ -95,6 +97,22 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/chat/config", Methods::Writes, Scope::Admin),
     ("/api/wip/config", Methods::Writes, Scope::Admin),
+    ("/api/factory/config", Methods::Writes, Scope::Admin),
+    // A build's output is the repo's own build log.
+    (
+        "/api/factory/containers/base/output",
+        Methods::All,
+        Scope::Admin,
+    ),
+    (
+        "/api/factory/containers/repos/*/output",
+        Methods::All,
+        Scope::Admin,
+    ),
+    // A rebuild runs the repo's container setup script and spends minutes of CPU.
+    ("/api/factory/containers", Methods::Writes, Scope::Admin),
+    // Spends the user's GitHub token on a lookup only the line editor needs.
+    ("/api/factory/github-user-id", Methods::All, Scope::Admin),
     ("/api/voice/config", Methods::Writes, Scope::Admin),
     ("/api/voice/server", Methods::Writes, Scope::Admin),
     ("/api/jobs/config", Methods::Writes, Scope::Admin),
@@ -112,6 +130,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
     ),
     ("/api/heads-down/routines", Methods::Writes, Scope::Admin),
     ("/api/specialists", Methods::Writes, Scope::Admin),
+    // Repo playbooks reach unattended factory builders unfenced, so writes stay admin.
     ("/api/repos", Methods::Writes, Scope::Admin),
 ];
 
@@ -401,6 +420,7 @@ mod tests {
             (Method::GET, "/api/mcp-endpoint/connection"),
             (Method::GET, "/api/calendar/auth-url"),
             (Method::PUT, "/api/revert-investigations/settings"),
+            (Method::PUT, "/api/factory/config"),
         ] {
             assert_eq!(
                 required_scope(&method, path),
@@ -428,6 +448,7 @@ mod tests {
             "/api/attention/permissions/p1",
             "/api/questions/q1/answer",
             "/api/heads-down/questions/q1/dismiss",
+            "/api/factory/requests/r1/answer",
             "/api/review-workspaces/w1/prs/p1/setup",
         ] {
             assert_eq!(
@@ -622,5 +643,17 @@ mod tests {
         // A token the server doesn't know is still this device's 401.
         let response = send("not-a-token".into()).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn looking_up_a_github_user_id_needs_admin() {
+        assert_eq!(
+            required_scope(&Method::GET, "/api/factory/github-user-id"),
+            Scope::Admin
+        );
+        assert_eq!(
+            required_scope(&Method::GET, "/api/factory/feed-skips"),
+            Scope::Read
+        );
     }
 }

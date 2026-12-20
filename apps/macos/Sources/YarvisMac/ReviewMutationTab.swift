@@ -14,6 +14,8 @@ final class ReviewMutationModel: ReviewTabModel {
     private(set) var loading = false
     private(set) var loadError: String?
     private(set) var config = MutationTestingConfig.defaults
+    /// The settings couldn't be read, so the start panel's figures are the defaults.
+    private(set) var configError: String?
     /// The pass this tab started, followed before the stored state says it runs.
     private(set) var startedId: String?
     private(set) var progress: MutationProgress?
@@ -68,7 +70,14 @@ final class ReviewMutationModel: ReviewTabModel {
     }
 
     func loadConfig() {
-        run("config") { [self] in if let c = try? await client.mutationTestingConfig() { config = c } }
+        run("config") { [self] in
+            do {
+                config = try await client.mutationTestingConfig()
+                configError = nil
+            } catch {
+                if !Task.isCancelled { configError = error.localizedDescription }
+            }
+        }
     }
 
     /// The tab came on screen: follow the pass, if one is going.
@@ -251,6 +260,10 @@ struct ReviewMutationTab: View {
         let c = model.config
         return VStack(alignment: .leading, spacing: 8) {
             Text("Claude Code plans up to \(c.maxMutants) small changes to the code this PR touches, then the PR's own tests run against each one. Planning and explaining what survives are budgeted at \(reportMoney(c.planningBudgetUsd + c.explanationBudgetUsd)) and may cost more; the tests run many times, so this can take a while.")
+            if let error = model.configError {
+                Text("Couldn't read the mutation testing settings, so these are the defaults: \(error)")
+                    .font(.caption).foregroundStyle(.orange)
+            }
             if confirmRunTests {
                 Text("This repo has no setup script, so the tests run on the checkout as it is. Starting is your agreement to run this PR's tests.")
                     .foregroundStyle(.orange)
@@ -307,7 +320,7 @@ private struct ReviewMutationProgressView: View {
                 }
             }
             if let activity = progress.activity {
-                Text(activity).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                Text(activity).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).help(activity)
             }
             if let error = progress.error { ReviewErrorText(error) }
             ForEach(progress.baselines.filter { !$0.passed }) { b in

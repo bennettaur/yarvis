@@ -163,6 +163,11 @@ impl Db {
 
     /// Brings the schema up to date. Safe to run from two processes at once.
     pub async fn migrate(&self) -> Result<(), DbError> {
+        self.migrate_through(None).await
+    }
+
+    /// Runs the migrations up to and including `last`, or all of them.
+    async fn migrate_through(&self, last: Option<i64>) -> Result<(), DbError> {
         // Every schema's tables use pgvector, and the extension lives in
         // `public` whichever schema the tables go in. Under the lock because
         // two concurrent `IF NOT EXISTS` creates can still collide.
@@ -175,6 +180,15 @@ impl Db {
             .await?;
         tx.commit().await?;
         let mut migrator = migrator();
+        if let Some(last) = last {
+            let kept: Vec<_> = migrator
+                .migrations
+                .iter()
+                .filter(|m| m.version <= last)
+                .cloned()
+                .collect();
+            migrator.migrations = kept.into();
+        }
         // Schema-qualified, so it can never resolve to the server's own
         // `yarvis_server._sqlx_migrations`.
         migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema()));
@@ -262,6 +276,18 @@ pub mod testing {
                  such as postgres://localhost:5432/yarvis_test"
             )
         })
+    }
+
+    /// A database on a new, empty schema, migrated only up to and including
+    /// `version`, for testing what a later migration does to existing rows.
+    /// Call [`Db::migrate`] to run the rest.
+    pub async fn db_migrated_through(version: i64) -> Db {
+        let schema = new_schema().await;
+        let db = Db::connect_lazy_in(&test_database_url(), Some(&schema)).unwrap();
+        db.migrate_through(Some(version))
+            .await
+            .expect("couldn't migrate the test schema");
+        db
     }
 
     /// A migrated database on a new, empty schema.

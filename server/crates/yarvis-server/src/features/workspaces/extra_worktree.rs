@@ -35,6 +35,9 @@ pub struct AddExtraWorktreeResult {
     pub branch: String,
     /// The remote branch it was checked out from or cut from, as `origin/<name>`.
     pub started_from: String,
+    /// What the agent should know before using it, when anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 const RESERVED_FIRST_SEGMENTS: [&str; 6] = ["origin", "refs", "heads", "remotes", "tags", "head"];

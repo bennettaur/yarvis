@@ -10,7 +10,8 @@ import {
   type SinceReview,
 } from "../../../lib/reviewWorkspaces/sinceReview";
 import { mountForInteraction, renderToHtml, textOf, waitFor } from "../../../test/render";
-import { resetReviewApi, stubReviewApi } from "../../../test/reviewWorkspacesApi";
+import { resetReviewApi } from "../../../test/reviewWorkspacesApi";
+import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
 import SinceReviewTab, { markSourceText, SinceReviewView, summaryLine } from "./SinceReviewTab";
 import type { TabContext, TabSpec } from "./types";
 
@@ -95,6 +96,7 @@ let unmount = () => {};
 afterEach(() => {
   unmount();
   resetReviewApi();
+  resetSidecarApi();
   opened.length = 0;
 });
 
@@ -182,21 +184,42 @@ describe("SinceReviewTab", () => {
       headSha: sha("b"),
       upToDate: false,
     });
+    // Answered at the server client rather than through `stubReviewApi`: on CI's
+    // Linux runners that module stub didn't reach the tab, and the click went to
+    // the real client.
     const marked: string[] = [];
-    stubReviewApi({
-      markReviewedHere: async (_ws, prId) => {
-        marked.push(prId);
-        return { ...since().mark, headSha: sha("b"), source: "manual" };
+    stubSidecarApi({
+      sidecarFetch: async (path: string, init?: RequestInit) => {
+        const mark = { ...since().mark, headSha: sha("b"), source: "manual" };
+        if (init?.method === "POST") marked.push(path);
+        // The POST answers with the mark; the re-read that follows it, with the review it made.
+        const body =
+          init?.method === "POST"
+            ? mark
+            : { mark, shaExists: true, headSha: sha("b"), upToDate: true };
+        return new Response(JSON.stringify(body), {
+          headers: { "content-type": "application/json" },
+        });
       },
     });
     const mounted = await mountForInteraction(createElement(SinceReviewTab, { ctx }));
     unmount = mounted.unmount;
     expect(mounted.host.textContent).toContain("No review of this pull request is recorded yet");
-    [...mounted.host.querySelectorAll("button")]
-      .find((b) => b.textContent === "Mark reviewed here")
-      ?.click();
+    const markButton = () =>
+      [...mounted.host.querySelectorAll("button")].find(
+        (b) => b.textContent === "Mark reviewed here" && !b.disabled,
+      );
+    await waitFor(
+      () => markButton() !== undefined,
+      `the mark button (tab shows: ${mounted.host.textContent})`,
+    );
+    markButton()?.click();
     await waitFor(() => marked.length > 0, "the mark");
-    expect(marked).toEqual(["pr1"]);
+    expect(marked).toEqual(["/api/review-workspaces/ws/prs/pr1/review-mark"]);
+    await waitFor(
+      () => mounted.host.textContent?.includes("Nothing has changed since you reviewed") ?? false,
+      "the re-read after marking",
+    );
   });
 
   it("says when nothing has changed since the review", async () => {

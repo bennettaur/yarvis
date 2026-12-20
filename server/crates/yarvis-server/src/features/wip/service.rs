@@ -485,6 +485,7 @@ mod tests {
             repo_names: vec!["app".into()],
             prs: Vec::new(),
             last_active_at: None,
+            code_in_container: false,
         }
     }
 

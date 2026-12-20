@@ -22,8 +22,12 @@ final class VoiceModel {
     private(set) var providers: [VoiceProviderInfo] = []
     private(set) var chatProviders: [ProviderInfo] = []
     private(set) var takes: [StudioTake] = []
-    private(set) var server: SpeechServerStatus?
+    var server: SpeechServerStatus? { serverCheck.status }
     private(set) var localModels: [LocalModelStatus] = []
+    /// A full load is running, so the page shows a spinner until the config arrives.
+    private(set) var loading = false
+    /// The last status check; `server` is its status.
+    private(set) var serverCheck = SpeechServerCheck()
     /// The first failed read, in the web's order, or a failed config save.
     private var loadErrors: [String: String] = [:]
     private var saveError: String?
@@ -74,9 +78,14 @@ final class VoiceModel {
         saveError ?? ["config", "voices", "providers", "chatProviders", "takes"].lazy.compactMap { self.loadErrors[$0] }.first
     }
 
+    /// The config read's failure, which keeps the voices and studio off the page.
+    var configError: String? { loadErrors["config"] }
+
     // MARK: Loading
 
     func load() async {
+        loading = true
+        defer { loading = false }
         let client = client
         async let config = attempt { try await client.voiceConfig() }
         async let voices = attempt { try await client.voiceProfiles() }
@@ -112,18 +121,17 @@ final class VoiceModel {
         }
     }
 
-    /// The server's own failures show on its card, so a failed read only
-    /// keeps the last status.
+    /// A failed status read is kept as unknown (`SpeechServerCheck`); a
+    /// failed models read keeps the last list.
     func refreshServer() async {
-        async let status = try? client.speechServer()
-        async let models = try? client.localSpeechModels()
-        let (s, m) = await (status, models)
+        let client = client
+        async let statusRead = attempt { try await client.speechServer() }
+        async let modelsRead = try? client.localSpeechModels()
+        let (statusResult, models) = await (statusRead, modelsRead)
         guard !stopped else { return }
-        if let s {
-            if s.port != server?.port { portText = String(s.port) }
-            server = s
-        }
-        if let m { localModels = m }
+        if case .success(let status) = statusResult, status.port != server?.port { portText = String(status.port) }
+        serverCheck.apply(statusResult)
+        if let models { localModels = models }
     }
 
     /// Polls while the server starts or a model downloads, for as long as the

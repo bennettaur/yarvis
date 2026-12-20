@@ -65,6 +65,11 @@ pub enum AttentionNavTarget {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab: Option<ReviewWorkspaceTab>,
     },
+    /// A factory run, on the Factory page.
+    #[serde(rename_all = "camelCase")]
+    Factory {
+        run_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +149,7 @@ impl AttentionNavTarget {
                 uuid("workspaceId", workspace_id)?;
                 uuid("prId", pr_id)
             }
+            Self::Factory { run_id } => uuid("runId", run_id),
         }
     }
 }

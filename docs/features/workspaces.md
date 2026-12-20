@@ -51,10 +51,19 @@ Set the `YARVIS_WORKSPACES_ROOT` environment variable to use another folder.
 
 ### Repo playbooks
 
-Each repo can carry a prompt for each step of shipping a PR, from CI to
-production, one text area each under **Settings → Repositories →
-Playbooks**:
+Each repo can carry prompts for working in it and for each step of shipping
+a PR, from CI to production, one text area each under **Settings →
+Repositories → Playbooks**:
 
+- **Build and test**: how to build, lint and run tests locally beyond the
+  setup script, and which commands are slow or flaky. The
+  [factory](factory.md) puts it in every builder's brief for the repo.
+- **Tooling**: the tools to use in the repo and what each is for, such as
+  CLIs, internal dashboards and MCP servers by name. The factory's briefs
+  carry it too.
+- **Container setup**: a shell script run as root when the repo's
+  [container image](factory.md#container-builders) is built. It shows only
+  for a repo that builds in a container.
 - **CI**: how to handle failing or flaky checks.
 - **Pick a reviewer**: who should review a PR, and how to choose.
 - **Review feedback**: how to handle review comments and change requests.
@@ -454,7 +463,10 @@ Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
 Each row shows the workspace's status and a badge for each pull request linked
-to it. A repo can have several: one per layer of a stack, an earlier PR on the
+to it. A factory build that runs in a container shows **In container**: its
+code is in the container, not on this Mac, so the workspace has no files,
+changes or worktrees column, and you can't start a session in it (see
+[Running a build in a container](factory.md#running-a-build-in-a-container)). A repo can have several: one per layer of a stack, an earlier PR on the
 same branch, or one linked by number. The badge shows whatever needs acting on first, so a red build on
 an approved PR still reads as failing. Hover a badge to see the repo, PR number
 and state.
@@ -735,7 +747,8 @@ The merge is all or nothing on GitHub's side. If any PR in range can't merge,
 none do, and you see the reason `gh` gave. If the stack changes between your
 confirmation and the merge (an agent restacking in the same worktree, say), the
 merge is refused rather than landing a different set than the one you agreed
-to.
+to. So is a merge where any of those PRs gained commits since the page last
+loaded the stack: reload it, look at what changed, and merge again.
 
 It runs `gh stack merge`. Without the CLI, the button is replaced by a line
 saying so. `gh pr merge` doesn't work on a stack.

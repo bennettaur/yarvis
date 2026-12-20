@@ -210,14 +210,47 @@ impl LlmError {
     }
 }
 
+/// Credential shapes with a prefix ordinary text and code don't carry, and
+/// what each one is. [`redact_secrets`] redacts every one. The factory checks
+/// what it publishes against them alone, since the name-based patterns below
+/// (`token = …`) match ordinary source code.
+///
+/// The optional `c` on `sk-` covers Cerebras keys: `\b` won't fire between `c`
+/// and `sk-`, so a bare `sk-` pattern silently misses them.
+const CREDENTIAL_SHAPES: [(&str, &str); 8] = [
+    (
+        r"\bc?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,}",
+        "an API key",
+    ),
+    (r"\bhf_[A-Za-z0-9]{16,}", "a Hugging Face token"),
+    (r"\bgh[pousr]_[A-Za-z0-9_]{16,}", "a GitHub token"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{16,}", "a GitHub token"),
+    (r"\bnpm_[A-Za-z0-9]{36}", "an npm token"),
+    (r"\bglpat-[A-Za-z0-9_-]{20,}", "a GitLab token"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "an AWS access key"),
+    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "a private key"),
+];
+
+static CREDENTIAL_SHAPE_REGEXES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    CREDENTIAL_SHAPES
+        .into_iter()
+        .map(|(pattern, kind)| (Regex::new(pattern).expect("valid regex"), kind))
+        .collect()
+});
+
+/// [`CREDENTIAL_SHAPES`], compiled, each with what it is ("a GitHub token").
+pub fn credential_shapes() -> &'static [(Regex, &'static str)] {
+    &CREDENTIAL_SHAPE_REGEXES
+}
+
 /// Patterns redacted from error text before it reaches a log, the UI, or the
 /// detail a user copies into a bug report. Covers Authorization headers (raw or
 /// JSON-encoded, which is how a gateway echoes back the request it rejected),
-/// common API-key shapes, anything named like a credential whatever its format,
-/// a credential in a query string, Set-Cookie, and a Postgres connection string
-/// with embedded credentials.
+/// the [`CREDENTIAL_SHAPES`], anything named like a credential whatever its
+/// format, a credential in a query string, Set-Cookie, and a Postgres
+/// connection string with embedded credentials.
 static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    let patterns: [(&str, &str); 12] = [
+    let patterns: [(&str, &str); 10] = [
         (
             r#"(?i)(authorization"?\s*[:=]\s*"?\s*bearer\s+)[^\s",}]+"#,
             "${1}[redacted]",
@@ -253,18 +286,21 @@ static REDACT_PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
             r"(?i)(postgres(?:ql)?://[^:@/\s]+:)[^@\s]+(@)",
             "${1}[redacted]${2}",
         ),
-        // The optional `c` covers Cerebras keys: `\b` won't fire between `c` and
-        // `sk-`, so a bare `sk-` pattern silently misses them.
+        // A password in any URL's userinfo, as a git remote or registry URL carries it.
         (
-            r"\b(c?sk-(?:proj-|ant-|or-)?[A-Za-z0-9_-]{16,})\b",
-            "[redacted-token]",
+            r"(?i)\b([a-z][a-z0-9+.-]*://[^:@/\s]+:)[^@\s/]+(@)",
+            "${1}[redacted]${2}",
         ),
-        (r"\b(hf_[A-Za-z0-9]{16,})\b", "[redacted-token]"),
-        (r"\b(ghp_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
-        (r"\b(github_pat_[A-Za-z0-9_]{16,})\b", "[redacted-token]"),
+        // A bearer token printed outside an Authorization header, as in a build log.
+        (r"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}[redacted]"),
     ];
     patterns
         .into_iter()
+        .chain(
+            CREDENTIAL_SHAPES
+                .into_iter()
+                .map(|(pattern, _)| (pattern, "[redacted-token]")),
+        )
         .map(|(pattern, replacement)| (Regex::new(pattern).expect("valid regex"), replacement))
         .collect()
 });
@@ -497,6 +533,29 @@ mod tests {
     }
 
     #[test]
+    fn redacts_every_credential_shape_and_names_it() {
+        for (token, kind) in [
+            ("ghs_ABCDEFGHIJKLMNOPQRSTUV", "a GitHub token"),
+            ("gho_ABCDEFGHIJKLMNOPQRSTUV", "a GitHub token"),
+            ("npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "an npm token"),
+            ("glpat-ABCDEFGHIJKLMNOPQRST", "a GitLab token"),
+            ("AKIAABCDEFGHIJKLMNOP", "an AWS access key"),
+            ("-----BEGIN OPENSSH PRIVATE KEY-----", "a private key"),
+        ] {
+            assert_eq!(
+                redact_secrets(&format!("x {token} y")),
+                "x [redacted-token] y"
+            );
+            let named: Vec<_> = credential_shapes()
+                .iter()
+                .filter(|(pattern, _)| pattern.is_match(token))
+                .map(|(_, kind)| *kind)
+                .collect();
+            assert_eq!(named, [kind], "{token}");
+        }
+    }
+
+    #[test]
     fn describe_returns_just_the_message_for_a_plain_error() {
         assert_eq!(describe_error(&LlmError::Config("nope".into())), "nope");
     }
@@ -582,6 +641,49 @@ mod tests {
         let out = error_detail(&error);
         assert!(out.contains("[redacted-token]"));
         assert!(!out.contains("abcdef0123456789"));
+    }
+
+    #[test]
+    fn redacts_the_credentials_a_build_log_can_print() {
+        // Built at run time, so the source holds nothing a secret scanner
+        // takes for a real token.
+        let body = "0123456789abcdefABCDEF";
+        let secrets = [
+            "https://x-access-token:s3cr3tvalue@github.com/acme/widget.git".to_string(),
+            format!("gho_{body}"),
+            format!("ghs_{body}"),
+            format!("ghu_{body}"),
+            format!("ghr_{body}"),
+            format!("npm_{body}0123456789abcd"),
+            format!("glpat-{}", &body[..20]),
+            format!("AKIA{}", "IOSFODNN7EXAMPLE"),
+            "curl -H Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig".to_string(),
+        ];
+        for line in &secrets {
+            let out = redact_secrets(line);
+            assert!(out.contains("[redacted"), "{line} -> {out}");
+        }
+        let url = redact_secrets("fetching https://user:hunter2pass@registry.example.com/pkg");
+        assert!(!url.contains("hunter2pass"), "{url}");
+        assert!(
+            url.contains("https://user:[redacted]@registry.example.com/pkg"),
+            "{url}"
+        );
+        for secret in [
+            "0123456789abcdefABCDEF",
+            "IOSFODNN7EXAMPLE",
+            "eyJhbGciOiJIUzI1NiJ9",
+        ] {
+            assert!(
+                !secrets
+                    .iter()
+                    .any(|line| redact_secrets(line).contains(secret)),
+                "{secret} survived"
+            );
+        }
+        // Ordinary build output stays as it was.
+        let plain = "Compiling serde v1.0.0 (https://github.com/serde-rs/serde)";
+        assert_eq!(redact_secrets(plain), plain);
     }
 
     #[test]

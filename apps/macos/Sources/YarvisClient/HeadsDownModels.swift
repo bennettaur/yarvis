@@ -86,14 +86,14 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
     public var nextPassAt: String?
     public var openQuestionCount: Int
     /// Passes started since local midnight, in any run.
-    public var passesToday: Int?
+    public var passesToday: Int
     /// The daily pass limit; nil for none.
     public var maxPassesPerDay: Int?
     /// Nil when no model is usable.
     public var model: HeadsDownPassModel?
 
     public init(run: HeadsDownRun?, lastPass: HeadsDownPass? = nil, nextPassAt: String? = nil,
-                openQuestionCount: Int = 0, passesToday: Int? = nil, maxPassesPerDay: Int? = nil,
+                openQuestionCount: Int = 0, passesToday: Int = 0, maxPassesPerDay: Int? = nil,
                 model: HeadsDownPassModel? = nil) {
         self.run = run
         self.lastPass = lastPass
@@ -102,6 +102,22 @@ public struct HeadsDownState: Codable, Sendable, Equatable {
         self.passesToday = passesToday
         self.maxPassesPerDay = maxPassesPerDay
         self.model = model
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case run, lastPass, nextPassAt, openQuestionCount, passesToday, maxPassesPerDay, model
+    }
+
+    // The pass count and limit default, so a server from before the daily limit still decodes.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        run = try c.decodeIfPresent(HeadsDownRun.self, forKey: .run)
+        lastPass = try c.decodeIfPresent(HeadsDownPass.self, forKey: .lastPass)
+        nextPassAt = try c.decodeIfPresent(String.self, forKey: .nextPassAt)
+        openQuestionCount = try c.decode(Int.self, forKey: .openQuestionCount)
+        passesToday = try c.decodeIfPresent(Int.self, forKey: .passesToday) ?? 0
+        maxPassesPerDay = try c.decodeIfPresent(Int.self, forKey: .maxPassesPerDay)
+        model = try c.decodeIfPresent(HeadsDownPassModel.self, forKey: .model)
     }
 }
 
@@ -179,6 +195,21 @@ public struct WorkingHours: Codable, Sendable, Equatable {
     public static let standard = WorkingHours(days: [1, 2, 3, 4, 5], start: "09:00", end: "17:00")
 }
 
+/// Hours every day when passes are rarer and routines can opt out.
+public struct NightShift: Codable, Sendable, Equatable {
+    /// "HH:MM".
+    public var start: String
+    public var end: String
+
+    public init(start: String, end: String) {
+        self.start = start
+        self.end = end
+    }
+
+    /// What ticking Night shift starts from, as on the web.
+    public static let standard = NightShift(start: "23:00", end: "07:00")
+}
+
 public struct HeadsDownConfig: Codable, Sendable, Equatable {
     public var minSleepMinutes: Int
     public var maxSleepMinutes: Int
@@ -193,12 +224,29 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
     public var guidance: String?
     /// 0 turns routines off.
     public var maxRoutinesPerPass: Int
+    /// How long a ship stream watches production after its deploy. 0 for no minimum.
+    public var shipMonitorWindowMinutes: Int
+    /// How often it looks while watching.
+    public var shipCheckEveryMinutes: Int
+    /// Start a run whenever none is going, including after a restart. Stopping turns it off.
+    public var alwaysOn: Bool
+    /// Nil for no night shift.
+    public var nightShift: NightShift?
+    public var nightShiftMinSleepMinutes: Int
+    /// The most passes in one day. Nil for no limit.
+    public var maxPassesPerDay: Int?
+
+    /// What ticking "Limit passes per day" starts from, as on the web.
+    public static let defaultDailyPasses = 100
 
     /// The defaults are the server's.
     public init(minSleepMinutes: Int = 5, maxSleepMinutes: Int = 120, idleSleepMinutes: Int = 60,
                 workingHours: WorkingHours? = .standard, userAwayAfterMinutes: Int = 120,
                 passTimeoutMinutes: Int = 20, provider: String? = nil, model: String? = nil,
-                guidance: String? = nil, maxRoutinesPerPass: Int = 2) {
+                guidance: String? = nil, maxRoutinesPerPass: Int = 2,
+                shipMonitorWindowMinutes: Int = 60, shipCheckEveryMinutes: Int = 15,
+                alwaysOn: Bool = false, nightShift: NightShift? = nil,
+                nightShiftMinSleepMinutes: Int = 120, maxPassesPerDay: Int? = nil) {
         self.minSleepMinutes = minSleepMinutes
         self.maxSleepMinutes = maxSleepMinutes
         self.idleSleepMinutes = idleSleepMinutes
@@ -209,17 +257,60 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
         self.model = model
         self.guidance = guidance
         self.maxRoutinesPerPass = maxRoutinesPerPass
+        self.shipMonitorWindowMinutes = shipMonitorWindowMinutes
+        self.shipCheckEveryMinutes = shipCheckEveryMinutes
+        self.alwaysOn = alwaysOn
+        self.nightShift = nightShift
+        self.nightShiftMinSleepMinutes = nightShiftMinSleepMinutes
+        self.maxPassesPerDay = maxPassesPerDay
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case minSleepMinutes, maxSleepMinutes, idleSleepMinutes, workingHours, userAwayAfterMinutes
+        case passTimeoutMinutes, provider, model, guidance, maxRoutinesPerPass, shipMonitorWindowMinutes
+        case shipCheckEveryMinutes, alwaysOn, nightShift, nightShiftMinSleepMinutes, maxPassesPerDay
+    }
+
+    // The newer settings fall back to the server's defaults, so a server from
+    // before them still decodes.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = HeadsDownConfig()
+        minSleepMinutes = try c.decode(Int.self, forKey: .minSleepMinutes)
+        maxSleepMinutes = try c.decode(Int.self, forKey: .maxSleepMinutes)
+        idleSleepMinutes = try c.decode(Int.self, forKey: .idleSleepMinutes)
+        workingHours = try c.decodeIfPresent(WorkingHours.self, forKey: .workingHours)
+        userAwayAfterMinutes = try c.decode(Int.self, forKey: .userAwayAfterMinutes)
+        passTimeoutMinutes = try c.decode(Int.self, forKey: .passTimeoutMinutes)
+        provider = try c.decodeIfPresent(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        guidance = try c.decodeIfPresent(String.self, forKey: .guidance)
+        maxRoutinesPerPass = try c.decode(Int.self, forKey: .maxRoutinesPerPass)
+        shipMonitorWindowMinutes = try c.decodeIfPresent(Int.self, forKey: .shipMonitorWindowMinutes)
+            ?? defaults.shipMonitorWindowMinutes
+        shipCheckEveryMinutes = try c.decodeIfPresent(Int.self, forKey: .shipCheckEveryMinutes)
+            ?? defaults.shipCheckEveryMinutes
+        alwaysOn = try c.decodeIfPresent(Bool.self, forKey: .alwaysOn) ?? defaults.alwaysOn
+        nightShift = try c.decodeIfPresent(NightShift.self, forKey: .nightShift)
+        nightShiftMinSleepMinutes = try c.decodeIfPresent(Int.self, forKey: .nightShiftMinSleepMinutes)
+            ?? defaults.nightShiftMinSleepMinutes
+        maxPassesPerDay = try c.decodeIfPresent(Int.self, forKey: .maxPassesPerDay)
     }
 
     /// The PUT body. Nulls are sent rather than left out, since a missing
     /// `workingHours` or `provider` is refused rather than kept.
-    var body: JSONValue {
+    ///
+    /// Stop turns always-on off on the server while a form may still hold it
+    /// on, so `alwaysOn` is only sent when it differs from `saved`, the
+    /// config the form was opened with. Left out, the server keeps what it has.
+    public func body(saved: HeadsDownConfig) -> JSONValue {
         func optional(_ s: String?) -> JSONValue { s.map(JSONValue.string) ?? .null }
         func number(_ n: Int) -> JSONValue { .number(Double(n)) }
         let hours: JSONValue = workingHours.map {
             .object(["days": .array($0.days.map(number)), "start": .string($0.start), "end": .string($0.end)])
         } ?? .null
-        return .object([
+        let night: JSONValue = nightShift.map { .object(["start": .string($0.start), "end": .string($0.end)]) } ?? .null
+        var body: [String: JSONValue] = [
             "minSleepMinutes": number(minSleepMinutes),
             "maxSleepMinutes": number(maxSleepMinutes),
             "idleSleepMinutes": number(idleSleepMinutes),
@@ -230,7 +321,14 @@ public struct HeadsDownConfig: Codable, Sendable, Equatable {
             "model": optional(model),
             "guidance": optional(guidance),
             "maxRoutinesPerPass": number(maxRoutinesPerPass),
-        ])
+            "shipMonitorWindowMinutes": number(shipMonitorWindowMinutes),
+            "shipCheckEveryMinutes": number(shipCheckEveryMinutes),
+            "nightShift": night,
+            "nightShiftMinSleepMinutes": number(nightShiftMinSleepMinutes),
+            "maxPassesPerDay": maxPassesPerDay.map(number) ?? .null,
+        ]
+        if alwaysOn != saved.alwaysOn { body["alwaysOn"] = .bool(alwaysOn) }
+        return .object(body)
     }
 }
 
@@ -606,4 +704,44 @@ public struct MergeReview: Decodable, Sendable, Equatable {
     /// any. An instruction that only mentions merging is held like one that
     /// merges, so the sheet shows it.
     public var instruction: String?
+}
+
+/// Review prep's stream of PRs for the user to review (`/api/review-prep/stream`).
+public struct ReviewStream: Codable, Sendable, Equatable {
+    /// How many PRs may be prepared or being prepared at once.
+    public var maxReady: Int
+    /// The PRs holding a slot. A stack can take more than `maxReady`.
+    public var slots: [Slot]
+    /// Oldest first, which is the order they start in.
+    public var backlog: [BacklogItem]
+
+    public struct Slot: Codable, Sendable, Equatable {
+        public var pr: String
+        /// `queued`, `verifying`, `ready` or `needs-go-ahead`.
+        public var state: String
+        /// The verification report's `low`, `medium` or `high`; nil before one.
+        public var risk: String?
+
+        public init(pr: String, state: String, risk: String? = nil) {
+            self.pr = pr
+            self.state = state
+            self.risk = risk
+        }
+    }
+
+    public struct BacklogItem: Codable, Sendable, Equatable {
+        public var pr: String
+        public var backloggedAt: String?
+
+        public init(pr: String, backloggedAt: String? = nil) {
+            self.pr = pr
+            self.backloggedAt = backloggedAt
+        }
+    }
+
+    public init(maxReady: Int, slots: [Slot] = [], backlog: [BacklogItem] = []) {
+        self.maxReady = maxReady
+        self.slots = slots
+        self.backlog = backlog
+    }
 }
