@@ -769,7 +769,13 @@ login. With GitHub's hosts blocked it can't use a GitHub token directly, but
 anything a registry accepts on upload (a published package) is a way out.
 The guard on its Read, Grep, Glob and LSP tools checks a path before the tool
 opens it, so a link the builder swaps in between can let it read a file
-outside what it may. The canary shows this for the Read tool.
+outside what it may. The canary shows this for the Read tool, winning about
+one read in ten. A hook can't close it, since Claude Code opens the file
+itself after the hook answers. Closing it would mean taking those tools
+away (Edit then refuses, since it needs a Read first) or running the whole
+builder under a sandbox of Yarvis's own, which macOS won't nest Claude
+Code's Bash sandbox inside. So a locked builder is for tickets you or
+people you trust wrote; use containers for anything else.
 
 `yarvis-server`'s `tests/locked_builder_canary.rs` checks these limits
 against the real Claude Code CLI, in the builder's auto mode. It is ignored by default; run it from the
