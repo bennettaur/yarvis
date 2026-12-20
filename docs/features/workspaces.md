@@ -462,6 +462,11 @@ handed a flag it doesn't know.
 Drag the line between the list and the open workspace to make the list wider
 or narrower. The width is remembered.
 
+To jump to a workspace from anywhere in the app, press **Cmd+K** and type a
+few words of its name, a repo name or a PR number. Press Cmd+K then Enter
+straight away to go back to the workspace or review you had open before. See
+[the quick switcher](keyboard-shortcuts.md#quick-switcher).
+
 Each row shows the workspace's status and a badge for each pull request linked
 to it. A factory build that runs in a container shows **In container**: its
 code is in the container, not on this Mac, so the workspace has no files,
