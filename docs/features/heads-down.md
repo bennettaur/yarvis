@@ -742,7 +742,9 @@ merge tool isn't GitHub's.
 Every merge pops up an alert over whatever page you have open, with the PR,
 the PR's title, how risky heads-down mode judged it and why it is merging.
 The merge doesn't wait on the alert. Press **Got it** (or Escape) to put it
-away, or **Open PR** to look at the PR. The alert is also in the attention
+away, or **Open PR** to look at the PR. Like a window that opens on its own,
+it ignores clicks for about a second, so a click meant for the page under it
+can't answer it. The alert is also in the attention
 bell. If it merges through an MCP tool, or tells a workspace's session to
 merge, without announcing the merge first, you still get the alert, marked
 **Risk not assessed**.

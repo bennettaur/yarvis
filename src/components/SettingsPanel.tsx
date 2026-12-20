@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { SETTINGS_TABS, type SettingsTabKey, useSettingsTab } from "../lib/settingsTabs";
 import AccountSection from "./AccountSection";
 import AgentSection from "./AgentSection";
@@ -46,6 +47,8 @@ export default function SettingsPanel({
   onRequestConsumed?: () => void;
 } = {}) {
   const [active, select] = useSettingsTab(requestedTab, onRequestConsumed);
+  // The Models list shows custom providers' models, so it reloads when one changes.
+  const [providerRevision, setProviderRevision] = useState(0);
 
   return (
     <div className="space-y-5">
@@ -74,8 +77,8 @@ export default function SettingsPanel({
       )}
       {active === "providers" && (
         <div className="space-y-5">
-          <ModelCatalogSection />
-          <CustomProviderSection />
+          <ModelCatalogSection revision={providerRevision} />
+          <CustomProviderSection onChanged={() => setProviderRevision((n) => n + 1)} />
         </div>
       )}
       {active === "tools" && (

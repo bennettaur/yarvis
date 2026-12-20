@@ -455,6 +455,9 @@ Providers → Models**, that saved list is used as it is: tag the model
 `reasoning` there, or press **Reset to built-in list** (**Reset to provider's
 list** for a custom provider) to pick up the tags. A custom provider's
 **Models** list also wins over the tags in its provider form until it is reset.
+A model you add in the provider form afterwards is added to that list with the
+tags you gave it, unless the list already has it. Removing a model in the form
+doesn't remove it from the list.
 
 Tag an OpenAI reasoning model (o-series, GPT-5) `reasoning` even if you never
 set an effort, when its id behind your gateway isn't OpenAI's own (say
