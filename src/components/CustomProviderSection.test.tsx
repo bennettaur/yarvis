@@ -69,8 +69,8 @@ afterEach(() => {
   connectionReply = CONNECTED;
 });
 
-async function mount() {
-  const mounted = await mountForInteraction(createElement(CustomProviderSection));
+async function mount(props: { onChanged?: () => void } = {}) {
+  const mounted = await mountForInteraction(createElement(CustomProviderSection, props));
   unmount = mounted.unmount;
   return mounted.host;
 }
@@ -127,6 +127,16 @@ describe("CustomProviderSection", () => {
       { id: "gpt-typo", capabilities: ["chat"] },
       { id: "whisper-1", capabilities: ["stt"] },
     ]);
+  });
+
+  it("tells the page when a provider is saved, so the Models list can reload", async () => {
+    let changes = 0;
+    const host = await mount({ onChanged: () => changes++ });
+    button(host, "Edit")?.click();
+    await settle();
+    button(host, "Save")?.click();
+    await settle();
+    expect(changes).toBe(1);
   });
 
   it("keeps a model's last tag, since an untagged model would be offered nowhere", async () => {
